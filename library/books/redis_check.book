@@ -1,0 +1,26 @@
+/**
+ * @name        = redis_check
+ * @description = Redis health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 6379)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import redis_basic;
+
+ACTION "Redis check" {
+  STEP "status" {
+    let port = num(param("port", 6379));
+    let procs = redis_process_count();
+    let listeners = redis_listening(port);
+    report({version: redis_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("Redis is not running");
+    }
+    ok("running");
+  }
+  STEP "answer" {
+    report({ping: redis_ping()});
+    ok("answer");
+  }
+}

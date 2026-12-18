@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: zookeeper
+title: "ZooKeeper"
+role: queue
+description: "ZooKeeper: status, mode (leader or follower), connections, JVM details."
+detect:
+  cmdline: [org.apache.zookeeper.server]
+  packages: [zookeeper, zookeeperd]
+tags: [role=coordination]
+functions: [zookeeper, jvm_basic, jvm]
+books: [zookeeper_check]

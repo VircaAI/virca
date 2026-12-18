@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/firewall/firewall.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Firewall
+# =============================================================================
+# Requires: iptables/nftables/firewall-cmd/ufw
+
+firewall_type:
+  description: "Detect active firewall type"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then
+      echo "firewalld"
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+      echo "ufw"
+    elif command -v nft >/dev/null 2>&1 && nft list ruleset 2>/dev/null | grep -q 'table'; then
+      echo "nftables"
+    elif command -v iptables >/dev/null 2>&1 && iptables -L -n 2>/dev/null | grep -q 'Chain'; then
+      echo "iptables"
+    else
+      echo "none"
+    fi
+  parser: single_value
+  returns: string
+
+
+firewall_status:
+  description: "Firewall enabled/active status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1; then
+      firewall-cmd --state 2>/dev/null | grep -q running && echo "true" || echo "false"
+    elif command -v ufw >/dev/null 2>&1; then
+      ufw status 2>/dev/null | grep -q 'active' && echo "true" || echo "false"
+    elif command -v iptables >/dev/null 2>&1; then
+      count=$(iptables -L -n 2>/dev/null | grep -c '^[A-Z]')
+      [ "$count" -gt 3 ] && echo "true" || echo "false"
+    else
+      echo "false"
+    fi
+  parser: single_value
+  returns: bool
+
+
+firewall_rules:
+  description: "List firewall rules"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then
+      firewall-cmd --list-all 2>/dev/null
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+      ufw status numbered 2>/dev/null
+    elif command -v nft >/dev/null 2>&1; then
+      nft list ruleset 2>/dev/null
+    elif command -v iptables >/dev/null 2>&1; then
+      iptables -L -n --line-numbers 2>/dev/null
+    fi
+  parser: single_value
+  returns: string
+
+
+firewall_open_ports:
+  description: "List open/allowed ports in firewall"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then
+      firewall-cmd --list-ports 2>/dev/null | tr ' ' '\n'
+      firewall-cmd --list-services 2>/dev/null | tr ' ' '\n'
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+      ufw status 2>/dev/null | grep 'ALLOW' | awk '{print $1}'
+    elif command -v iptables >/dev/null 2>&1; then
+      iptables -L INPUT -n 2>/dev/null | grep 'ACCEPT' | awk '{print $NF}' | grep 'dpt:' | sed 's/.*dpt://'
+    fi
+  parser: line_separated
+  returns: array
+
+
+firewall_is_port_open:
+  description: "Check if specific port is allowed in firewall"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: identifier
+      required: false
+      default: "tcp"
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then
+      firewall-cmd --query-port={{port}}/{{protocol}} 2>/dev/null && echo "true" || echo "false"
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'active'; then
+      ufw status 2>/dev/null | grep -q "{{port}}/{{protocol}}.*ALLOW\|{{port}}.*ALLOW" && echo "true" || echo "false"
+    elif command -v iptables >/dev/null 2>&1; then
+      iptables -L INPUT -n 2>/dev/null | grep -q "{{protocol}}.*dpt:{{port}}.*ACCEPT\|ACCEPT.*{{protocol}}.*{{port}}" && echo "true" || echo "false"
+    else
+      echo "false"
+    fi
+  parser: single_value
+  returns: bool
+
+
+firewall_zones:
+  description: "List firewalld zones (firewalld only)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v firewall-cmd >/dev/null 2>&1; then
+      firewall-cmd --get-active-zones 2>/dev/null
+    else
+      echo ""
+    fi
+  parser: single_value
+  returns: string
+
+
+firewall_denied_count:
+  description: "Count of DROP/REJECT rules"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v iptables >/dev/null 2>&1; then
+      result=$(iptables -L -n 2>/dev/null | grep -c 'DROP\|REJECT' 2>/dev/null || echo "0")
+      echo "${result:-0}"
+    elif command -v nft >/dev/null 2>&1; then
+      result=$(nft list ruleset 2>/dev/null | grep -c 'drop\|reject' 2>/dev/null || echo "0")
+      echo "${result:-0}"
+    else
+      echo "0"
+    fi
+  parser: single_value
+  returns: number

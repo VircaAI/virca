@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# gitleaks configuration: the default rule set plus Virca's own token formats.
+# CI runs `gitleaks dir` on the tree and `gitleaks git` on the full history (see ci.yml).
+
+title = "virca"
+
+[extend]
+useDefault = true
+
+# Virca mints its tokens as a prefix and crate::auth::token(24), i.e. 48 lowercase hex characters:
+# vmcp_ (MCP clients), vask_ (Ask runners), vsrc_ (Ask sources), vevt_ (event sources), vinc_ (reserved).
+# The short placeholders in tests (for example `vmcp_0123456789abcdef0123`) stay below 32 characters.
+[[rules]]
+id = "virca-token"
+description = "Virca API token"
+regex = '''\b(?:vmcp|vask|vsrc|vevt|vinc)_[0-9a-f]{32,}\b'''
+keywords = ["vmcp_", "vask_", "vsrc_", "vevt_", "vinc_"]
+
+# Fake credentials in tests, matched by exact value so a real secret in the same file still fails.
+[[allowlists]]
+description = "Redaction test fixture: a made-up JWT"
+targetRules = ["jwt"]
+condition = "AND"
+paths = ['''^crates/vserv/src/ai/trace_store\.rs$''']
+regexes = ['''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.signature123456$''']
+
+[[allowlists]]
+description = "Auth policy test fixture (history): an invite password"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/vserv/src/api\.rs$''']
+regexes = ['''^Plenty-long-passphrase-42$''']
+
+# Binary files such as Cargo's .rmeta crate metadata can hold the BEGIN and END lines of a doc
+# example key with NUL bytes between them. Such a match is not a usable key; a real PEM block never
+# contains a NUL byte, so text keys, wherever they live (target/ included), are still reported.
+[[allowlists]]
+description = "Private-key matches broken up by NUL bytes in binary files"
+targetRules = ["private-key"]
+regexes = ['''\x00''']

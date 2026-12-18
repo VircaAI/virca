@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/storage/mount.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Mount - WARNING ----------
+
+mount_volume:
+  description: "Mount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: device
+      type: string
+      required: true
+    - name: mount_point
+      type: string
+      required: true
+    - name: options
+      type: string
+      required: false
+      default: ""
+  command: |
+    mkdir -p "{{mount_point}}" 2>/dev/null
+    if [ -n "{{options}}" ]; then
+      mount -o {{options}} "{{device}}" "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+    else
+      mount "{{device}}" "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+    fi
+  parser: single_value
+  returns: bool
+
+
+unmount_volume:
+  description: "Unmount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: string
+      required: true
+  command: |
+    umount "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+force_unmount_volume:
+  description: "Force unmount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: string
+      required: true
+  command: |
+    umount -f "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+lazy_unmount_volume:
+  description: "Lazy unmount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: string
+      required: true
+  command: |
+    umount -l "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+remount_volume:
+  description: "Remount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: string
+      required: true
+    - name: options
+      type: string
+      required: false
+      default: "rw"
+  command: |
+    mount -o remount,{{options}} "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

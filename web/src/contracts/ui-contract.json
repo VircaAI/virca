@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "requiredButtonLabels": [
+    { "source": "approval::RUN_PERSON_STEP", "label": "Approve and run" },
+    { "source": "approval::RUN_PERSON_STEP", "label": "Approve step " },
+    { "source": "approval::RUN_PERSON_STEP", "label": "Reject" },
+    { "source": "requests::DEPLOY_PERSON_STEP", "label": "Deploy" },
+    { "source": "requests::DEPLOY_PERSON_STEP", "label": "Deploy all" },
+    { "source": "lines::MARK_FAMILIAR", "label": "Mark familiar" }
+  ],
+  "pillars": [
+    {
+      "id": "primary",
+      "label": "",
+      "items": [
+        { "view": "overview", "label": "Overview", "permissions": [] },
+        { "view": "hosts", "label": "Hosts", "permissions": ["view"] },
+        { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"] },
+        { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "request.decline"] }
+      ]
+    },
+    {
+      "id": "operations",
+      "label": "Operations",
+      "items": [
+        { "view": "ask", "label": "Ask", "permissions": [] },
+        { "view": "incidents", "label": "Incidents", "permissions": ["incident.view"] },
+        { "view": "pages", "label": "Reports", "permissions": [] }
+      ]
+    },
+    {
+      "id": "automation",
+      "label": "Automation",
+      "items": [
+        { "view": "runs", "label": "Runs", "permissions": ["view"] },
+        { "view": "schedules", "label": "Schedules", "permissions": ["view"] },
+        { "view": "action-logs", "label": "Action Logs", "permissions": ["view"] },
+        { "view": "groups", "label": "Action Groups", "group": "Library", "permissions": ["view"] },
+        { "view": "functions", "label": "Host Functions", "group": "Library", "permissions": ["view"] },
+        { "view": "books", "label": "Host Books", "group": "Library", "permissions": ["view"] },
+        { "view": "flows", "label": "Workflows", "group": "Library", "permissions": ["view"] }
+      ]
+    },
+    {
+      "id": "admin",
+      "label": "Admin",
+      "items": [
+        { "view": "mcp", "label": "MCP", "permissions": ["tokens.manage"] },
+        { "view": "users", "label": "Users", "permissions": ["users.manage"] },
+        { "view": "settings", "label": "Settings", "derivedFromSettings": true, "permissions": [] },
+        { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
+        { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
+        { "view": "vgent-log", "label": "VGENT Log", "group": "Logs", "permissions": ["log.read"] },
+        { "view": "database", "label": "DB Explorer", "permissions": ["db.manage"] }
+      ]
+    }
+  ],
+  "utilityViews": ["account", "help", "about"],
+  "settingsPages": [
+    {
+      "group": "Access",
+      "items": [
+        { "key": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
+        { "key": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] }
+      ]
+    },
+    {
+      "group": "Approval",
+      "items": [
+        {
+          "key": "lines",
+          "label": "Approval lines",
+          "permissions": ["lines.manage", "settings.manage"],
+          "reads": ["/api/approval-lines", "/api/settings", "/api/trust", "/api/config-history?key=approval.lines"]
+        }
+      ]
+    },
+    {
+      "group": "Changes",
+      "items": [
+        {
+          "key": "proposals",
+          "label": "Proposals",
+          "permissions": ["settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"]
+        }
+      ]
+    },
+    {
+      "group": "Connections",
+      "items": [
+        {
+          "key": "notifications",
+          "label": "Notifications",
+          "permissions": ["notify.manage", "notify.connect", "notify.silence"]
+        },
+        { "key": "chat", "label": "Chat (Slack)", "permissions": ["settings.manage"] },
+        { "key": "ask", "label": "Webhook - Ask", "permissions": ["ask.manage"] },
+        { "key": "event", "label": "Webhook - Event", "permissions": ["incident.view"] },
+        { "key": "incidentrules", "label": "Incident rules", "permissions": ["incident.view"] }
+      ]
+    },
+    {
+      "group": "System",
+      "items": [
+        { "key": "general", "label": "General", "permissions": ["settings.manage"] },
+        { "key": "ai", "label": "AI", "permissions": ["settings.manage"] },
+        { "key": "limits", "label": "Run log limits", "permissions": ["settings.manage"] }
+      ]
+    }
+  ],
+  "routeAliases": {
+    "settings/alert": "settings/event",
+    "settings/llm": "settings/ai"
+  },
+  "serverDeepLinks": [
+    { "link": "approvals", "view": "approvals" },
+    { "link": "approvals/{id}", "view": "approvals" },
+    { "link": "ask/{id}", "view": "ask" },
+    { "link": "books/{name}", "view": "books" },
+    { "link": "flows/{name}", "view": "flows" },
+    { "link": "hosts/{vid}", "view": "hosts" },
+    { "link": "invite/{token}", "view": "invite" },
+    { "link": "mcp", "view": "mcp" },
+    { "link": "requests", "view": "requests" },
+    { "link": "requests/deploy/{id}", "view": "requests" },
+    { "link": "runs/exec/{id}", "view": "runs" },
+    { "link": "runs/flow/{id}", "view": "runs" },
+    { "link": "schedules/{id}", "view": "schedules" },
+    { "link": "settings/alert", "view": "settings" },
+    { "link": "settings/notifications", "view": "settings" },
+    { "link": "settings/proposals", "view": "settings" },
+    { "link": "users", "view": "users" }
+  ],
+  "permissions": [
+    "view",
+    "host.inspect",
+    "host.accept",
+    "host.tags",
+    "host.move",
+    "group.manage",
+    "function.write",
+    "deploy.request",
+    "deploy.decide",
+    "function.undeploy",
+    "function.delete",
+    "request.decline",
+    "book.write",
+    "book.delete",
+    "page.write",
+    "page.delete",
+    "flow.review",
+    "run.execute",
+    "run.approve",
+    "approval.trust",
+    "schedule.manage",
+    "self.decide",
+    "users.manage",
+    "roles.manage",
+    "tokens.manage",
+    "tokens.own",
+    "approvers.manage",
+    "settings.propose",
+    "settings.manage",
+    "lines.manage",
+    "notify.self",
+    "notify.silence",
+    "notify.manage",
+    "notify.connect",
+    "audit.read",
+    "log.read",
+    "db.manage",
+    "incident.view",
+    "event.manage",
+    "incident.rules",
+    "ask.view",
+    "ask.work",
+    "ask.manage"
+  ]
+}

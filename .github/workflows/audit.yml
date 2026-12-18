@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Known vulnerabilities in Cargo.lock and web/package-lock.json. A workflow of its own, so a new
+# advisory shows up as its own failure with the JSON reports attached instead of hiding the build
+# result, runs daily against main, and gates releases through `workflow_call`. Not part of
+# scripts/check.sh, which never queries a vulnerability database.
+name: Audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch: {}
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+# Under workflow_call `github.workflow` is the caller's name; the `audit-` prefix keeps this group
+# apart from a caller that uses `${{ github.workflow }}-${{ github.ref }}` itself.
+concurrency:
+  group: audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # Saved only by pushes to main; pull requests, schedules and release calls restore read-only.
+      - name: Restore cargo-audit
+        id: cargo-audit
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-0.23.0
+      - name: Install cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-audit --version 0.23.0
+      - name: Save cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-cargo-audit-0.23.0
+      - name: cargo audit
+        run: |
+          mkdir -p reports
+          set +e
+          cargo audit --json > reports/cargo-audit.json
+          status=$?
+          cargo audit --no-fetch
+          exit $status
+      - name: npm audit (Web UI runtime packages)
+        if: always()
+        run: |
+          mkdir -p reports
+          npm --prefix web audit --json > reports/npm-audit.json || true
+          npm --prefix web audit --omit=dev --audit-level=moderate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: audit-reports
+          path: reports/

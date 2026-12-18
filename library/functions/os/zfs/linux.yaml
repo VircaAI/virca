@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/storage/zfs.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: ZFS / zpool (Linux)
+# =============================================================================
+# Requires: zpool, zfs (OpenZFS). These can be called on hosts without ZFS, so every function guards
+# with `command -v zpool` first and returns an empty result - absent is not the same as query failed.
+#
+# **Read-only.** Mutating functions such as `zpool online -e` are not here: the moment one lands in the
+# builtins every ActionBook can call it, so they go in separately once the approval design is settled.
+#
+# Purpose: steps 1-2 of the disk capacity runbook (EBS/ZFS expansion) - checking dataset and zpool, and
+# cross-checking leaf devices against EBS Volume IDs.
+# =============================================================================
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+zfs_is_available:
+  description: "ZFS tools are installed - NOT that this host has pools (use zpool_count for that)"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    command -v zpool >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+zpool_count:
+  description: "Number of imported ZFS pools - 0 means this host has no ZFS storage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    # ⚠️ Tools installed is not the same as pools present. When several roles share one image, the zpool
+    # binary is there even on hosts that do not use ZFS (observed: us-control has zfs_is_available=true, 0 pools).
+    # Ask this function, not that one, when the question is "is this a ZFS host".
+    command -v zpool >/dev/null 2>&1 || { echo 0; exit 0; }
+    # `grep -c .` prints 0 and exits 1. Adding `|| echo 0` makes it print 0 **twice** (observed: "00").
+    # The number parser happens to read that as 0, but the same mistake on a non-zero value would be
+    # silently wrong. Capture the output in a variable and print it once.
+    n=$(zpool list -H -o name 2>/dev/null | grep -c .)
+    echo "${n:-0}"
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Pool
+# =============================================================================
+
+zpool_list:
+  description: "ZFS pools with capacity and health"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    command -v zpool >/dev/null 2>&1 || exit 0
+    zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: alloc
+      type: string
+      index: 2
+    - name: free
+      type: string
+      index: 3
+    - name: cap
+      type: string
+      index: 4
+    - name: health
+      type: string
+      index: 5
+
+
+zpool_is_healthy:
+  description: "Pool is ONLINE with no read/write/checksum errors"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: pool
+      type: string
+      required: true
+  command: |
+    command -v zpool >/dev/null 2>&1 || { echo "false"; exit 0; }
+    state=$(zpool list -H -o health {{pool}} 2>/dev/null)
+    errs=$(zpool status {{pool}} 2>/dev/null | grep -c 'No known data errors')
+    if [ "$state" = "ONLINE" ] && [ "$errs" -ge 1 ]; then echo "true"; else echo "false"; fi
+  parser: single_value
+  returns: bool
+
+
+zpool_get_autoexpand:
+  description: "autoexpand property of a pool (on/off)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: pool
+      type: string
+      required: true
+  command: |
+    command -v zpool >/dev/null 2>&1 || exit 0
+    zpool get -H -o value autoexpand {{pool}} 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# Dataset
+# =============================================================================
+# ⚠️ **Judge usage from the dataset, not from zpool.**
+# zpool SIZE/FREE mixes in special vdev capacity and device-removal leftovers, so its denominator differs
+# from df and zfs list. Observed (2026-09-30, us-dataplane-yard-0): zpool free 496G vs dataset avail 481G -
+# 15G apart depending on which one you read.
+
+zfs_list:
+  description: "ZFS datasets with usage and quota (use this, not zpool, to judge usage)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    command -v zfs >/dev/null 2>&1 || exit 0
+    zfs list -H -o name,mountpoint,used,avail,quota,refquota 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: used
+      type: string
+      index: 2
+    - name: avail
+      type: string
+      index: 3
+    - name: quota
+      type: string
+      index: 4
+    - name: refquota
+      type: string
+      index: 5
+
+
+zfs_get_quota:
+  description: "quota/refquota of one dataset - a full dataset may be a quota, not a small disk"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: dataset
+      type: string
+      required: true
+  command: |
+    command -v zfs >/dev/null 2>&1 || exit 0
+    q=$(zfs get -H -o value quota {{dataset}} 2>/dev/null)
+    r=$(zfs get -H -o value refquota {{dataset}} 2>/dev/null)
+    echo "$q $r"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: quota
+      type: string
+      index: 0
+    - name: refquota
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Leaf devices ↔ EBS
+# =============================================================================
+
+zpool_leaf_devices:
+  description: "Leaf vdevs of a pool with their vdev class and device path"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: pool
+      type: string
+      required: true
+  command: |
+    command -v zpool >/dev/null 2>&1 || exit 0
+    class=normal
+    zpool status -P {{pool}} 2>/dev/null | while read -r line; do
+      case "$line" in
+        *logs*)    class=log ;     continue ;;
+        *cache*)   class=cache ;   continue ;;
+        *special*) class=special ; continue ;;
+        *spare*)   class=spare ;   continue ;;
+      esac
+      dev=$(printf '%s' "$line" | awk '{print $1}')
+      case "$dev" in /dev/*) ;; *) continue ;; esac
+      state=$(printf '%s' "$line" | awk '{print $2}')
+      kind=whole-disk
+      case "$dev" in *-part[0-9]*) kind=partition ;; esac
+      real=$(readlink -f "$dev" 2>/dev/null || echo "$dev")
+      bytes=$(blockdev --getsize64 "$real" 2>/dev/null || echo 0)
+      echo "$class $state $kind $real $bytes"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: vdev_class
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: kind
+      type: string
+      index: 2
+    - name: device
+      type: string
+      index: 3
+    - name: bytes
+      type: number
+      index: 4
+
+
+zpool_leaf_volume_map:
+  description: "Leaf device to EBS Volume ID mapping (AWS Nitro hosts)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: pool
+      type: string
+      required: true
+  command: |
+    # A zpool leaf looks like /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0a7f...-ns-1-part1,
+    # so **the device name carries the EBS Volume ID.** If it is not a by-id path, try the lsblk SERIAL
+    # next, and report unknown when that fails too - never guess a value in.
+    # Picking the wrong target grows somebody else's volume.
+    command -v zpool >/dev/null 2>&1 || exit 0
+    class=normal
+    zpool status -P {{pool}} 2>/dev/null | while read -r line; do
+      case "$line" in
+        *logs*)    class=log ;     continue ;;
+        *cache*)   class=cache ;   continue ;;
+        *special*) class=special ; continue ;;
+        *spare*)   class=spare ;   continue ;;
+      esac
+      dev=$(printf '%s' "$line" | awk '{print $1}')
+      case "$dev" in /dev/*) ;; *) continue ;; esac
+      vol=$(printf '%s' "$dev" | sed -n 's/.*Elastic_Block_Store_\(vol[0-9a-f]\{17,\}\).*/\1/p')
+      if [ -n "$vol" ]; then
+        vol="vol-${vol#vol}"
+      else
+        base=$(basename "$(readlink -f "$dev" 2>/dev/null || echo "$dev")")
+        disk=$(lsblk -no PKNAME "/dev/$base" 2>/dev/null | head -1)
+        serial=$(lsblk -no SERIAL "/dev/${disk:-$base}" 2>/dev/null | head -1)
+        case "$serial" in
+          vol*) vol="vol-${serial#vol}" ;;
+          *)    vol=unknown ;;
+        esac
+      fi
+      real=$(readlink -f "$dev" 2>/dev/null || echo "$dev")
+      echo "$class $real $vol"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: vdev_class
+      type: string
+      index: 0
+    - name: device
+      type: string
+      index: 1
+    - name: volume_id
+      type: string
+      index: 2

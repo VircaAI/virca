@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: tomcat (darwin). Read-only checks.
+env:
+  LANG: C
+
+tomcat_version:
+  description: "Tomcat version (from the running instance)"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f org.apache.catalina.startup.Bootstrap >/dev/null && (java -cp "$(ps -eo args= | grep -o '[^ ]*catalina.home=[^ ]*' | head -n1 | cut -d= -f2)/lib/catalina.jar" org.apache.catalina.util.ServerInfo 2>/dev/null | sed -n 's/^Server version: *//p') || echo 'unknown'
+  parser: single_value
+  returns: string
+
+tomcat_process_count:
+  description: "Number of running processes whose command matches org.apache.catalina.startup.Bootstrap"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[o]rg.apache.catalina.startup.Bootstrap' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+tomcat_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number

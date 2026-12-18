@@ -1,0 +1,348 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/info/system.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: System Information (macOS)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# OS
+# -----------------------------------------------------------------------------
+
+get_os_type:
+  description: "OS type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -s
+  parser: single_value
+  returns: string
+
+
+get_os_info:
+  description: "OS information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sw_vers | awk -F: '{gsub(/^[ \t]+/, "", $2); printf "%s ", $2} END {print ""}'
+  parser: single_value
+  returns: string
+
+
+get_os_version:
+  description: "macOS version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sw_vers -productVersion
+  parser: single_value
+  returns: string
+
+
+get_os_build:
+  description: "macOS build number"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sw_vers -buildVersion
+  parser: single_value
+  returns: string
+
+
+get_kernel_version:
+  description: "Kernel version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -r
+  parser: single_value
+  returns: string
+
+
+get_arch:
+  description: "System architecture"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -m
+  parser: single_value
+  returns: string
+
+
+get_hostname:
+  description: "Hostname"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    hostname
+  parser: single_value
+  returns: string
+
+
+get_cpu_info:
+  description: "CPU information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cores=$(sysctl -n hw.ncpu)
+    brand=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple Silicon")
+    echo "$cores $brand"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cores
+      type: number
+      index: 0
+    - name: brand
+      type: string
+      index: 1
+      rest: true
+
+
+get_cpu_usage:
+  description: "CPU usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    top -l 1 -n 0 | grep "CPU usage" | awk '{print $3}' | sed 's/%//'
+  parser: single_value
+  returns: number
+
+
+get_load_average:
+  description: "System load average"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sysctl -n vm.loadavg | awk '{print $1, $2, $3}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: load_1m
+      type: number
+      index: 0
+    - name: load_5m
+      type: number
+      index: 1
+    - name: load_15m
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Memory
+# -----------------------------------------------------------------------------
+
+get_memory_total:
+  description: "Total memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo $(($(sysctl -n hw.memsize) / 1024))
+  parser: single_value
+  returns: number
+
+
+get_memory_used:
+  description: "Used memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    page_size=$(sysctl -n hw.pagesize)
+    vm_stat | awk -v ps=$page_size '
+      /Pages active/ {active=$3}
+      /Pages wired/ {wired=$3}
+      END {
+        gsub(/\./, "", active); gsub(/\./, "", wired);
+        used = (active + wired) * ps / 1024;
+        printf "%.0f\n", used
+      }'
+  parser: single_value
+  returns: number
+
+
+get_memory_free:
+  description: "Free memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    page_size=$(sysctl -n hw.pagesize)
+    vm_stat | awk -v ps=$page_size '
+      /Pages free/ {free=$3}
+      /Pages inactive/ {inactive=$3}
+      END {
+        gsub(/\./, "", free); gsub(/\./, "", inactive);
+        free_mem = (free + inactive) * ps / 1024;
+        printf "%.0f\n", free_mem
+      }'
+  parser: single_value
+  returns: number
+
+
+get_memory_usage:
+  description: "Memory usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    page_size=$(sysctl -n hw.pagesize)
+    total=$(sysctl -n hw.memsize)
+    vm_stat | awk -v ps=$page_size -v total=$total '
+      /Pages active/ {active=$3}
+      /Pages wired/ {wired=$3}
+      END {
+        gsub(/\./, "", active); gsub(/\./, "", wired);
+        used = (active + wired) * ps;
+        printf "%.1f\n", (used / total) * 100
+      }'
+  parser: single_value
+  returns: number
+
+
+get_memory_info:
+  description: "Memory information (GB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    page_size=$(sysctl -n hw.pagesize)
+    total=$(sysctl -n hw.memsize)
+    vm_stat | awk -v ps=$page_size -v total=$total '
+      /Pages free/ {free=$3}
+      /Pages active/ {active=$3}
+      /Pages inactive/ {inactive=$3}
+      /Pages wired/ {wired=$3}
+      END {
+        gsub(/\./, "", free); gsub(/\./, "", active); gsub(/\./, "", inactive); gsub(/\./, "", wired);
+        used = (active + wired) * ps;
+        free_mem = (free + inactive) * ps;
+        printf "%.0f %.0f %.0f\n", total/1024/1024/1024, used/1024/1024/1024, free_mem/1024/1024/1024
+      }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: total
+      type: number
+      index: 0
+    - name: used
+      type: number
+      index: 1
+    - name: free
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Disk
+# -----------------------------------------------------------------------------
+
+get_disk_usage:
+  description: "Disk usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: false
+      default: "/"
+  command: |
+    df -k "{{path}}" | tail -1 | awk '{gsub(/%/,"",$5); print $5}'
+  parser: single_value
+  returns: number
+
+
+get_disk_free:
+  description: "Disk free space (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: false
+      default: "/"
+  command: |
+    df -k "{{path}}" | tail -1 | awk '{print $4}'
+  parser: single_value
+  returns: number
+
+
+get_disk_info:
+  description: "Disk information"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: false
+      default: "/"
+  command: |
+    df -k "{{path}}" | tail -1 | awk '{print $2, $3, $4, $5}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: total_kb
+      type: number
+      index: 0
+    - name: used_kb
+      type: number
+      index: 1
+    - name: free_kb
+      type: number
+      index: 2
+    - name: percent
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Uptime
+# -----------------------------------------------------------------------------
+
+get_uptime:
+  description: "System uptime (seconds)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    boot=$(sysctl -n kern.boottime | awk '{print $4}' | sed 's/,//')
+    now=$(date +%s)
+    echo $((now - boot))
+  parser: single_value
+  returns: number
+
+
+get_uptime_formatted:
+  description: "System uptime (formatted)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    boot=$(sysctl -n kern.boottime | awk '{print $4}' | sed 's/,//')
+    now=$(date +%s)
+    uptime_sec=$((now - boot))
+    days=$((uptime_sec / 86400))
+    hours=$(((uptime_sec % 86400) / 3600))
+    mins=$(((uptime_sec % 3600) / 60))
+    if [ $days -gt 0 ]; then
+      echo "${days}d ${hours}h ${mins}m"
+    elif [ $hours -gt 0 ]; then
+      echo "${hours}h ${mins}m"
+    else
+      echo "${mins}m"
+    fi
+  parser: single_value
+  returns: string

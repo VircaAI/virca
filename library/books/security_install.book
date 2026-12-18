@@ -1,0 +1,50 @@
+/**
+ * @name        = security_install
+ * @description = Install vulnerability scanners into VGENT's lib/bin and download their databases, apart
+ *   from any scan. Changes the host (severity warning), so each run goes through its approval line.
+ *   Needs the security add-on's optional files (trivy_change, grype_change, syft_change) and internet access.
+ * @param       = scanners: string, optional, "Comma-separated: trivy, grype, syft (default trivy)"
+ * @param       = update_db: bool, optional, "Download the vulnerability database after installing (default true)"
+ * @timeout     = 900
+ */
+// SPDX-License-Identifier: Apache-2.0
+import trivy_change;
+import grype_change;
+import syft_change;
+
+ACTION "Install security scanners" {
+  STEP "install" {
+    let want = str_split(str(param("scanners", "trivy")), ",");
+    let done = {};
+    for w in want {
+      let name = str_trim(w);
+      if name == "trivy" {
+        done.trivy = trivy_install();
+      } else if name == "grype" {
+        done.grype = grype_install();
+      } else if name == "syft" {
+        done.syft = syft_install();
+      } else {
+        fail("unknown scanner " + name + "; use trivy, grype or syft");
+      }
+    }
+    report({installed_versions: done});
+    ok("installed");
+  }
+  STEP "database" {
+    if !param("update_db", true) {
+      ok("database update skipped");
+    } else {
+      let want = str(param("scanners", "trivy"));
+      let updated = {};
+      if str_contains(want, "trivy") {
+        updated.trivy = trivy_db_update();
+      }
+      if str_contains(want, "grype") {
+        updated.grype = grype_db_update();
+      }
+      report({database_updated: updated});
+      ok("database");
+    }
+  }
+}

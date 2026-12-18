@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: os (linux). Read-only checks.
+env:
+  LANG: C
+
+os_info:
+  description: "Operating system name, kernel and architecture"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-$(uname -s)} $(uname -r) $(uname -m)"
+  parser: single_value
+  returns: string
+
+uptime_seconds:
+  description: "Seconds since boot"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    cut -d. -f1 /proc/uptime
+  parser: single_value
+  returns: number
+
+load_average:
+  description: "Load average over 1, 5 and 15 minutes"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    cut -d' ' -f1-3 /proc/loadavg
+  parser: space_separated
+  fields:
+    - {name: load1, type: number, index: 0}
+    - {name: load5, type: number, index: 1}
+    - {name: load15, type: number, index: 2}
+  returns: struct
+
+memory_info:
+  description: "Total, used and available memory in MB"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {printf "%d %d %d\n", t/1024, (t-a)/1024, a/1024}' /proc/meminfo
+  parser: space_separated
+  fields:
+    - {name: total_mb, type: number, index: 0}
+    - {name: used_mb, type: number, index: 1}
+    - {name: available_mb, type: number, index: 2}
+  returns: struct
+
+disk_usage:
+  description: "Use % and mount point of every mounted filesystem"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    df -P -k | awk 'NR>1 {print $5+0, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 2
+  fields:
+    - {name: used_pct, type: number, index: 0}
+    - {name: mount_point, type: string, index: 1}
+  returns: array
+
+top_processes:
+  description: "Processes using the most CPU"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: count, type: number, default: "10"}
+  command: |
+    ps -eo pid,pcpu,rss,comm --sort=-pcpu | sed -n "2,$(( {{count}} + 1 ))p"
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 4
+  fields:
+    - {name: pid, type: number, index: 0}
+    - {name: cpu_pct, type: number, index: 1}
+    - {name: rss_kb, type: number, index: 2}
+    - {name: command, type: string, index: 3}
+  returns: array
+
+listening_ports:
+  description: "TCP ports with a listener"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    for h in $(awk '$4 == "0A" {split($2, a, ":"); print a[2]}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -u); do echo $((16#$h)); done | sort -un
+  parser: line_separated
+  returns: array

@@ -1,0 +1,37 @@
+[package]
+name = "vgent"
+description = "VGENT - runs approved functions and ActionBooks on a host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "vgent"
+path = "src/main.rs"
+
+[dependencies]
+virca-conf.workspace = true
+virca-log.workspace = true
+virca-proto.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+clap.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+sysinfo.workspace = true
+libc.workspace = true
+actionbook.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+socket2.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

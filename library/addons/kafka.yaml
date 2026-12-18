@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: kafka
+title: "Kafka broker"
+role: queue
+description: "Kafka: version, processes, port, topics and consumer groups, JVM details."
+detect:
+  cmdline: [kafka.Kafka]
+  packages: [kafka, confluent-kafka]
+tags: [role=queue]
+functions: [kafka_basic, kafka, jvm_basic, jvm]
+books: [kafka_check]

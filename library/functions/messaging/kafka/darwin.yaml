@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/messaging/kafka/kafka.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Kafka
+# =============================================================================
+# Requires: kafka-topics.sh, kafka-consumer-groups.sh, kafka-broker-api-versions.sh, kafka-configs.sh
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+kafka_is_installed:
+  description: "kafka-topics.sh is installed"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    (which kafka-topics.sh >/dev/null 2>&1 || [ -x "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh" ] || [ -x "/usr/local/kafka/bin/kafka-topics.sh" ]) && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Broker
+# =============================================================================
+
+kafka_broker_list:
+  description: "List brokers"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-broker-api-versions.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-broker-api-versions.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" 2>/dev/null | grep '^[^ ]' | grep -v '^ApiVersion' | awk -F'[: ()]+' '{
+      split($1, hp, ":")
+      id=$NF
+      gsub(/[^0-9]/, "", id)
+      print id, hp[1], hp[2]
+    }' | sort -u -k1,1n
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: number
+      index: 0
+    - name: host
+      type: string
+      index: 1
+    - name: port
+      type: number
+      index: 2
+
+
+kafka_broker_count:
+  description: "Number of brokers"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-broker-api-versions.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-broker-api-versions.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" 2>/dev/null | grep '^[^ ]' | grep -v '^ApiVersion' | awk -F'[: ()]+' '{print $NF}' | sort -u | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+kafka_cluster_id:
+  description: "Cluster ID"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-metadata.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-metadata.sh")
+    if [ -x "$KAFKA_BIN" ]; then
+      "$KAFKA_BIN" --snapshot /dev/null --cluster-id --bootstrap-server "{{bootstrap}}" 2>/dev/null | head -1
+    else
+      KAFKA_BIN=$(which kafka-broker-api-versions.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-broker-api-versions.sh")
+      "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" 2>/dev/null | grep -i 'cluster.*id' | awk '{print $NF}'
+    fi
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# Topics
+# =============================================================================
+
+kafka_topics:
+  description: "List all topics"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --list 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+kafka_topic_count:
+  description: "Number of topics"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --list 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+kafka_topic_describe:
+  description: "Topic detail"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+    - name: topic
+      type: string
+      required: true
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --topic "{{topic}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kafka_topic_partitions:
+  description: "Partition count for topic"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+    - name: topic
+      type: string
+      required: true
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --topic "{{topic}}" 2>/dev/null | grep -c 'Partition:'
+  parser: single_value
+  returns: number
+
+
+kafka_topic_config:
+  description: "Topic config overrides"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+    - name: topic
+      type: string
+      required: true
+  command: |
+    KAFKA_BIN=$(which kafka-configs.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-configs.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --entity-type topics --entity-name "{{topic}}" --describe 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Consumer Groups
+# =============================================================================
+
+kafka_consumer_groups:
+  description: "List consumer groups"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-consumer-groups.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-consumer-groups.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --list 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+kafka_consumer_group_describe:
+  description: "Consumer group detail with lag"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+    - name: group
+      type: string
+      required: true
+  command: |
+    KAFKA_BIN=$(which kafka-consumer-groups.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-consumer-groups.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --group "{{group}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kafka_consumer_lag:
+  description: "Total lag for consumer group"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+    - name: group
+      type: string
+      required: true
+  command: |
+    KAFKA_BIN=$(which kafka-consumer-groups.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-consumer-groups.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --group "{{group}}" 2>/dev/null | awk 'NR>1 && $NF ~ /^[0-9]+$/ {sum+=$NF} END {print sum+0}'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Under-replicated
+# =============================================================================
+
+kafka_under_replicated:
+  description: "Under-replicated partitions"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --under-replicated-partitions 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kafka_unavailable_partitions:
+  description: "Unavailable partitions count"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: bootstrap
+      type: string
+      required: false
+      default: "localhost:9092"
+  command: |
+    KAFKA_BIN=$(which kafka-topics.sh 2>/dev/null || echo "${KAFKA_HOME:-/opt/kafka}/bin/kafka-topics.sh")
+    "$KAFKA_BIN" --bootstrap-server "{{bootstrap}}" --describe --unavailable-partitions 2>/dev/null | grep -c 'Partition:' || echo "0"
+  parser: single_value
+  returns: number

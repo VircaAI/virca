@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/storage/file.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# read_sys_config: requires operator approval via MCP (warning severity)
+read_sys_config:
+  description: "Read system config file (restricted to /etc, requires approval)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: /etc
+      deny: "shadow,gshadow,.ssh,.gnupg,private_key,ssl,pki,master.key,htpasswd"
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# read_file: unrestricted read — blocked via MCP (critical severity)
+read_file:
+  description: "Read any file (unrestricted — dangerous)"
+  type: shell
+  severity: critical
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,id_ecdsa,authorized_keys"
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# File Operations - WARNING (non-system directories: /opt, /Users, /tmp, /var)
+# MCP: requires operator approval
+# =============================================================================
+
+write_file:
+  description: "Write file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys,htpasswd"
+    - name: content
+      type: string
+      required: true
+  command: |
+    echo "{{content}}" > "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+append_file:
+  description: "Append to file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys,htpasswd"
+    - name: content
+      type: string
+      required: true
+  command: |
+    echo "{{content}}" >> "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+delete_file:
+  description: "Delete file (non-system directories)"
+  type: shell
+  severity: critical
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    rm -f "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+copy_file:
+  description: "Copy file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: src
+      type: path
+      required: true
+    - name: dest
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+  command: |
+    cp "{{src}}" "{{dest}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+move_file:
+  description: "Move file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: src
+      type: path
+      required: true
+    - name: dest
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+  command: |
+    mv "{{src}}" "{{dest}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+chmod_file:
+  description: "Change file permissions (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+    - name: mode
+      type: identifier
+      required: true
+  command: |
+    chmod {{mode}} "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+chown_file:
+  description: "Change file owner (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+    - name: owner
+      type: identifier
+      required: true
+  command: |
+    chown {{owner}} "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+make_dir:
+  description: "Create directory (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+  command: |
+    mkdir -p "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+touch_file:
+  description: "Create file/update timestamp (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+  command: |
+    touch "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+remove_dir:
+  description: "Delete directory (non-system directories)"
+  type: shell
+  severity: critical
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp,/var,/data/logs"
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    rmdir "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+create_symlink:
+  description: "Create symbolic link"
+  type: shell
+  severity: warning
+  args:
+    - name: target
+      type: path
+      required: true
+    - name: link
+      type: path
+      required: true
+  command: |
+    ln -sf "{{target}}" "{{link}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+download_file:
+  description: "Download file"
+  type: shell
+  severity: warning
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: dest
+      type: path
+      required: true
+  command: |
+    curl -sL -o "{{dest}}" "{{url}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

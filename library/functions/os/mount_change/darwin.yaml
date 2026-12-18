@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/storage/mount.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Mount/Unmount Control - WARNING
+# -----------------------------------------------------------------------------
+
+mount_volume:
+  description: "Mount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: device
+      type: path
+      required: true
+    - name: mount_point
+      type: path
+      required: true
+  command: |
+    mkdir -p "{{mount_point}}" 2>/dev/null && mount "{{device}}" "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+unmount_volume:
+  description: "Unmount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: path
+      required: true
+  command: |
+    umount "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+force_unmount_volume:
+  description: "Force unmount volume"
+  type: shell
+  severity: warning
+  args:
+    - name: mount_point
+      type: path
+      required: true
+  command: |
+    diskutil unmount force "{{mount_point}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

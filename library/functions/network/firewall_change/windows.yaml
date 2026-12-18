@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/network/firewall/firewall.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Firewall - WARNING ----------
+
+firewall_enable:
+  description: "Enable Windows Firewall on all profiles"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Set-NetFirewallProfile -All -Enabled True -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_disable:
+  description: "Disable Windows Firewall on all profiles"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Set-NetFirewallProfile -All -Enabled False -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_allow_port:
+  description: "Add an inbound Allow rule for a port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "TCP"
+    - name: display_name
+      type: string
+      required: false
+      default: "virca-allow-{{port}}"
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        New-NetFirewallRule -DisplayName '{{display_name}}' -Direction Inbound -Action Allow -Protocol {{protocol}} -LocalPort {{port}} -ErrorAction Stop | Out-Null
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_block_port:
+  description: "Add an inbound Block rule for a port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "TCP"
+    - name: display_name
+      type: string
+      required: false
+      default: "virca-block-{{port}}"
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        New-NetFirewallRule -DisplayName '{{display_name}}' -Direction Inbound -Action Block -Protocol {{protocol}} -LocalPort {{port}} -ErrorAction Stop | Out-Null
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_delete_rule:
+  description: "Delete a firewall rule by display name"
+  type: shell
+  severity: warning
+  args:
+    - name: display_name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Remove-NetFirewallRule -DisplayName '{{display_name}}' -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_allow_ip:
+  description: "Add an inbound Allow rule for a remote IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: ip
+      type: string
+      required: true
+    - name: display_name
+      type: string
+      required: false
+      default: "virca-allow-ip-{{ip}}"
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        New-NetFirewallRule -DisplayName '{{display_name}}' -Direction Inbound -Action Allow -RemoteAddress '{{ip}}' -ErrorAction Stop | Out-Null
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_block_ip:
+  description: "Add an inbound Block rule for a remote IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: ip
+      type: string
+      required: true
+    - name: display_name
+      type: string
+      required: false
+      default: "virca-block-ip-{{ip}}"
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        New-NetFirewallRule -DisplayName '{{display_name}}' -Direction Inbound -Action Block -RemoteAddress '{{ip}}' -ErrorAction Stop | Out-Null
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool

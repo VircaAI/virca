@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: nginx
+title: "nginx web server"
+role: web
+description: "nginx: version, configuration test, processes, port, HTTP checks."
+detect:
+  processes: [nginx]
+  packages: [nginx, nginx-core, nginx-full, nginx-light]
+tags: [role=web]
+functions: [nginx_basic, nginx, http]
+books: [nginx_check]

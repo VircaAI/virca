@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/network/core/network.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Network Configuration - WARNING ----------
+
+set_hostname:
+  description: "Change hostname"
+  type: shell
+  severity: warning
+  args:
+    - name: hostname
+      type: string
+      required: true
+  command: |
+    try {
+      Rename-Computer -NewName "{{hostname}}" -Force -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+restart_network:
+  description: "Restart network"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    try {
+      Restart-NetAdapter -Name "{{interface}}" -Confirm:$false -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+ip_link_up:
+  description: "Enable network interface"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    try {
+      Enable-NetAdapter -Name "{{interface}}" -Confirm:$false -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+ip_link_down:
+  description: "Disable network interface"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    try {
+      Disable-NetAdapter -Name "{{interface}}" -Confirm:$false -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+add_ip_address:
+  description: "Add IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+    - name: ip_cidr
+      type: string
+      required: true
+  command: |
+    try {
+      $parts = "{{ip_cidr}}" -split "/"
+      $ip = $parts[0]
+      $prefix = if ($parts.Count -gt 1) { [int]$parts[1] } else { 24 }
+      New-NetIPAddress -InterfaceAlias "{{interface}}" -IPAddress $ip -PrefixLength $prefix -ErrorAction Stop | Out-Null
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+delete_ip_address:
+  description: "Delete IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+    - name: ip_cidr
+      type: string
+      required: true
+  command: |
+    try {
+      $ip = ("{{ip_cidr}}" -split "/")[0]
+      Remove-NetIPAddress -InterfaceAlias "{{interface}}" -IPAddress $ip -Confirm:$false -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+add_route:
+  description: "Add route"
+  type: shell
+  severity: warning
+  args:
+    - name: destination
+      type: string
+      required: true
+    - name: gateway
+      type: string
+      required: true
+  command: |
+    try {
+      New-NetRoute -DestinationPrefix "{{destination}}" -NextHop "{{gateway}}" -ErrorAction Stop | Out-Null
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool
+
+
+delete_route:
+  description: "Delete route"
+  type: shell
+  severity: warning
+  args:
+    - name: destination
+      type: string
+      required: true
+  command: |
+    try {
+      Remove-NetRoute -DestinationPrefix "{{destination}}" -Confirm:$false -ErrorAction Stop
+      "true"
+    } catch { "false" }
+  parser: single_value
+  returns: bool

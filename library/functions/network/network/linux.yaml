@@ -1,0 +1,1027 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/core/network.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Network (Linux)
+# =============================================================================
+# Note: http_get, http_post, http_head and sleep are implemented natively in Go/Java
+
+# -----------------------------------------------------------------------------
+# HTTP
+# -----------------------------------------------------------------------------
+
+check_url:
+  description: "Check URL response"
+  type: shell
+  severity: normal
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 5
+  command: |
+    status=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout {{timeout}} "{{url}}" 2>/dev/null)
+    time=$(curl -s -o /dev/null -w "%{time_total}" --connect-timeout {{timeout}} "{{url}}" 2>/dev/null)
+    echo "$status $time"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: status
+      type: number
+      index: 0
+    - name: response_time
+      type: number
+      index: 1
+
+
+is_url_reachable:
+  description: "Check if URL is reachable"
+  type: shell
+  severity: normal
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 5
+  command: |
+    status=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout {{timeout}} "{{url}}" 2>/dev/null)
+    [ "$status" -ge 200 ] && [ "$status" -lt 400 ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Ping & Connectivity
+# -----------------------------------------------------------------------------
+
+ping:
+  description: "Ping host"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: count
+      type: number
+      required: false
+      default: 3
+  command: |
+    result=$(ping -c {{count}} -W 3 {{host}} 2>/dev/null)
+    if [ $? -eq 0 ]; then
+      avg=$(echo "$result" | tail -1 | awk -F'/' '{print $5}')
+      echo "true $avg"
+    else
+      echo "false 0"
+    fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: success
+      type: bool
+      index: 0
+    - name: avg_ms
+      type: number
+      index: 1
+
+
+is_host_reachable:
+  description: "Check if host is reachable"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    ping -c 1 -W 3 {{host}} >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_internet_available:
+  description: "Check internet connection"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+traceroute:
+  description: "Run traceroute"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: max_hops
+      type: number
+      required: false
+      default: 30
+  command: |
+    traceroute -m {{max_hops}} {{host}} 2>/dev/null | tail -n +2 | awk '{print NR, $2, $3}' | sed 's/ms//g'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: hop
+      type: number
+      index: 0
+    - name: host
+      type: string
+      index: 1
+    - name: time_ms
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Port - Remote
+# -----------------------------------------------------------------------------
+
+is_port_open:
+  description: "Check if remote port is open"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 3
+  command: |
+    nc -z -w {{timeout}} {{host}} {{port}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+check_port:
+  description: "Port connection test details"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: true
+  command: |
+    start=$(date +%s%N)
+    nc -z -w 3 {{host}} {{port}} 2>/dev/null
+    result=$?
+    end=$(date +%s%N)
+    ms=$(( (end - start) / 1000000 ))
+    [ $result -eq 0 ] && echo "true $ms" || echo "false $ms"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: open
+      type: bool
+      index: 0
+    - name: latency_ms
+      type: number
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Port - Local Listening
+# -----------------------------------------------------------------------------
+
+is_tcp_listening:
+  description: "Check if TCP port is listening"
+  type: shell
+  severity: normal
+  args:
+    - name: port
+      type: number
+      required: true
+  command: |
+    ss -tln | grep -q ":{{port}} " && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_udp_listening:
+  description: "Check if UDP port is listening"
+  type: shell
+  severity: normal
+  args:
+    - name: port
+      type: number
+      required: true
+  command: |
+    ss -uln | grep -q ":{{port}} " && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_tcp_listeners:
+  description: "TCP listening ports list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tlnp 2>/dev/null | tail -n +2 | awk '{
+      split($4, a, ":");
+      port = a[length(a)];
+      addr = (length(a) > 1) ? a[1] : "0.0.0.0";
+      pid = "-"; proc = "-";
+      if (match($6, /pid=[0-9]+/)) { pid = substr($6, RSTART+4, RLENGTH-4) }
+      if (match($6, /"[^"]+"/)) { proc = substr($6, RSTART+1, RLENGTH-2) }
+      print port, addr, pid, proc
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: port
+      type: number
+      index: 0
+    - name: address
+      type: string
+      index: 1
+    - name: pid
+      type: number
+      index: 2
+    - name: process
+      type: string
+      index: 3
+
+
+get_udp_listeners:
+  description: "UDP listening ports list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -ulnp 2>/dev/null | tail -n +2 | awk '{
+      split($4, a, ":");
+      port = a[length(a)];
+      addr = (length(a) > 1) ? a[1] : "0.0.0.0";
+      pid = "-"; proc = "-";
+      if (match($5, /pid=[0-9]+/)) { pid = substr($5, RSTART+4, RLENGTH-4) }
+      if (match($5, /"[^"]+"/)) { proc = substr($5, RSTART+1, RLENGTH-2) }
+      print port, addr, pid, proc
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: port
+      type: number
+      index: 0
+    - name: address
+      type: string
+      index: 1
+    - name: pid
+      type: number
+      index: 2
+    - name: process
+      type: string
+      index: 3
+
+
+get_all_listeners:
+  description: "All listening ports (TCP+UDP)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tulnp 2>/dev/null | tail -n +2 | awk '{
+      proto = ($1 == "tcp" || $1 == "TCP") ? "tcp" : "udp";
+      split($5, a, ":");
+      port = a[length(a)];
+      addr = (length(a) > 1) ? a[1] : "0.0.0.0";
+      pidcol = $7;
+      pid = "-"; proc = "-";
+      if (match(pidcol, /pid=[0-9]+/)) { pid = substr(pidcol, RSTART+4, RLENGTH-4) }
+      if (match(pidcol, /"[^"]+"/)) { proc = substr(pidcol, RSTART+1, RLENGTH-2) }
+      print proto, port, addr, pid, proc
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: protocol
+      type: string
+      index: 0
+    - name: port
+      type: number
+      index: 1
+    - name: address
+      type: string
+      index: 2
+    - name: pid
+      type: number
+      index: 3
+    - name: process
+      type: string
+      index: 4
+
+
+get_listening_ports:
+  description: "Listening port numbers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tuln | tail -n +2 | awk '{split($5, a, ":"); print a[length(a)]}' | sort -n | uniq
+  parser: line_separated
+  returns: array
+
+
+get_socket_by_port:
+  description: "Get socket info by port"
+  type: shell
+  severity: normal
+  args:
+    - name: port
+      type: number
+      required: true
+  command: |
+    ss -tlnp 2>/dev/null | grep ":{{port}} " | head -1 | awk '{
+      split($4, a, ":");
+      addr = a[1];
+      pid = "-"; proc = "-";
+      if (match($6, /pid=[0-9]+/)) { pid = substr($6, RSTART+4, RLENGTH-4) }
+      if (match($6, /"[^"]+"/)) { proc = substr($6, RSTART+1, RLENGTH-2) }
+      print addr, {{port}}, pid, proc
+    }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: address
+      type: string
+      index: 0
+    - name: port
+      type: number
+      index: 1
+    - name: pid
+      type: number
+      index: 2
+    - name: process
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# TCP Connections
+# -----------------------------------------------------------------------------
+
+get_tcp_connections:
+  description: "TCP connection list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tnp 2>/dev/null | tail -n +2 | awk '{
+      split($4, local, ":");
+      split($5, remote, ":");
+      lport = local[length(local)];
+      laddr = (length(local) > 1) ? local[1] : "0.0.0.0";
+      rport = remote[length(remote)];
+      raddr = (length(remote) > 1) ? remote[1] : "0.0.0.0";
+      state = $1;
+      pid = "-"; proc = "-";
+      if (match($6, /pid=[0-9]+/)) { pid = substr($6, RSTART+4, RLENGTH-4) }
+      if (match($6, /"[^"]+"/)) { proc = substr($6, RSTART+1, RLENGTH-2) }
+      print laddr, lport, raddr, rport, state, pid, proc
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_addr
+      type: string
+      index: 0
+    - name: local_port
+      type: number
+      index: 1
+    - name: remote_addr
+      type: string
+      index: 2
+    - name: remote_port
+      type: number
+      index: 3
+    - name: state
+      type: string
+      index: 4
+    - name: pid
+      type: number
+      index: 5
+    - name: process
+      type: string
+      index: 6
+
+
+get_tcp_connection_count:
+  description: "TCP connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tn | tail -n +2 | wc -l
+  parser: single_value
+  returns: number
+
+
+get_tcp_state_count:
+  description: "TCP connection count by state"
+  type: shell
+  severity: normal
+  args:
+    - name: state
+      type: string
+      required: true
+  command: |
+    ss -tn state {{state}} 2>/dev/null | tail -n +2 | wc -l
+  parser: single_value
+  returns: number
+
+
+get_established_connections:
+  description: "ESTABLISHED connections list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tnp state established 2>/dev/null | tail -n +2 | awk '{
+      split($3, local, ":");
+      split($4, remote, ":");
+      lport = local[length(local)];
+      laddr = (length(local) > 1) ? local[1] : "0.0.0.0";
+      rport = remote[length(remote)];
+      raddr = (length(remote) > 1) ? remote[1] : "0.0.0.0";
+      pid = "-"; proc = "-";
+      if (match($5, /pid=[0-9]+/)) { pid = substr($5, RSTART+4, RLENGTH-4) }
+      if (match($5, /"[^"]+"/)) { proc = substr($5, RSTART+1, RLENGTH-2) }
+      print laddr, lport, raddr, rport, pid, proc
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_addr
+      type: string
+      index: 0
+    - name: local_port
+      type: number
+      index: 1
+    - name: remote_addr
+      type: string
+      index: 2
+    - name: remote_port
+      type: number
+      index: 3
+    - name: pid
+      type: number
+      index: 4
+    - name: process
+      type: string
+      index: 5
+
+
+get_time_wait_count:
+  description: "TIME_WAIT connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tn state time-wait 2>/dev/null | tail -n +2 | wc -l
+  parser: single_value
+  returns: number
+
+
+get_close_wait_count:
+  description: "CLOSE_WAIT connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ss -tn state close-wait 2>/dev/null | tail -n +2 | wc -l
+  parser: single_value
+  returns: number
+
+
+get_socket_by_pid:
+  description: "Get sockets by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ss -tnp 2>/dev/null | grep "pid={{pid}}" | awk '{
+      split($4, local, ":");
+      split($5, remote, ":");
+      lport = local[length(local)];
+      rport = remote[length(remote)];
+      print lport, rport, $1
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_port
+      type: number
+      index: 0
+    - name: remote_port
+      type: number
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Network Interfaces (NIC)
+# -----------------------------------------------------------------------------
+
+get_network_interfaces:
+  description: "Network interface list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /sys/class/net/
+  parser: line_separated
+  returns: array
+
+
+get_nic_list:
+  description: "NIC details list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    for iface in $(ls /sys/class/net/); do
+      ip=$(ip -4 addr show $iface 2>/dev/null | grep inet | head -1 | awk '{print $2}' | cut -d/ -f1)
+      mac=$(cat /sys/class/net/$iface/address 2>/dev/null)
+      status=$(cat /sys/class/net/$iface/operstate 2>/dev/null)
+      speed=$(cat /sys/class/net/$iface/speed 2>/dev/null || echo "-1")
+      mtu=$(cat /sys/class/net/$iface/mtu 2>/dev/null)
+      echo "$iface $mac ${ip:--} $status ${speed:--1} ${mtu:-0}"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+    - name: speed
+      type: number
+      index: 4
+    - name: mtu
+      type: number
+      index: 5
+
+
+get_interface_info:
+  description: "Interface information"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    ip=$(ip -4 addr show {{interface}} 2>/dev/null | grep inet | head -1 | awk '{print $2}' | cut -d/ -f1)
+    mac=$(cat /sys/class/net/{{interface}}/address 2>/dev/null)
+    status=$(cat /sys/class/net/{{interface}}/operstate 2>/dev/null)
+    speed=$(cat /sys/class/net/{{interface}}/speed 2>/dev/null || echo "-1")
+    mtu=$(cat /sys/class/net/{{interface}}/mtu 2>/dev/null)
+    echo "{{interface}} $mac ${ip:--} $status ${speed:--1} ${mtu:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+    - name: speed
+      type: number
+      index: 4
+    - name: mtu
+      type: number
+      index: 5
+
+
+is_nic_up:
+  description: "Check if NIC is up"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    [ "$(cat /sys/class/net/{{interface}}/operstate 2>/dev/null)" = "up" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_nic_status:
+  description: "NIC status (up/down)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    cat /sys/class/net/{{interface}}/operstate 2>/dev/null || echo "unknown"
+  parser: single_value
+  returns: string
+
+
+get_nic_speed:
+  description: "NIC speed (Mbps)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    cat /sys/class/net/{{interface}}/speed 2>/dev/null || echo "-1"
+  parser: single_value
+  returns: number
+
+
+get_nic_mtu:
+  description: "NIC MTU"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    cat /sys/class/net/{{interface}}/mtu 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+get_nic_stats:
+  description: "NIC statistics (rx/tx)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    rx_bytes=$(cat /sys/class/net/{{interface}}/statistics/rx_bytes 2>/dev/null || echo "0")
+    tx_bytes=$(cat /sys/class/net/{{interface}}/statistics/tx_bytes 2>/dev/null || echo "0")
+    rx_packets=$(cat /sys/class/net/{{interface}}/statistics/rx_packets 2>/dev/null || echo "0")
+    tx_packets=$(cat /sys/class/net/{{interface}}/statistics/tx_packets 2>/dev/null || echo "0")
+    rx_errors=$(cat /sys/class/net/{{interface}}/statistics/rx_errors 2>/dev/null || echo "0")
+    tx_errors=$(cat /sys/class/net/{{interface}}/statistics/tx_errors 2>/dev/null || echo "0")
+    rx_dropped=$(cat /sys/class/net/{{interface}}/statistics/rx_dropped 2>/dev/null || echo "0")
+    tx_dropped=$(cat /sys/class/net/{{interface}}/statistics/tx_dropped 2>/dev/null || echo "0")
+    echo "$rx_bytes $tx_bytes $rx_packets $tx_packets $rx_errors $tx_errors $rx_dropped $tx_dropped"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: rx_bytes
+      type: number
+      index: 0
+    - name: tx_bytes
+      type: number
+      index: 1
+    - name: rx_packets
+      type: number
+      index: 2
+    - name: tx_packets
+      type: number
+      index: 3
+    - name: rx_errors
+      type: number
+      index: 4
+    - name: tx_errors
+      type: number
+      index: 5
+    - name: rx_dropped
+      type: number
+      index: 6
+    - name: tx_dropped
+      type: number
+      index: 7
+
+
+get_active_nics:
+  description: "Active NIC list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    for iface in $(ls /sys/class/net/); do
+      if [ "$(cat /sys/class/net/$iface/operstate 2>/dev/null)" = "up" ]; then
+        ip=$(ip -4 addr show $iface 2>/dev/null | grep inet | head -1 | awk '{print $2}' | cut -d/ -f1)
+        mac=$(cat /sys/class/net/$iface/address 2>/dev/null)
+        echo "$iface $mac ${ip:--}"
+      fi
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+
+
+get_default_interface:
+  description: "Default interface"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ip route | grep default | head -1 | awk '{print $5}'
+  parser: single_value
+  returns: string
+
+
+get_nic_ip_addresses:
+  description: "All IP addresses of NIC"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    ip addr show {{interface}} 2>/dev/null | grep inet | awk '{print $2}' | cut -d/ -f1
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# IP Address
+# -----------------------------------------------------------------------------
+
+get_ip_address:
+  description: "IP address"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{interface}}" ]; then
+      ip -4 addr show {{interface}} 2>/dev/null | grep inet | head -1 | awk '{print $2}' | cut -d/ -f1
+    else
+      hostname -I 2>/dev/null | awk '{print $1}'
+    fi
+  parser: single_value
+  returns: string
+
+
+get_mac_address:
+  description: "MAC address"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{interface}}" ]; then
+      cat /sys/class/net/{{interface}}/address 2>/dev/null
+    else
+      def_iface=$(ip route | grep default | head -1 | awk '{print $5}')
+      cat /sys/class/net/$def_iface/address 2>/dev/null
+    fi
+  parser: single_value
+  returns: string
+
+
+get_public_ip:
+  description: "Public IP"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    curl -s --connect-timeout 5 ifconfig.me 2>/dev/null || curl -s --connect-timeout 5 icanhazip.com 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_default_gateway:
+  description: "Default gateway"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ip route | grep default | head -1 | awk '{print $3}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# DNS
+# -----------------------------------------------------------------------------
+
+dns_lookup:
+  description: "DNS lookup (first IP)"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    getent hosts {{host}} 2>/dev/null | head -1 | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+dns_lookup_all:
+  description: "DNS lookup (all IPs)"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    getent hosts {{host}} 2>/dev/null | awk '{print $1}'
+  parser: line_separated
+  returns: array
+
+
+reverse_dns:
+  description: "Reverse DNS lookup"
+  type: shell
+  severity: normal
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    getent hosts {{ip}} 2>/dev/null | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+get_dns_servers:
+  description: "DNS server list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep "^nameserver" /etc/resolv.conf 2>/dev/null | awk '{print $2}'
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Routing
+# -----------------------------------------------------------------------------
+
+get_routes:
+  description: "Routing table"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ip route | awk '{print $1, $3, $5}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: destination
+      type: string
+      index: 0
+    - name: gateway
+      type: string
+      index: 1
+    - name: interface
+      type: string
+      index: 2
+
+
+has_route_to:
+  description: "Check if route to destination exists"
+  type: shell
+  severity: normal
+  args:
+    - name: destination
+      type: string
+      required: true
+  command: |
+    ip route get {{destination}} >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# ARP
+# -----------------------------------------------------------------------------
+
+get_arp_table:
+  description: "ARP table"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ip neigh | awk '{print $1, $5, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: ip
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Network Statistics
+# -----------------------------------------------------------------------------
+
+get_network_stats:
+  description: "Overall network statistics"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /proc/net/dev | tail -n +3 | awk '{
+      gsub(/:/, "", $1);
+      print $1, $2, $10, $3, $11, $4, $12
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: interface
+      type: string
+      index: 0
+    - name: rx_bytes
+      type: number
+      index: 1
+    - name: tx_bytes
+      type: number
+      index: 2
+    - name: rx_packets
+      type: number
+      index: 3
+    - name: tx_packets
+      type: number
+      index: 4
+    - name: rx_errors
+      type: number
+      index: 5
+    - name: tx_errors
+      type: number
+      index: 6

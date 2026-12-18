@@ -1,0 +1,27 @@
+/**
+ * @name        = kafka_check
+ * @description = Kafka health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 9092)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import kafka_basic;
+import jvm_basic;
+
+ACTION "Kafka check" {
+  STEP "status" {
+    let port = num(param("port", 9092));
+    let procs = kafka_process_count();
+    let listeners = kafka_listening(port);
+    report({version: kafka_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("Kafka is not running");
+    }
+    ok("running");
+  }
+  STEP "jvm" {
+    report({java_processes: jvm_processes()});
+    ok("jvm");
+  }
+}

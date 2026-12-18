@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/service/service.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Service Control - WARNING ----------
+
+start_service:
+  description: "Start service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl start {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+stop_service:
+  description: "Stop service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl stop {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+restart_service:
+  description: "Restart service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl restart {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+reload_service:
+  description: "Reload service configuration"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl reload {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+enable_service:
+  description: "Enable service (auto-start on boot)"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl enable {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+disable_service:
+  description: "Disable service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl disable {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+mask_service:
+  description: "Mask service (prevent starting)"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl mask {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+unmask_service:
+  description: "Unmask service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl unmask {{name}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+daemon_reload:
+  description: "Reload systemd daemon"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    systemctl daemon-reload 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

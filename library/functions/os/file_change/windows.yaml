@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/storage/file.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# read_sys_config: requires operator approval via MCP (warning severity)
+read_sys_config:
+  description: "Read system config file (restricted to C:\\Windows\\System32, requires approval)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Windows\\System32,C:\\Windows\\SysWOW64"
+      deny: "sam,ntds,security,system.bak,private_key,ssl,pki,htpasswd"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-Content '{{path}}' -ErrorAction SilentlyContinue"
+  parser: raw
+  returns: string
+
+
+# read_file: unrestricted read — blocked via MCP (critical severity)
+read_file:
+  description: "Read any file (unrestricted — dangerous)"
+  type: shell
+  severity: critical
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,credentials,authorized_keys"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-Content '{{path}}' -ErrorAction SilentlyContinue"
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# File Operations - WARNING (non-system directories)
+# MCP: requires operator approval
+# =============================================================================
+
+write_file:
+  description: "Write file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,credentials,htpasswd"
+    - name: content
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Set-Content -Path '{{path}}' -Value '{{content}}' -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+append_file:
+  description: "Append to file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,credentials,htpasswd"
+    - name: content
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Add-Content -Path '{{path}}' -Value '{{content}}' -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+delete_file:
+  description: "Delete file (non-system directories)"
+  type: shell
+  severity: critical
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,credentials"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Remove-Item -Path '{{path}}' -Force -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+copy_file:
+  description: "Copy file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: src
+      type: path
+      required: true
+    - name: dest
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Copy-Item -Path '{{src}}' -Destination '{{dest}}' -Force -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+move_file:
+  description: "Move file (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: src
+      type: path
+      required: true
+    - name: dest
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Move-Item -Path '{{src}}' -Destination '{{dest}}' -Force -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+make_dir:
+  description: "Create directory (non-system directories)"
+  type: shell
+  severity: warning
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Users,C:\\inetpub,C:\\Temp,C:\\ProgramData\\virca"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { New-Item -ItemType Directory -Path '{{path}}' -Force -ErrorAction Stop | Out-Null; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+download_file:
+  description: "Download file"
+  type: shell
+  severity: warning
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: dest
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { Invoke-WebRequest -Uri '{{url}}' -OutFile '{{dest}}' -ErrorAction Stop; 'true' } catch { 'false' }"
+  parser: single_value
+  returns: bool

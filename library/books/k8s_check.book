@@ -1,0 +1,14 @@
+/**
+ * @name        = k8s_check
+ * @description = Kubernetes through kubectl on this host: context, nodes, namespaces. Read-only.
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import k8s;
+
+ACTION "Kubernetes check" {
+  STEP "cluster" {
+    report({context: k8s_context(), nodes: k8s_node_count(), node_list: k8s_node_list(), namespaces: k8s_namespaces()});
+    ok("cluster");
+  }
+}

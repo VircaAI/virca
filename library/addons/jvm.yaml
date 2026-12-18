@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: jvm
+title: "Java application"
+role: ap
+description: "Java applications: Java version, running JVMs, their main class or jar, heap and threads."
+detect:
+  processes: [java]
+  packages: [openjdk, openjdk-17-jre, openjdk-21-jre, java-17-openjdk, java-21-openjdk, temurin]
+tags: [role=ap]
+functions: [jvm_basic, jvm]
+books: [jvm_check]

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: kong
+title: "Kong API gateway"
+role: web
+description: "Kong gateway: status, services, routes, plugins (read-only)."
+detect:
+  cmdline: ["nginx: master process /usr/local/kong", "/usr/local/kong"]
+  packages: [kong, kong-enterprise-edition]
+tags: [role=gateway]
+functions: [kong, http]
+books: [kong_check]

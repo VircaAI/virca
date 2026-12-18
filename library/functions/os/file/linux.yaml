@@ -1,0 +1,662 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/storage/file.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: File (Linux)
+# =============================================================================
+
+# Common deny list for sensitive path segments
+# Applied to all file-reading functions to prevent access to secrets/credentials
+
+# -----------------------------------------------------------------------------
+# File Existence & Type
+# -----------------------------------------------------------------------------
+
+file_exists:
+  description: "File exists"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -e "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_file:
+  description: "Check if path is a file"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -f "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+dir_exists:
+  description: "Directory exists"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -d "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_symlink:
+  description: "Check if symbolic link"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -L "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_readable:
+  description: "Is readable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -r "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_writable:
+  description: "Is writable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -w "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_executable:
+  description: "Is executable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -x "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_empty:
+  description: "Check if file is empty"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ ! -s "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# File Information
+# -----------------------------------------------------------------------------
+
+get_file_size:
+  description: "File size (bytes)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -c%s "{{path}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+get_file_info:
+  description: "File details"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -c "%s %Y %X %a %U %G" "{{path}}" 2>/dev/null
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: size
+      type: number
+      index: 0
+    - name: mtime
+      type: number
+      index: 1
+    - name: atime
+      type: number
+      index: 2
+    - name: mode
+      type: string
+      index: 3
+    - name: owner
+      type: string
+      index: 4
+    - name: group
+      type: string
+      index: 5
+
+
+get_file_owner:
+  description: "File owner"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -c%U "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_file_group:
+  description: "File group"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -c%G "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_file_mode:
+  description: "File permissions (octal)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -c%a "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_file_type:
+  description: "File type"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    file -b "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_symlink_target:
+  description: "Symbolic link target"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    readlink -f "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# File Reading — split by security level
+# -----------------------------------------------------------------------------
+
+# read_log: freely readable via MCP (normal severity)
+read_log:
+  description: "Read log file content (restricted to /var/log)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: /var/log
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# read_app_file: freely readable via MCP (normal severity)
+read_app_file:
+  description: "Read application file content (restricted to /opt, /home, /srv, /tmp)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/home,/srv,/tmp"
+      deny: ".ssh,.gnupg,.aws,.kube,.env,.credentials,private_key,id_rsa,id_ed25519,id_ecdsa,authorized_keys,htpasswd"
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+read_lines:
+  description: "Read specific line range from file"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: from_line
+      type: number
+      required: false
+      default: 1
+    - name: to_line
+      type: number
+      required: false
+      default: 0
+  command: |
+    if [ {{to_line}} -eq 0 ]; then
+      tail -n +{{from_line}} "{{path}}" 2>/dev/null
+    else
+      sed -n '{{from_line}},{{to_line}}p' "{{path}}" 2>/dev/null
+    fi
+  parser: line_separated
+  returns: array
+
+
+count_lines:
+  description: "File line count"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    wc -l < "{{path}}" 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Directory Operations
+# -----------------------------------------------------------------------------
+
+list_files:
+  description: "Directory file list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    ls -1 "{{path}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+list_files_detail:
+  description: "Directory file details list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    ls -la "{{path}}" 2>/dev/null | tail -n +2 | awk '{print $9, $5, $1, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: number
+      index: 1
+    - name: mode
+      type: string
+      index: 2
+    - name: owner
+      type: string
+      index: 3
+    - name: group
+      type: string
+      index: 4
+
+
+find_files:
+  description: "Find files"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    find "{{path}}" -name "{{pattern}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+find_files_by_mtime:
+  description: "Find files by modification time"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+    - name: days
+      type: number
+      required: true
+  command: |
+    find "{{path}}" -mtime +{{days}} 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+find_files_by_size:
+  description: "Find files by size (+100M, -10k, etc.)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+    - name: size
+      type: string
+      required: true
+  command: |
+    find "{{path}}" -size {{size}} 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_dir_size:
+  description: "Directory size (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    du -sk "{{path}}" 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+count_files:
+  description: "File count in directory"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    find "{{path}}" -type f 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+count_dirs:
+  description: "Subdirectory count in directory"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    find "{{path}}" -type d 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+grep_with_line_numbers:
+  description: "Search with line numbers"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -n "{{pattern}}" "{{path}}" 2>/dev/null; rc=$?; [ $rc -le 1 ] && exit 0 || exit $rc
+  parser: line_separated
+  line_parser: colon_separated
+  returns: array
+  fields:
+    - name: line_num
+      type: number
+      index: 0
+    - name: content
+      type: string
+      index: 1
+      rest: true
+
+
+# -----------------------------------------------------------------------------
+# File Comparison
+# -----------------------------------------------------------------------------
+
+files_identical:
+  description: "Check if two files are identical"
+  type: shell
+  severity: normal
+  args:
+    - name: file1
+      type: path
+      required: true
+    - name: file2
+      type: path
+      required: true
+  command: |
+    cmp -s "{{file1}}" "{{file2}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_file_md5:
+  description: "File MD5 hash"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    md5sum "{{path}}" 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+get_file_sha256:
+  description: "File SHA256 hash"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    sha256sum "{{path}}" 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Change Detection
+# -----------------------------------------------------------------------------
+
+has_file_changed:
+  description: "Check if file changed since specific time"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+    - name: since
+      type: number
+      required: true
+  command: |
+    mtime=$(stat -c%Y "{{path}}" 2>/dev/null || echo "0")
+    [ "$mtime" -gt "{{since}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Text Extraction
+# -----------------------------------------------------------------------------
+
+extract_between:
+  description: "Extract content between two patterns"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: start_pattern
+      type: string
+      required: true
+    - name: end_pattern
+      type: string
+      required: true
+  command: |
+    sed -n '/{{start_pattern}}/,/{{end_pattern}}/p' "{{path}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_last_match_context:
+  description: "Last match with context"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: pattern
+      type: string
+      required: true
+    - name: context
+      type: number
+      required: false
+      default: 3
+  command: |
+    grep -n "{{pattern}}" "{{path}}" 2>/dev/null | tail -1 | cut -d: -f1 | xargs -I{} sed -n "$(({}>={{context}}?{}-{{context}}:1)),{}+{{context}}p" "{{path}}"
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Path Utilities
+# -----------------------------------------------------------------------------
+
+get_realpath:
+  description: "Return absolute path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    realpath "{{path}}" 2>/dev/null || readlink -f "{{path}}" 2>/dev/null || echo "{{path}}"
+  parser: single_value
+  returns: string
+
+
+get_basename:
+  description: "Return filename"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    basename "{{path}}"
+  parser: single_value
+  returns: string
+
+
+get_dirname:
+  description: "Return directory path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    dirname "{{path}}"
+  parser: single_value
+  returns: string

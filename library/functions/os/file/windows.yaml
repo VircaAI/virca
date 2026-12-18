@@ -1,0 +1,562 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/storage/file.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: File (Windows)
+# =============================================================================
+
+# Common deny list for sensitive path segments
+# Applied to all file-reading functions to prevent access to secrets/credentials
+
+# -----------------------------------------------------------------------------
+# File Existence & Type
+# -----------------------------------------------------------------------------
+
+file_exists:
+  description: "File exists"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Test-Path '{{path}}') { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_file:
+  description: "Check if path is a file"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Test-Path '{{path}}' -PathType Leaf) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+dir_exists:
+  description: "Directory exists"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Test-Path '{{path}}' -PathType Container) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_symlink:
+  description: "Check if symbolic link"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if ((Get-Item '{{path}}' -ErrorAction SilentlyContinue).Attributes -band [IO.FileAttributes]::ReparsePoint) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_readable:
+  description: "Is readable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $acl = Get-Acl '{{path}}' -ErrorAction Stop; $user = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = New-Object Security.Principal.WindowsPrincipal($user); $rules = $acl.Access | Where-Object { $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Read }; if ($rules) { 'true' } else { 'false' } } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_writable:
+  description: "Is writable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $acl = Get-Acl '{{path}}' -ErrorAction Stop; $rules = $acl.Access | Where-Object { $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::Write }; if ($rules) { 'true' } else { 'false' } } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_executable:
+  description: "Is executable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $acl = Get-Acl '{{path}}' -ErrorAction Stop; $rules = $acl.Access | Where-Object { $_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ExecuteFile }; if ($rules) { 'true' } else { 'false' } } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+is_empty:
+  description: "Check if file is empty"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { if ((Get-Item '{{path}}' -ErrorAction Stop).Length -eq 0) { 'true' } else { 'false' } } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# File Information
+# -----------------------------------------------------------------------------
+
+get_file_size:
+  description: "File size (bytes)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-Item '{{path}}' -ErrorAction Stop).Length } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+get_file_info:
+  description: "File details"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $f = Get-Item '{{path}}' -ErrorAction Stop; $mtime = [int](Get-Date $f.LastWriteTime -UFormat %s); $atime = [int](Get-Date $f.LastAccessTime -UFormat %s); $owner = (Get-Acl '{{path}}').Owner; '{0} {1} {2} {3} {4}' -f $f.Length, $mtime, $atime, $f.Attributes, $owner } catch { '0 0 0 - -' }"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: size
+      type: number
+      index: 0
+    - name: mtime
+      type: number
+      index: 1
+    - name: atime
+      type: number
+      index: 2
+    - name: mode
+      type: string
+      index: 3
+    - name: owner
+      type: string
+      index: 4
+
+
+get_file_owner:
+  description: "File owner"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-Acl '{{path}}' -ErrorAction Stop).Owner } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+get_file_type:
+  description: "File type (extension-based)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $f = Get-Item '{{path}}' -ErrorAction Stop; if ($f.PSIsContainer) { 'directory' } elseif ($f.Extension) { $f.Extension.TrimStart('.') } else { 'file' } } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# File Reading — split by security level
+# -----------------------------------------------------------------------------
+
+# read_log: freely readable via MCP (normal severity)
+read_log:
+  description: "Read log file content (restricted to C:\\Windows\\Logs, C:\\inetpub\\logs)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Windows\\Logs,C:\\inetpub\\logs"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-Content '{{path}}' -ErrorAction SilentlyContinue"
+  parser: raw
+  returns: string
+
+
+# read_app_file: freely readable via MCP (normal severity)
+read_app_file:
+  description: "Read application file content (restricted to C:\\Program Files, C:\\Users, C:\\inetpub, C:\\Temp)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "C:\\Program Files,C:\\Program Files (x86),C:\\Users,C:\\inetpub,C:\\Temp"
+      deny: ".ssh,.aws,.kube,.env,id_rsa,private_key,credentials,htpasswd"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-Content '{{path}}' -ErrorAction SilentlyContinue"
+  parser: raw
+  returns: string
+
+
+read_lines:
+  description: "Read specific line range from file"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,authorized_keys"
+    - name: from_line
+      type: number
+      required: false
+      default: 1
+    - name: to_line
+      type: number
+      required: false
+      default: 0
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$lines = Get-Content '{{path}}' -ErrorAction SilentlyContinue; $from = {{from_line}} - 1; $to = if ({{to_line}} -eq 0) { $lines.Count - 1 } else { {{to_line}} - 1 }; $lines[$from..$to]"
+  parser: line_separated
+  returns: array
+
+
+count_lines:
+  description: "File line count"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-Content '{{path}}' -ErrorAction Stop | Measure-Object -Line).Lines } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Directory Operations
+# -----------------------------------------------------------------------------
+
+list_files:
+  description: "Directory file list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.aws,.kube"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem '{{path}}' -Name -ErrorAction SilentlyContinue"
+  parser: line_separated
+  returns: array
+
+
+list_files_detail:
+  description: "Directory file details list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.aws,.kube"
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem '{{path}}' -ErrorAction SilentlyContinue | ForEach-Object { '{0} {1} {2} {3}' -f $_.Name, $_.Length, $_.Attributes, (Get-Acl $_.FullName -ErrorAction SilentlyContinue).Owner }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: number
+      index: 1
+    - name: mode
+      type: string
+      index: 2
+    - name: owner
+      type: string
+      index: 3
+
+
+find_files:
+  description: "Find files"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.aws,.kube"
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem '{{path}}' -Recurse -Filter '{{pattern}}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName"
+  parser: line_separated
+  returns: array
+
+
+find_files_by_mtime:
+  description: "Find files by modification time"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.aws,.kube"
+    - name: days
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem '{{path}}' -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-{{days}}) } | Select-Object -ExpandProperty FullName"
+  parser: line_separated
+  returns: array
+
+
+find_files_by_size:
+  description: "Find files by size (bytes threshold)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.aws,.kube"
+    - name: size
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem '{{path}}' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt {{size}} } | Select-Object -ExpandProperty FullName"
+  parser: line_separated
+  returns: array
+
+
+get_dir_size:
+  description: "Directory size (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { [math]::Round((Get-ChildItem '{{path}}' -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1024) } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+count_files:
+  description: "File count in directory"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-ChildItem '{{path}}' -Recurse -File -ErrorAction SilentlyContinue | Measure-Object).Count } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+count_dirs:
+  description: "Subdirectory count in directory"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-ChildItem '{{path}}' -Recurse -Directory -ErrorAction SilentlyContinue | Measure-Object).Count } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+grep_with_line_numbers:
+  description: "Search with line numbers"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "sam,ntds,security,.ssh,.aws,.kube,private_key,id_rsa,authorized_keys"
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{path}}' -Pattern '{{pattern}}' -ErrorAction SilentlyContinue | ForEach-Object { '{0}:{1}' -f $_.LineNumber, $_.Line }"
+  parser: line_separated
+  line_parser: colon_separated
+  returns: array
+  fields:
+    - name: line_num
+      type: number
+      index: 0
+    - name: content
+      type: string
+      index: 1
+      rest: true
+
+
+# -----------------------------------------------------------------------------
+# File Comparison
+# -----------------------------------------------------------------------------
+
+files_identical:
+  description: "Check if two files are identical"
+  type: shell
+  severity: normal
+  args:
+    - name: file1
+      type: path
+      required: true
+    - name: file2
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if ((Get-FileHash '{{file1}}' -ErrorAction SilentlyContinue).Hash -eq (Get-FileHash '{{file2}}' -ErrorAction SilentlyContinue).Hash) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+get_file_md5:
+  description: "File MD5 hash"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-FileHash -Algorithm MD5 '{{path}}' -ErrorAction Stop).Hash } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+get_file_sha256:
+  description: "File SHA256 hash"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-FileHash -Algorithm SHA256 '{{path}}' -ErrorAction Stop).Hash } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Change Detection
+# -----------------------------------------------------------------------------
+
+has_file_changed:
+  description: "Check if file changed since specific time"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+    - name: since
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $mtime = [int](Get-Date (Get-Item '{{path}}' -ErrorAction Stop).LastWriteTime -UFormat %s); if ($mtime -gt {{since}}) { 'true' } else { 'false' } } catch { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Path Utilities
+# -----------------------------------------------------------------------------
+
+get_realpath:
+  description: "Return absolute path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Resolve-Path '{{path}}' -ErrorAction Stop).Path } catch { '{{path}}' }"
+  parser: single_value
+  returns: string
+
+
+get_basename:
+  description: "Return filename"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Split-Path -Leaf '{{path}}'"
+  parser: single_value
+  returns: string
+
+
+get_dirname:
+  description: "Return directory path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Split-Path -Parent '{{path}}'"
+  parser: single_value
+  returns: string

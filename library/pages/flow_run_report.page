@@ -1,0 +1,52 @@
+{%@
+  // SPDX-License-Identifier: Apache-2.0
+  @name        = flow_run_report
+  @title       = ActionFlow run report
+  @description = One ActionFlow run in one document: outcome, steps, the ActionBook runs it started, its report() data and its log.
+  @tags        = runs, flow
+  @param       = fw_exid: string, required, "ActionFlow run id"
+%}
+{%
+let all = query("flow/run", {fw_exid: params.fw_exid});
+let run = arr_find_where(all, "kind", "==", "run");
+let steps = arr_where(all, "kind", "==", "step");
+let books = arr_where(all, "kind", "==", "book");
+let reports = arr_where(all, "kind", "==", "report");
+let logs = arr_where(all, "kind", "==", "log");
+%}
+# ActionFlow run {%= run.name %} ({%= params.fw_exid %})
+
+| | |
+|---|---|
+| Status | {%= run.status %} |
+| Requested by | {%= run.requester %} |
+| Started | {%= fmt(run.started, "datetime") %} |
+| Ended | {%= fmt(run.ended, "datetime") %} |
+| Duration | {%= fmt(run.duration, "dur") %} |
+| Version | {%= run.version %} |
+
+{% if run.status == "failed" || run.status == "timeout" { %}
+{%= callout("error", "The run ended **" + run.status + "**: " + md_escape(run.error)) %}
+{% } else if run.status == "completed" { %}
+{%= callout("info", "The run completed.") %}
+{% } %}
+
+## Steps
+
+{%= table(steps, {columns: "step=Step, status=Status, message=Message, started:datetime=Started, duration:dur=Duration"}) %}
+
+## ActionBook runs ({%= len(books) %})
+
+{%= table(books, {columns: "br_exid=Run, book=ActionBook, host=Host, status=Status, err_code=Code, duration:dur=Duration"}) %}
+
+## report() data
+
+{% if len(reports) == 0 { %}
+_No report() data._
+{% } else { %}
+{%= table(reports) %}
+{% } %}
+
+## Log
+
+{%= table(logs, {columns: "time:datetime=Time, level=Level, step=Step, text=Text", limit: 200}) %}

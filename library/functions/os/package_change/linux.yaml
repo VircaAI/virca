@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/package/package.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Package Management - WARNING ----------
+
+apt_install:
+  description: "APT package install"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_remove:
+  description: "APT package remove"
+  type: shell
+  severity: critical
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    apt-get remove -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_purge:
+  description: "APT package purge"
+  type: shell
+  severity: critical
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    apt-get purge -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_update:
+  description: "APT package list update"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    apt-get update 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_upgrade:
+  description: "APT package upgrade"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_autoremove:
+  description: "APT auto-remove unused packages"
+  type: shell
+  severity: critical
+  args: []
+  command: |
+    apt-get autoremove -y 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+yum_install:
+  description: "YUM package install"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    yum install -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+yum_remove:
+  description: "YUM package remove"
+  type: shell
+  severity: critical
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    yum remove -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+yum_update:
+  description: "YUM package update"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    yum update -y 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+dnf_install:
+  description: "DNF package install"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    dnf install -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+dnf_remove:
+  description: "DNF package remove"
+  type: shell
+  severity: critical
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    dnf remove -y "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/package/brew.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Homebrew Service Control - WARNING
+# -----------------------------------------------------------------------------
+
+brew_service_start:
+  description: "Start Homebrew service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    brew services start "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+brew_service_stop:
+  description: "Stop Homebrew service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    brew services stop "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+brew_service_restart:
+  description: "Restart Homebrew service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    brew services restart "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Homebrew Package Control - WARNING
+# -----------------------------------------------------------------------------
+
+brew_install:
+  description: "Install Homebrew package"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: identifier
+      required: true
+  command: |
+    brew install "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+brew_uninstall:
+  description: "Uninstall Homebrew package"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: identifier
+      required: true
+  command: |
+    brew uninstall "{{package}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+brew_upgrade:
+  description: "Upgrade Homebrew package"
+  type: shell
+  severity: warning
+  args:
+    - name: package
+      type: identifier
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{package}}" ]; then
+      brew upgrade "{{package}}" 2>/dev/null && echo "true" || echo "false"
+    else
+      brew upgrade 2>/dev/null && echo "true" || echo "false"
+    fi
+  parser: single_value
+  returns: bool

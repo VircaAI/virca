@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# An add-on: function files added to any existing action group, not a group of its own.
+name: security
+title: "Vulnerability and SBOM scanning"
+description: "Vulnerability scans with trivy or grype, added to any action group whose hosts should be scanned. By default: scan targets and host load (scan_scope), scanner status, and guarded scans (vuln_scan) that limit the scanner and pause it while the host is busy; their severity grows with what they read (OS packages minor, one path warning, a large path or the whole disk major). Optional: the raw scanner commands (*_scan, warning to major) and installing the scanners (*_change, security_install)."
+functions: [scan_scope, vuln_scan, trivy, grype, syft]
+optional: [trivy_scan, grype_scan, syft_scan, trivy_change, grype_change, syft_change]
+books: [security_preflight, security_scan, security_scan_paths, security_scan_full, security_install]

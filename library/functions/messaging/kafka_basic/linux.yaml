@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: kafka (linux). Read-only checks.
+env:
+  LANG: C
+
+kafka_version:
+  description: "Kafka version (from the running broker's jars)"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    ps -eo args= | grep -o 'kafka_[0-9.-]*\|kafka-clients-[0-9.]*' | head -n 1 | sed 's/kafka_//; s/kafka-clients-//' | grep . || echo 'unknown'
+  parser: single_value
+  returns: string
+
+kafka_process_count:
+  description: "Number of running processes whose command matches kafka.Kafka"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$f" 2>/dev/null; echo; done | grep -cE -- '[k]afka.Kafka' || true
+  parser: single_value
+  returns: number
+
+kafka_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    awk -v p="$(printf ':%04X' {{port}})" '$4 == "0A" && substr($2, length($2) - 4) == p' /proc/net/tcp /proc/net/tcp6 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number

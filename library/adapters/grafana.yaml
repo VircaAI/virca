@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Grafana unified alerting webhook contact point (Alertmanager-like body).
+name: grafana
+version: 1
+description: Grafana alerting webhook contact point
+each: alerts
+labels_from: [^commonLabels, labels]
+fields:
+  name:        {first: [labels.alertname, ^title]}
+  status:      {path: status, map: {firing: firing, resolved: resolved}, default: firing}
+  severity:    {first: [labels.severity, ^commonLabels.severity], map: {critical: critical, error: major, major: major, warning: warning, info: minor}, default: warning}
+  host:        {first: [labels.host, labels.hostname, labels.instance], regex: "^([^:]+)"}
+  service:     {first: [labels.service, labels.job, labels.grafana_folder]}
+  group:       {path: ^groupKey}
+  summary:     {first: [annotations.summary, annotations.description, labels.alertname]}
+  description: {path: annotations.description}
+  starts_ms:   {path: startsAt, time: rfc3339}
+fingerprint: {path: fingerprint}

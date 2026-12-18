@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/scheduler/cron.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Cron Control - WARNING
+# -----------------------------------------------------------------------------
+
+add_cron_job:
+  description: "Add cron job"
+  type: shell
+  severity: warning
+  args:
+    - name: schedule
+      type: string
+      required: true
+    - name: command
+      type: string
+      required: true
+  command: |
+    (crontab -l 2>/dev/null; echo "{{schedule}} {{command}}") | crontab - 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+remove_cron_job:
+  description: "Remove cron job"
+  type: shell
+  severity: warning
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    crontab -l 2>/dev/null | grep -v "{{pattern}}" | crontab - 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

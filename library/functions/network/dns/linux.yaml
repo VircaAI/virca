@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/dns/dns.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: DNS
+# =============================================================================
+# Requires: dig (bind-utils / dnsutils)
+
+dns_resolve:
+  description: "Resolve hostname to IP addresses"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: type
+      type: identifier
+      required: false
+      default: "A"
+  command: |
+    dig +short "{{host}}" "{{type}}" 2>/dev/null | grep -v '^;' | head -20
+  parser: line_separated
+  returns: array
+
+
+dns_resolve_time:
+  description: "DNS resolution time in milliseconds"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: server
+      type: string
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{server}}" ]; then
+      dig "{{host}}" @"{{server}}" 2>/dev/null | grep 'Query time:' | awk '{print $4}'
+    else
+      dig "{{host}}" 2>/dev/null | grep 'Query time:' | awk '{print $4}'
+    fi
+  parser: single_value
+  returns: number
+
+
+dns_mx:
+  description: "MX records for domain"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: domain
+      type: string
+      required: true
+  command: |
+    dig +short "{{domain}}" MX 2>/dev/null | sort -n
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: priority
+      type: number
+      index: 0
+    - name: host
+      type: string
+      index: 1
+
+
+dns_ns:
+  description: "NS records for domain"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: domain
+      type: string
+      required: true
+  command: |
+    dig +short "{{domain}}" NS 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+dns_txt:
+  description: "TXT records for domain"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: domain
+      type: string
+      required: true
+  command: |
+    dig +short "{{domain}}" TXT 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+dns_reverse:
+  description: "Reverse DNS lookup for IP"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    dig +short -x "{{ip}}" 2>/dev/null | head -1
+  parser: single_value
+  returns: string
+
+
+dns_check_propagation:
+  description: "Check if DNS record matches expected value"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: expected
+      type: string
+      required: true
+    - name: type
+      type: identifier
+      required: false
+      default: "A"
+  command: |
+    result=$(dig +short "{{host}}" "{{type}}" 2>/dev/null)
+    echo "$result" | grep -qF "{{expected}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

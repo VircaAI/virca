@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/scan/grype.yaml (Apache-2.0).
+# Read-only.
+
+
+is_grype_installed:
+  description: "Check if grype is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+grype_version:
+  description: "Grype version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "not installed"; exit 0; }
+    "$GRYPE_BIN" version 2>/dev/null | grep '^Application:' -A1 | grep 'Version:' | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+grype_db_age:
+  description: "Grype vulnerability DB age in hours"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "-1"; exit 0; }
+    db_time=$("$GRYPE_BIN" db status 2>/dev/null | grep 'Built:' | sed 's/.*Built:[[:space:]]*//')
+    if [ -z "$db_time" ]; then echo "-1"; exit 0; fi
+    clean=$(echo "$db_time" | sed 's/ *(.*//; s/\.[0-9]*Z$/Z/')
+    db_epoch=$(date -d "$clean" +%s 2>/dev/null \
+      || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$clean" +%s 2>/dev/null \
+      || date -u -j -f "%Y-%m-%d %H:%M:%S +0000 UTC" "$clean" +%s 2>/dev/null \
+      || python3 -c 'import sys,datetime; s=sys.argv[1].replace(" UTC","").replace("Z","+00:00"); print(int(datetime.datetime.fromisoformat(s).timestamp()))' "$clean" 2>/dev/null \
+      || echo "0")
+    if [ "$db_epoch" -le 0 ]; then echo "-1"; exit 0; fi
+    now_epoch=$(date +%s)
+    echo $(( (now_epoch - db_epoch) / 3600 ))
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# OS / Filesystem Scan
+# -----------------------------------------------------------------------------

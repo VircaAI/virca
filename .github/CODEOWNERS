@@ -1,0 +1,38 @@
+# Every path is owned by @VircaAI/maintainers. The paths listed below the `*` line affect
+# security, the supply chain, licensing or policy checks and are owned by @VircaAI/release-security
+# instead: the last matching line wins, so a review from release-security is what they need, not
+# one from each team.
+*                                    @VircaAI/maintainers
+/.github/                            @VircaAI/release-security
+/.gitleaks.toml                      @VircaAI/release-security
+/packaging/                          @VircaAI/release-security
+/scripts/                            @VircaAI/release-security
+/Cargo.toml                          @VircaAI/release-security
+/crates/*/Cargo.toml                 @VircaAI/release-security
+/Cargo.lock                          @VircaAI/release-security
+/deny.toml                           @VircaAI/release-security
+/rust-toolchain.toml                 @VircaAI/release-security
+/web/package*.json                   @VircaAI/release-security
+/web/scripts/                        @VircaAI/release-security
+/packages/virca-ui/package.json      @VircaAI/release-security
+/crates/vserv/build.rs               @VircaAI/release-security
+/crates/vgent/build.rs               @VircaAI/release-security
+/crates/virca-proto/                 @VircaAI/release-security
+/crates/vserv/src/api.rs             @VircaAI/release-security
+/crates/vserv/src/auth.rs            @VircaAI/release-security
+/crates/vserv/src/approval.rs        @VircaAI/release-security
+/crates/vserv/src/requests.rs        @VircaAI/release-security
+/crates/vserv/src/chat.rs            @VircaAI/release-security
+/crates/vserv/src/chat_cards.rs      @VircaAI/release-security
+/crates/vserv/src/mcp.rs             @VircaAI/release-security
+/crates/vserv/tests/repo_policy.rs   @VircaAI/release-security
+/web/src/features/decisions/         @VircaAI/release-security
+/library/                            @VircaAI/release-security
+/LICENSE                             @VircaAI/release-security
+/LICENSES/                           @VircaAI/release-security
+/NOTICE                              @VircaAI/release-security
+/THIRD_PARTY_NOTICES                 @VircaAI/release-security
+/CONTRIBUTING.md                     @VircaAI/release-security
+/COMMERCIAL.md                       @VircaAI/release-security
+/SECURITY.md                         @VircaAI/release-security
+/docs/security-model.md              @VircaAI/release-security

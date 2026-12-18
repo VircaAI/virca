@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/storage/object/minio.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# =============================================================================
+# Users
+# =============================================================================
+
+minio_users:
+  description: "User list"
+  type: shell
+  timeout: 10
+  severity: warning
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin user list {{alias}} 2>/dev/null | awk '{print $1}'
+  parser: line_separated
+  returns: array

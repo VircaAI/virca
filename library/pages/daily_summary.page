@@ -1,0 +1,53 @@
+{%@
+  // SPDX-License-Identifier: Apache-2.0
+  @name        = daily_summary
+  @title       = Daily operations summary
+  @description = What VIRCA did in one day: ActionBook and ActionFlow runs, failures, incidents and approvals.
+  @tags        = ops, daily
+  @param       = window: enum(yesterday|today) = yesterday, "Day"
+%}
+{%
+let w = params.window;
+let br = query("book/runs", {window: w, agg: {runs: "count", failed: "count(status=failed)", timeout: "count(status=timeout)"}});
+let fr = query("flow/runs", {window: w, agg: {runs: "count", failed: "count(status=failed)", timeout: "count(status=timeout)"}});
+let inc = query("incidents", {window: w, agg: {count: "count", opened: "count(opened=true)"}});
+let ap = query("approvals", {window: w, agg: {count: "count", pending: "count(status=pending)", rejected: "count(status=rejected)", self: "count(self_approved=true)"}});
+%}
+# Daily operations summary ({%= w %})
+
+{%= value(br, {column: "runs", label: "ActionBook runs", fmt: "num0"}) %}
+{%= value(br, {column: "failed", label: "Failed ActionBook runs", fmt: "num0"}) %}
+{%= value(fr, {column: "runs", label: "ActionFlow runs", fmt: "num0"}) %}
+{%= value(inc, {column: "count", label: "Incidents", fmt: "num0"}) %}
+{%= value(ap, {column: "pending", label: "Approvals waiting", fmt: "num0"}) %}
+
+## ActionBook runs
+
+{%= chart("line", query("book/runs", {window: w, bucket: "1h", group_by: ["status"]}), {x: "t", y: "count", series: "status", title: "Runs per hour"}) %}
+
+{%= table(query("book/runs", {window: w, group_by: ["book"], agg: {runs: "count", failed: "count(status=failed)", timeout: "count(status=timeout)", p95: "p95(duration)"}, sort: "-runs", limit: 20}), {columns: "book=ActionBook, runs:num0=Runs, failed:num0=Failed, timeout:num0=Timed out, p95:dur=p95 duration"}) %}
+
+{% let failed = query("book/runs", {window: w, status: ["failed", "timeout"], sort: "-created", limit: 20}); %}
+{% if len(failed) == 0 { %}
+{%= callout("info", "No ActionBook run failed.") %}
+{% } else { %}
+{%= callout("warn", "**" + str(br[0].failed + br[0].timeout) + "** ActionBook runs failed or timed out.") %}
+
+{%= table(failed, {columns: "created:datetime=Time, book=ActionBook, host=Host, status=Status, err_code=Code, err_msg=Message"}) %}
+{% } %}
+
+## ActionFlow runs
+
+{%= table(query("flow/runs", {window: w, sort: "-started", limit: 20}), {columns: "started:datetime=Started, name=ActionFlow, status=Status, books:num0=ActionBook runs, duration:dur=Duration, error=Error"}) %}
+
+## Incidents
+
+{%= table(query("incidents", {window: w, sort: "-created", limit: 20}), {columns: "created:datetime=Time, title=Title, severity=Severity, count:num0=Alerts, opened=Notified"}) %}
+
+## Approvals
+
+{%= table(query("approvals", {window: w, sort: "-created", limit: 20}), {columns: "created:datetime=Asked, kind=Kind, name=Name, requester=Requester, status=Status, approver=Approver, wait:dur=Wait"}) %}
+{% if ap[0].self > 0 { %}
+
+{%= callout("info", str(ap[0].self) + " approvals were self-approved.") %}
+{% } %}

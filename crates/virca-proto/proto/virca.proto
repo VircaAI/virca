@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+syntax = "proto3";
+
+package virca.v1;
+
+// vgent opens one bidirectional stream and keeps it open.
+// Every message is an envelope; the body is JSON so new kinds can be added
+// without changing this file. Large bodies are compressed by gRPC (zstd/gzip).
+service Vserv {
+  rpc Session(stream Envelope) returns (stream Envelope);
+}
+
+message Envelope {
+  // Message kind, e.g. "hello", "heartbeat", "inspect.request", "inspect.response".
+  string kind = 1;
+  // Unique id of this message.
+  string id = 2;
+  // Id of the message this one answers, empty if none.
+  string correlation_id = 3;
+  // Sender clock in epoch milliseconds.
+  int64 time_ms = 4;
+  // JSON body.
+  bytes body = 5;
+}

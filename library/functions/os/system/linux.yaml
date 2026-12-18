@@ -1,0 +1,642 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/info/system.yaml (Apache-2.0).
+# Read-only.
+
+
+get_cpu_usage:
+  description: "CPU usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    top -bn1 | grep "Cpu(s)" | awk '{print $2 + $4}'
+  parser: single_value
+  returns: number
+
+
+get_cpu_info:
+  description: "CPU information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    model=$(grep "model name" /proc/cpuinfo 2>/dev/null | head -1 | cut -d: -f2 | xargs)
+    [ -z "$model" ] && model=$(lscpu 2>/dev/null | grep "Model name" | cut -d: -f2 | xargs)
+    [ -z "$model" ] && model=$(uname -m)
+    cores=$(nproc)
+    mhz=$(grep "cpu MHz" /proc/cpuinfo 2>/dev/null | head -1 | awk '{print $4}')
+    echo "cores=${cores:-0}"
+    echo "mhz=${mhz:-0}"
+    echo "model=$model"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - name: cores
+      type: number
+      index: 0
+    - name: mhz
+      type: number
+      index: 1
+    - name: model
+      type: string
+      index: 2
+
+
+get_cpu_model:
+  description: "CPU model name"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    model=$(grep "model name" /proc/cpuinfo 2>/dev/null | head -1 | cut -d: -f2 | xargs)
+    [ -z "$model" ] && model=$(lscpu 2>/dev/null | grep "Model name" | cut -d: -f2 | xargs)
+    [ -z "$model" ] && model=$(uname -m)
+    echo "$model"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Memory
+# -----------------------------------------------------------------------------
+
+get_memory_total:
+  description: "Total memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep MemTotal /proc/meminfo | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_memory_free:
+  description: "Free memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep MemFree /proc/meminfo | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_memory_available:
+  description: "Available memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep MemAvailable /proc/meminfo | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_memory_used:
+  description: "Used memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    free | awk 'NR==2 {print $3}'
+  parser: single_value
+  returns: number
+
+
+get_memory_usage:
+  description: "Memory usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    free | awk 'NR==2 {printf "%.1f", $3/$2*100}'
+  parser: single_value
+  returns: number
+
+
+get_memory_info:
+  description: "Memory information details"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    free | awk 'NR==2 {print $2, $3, $4, $6, $7}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: total
+      type: number
+      index: 0
+    - name: used
+      type: number
+      index: 1
+    - name: free
+      type: number
+      index: 2
+    - name: shared
+      type: number
+      index: 3
+    - name: available
+      type: number
+      index: 4
+
+
+get_swap_total:
+  description: "Total swap (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep SwapTotal /proc/meminfo | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_swap_free:
+  description: "Free swap (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    grep SwapFree /proc/meminfo | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_swap_usage:
+  description: "Swap usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    free | awk 'NR==3 {if($2>0) printf "%.1f", $3/$2*100; else print 0}'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Disk
+# -----------------------------------------------------------------------------
+
+get_disk_usage:
+  description: "Disk usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df "{{path}}" | tail -1 | awk '{gsub(/%/,""); print $5}'
+  parser: single_value
+  returns: number
+
+
+get_disk_total:
+  description: "Total disk size (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df "{{path}}" | tail -1 | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_disk_used:
+  description: "Used disk (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df "{{path}}" | tail -1 | awk '{print $3}'
+  parser: single_value
+  returns: number
+
+
+get_disk_free:
+  description: "Free disk (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df "{{path}}" | tail -1 | awk '{print $4}'
+  parser: single_value
+  returns: number
+
+
+get_disk_info:
+  description: "Disk information"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df "{{path}}" | tail -1 | awk '{gsub(/%/,""); print $1, $2, $3, $4, $5, $6}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: total
+      type: number
+      index: 1
+    - name: used
+      type: number
+      index: 2
+    - name: available
+      type: number
+      index: 3
+    - name: usage_percent
+      type: number
+      index: 4
+    - name: mountpoint
+      type: string
+      index: 5
+
+
+get_disk_inode_usage:
+  description: "Inode usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "/"
+  command: |
+    df -i "{{path}}" | tail -1 | awk '{gsub(/%/,""); print $5}'
+  parser: single_value
+  returns: number
+
+
+get_disk_list:
+  description: "Disk list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    df -h | tail -n +2 | grep -v "tmpfs\|devtmpfs\|overlay" | awk '{gsub(/%/,""); print $1, $2, $3, $4, $5, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: filesystem
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: used
+      type: string
+      index: 2
+    - name: available
+      type: string
+      index: 3
+    - name: usage
+      type: number
+      index: 4
+    - name: mounted
+      type: string
+      index: 5
+
+
+# -----------------------------------------------------------------------------
+# Load & Uptime
+# -----------------------------------------------------------------------------
+
+get_load_average:
+  description: "System load average"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /proc/loadavg | awk '{print $1, $2, $3}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: load_1m
+      type: number
+      index: 0
+    - name: load_5m
+      type: number
+      index: 1
+    - name: load_15m
+      type: number
+      index: 2
+
+
+get_uptime:
+  description: "System uptime (seconds)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /proc/uptime | awk '{print int($1)}'
+  parser: single_value
+  returns: number
+
+
+get_uptime_string:
+  description: "System uptime (string)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uptime -p 2>/dev/null || uptime | awk -F'up ' '{print $2}' | awk -F',' '{print $1}'
+  parser: single_value
+  returns: string
+
+
+get_boot_time:
+  description: "Boot time (timestamp)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    date -d "$(uptime -s 2>/dev/null)" +%s 2>/dev/null || awk '{print systime() - int($1)}' /proc/uptime
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# OS & Kernel
+# -----------------------------------------------------------------------------
+
+get_hostname:
+  description: "Hostname"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    hostname
+  parser: single_value
+  returns: string
+
+
+get_os_type:
+  description: "OS type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -s
+  parser: single_value
+  returns: string
+
+
+get_os_version:
+  description: "OS version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /etc/os-release 2>/dev/null | grep "^VERSION=" | cut -d'"' -f2 || uname -r
+  parser: single_value
+  returns: string
+
+
+get_os_name:
+  description: "OS name"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /etc/os-release 2>/dev/null | grep "^PRETTY_NAME=" | cut -d'"' -f2 || uname -o
+  parser: single_value
+  returns: string
+
+
+get_os_id:
+  description: "OS ID (ubuntu, centos, debian, etc.)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /etc/os-release 2>/dev/null | grep "^ID=" | cut -d'=' -f2 | tr -d '"'
+  parser: single_value
+  returns: string
+
+
+get_kernel_version:
+  description: "Kernel version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -r
+  parser: single_value
+  returns: string
+
+
+get_arch:
+  description: "System architecture"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    uname -m
+  parser: single_value
+  returns: string
+
+
+get_system_info:
+  description: "System information summary"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    hostname=$(hostname)
+    os=$(cat /etc/os-release 2>/dev/null | grep "^PRETTY_NAME=" | cut -d'"' -f2)
+    kernel=$(uname -r)
+    arch=$(uname -m)
+    uptime=$(cat /proc/uptime | awk '{print int($1)}')
+    echo "$hostname $kernel $arch $uptime"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: hostname
+      type: string
+      index: 0
+    - name: kernel
+      type: string
+      index: 1
+    - name: arch
+      type: string
+      index: 2
+    - name: uptime
+      type: number
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Users
+# -----------------------------------------------------------------------------
+
+get_users_logged_in:
+  description: "Logged in users"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    who | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: tty
+      type: string
+      index: 1
+    - name: date
+      type: string
+      index: 2
+    - name: time
+      type: string
+      index: 3
+
+
+get_user_count:
+  description: "Logged in user count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    who | wc -l
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Time & Timezone
+# -----------------------------------------------------------------------------
+
+get_timezone:
+  description: "Timezone"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    timedatectl 2>/dev/null | grep "Time zone" | awk '{print $3}' || cat /etc/timezone 2>/dev/null || echo "Unknown"
+  parser: single_value
+  returns: string
+
+
+get_date:
+  description: "Current date/time"
+  type: shell
+  severity: normal
+  args:
+    - name: format
+      type: string
+      required: false
+      default: "+%Y-%m-%d %H:%M:%S"
+  command: |
+    date "{{format}}"
+  parser: single_value
+  returns: string
+
+
+get_timestamp:
+  description: "Current Unix timestamp"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    date +%s
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# System Resources Summary
+# -----------------------------------------------------------------------------
+
+get_system_resources:
+  description: "System resource summary"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cpu=$(top -bn1 | grep "Cpu(s)" | awk '{print $2 + $4}')
+    mem=$(free | awk 'NR==2 {printf "%.1f", $3/$2*100}')
+    load=$(cat /proc/loadavg | awk '{print $1}')
+    disk=$(df / | tail -1 | awk '{gsub(/%/,""); print $5}')
+    echo "$cpu $mem $load $disk"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cpu_percent
+      type: number
+      index: 0
+    - name: memory_percent
+      type: number
+      index: 1
+    - name: load_1m
+      type: number
+      index: 2
+    - name: disk_percent
+      type: number
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Hardware
+# -----------------------------------------------------------------------------
+
+get_cpu_temperature:
+  description: "CPU temperature (celsius)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sensors 2>/dev/null | grep -i "core 0" | awk '{print $3}' | tr -d '+°C' || echo "-1"
+  parser: single_value
+  returns: number
+
+
+get_block_devices:
+  description: "Block device list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    lsblk -d -o NAME,SIZE,TYPE,MODEL 2>/dev/null | tail -n +2
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: model
+      type: string
+      index: 3
+      rest: true

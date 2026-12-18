@@ -1,0 +1,674 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/web/gateway/kong.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Kong API Gateway
+# =============================================================================
+# Requires: curl, jq
+# Uses Kong Admin API (default port 8001)
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+kong_is_available:
+  description: "Kong Admin API is reachable"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s -o /dev/null -w "%{http_code}" "{{admin_url}}/" 2>/dev/null | grep -q "200" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Status
+# =============================================================================
+
+kong_status:
+  description: "Node status (DB reachability, server info)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/status" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kong_version:
+  description: "Kong version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/" 2>/dev/null | jq -r '.version // empty'
+  parser: single_value
+  returns: string
+
+
+kong_node_info:
+  description: "Kong node information"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/" 2>/dev/null | jq -r '"\(.version) \(.hostname) \(.tagline)"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: version
+      type: string
+      index: 0
+    - name: hostname
+      type: string
+      index: 1
+    - name: tagline
+      type: string
+      index: 2
+
+
+kong_db_status:
+  description: "Database reachability and status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/status" 2>/dev/null | jq -r '"\(.database.reachable)"'
+  parser: single_value
+  returns: bool
+
+
+kong_connections:
+  description: "Active server connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/status" 2>/dev/null | jq -r '.server | "\(.connections_active) \(.connections_accepted) \(.connections_handled) \(.connections_reading) \(.connections_writing) \(.connections_waiting) \(.total_requests)"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: active
+      type: number
+      index: 0
+    - name: accepted
+      type: number
+      index: 1
+    - name: handled
+      type: number
+      index: 2
+    - name: reading
+      type: number
+      index: 3
+    - name: writing
+      type: number
+      index: 4
+    - name: waiting
+      type: number
+      index: 5
+    - name: total_requests
+      type: number
+      index: 6
+
+
+# =============================================================================
+# Services
+# =============================================================================
+
+kong_services:
+  description: "Service list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/services" 2>/dev/null | jq -r '.data[]? | "\(.name // .id) \(.protocol)://\(.host):\(.port) \(.enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: url
+      type: string
+      index: 1
+    - name: enabled
+      type: string
+      index: 2
+
+
+kong_service_count:
+  description: "Total service count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/services" 2>/dev/null | jq '[.data[]?] | length'
+  parser: single_value
+  returns: number
+
+
+kong_service_detail:
+  description: "Service detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: service
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/services/{{service}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kong_service_routes:
+  description: "Routes for a service"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: service
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/services/{{service}}/routes" 2>/dev/null | jq -r '.data[]? | "\(.name // .id) \(.protocols | join(",")) \(.paths // .hosts // .methods | if . then (. | join(",")) else "-" end)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: protocols
+      type: string
+      index: 1
+    - name: paths
+      type: string
+      index: 2
+
+
+kong_service_plugins:
+  description: "Plugins for a service"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: service
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/services/{{service}}/plugins" 2>/dev/null | jq -r '.data[]? | "\(.name) \(.enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Routes
+# =============================================================================
+
+kong_routes:
+  description: "Route list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/routes" 2>/dev/null | jq -r '.data[]? | "\(.name // .id) \(.protocols | join(",")) \(.paths // .hosts // .methods | if . then (. | join(",")) else "-" end) \(.service.id // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: protocols
+      type: string
+      index: 1
+    - name: paths
+      type: string
+      index: 2
+    - name: service_id
+      type: string
+      index: 3
+
+
+kong_route_count:
+  description: "Total route count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/routes" 2>/dev/null | jq '[.data[]?] | length'
+  parser: single_value
+  returns: number
+
+
+kong_route_detail:
+  description: "Route detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: route
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/routes/{{route}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Plugins
+# =============================================================================
+
+kong_plugins:
+  description: "Installed plugin list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/plugins" 2>/dev/null | jq -r '.data[]? | "\(.name) \(.enabled) \(.service.id // "global") \(.route.id // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+    - name: service
+      type: string
+      index: 2
+    - name: route
+      type: string
+      index: 3
+
+
+kong_plugin_count:
+  description: "Total plugin count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/plugins" 2>/dev/null | jq '[.data[]?] | length'
+  parser: single_value
+  returns: number
+
+
+kong_enabled_plugins:
+  description: "Available plugin names on this node"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/" 2>/dev/null | jq -r '.plugins.available_on_server | keys[]'
+  parser: line_separated
+  returns: array
+
+
+# =============================================================================
+# Upstreams
+# =============================================================================
+
+kong_upstreams:
+  description: "Upstream list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/upstreams" 2>/dev/null | jq -r '.data[]? | "\(.name) \(.slots) \(.algorithm // "round-robin")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: slots
+      type: number
+      index: 1
+    - name: algorithm
+      type: string
+      index: 2
+
+
+kong_upstream_targets:
+  description: "Targets for an upstream"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: upstream
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/upstreams/{{upstream}}/targets" 2>/dev/null | jq -r '.data[]? | "\(.target) \(.weight)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: target
+      type: string
+      index: 0
+    - name: weight
+      type: number
+      index: 1
+
+
+kong_upstream_health:
+  description: "Upstream target health status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: upstream
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/upstreams/{{upstream}}/health" 2>/dev/null | jq -r '.data[]? | "\(.target) \(.weight) \(.health)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: target
+      type: string
+      index: 0
+    - name: weight
+      type: number
+      index: 1
+    - name: health
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Consumers
+# =============================================================================
+
+kong_consumers:
+  description: "Consumer list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/consumers" 2>/dev/null | jq -r '.data[]? | "\(.username // .custom_id // .id)"'
+  parser: line_separated
+  returns: array
+
+
+kong_consumer_count:
+  description: "Total consumer count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/consumers" 2>/dev/null | jq '[.data[]?] | length'
+  parser: single_value
+  returns: number
+
+
+kong_consumer_detail:
+  description: "Consumer detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: consumer
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/consumers/{{consumer}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+kong_consumer_plugins:
+  description: "Plugins for a consumer"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: consumer
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/consumers/{{consumer}}/plugins" 2>/dev/null | jq -r '.data[]? | "\(.name) \(.enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Certificates
+# =============================================================================
+
+kong_certificates:
+  description: "Certificate list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/certificates" 2>/dev/null | jq -r '.data[]? | "\(.id) \(.snis // [] | join(",")) \(.tags // [] | join(","))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: snis
+      type: string
+      index: 1
+    - name: tags
+      type: string
+      index: 2
+
+
+kong_certificate_count:
+  description: "Total certificate count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/certificates" 2>/dev/null | jq '[.data[]?] | length'
+  parser: single_value
+  returns: number
+
+
+kong_snis:
+  description: "SNI list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+  command: |
+    curl -s "{{admin_url}}/snis" 2>/dev/null | jq -r '.data[]? | "\(.name) \(.certificate.id)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: certificate_id
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Tags
+# =============================================================================
+
+kong_tags:
+  description: "Entities by tag"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: admin_url
+      type: string
+      required: false
+      default: "http://localhost:8001"
+    - name: tag
+      type: string
+      required: true
+  command: |
+    curl -s "{{admin_url}}/tags/{{tag}}" 2>/dev/null | jq -r '.data[]? | "\(.entity_name) \(.entity_id)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: entity_name
+      type: string
+      index: 0
+    - name: entity_id
+      type: string
+      index: 1

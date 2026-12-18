@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/container/docker/docker.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Docker Control - WARNING
+# -----------------------------------------------------------------------------
+
+docker_start:
+  description: "Start Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker start "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_stop:
+  description: "Stop Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker stop "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_restart:
+  description: "Restart Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker restart "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_kill:
+  description: "Force kill Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker kill "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_rm:
+  description: "Delete Docker container"
+  type: shell
+  severity: critical
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker rm "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_rm_force:
+  description: "Force delete Docker container"
+  type: shell
+  severity: critical
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker rm -f "{{container}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_rmi:
+  description: "Delete Docker image"
+  type: shell
+  severity: critical
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    docker rmi "{{image}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_pull:
+  description: "Download Docker image"
+  type: shell
+  severity: warning
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    docker pull "{{image}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_run:
+  description: "Run Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: image
+      type: string
+      required: true
+    - name: options
+      type: string
+      required: false
+      default: ""
+  command: |
+    docker run {{options}} "{{image}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_exec:
+  description: "Execute command in Docker container"
+  type: shell
+  severity: warning
+  args:
+    - name: container
+      type: string
+      required: true
+    - name: command
+      type: string
+      required: true
+  command: |
+    docker exec "{{container}}" {{command}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+docker_prune_containers:
+  description: "Clean up stopped containers"
+  type: shell
+  severity: critical
+  args: []
+  command: |
+    docker container prune -f 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_prune_images:
+  description: "Clean up unused images"
+  type: shell
+  severity: critical
+  args: []
+  command: |
+    docker image prune -f 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_prune_volumes:
+  description: "Clean up unused volumes"
+  type: shell
+  severity: critical
+  args: []
+  command: |
+    docker volume prune -f 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_prune_all:
+  description: "Full Docker cleanup"
+  type: shell
+  severity: critical
+  args: []
+  command: |
+    docker system prune -af 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

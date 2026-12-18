@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/network/ssh/ssh.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: SSH (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Prerequisite
+# -----------------------------------------------------------------------------
+
+ssh_is_installed:
+  description: "Check if sshd/ssh exists"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if (Get-Command ssh -ErrorAction SilentlyContinue) { Write-Output "true" } else { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Status
+# -----------------------------------------------------------------------------
+
+ssh_is_running:
+  description: "Check if sshd is running"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    $svc = Get-Service sshd -ErrorAction SilentlyContinue
+    if ($svc -and $svc.Status -eq 'Running') { Write-Output "true" } else { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+ssh_version:
+  description: "SSH version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    ssh -V 2>&1 | Select-Object -First 1
+  parser: single_value
+  returns: string
+
+
+ssh_port:
+  description: "Configured SSH port"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    $configPaths = @(
+      "$env:ProgramData\ssh\sshd_config",
+      "$env:SystemRoot\System32\OpenSSH\sshd_config"
+    )
+    $port = $null
+    foreach ($path in $configPaths) {
+      if (Test-Path $path) {
+        $line = Select-String -Path $path -Pattern '^Port\s+\d+' | Select-Object -First 1
+        if ($line) { $port = ($line.Line -split '\s+')[1]; break }
+      }
+    }
+    if ($port) { Write-Output $port } else { Write-Output 22 }
+  parser: single_value
+  returns: number
+
+
+ssh_config:
+  description: "Key sshd_config settings"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    $configPaths = @(
+      "$env:ProgramData\ssh\sshd_config",
+      "$env:SystemRoot\System32\OpenSSH\sshd_config"
+    )
+    foreach ($path in $configPaths) {
+      if (Test-Path $path) {
+        Select-String -Path $path -Pattern '^(Port|PermitRootLogin|PasswordAuthentication|PubkeyAuthentication|MaxAuthTries|MaxSessions|AllowUsers|AllowGroups|LoginGraceTime)\s' | ForEach-Object { $_.Line }
+        break
+      }
+    }
+  parser: raw
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Connection Check
+# -----------------------------------------------------------------------------
+
+ssh_check:
+  description: "Check SSH connectivity to remote host"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: 22
+    - name: timeout_sec
+      type: number
+      required: false
+      default: 5
+  command: |
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+      if ($c.ConnectAsync("{{host}}", {{port}}).Wait({{timeout_sec}} * 1000) -and $c.Connected) { Write-Output "true" } else { Write-Output "false" }
+    } catch {
+      Write-Output "false"
+    } finally {
+      $c.Close()
+    }
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Sessions
+# -----------------------------------------------------------------------------
+
+ssh_active_sessions:
+  description: "Current SSH sessions"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    query user 2>$null | Select-Object -Skip 1 | ForEach-Object {
+      $parts = $_ -split '\s+' | Where-Object { $_ -ne '' }
+      if ($parts.Count -ge 4) {
+        $user = $parts[0]
+        $tty  = $parts[1]
+        $ip   = if ($parts.Count -ge 5) { $parts[4] } else { "local" }
+        Write-Output "$user $ip $tty"
+      }
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: ip
+      type: string
+      index: 1
+    - name: tty
+      type: string
+      index: 2
+
+
+ssh_active_session_count:
+  description: "Number of active SSH sessions"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    $result = query user 2>$null | Select-Object -Skip 1 | Where-Object { $_ -match '\S' }
+    if ($result) { ($result | Measure-Object).Count } else { Write-Output 0 }
+  parser: single_value
+  returns: number
+
+
+ssh_last_logins:
+  description: "Recent successful logins"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    try {
+      Get-WinEvent -LogName 'Security' -FilterXPath "*[System[EventID=4624]]" -MaxEvents {{count}} -ErrorAction Stop 2>$null | ForEach-Object {
+        $ts = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+        $user = $_.Properties[5].Value
+        $ip   = $_.Properties[18].Value
+        if ($user -and $user -ne '-') { Write-Output "$user $ip $ts" }
+      }
+    } catch { }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: ip
+      type: string
+      index: 1
+    - name: time
+      type: string
+      index: 2
+      rest: true

@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/process/process.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Process Control - WARNING ----------
+
+kill_process:
+  description: "Kill process (SIGTERM)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    P=$(readlink -f /proc/{{pid}}/exe 2>/dev/null || ps -p {{pid}} -o comm= 2>/dev/null)
+    case "$P" in ""|/usr/lib/systemd/*|/lib/systemd/*|/sbin/init|*systemd*|*vgent*|*vserv*|*vcagent*|*vcguard*|*sshd*|*dbus-daemon*|*kthreadd*) echo "false"; exit 0;; esac
+    kill -15 {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+kill_process_force:
+  description: "Force kill process (SIGKILL)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    P=$(readlink -f /proc/{{pid}}/exe 2>/dev/null || ps -p {{pid}} -o comm= 2>/dev/null)
+    case "$P" in ""|/usr/lib/systemd/*|/lib/systemd/*|/sbin/init|*systemd*|*vgent*|*vserv*|*vcagent*|*vcguard*|*sshd*|*dbus-daemon*|*kthreadd*) echo "false"; exit 0;; esac
+    kill -9 {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+kill_process_by_name:
+  description: "Kill process by name"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed; blocked by name pattern
+    case "{{name}}" in *systemd*|*vgent*|*vserv*|*vcagent*|*vcguard*|*sshd*|*dbus-daemon*|init|kthreadd) echo "false"; exit 0;; esac
+    pkill -f "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+send_signal:
+  description: "Send signal to process"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: signal
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - signal 0 only probes existence; other signals cannot target system/agent processes
+    if [ "{{signal}}" != "0" ]; then
+      P=$(readlink -f /proc/{{pid}}/exe 2>/dev/null || ps -p {{pid}} -o comm= 2>/dev/null)
+      case "$P" in ""|/usr/lib/systemd/*|/lib/systemd/*|/sbin/init|*systemd*|*vgent*|*vserv*|*vcagent*|*vcguard*|*sshd*|*dbus-daemon*|*kthreadd*) echo "false"; exit 0;; esac
+    fi
+    kill -{{signal}} {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+killall:
+  description: "Kill all processes by name"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed; blocked by name pattern
+    case "{{name}}" in *systemd*|*vgent*|*vserv*|*vcagent*|*vcguard*|*sshd*|*dbus-daemon*|init|kthreadd) echo "false"; exit 0;; esac
+    killall "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

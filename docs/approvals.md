@@ -1,0 +1,146 @@
+# Approvals and permissions
+
+Two separate questions decide whether something happens:
+
+- **Role**: *what* may this user do? (write, run, decide, manage)
+- **Approval line**: *who* decides this user's requests, and in what order?
+
+They are configured separately, and they apply to people and AI tokens in the same way, with one exception: only a person, in the Web UI, adds or widens what starts right away (below). An approver is whoever the line names: a person, or a token (for example an `ai-supervisor` token set as someone's upper approver) that holds the deciding permission and a high enough ceiling. Deciding one's own request also needs `self.decide`, for a token as for a person: see [Self-decision](#self-decision).
+
+## Roles and permissions
+
+Permissions come from a closed catalog. Unknown permissions are refused on save, so a role can never seem to grant something the server does not check.
+
+| Role | Typical holder | Can |
+|---|---|---|
+| `viewer` | anyone | see hosts, runs, reports, logs |
+| `operator` / `ai-operator` | daily users and their AI | write books, run them, file function requests, request deploys; `operator` also accepts hosts in the Web UI |
+| `supervisor` / `ai-supervisor` | team leads and a trusted AI | decide approvals and deploys up to `major`, review flows, manage groups and notifications; they do not write or run books themselves |
+| `ai-setup` | the admin's setup AI | guide installation: groups, library, approval lines, proposals |
+| `admin` | administrators | everything, including users, tokens and settings |
+
+- **Decision ceiling**: a deciding permission carries the highest severity its holder may decide.
+- **No escalation**: you can only grant permissions you hold yourself.
+- **Allow-list**: when a new release adds permissions, custom roles do not get them automatically.
+- Account and token management, settings changes, host acceptance (`host.accept`), reading the audit and program logs, and deleting ActionBooks and pages stay on the Web UI: MCP has no tool for them, even when the token's role holds the permission. An AI can only **propose** a change (`propose_change`), and an admin applies it.
+
+## When a run needs approval
+
+| Outcome | Condition |
+|---|---|
+| Run now | severity ≤ the no-approval limit (`approval.free.max`, default `minor`, at most `warning`) and the requester has `run.execute` |
+| Run now | its action groups' **group policy** says start right away (below) |
+| Wait for approval | anything else |
+
+## Approval lines
+
+### Upper approvers
+
+Every user and token has at most one **upper approver**, and may have none. A token created with the setup role (`ai-setup`) gets the person who created it as its upper approver, and nobody can change that while the token holds the role. Giving the role to an existing token later does not set it: the token keeps the upper approver it already had (or none), now fixed the same way, until the role is removed. Following them forms a chain, for example:
+
+```
+ai-op ──▶ ai-sup ──▶ kim (supervisor) ──▶ admin
+```
+
+If the chain ends, or nobody in it qualifies, the request goes to the **default approvers** (Settings, by default every admin). An admin in the chain always ends it.
+
+### Stages
+
+An approval line is a list of stages. There are only two kinds:
+
+| Stage | Means |
+|---|---|
+| `next` | the next approver up the chain |
+| `role:<role>` | the first approver up the chain with that role (skipped if the previous stage's approver already has it) |
+
+Walking up the chain skips approvers who are inactive or whose ceiling is below the severity. Each stage is decided by one approver or their **delegate** (set by the approver in Account → Delegate while away for a date range; a delegate stands in only for that approver's stage). Anyone rejecting ends the request. The stages are fixed when the request is created, so later org changes do not alter pending requests.
+
+### Choosing the line: group policies, then common rules
+
+Everything is set in **Settings → Approval lines**, in two parts:
+
+```
+run request (ActionBook, target hosts)
+   │
+   ├─ 1. Group policies: the first policy whose action groups contain every target host
+   │        its rules, top to bottom
+   │
+   └─ 2. Common rules, top to bottom → the default line
+```
+
+- **Group policies** give some action groups rules of their own. A policy names one or more action groups (an action group belongs to at most one policy) and has its own rules.
+- **Common rules** apply to every run that no group policy decided.
+- Each rule matches on a **severity range** and **familiarity**, and has a **result**: an **approval line** (steps picked from `next approver` and `first with <role>`), or, in a group policy only, **start right away**.
+- **Start right away is a person's decision.** A token with `lines.manage` (the setup AI) can edit approval steps and remove a start-right-away policy, but it cannot add one or change one (more groups, a higher ceiling, fewer rules in front of it). It proposes the change and a person confirms it in Settings → Proposals. For the same reason a token cannot move a host into a group that such a policy covers (a person moves it in Hosts), or change the familiarity settings while such a policy has a familiarity rule at or before its start-right-away rule. The built-in AI (an AI thread acting with its owner's permissions, an Ask or the incident AI) is refused the same way, even when its owner is an admin.
+- If a group policy has no matching rule for a run, the common rules decide.
+
+The default common rules:
+
+| Condition | Approval line |
+|---|---|
+| new target | `role:supervisor` (someone with the supervisor role looks first) |
+| critical or above | `next` → `role:supervisor` |
+| familiar | `next` |
+| otherwise (default line) | `next` → `role:supervisor` |
+
+**Familiarity** is computed per book version and target group:
+
+- **new target**: the host joined less than 30 days ago, or this version never ran in this group.
+- **familiar**: this version succeeded at least 10 times in this group in the last 30 days with no failures, or a supervisor marked it familiar.
+
+### Group policy examples
+
+| Group policy | Action groups | Rules |
+|---|---|---|
+| Development servers | `dev-api`, `dev-web`, `dev-batch` | up to `major` → **start right away** |
+| Production databases | `prod-db` | any severity → `first with dba` → `first with supervisor` |
+
+![Settings → Approval lines: group policies above the common rules](images/approval-lines.png)
+
+With these, a restart on `dev-api-01` starts at once, a query kill on `prod-db-01` goes to a DBA and then a supervisor, and anything on other groups follows the common rules.
+
+**Start right away** has limits:
+
+- Only inside a group policy, so it always names the action groups it covers.
+- It needs an upper severity of at most **major**. **Critical always needs approval**: an approval rule of the same group policy that matches critical decides its line first, otherwise the common rules do.
+- It applies only when **every** target host is in the policy's groups. A run that also touches another group uses the common rules.
+- It covers ActionBook runs, schedules and handoffs. **ActionFlows always use the common rules**, because a flow can reach hosts of any group.
+- Every run it lets through is recorded in Audit as `run.no_approval`, with the policy and rule that allowed it.
+- Changing approval lines needs `lines.manage`, can be tried first ("Try it"), is kept in history and can be reverted. An action group that a policy uses cannot be deleted.
+
+Supervisors can mark a host as known or a version as familiar from the approval screen (`approval.trust`). Marks apply from the next request and are audited. The numbers are configurable.
+
+### Example
+
+Requester `ai-op` (upper `ai-sup`, then `kim`):
+
+- a major task it runs every day → `ai-sup` alone approves;
+- a host that joined last week → `kim` decides;
+- anything else → `ai-sup`, then `kim`.
+
+## Self-decision
+
+Deciding your own request needs `self.decide`, for people and tokens alike. No built-in role holds it except `admin`, which holds every permission, so a token with the `admin` role can decide its own requests. It is allowed when granted (and recorded as a self-decision), because a one-person team must be able to work. The other checks still apply: you must be an assignee of the current stage (or its delegate), your deciding permission must cover the severity, and within one line whoever approved an earlier stage cannot also approve a later one.
+
+## What approvals are bound to
+
+| Approved thing | Bound to | Changes that void it |
+|---|---|---|
+| Run | the book or flow version and targets | — (one-time) |
+| Schedule | book/flow body hash, severity, called functions or books; for `kind = "ask"` (`propose`), SHA-256 of `(prompt, run_as, ai_mode)` plus `ai_limits` ceiling | edit the book, the flow, what it calls, the AI prompt/`run_as`/`ai_mode`, or expand `ai_limits` → `approval_expired` |
+| Flow review | flow content hash | any edit |
+| Deploy | function file version and base version | a newer deploy in between → stale |
+
+## Where decisions happen
+
+The same decision, with the same checks, from:
+
+- **Function deploy requests** use one stage: the next approver up the chain who can decide.
+
+- **Web UI**: Approvals and Requests pages, with an analysis of what will run and why this line was chosen.
+- **Slack**: buttons on the approval card. The person pressing must have linked their Slack account; a channel can only narrow what they may decide (roles, ceiling, notify-only), never widen it.
+- **MCP**: `approve_run`, `reject_run`, `decide_deploy_request`, `approve_schedule`, `review_actionflow`.
+
+While a request waits, the Web UI, the Ask page and Slack show who decides it and why that line was chosen.
+
+![Approval detail: who decides, which rule chose the line, and how familiar the target is](images/approval-detail.png)

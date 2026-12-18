@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/service/service.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Service (Windows)
+# =============================================================================
+# NOTE: Service control functions (start/stop/restart) are NOT provided
+#       for security reasons. Use custom YAML functions for specific services.
+#       Requires: PowerShell 5.1+ (Get-Service, Get-CimInstance)
+
+# -----------------------------------------------------------------------------
+# Service Status (Read-Only)
+# -----------------------------------------------------------------------------
+
+is_service_active:
+  description: "Service active status"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $s = Get-Service -Name '{{name}}' -ErrorAction Stop
+        if ($s.Status -eq 'Running') { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+service_status:
+  description: "Get service status"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        (Get-Service -Name '{{name}}' -ErrorAction Stop).Status.ToString()
+      } catch { 'unknown' }
+    "
+  parser: single_value
+  returns: string
+
+
+is_service_running:
+  description: "Service is running"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $s = Get-Service -Name '{{name}}' -ErrorAction Stop
+        if ($s.Status -eq 'Running') { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+is_service_enabled:
+  description: "Check if service is enabled (starts at boot, StartType is Automatic)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $s = Get-Service -Name '{{name}}' -ErrorAction Stop
+        $st = $s.StartType.ToString()
+        if ($st -eq 'Automatic') { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+is_service_failed:
+  description: "Check if service is in failed state (Stopped but not Disabled)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $s = Get-Service -Name '{{name}}' -ErrorAction Stop
+        $stopped = $s.Status -eq 'Stopped'
+        $disabled = $s.StartType -eq 'Disabled'
+        if ($stopped -and -not $disabled) { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Service Information
+# -----------------------------------------------------------------------------
+
+get_service_info:
+  description: "Service details (name, status, start type, PID)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $s = Get-Service -Name '{{name}}' -ErrorAction Stop
+        $cim = Get-CimInstance Win32_Service -Filter \"Name='{{name}}'\" -ErrorAction SilentlyContinue
+        $pid_ = if ($cim) { $cim.ProcessId } else { 0 }
+        $mem = 0
+        if ($pid_ -gt 0) {
+          $proc = Get-Process -Id $pid_ -ErrorAction SilentlyContinue
+          if ($proc) { $mem = $proc.WorkingSet64 }
+        }
+        '{0} {1} {2} {3} {4}' -f $s.Name, $s.Status, $s.StartType, $pid_, $mem
+      } catch { '{{name}} unknown unknown 0 0' }
+    "
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: start_type
+      type: string
+      index: 2
+    - name: pid
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+
+
+get_service_pid:
+  description: "Service main PID"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $cim = Get-CimInstance Win32_Service -Filter \"Name='{{name}}'\" -ErrorAction Stop
+        if ($cim) { $cim.ProcessId } else { 0 }
+      } catch { 0 }
+    "
+  parser: single_value
+  returns: number
+
+
+get_service_uptime:
+  description: "Service process uptime (start time of the service process)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $cim = Get-CimInstance Win32_Service -Filter \"Name='{{name}}'\" -ErrorAction Stop
+        if ($cim -and $cim.ProcessId -gt 0) {
+          $proc = Get-Process -Id $cim.ProcessId -ErrorAction SilentlyContinue
+          if ($proc) { $proc.StartTime.ToString('yyyy-MM-dd HH:mm:ss') } else { 'unavailable' }
+        } else { 'unavailable' }
+      } catch { 'unavailable' }
+    "
+  parser: single_value
+  returns: string
+
+
+get_service_memory:
+  description: "Service memory usage (bytes, WorkingSet64)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $cim = Get-CimInstance Win32_Service -Filter \"Name='{{name}}'\" -ErrorAction Stop
+        if ($cim -and $cim.ProcessId -gt 0) {
+          $proc = Get-Process -Id $cim.ProcessId -ErrorAction SilentlyContinue
+          if ($proc) { $proc.WorkingSet64 } else { 0 }
+        } else { 0 }
+      } catch { 0 }
+    "
+  parser: single_value
+  returns: number
+
+
+get_service_description:
+  description: "Service description (DisplayName and Description from Win32_Service)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $cim = Get-CimInstance Win32_Service -Filter \"Name='{{name}}'\" -ErrorAction Stop
+        if ($cim.Description) { $cim.Description } else { $cim.DisplayName }
+      } catch { 'unknown' }
+    "
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Service Listing
+# -----------------------------------------------------------------------------
+
+get_services:
+  description: "All services list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-Service | ForEach-Object {
+        '{0} {1} {2}' -f $_.Name, $_.Status, $_.StartType
+      }
+    "
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: start_type
+      type: string
+      index: 2
+
+
+get_running_services:
+  description: "Running services list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-Service | Where-Object { $_.Status -eq 'Running' } | ForEach-Object {
+        '{0} {1} {2}' -f $_.Name, $_.Status, $_.DisplayName
+      }
+    "
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: display_name
+      type: string
+      index: 2
+      rest: true
+
+
+get_failed_services:
+  description: "Stopped services that should be running (Automatic start, not Disabled)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-Service | Where-Object { $_.Status -eq 'Stopped' -and $_.StartType -eq 'Automatic' } | ForEach-Object {
+        '{0} {1} {2}' -f $_.Name, $_.Status, $_.DisplayName
+      }
+    "
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: display_name
+      type: string
+      index: 2
+      rest: true
+
+
+get_enabled_services:
+  description: "Services with Automatic start type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-Service | Where-Object { $_.StartType -eq 'Automatic' } | Select-Object -ExpandProperty Name
+    "
+  parser: line_separated
+  returns: array
+
+
+get_disabled_services:
+  description: "Services with Disabled start type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-Service | Where-Object { $_.StartType -eq 'Disabled' } | Select-Object -ExpandProperty Name
+    "
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Service Logs (Read-Only)
+# -----------------------------------------------------------------------------
+
+get_service_logs:
+  description: "Get service-related events from the System event log (Service Control Manager)"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 50
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Get-WinEvent -LogName System -FilterXPath \"*[System[Provider[@Name='Service Control Manager']] and EventData[Data='{{name}}']]\" -MaxEvents {{lines}} -ErrorAction Stop |
+          ForEach-Object { '{0} [{1}] {2}' -f $_.TimeCreated, $_.LevelDisplayName, $_.Message }
+      } catch { 'no events found' }
+    "
+  parser: line_separated
+  returns: array
+
+
+get_service_errors:
+  description: "Service error events from the System event log"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 20
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Get-WinEvent -LogName System -FilterXPath \"*[System[Provider[@Name='Service Control Manager'] and Level<=2] and EventData[Data='{{name}}']]\" -MaxEvents {{lines}} -ErrorAction Stop |
+          ForEach-Object { '{0} [{1}] {2}' -f $_.TimeCreated, $_.LevelDisplayName, $_.Message }
+      } catch { 'no error events found' }
+    "
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Service Count
+# -----------------------------------------------------------------------------
+
+count_running_services:
+  description: "Running services count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      (Get-Service | Where-Object { $_.Status -eq 'Running' }).Count
+    "
+  parser: single_value
+  returns: number
+
+
+count_failed_services:
+  description: "Failed (Stopped but Automatic) services count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      (Get-Service | Where-Object { $_.Status -eq 'Stopped' -and $_.StartType -eq 'Automatic' }).Count
+    "
+  parser: single_value
+  returns: number

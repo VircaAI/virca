@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/process/process.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Process Control - WARNING
+# -----------------------------------------------------------------------------
+
+kill_process:
+  description: "Kill process (SIGTERM)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    P=$(ps -p {{pid}} -o comm= 2>/dev/null)
+    case "$P" in ""|/System/*|/usr/libexec/*|/usr/sbin/*|/Library/Apple/*|*com.apple.*|*Virtualization*|*vgent*|*vserv*|*vcagent*|*vcguard*|*launchd*|*WindowServer*|*loginwindow*) echo "false"; exit 0;; esac
+    kill {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+kill_process_force:
+  description: "Force kill process (SIGKILL)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    P=$(ps -p {{pid}} -o comm= 2>/dev/null)
+    case "$P" in ""|/System/*|/usr/libexec/*|/usr/sbin/*|/Library/Apple/*|*com.apple.*|*Virtualization*|*vgent*|*vserv*|*vcagent*|*vcguard*|*launchd*|*WindowServer*|*loginwindow*) echo "false"; exit 0;; esac
+    kill -9 {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+kill_process_by_name:
+  description: "Kill process by name"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - blocked by name pattern
+    case "{{name}}" in *com.apple.*|*Virtualization*|*vgent*|*vserv*|*vcagent*|*vcguard*|launchd|kernel_task|WindowServer|loginwindow) echo "false"; exit 0;; esac
+    pkill -f "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+send_signal:
+  description: "Send signal to process"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: signal
+      type: identifier
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - signal 0 only probes existence; other signals cannot target system/agent processes
+    if [ "{{signal}}" != "0" ]; then
+      P=$(ps -p {{pid}} -o comm= 2>/dev/null)
+      case "$P" in ""|/System/*|/usr/libexec/*|/usr/sbin/*|/Library/Apple/*|*com.apple.*|*Virtualization*|*vgent*|*vserv*|*vcagent*|*vcguard*|*launchd*|*WindowServer*|*loginwindow*) echo "false"; exit 0;; esac
+    fi
+    kill -{{signal}} {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

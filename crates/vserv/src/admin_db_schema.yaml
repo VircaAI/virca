@@ -1,0 +1,965 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Admin Database tool: what each table and column means, one place for both databases.
+# kind: text | multiline | json | integer | number | bool | enum (values) | timestamp_ms | duration_ms |
+#       duration_sec | id | ref | secret | readonly
+# group: what the table is for; DB Explorer lists database > group > table.
+# screens: web screens (hash routes) that show or change this table's data, linked next to the description.
+# protected: the table is read-only in this tool, with the reason shown to the user.
+# A test checks that every column of every table has an entry here.
+
+main:
+  role_def:
+    description: "Roles: named permission sets and decision ceilings"
+    group: "Access"
+    screens: ["#settings/roles"]
+    protected: "roles and permissions: use Settings > Roles"
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      description: {"kind": "multiline", "label": "Description"}
+      permissions: {"kind": "json", "label": "Permissions"}
+      decide_max: {"kind": "text", "label": "Decide max", "description": "'' = no decisions"}
+      builtin: {"kind": "bool", "label": "Builtin"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  notify_event:
+    description: "Notification events raised by the server"
+    group: "Notifications"
+    screens: ["#settings/notifications"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      kind: {"kind": "text", "label": "Kind"}
+      level: {"kind": "text", "label": "Level"}
+      title: {"kind": "multiline", "label": "Title"}
+      text: {"kind": "multiline", "label": "Text"}
+      link: {"kind": "text", "label": "Link"}
+      attrs: {"kind": "json", "label": "Attrs"}
+      people: {"kind": "json", "label": "People"}
+      dedupe_key: {"kind": "text", "label": "Dedupe key"}
+      count: {"kind": "integer", "label": "Count"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+      silenced: {"kind": "bool", "label": "Silenced"}
+  notify_sub:
+    description: "Per-person notification choices"
+    group: "Notifications"
+    screens: ["#settings/notifications"]
+    columns:
+      principal: {"kind": "text", "label": "Principal"}
+      email: {"kind": "text", "label": "Email"}
+      custom: {"kind": "bool", "label": "Custom"}
+      body: {"kind": "json", "label": "Body"}
+  notify_silence:
+    description: "Temporary notification mutes"
+    group: "Notifications"
+    screens: ["#settings/notifications"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      body: {"kind": "multiline", "label": "Body"}
+      reason: {"kind": "multiline", "label": "Reason"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      until_ms: {"kind": "timestamp_ms", "label": "Until ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+  notify_delivery:
+    description: "Mail/webhook deliveries of notification events"
+    group: "Notifications"
+    screens: ["#settings/notifications"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      event_id: {"kind": "integer", "label": "Event id"}
+      rule: {"kind": "text", "label": "Rule"}
+      kind: {"kind": "text", "label": "Kind"}
+      target: {"kind": "text", "label": "Target"}
+      status: {"kind": "enum", "label": "Status", "description": "pending | digest | sent | failed", "values": ["pending", "digest", "sent", "failed"]}
+      tries: {"kind": "integer", "label": "Tries"}
+      next_ms: {"kind": "timestamp_ms", "label": "Next ms"}
+      error: {"kind": "multiline", "label": "Error"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+  config_history:
+    description: "History of notification and approval-line config changes (revertible)"
+    group: "System"
+    screens: ["#settings/general"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "multiline", "label": "Value"}
+      by: {"kind": "text", "label": "By"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      note: {"kind": "multiline", "label": "Note"}
+  action_group:
+    description: "Action groups: sets of hosts sharing function files"
+    group: "Hosts & functions"
+    screens: ["#groups"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      os: {"kind": "enum", "label": "Os", "description": "linux | darwin | windows", "values": ["linux", "darwin", "windows"]}
+      purpose: {"kind": "text", "label": "Purpose", "description": "unused; folded into description on start"}
+      description: {"kind": "multiline", "label": "Description"}
+      tags: {"kind": "text", "label": "Tags", "description": "comma separated"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ask:
+    description: "Ask requests from people, chat and webhooks"
+    group: "Ask"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      source: {"kind": "text", "label": "Source"}
+      requester: {"kind": "text", "label": "Requester"}
+      text: {"kind": "multiline", "label": "Text"}
+      payload: {"kind": "json", "label": "Payload"}
+      reply_to: {"kind": "json", "label": "Reply to"}
+      dedup_key: {"kind": "text", "label": "Dedup key"}
+      count: {"kind": "integer", "label": "Count"}
+      status: {"kind": "enum", "label": "Status", "description": "new | claimed | waiting | done | failed | rejected", "values": ["new", "claimed", "waiting", "done", "failed", "rejected"]}
+      waiting_on: {"kind": "text", "label": "Waiting on", "description": "deploy:<id> | approval:<id>"}
+      session: {"kind": "text", "label": "Session"}
+      result: {"kind": "multiline", "label": "Result"}
+      log: {"kind": "json", "label": "Log"}
+      attempts: {"kind": "integer", "label": "Attempts"}
+      claimed_ms: {"kind": "timestamp_ms", "label": "Claimed ms"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+  ask_token:
+    description: "Short-lived tokens for ask runners"
+    group: "Ask"
+    screens: ["#settings/ask", "#ask"]
+    protected: "ask runner tokens"
+    columns:
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      ask_id: {"kind": "integer", "label": "Ask id"}
+      username: {"kind": "text", "label": "Username"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+      run_id: {"kind": "integer", "label": "Run id", "description": "the ask_run this token was issued for"}
+  ask_run:
+    description: "Attempts at answering an ask request"
+    group: "Ask"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      ask_id: {"kind": "integer", "label": "Ask id"}
+      runner: {"kind": "text", "label": "Runner", "description": "vserv | external:<token>"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+      exit_code: {"kind": "integer", "label": "Exit code"}
+      session: {"kind": "text", "label": "Session"}
+      output: {"kind": "multiline", "label": "Output"}
+  ask_source:
+    description: "Webhook sources for ask requests"
+    group: "Ask"
+    screens: ["#settings/ask", "#ask"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      owner: {"kind": "text", "label": "Owner"}
+      secret: {"kind": "secret", "label": "Secret", "description": "HMAC secret, sealed; '' = no signature check"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+      revoked: {"kind": "bool", "label": "Revoked"}
+  ask_checkpoint:
+    description: "Saved LLM conversation state of an ask"
+    group: "Ask"
+    screens: ["#ask"]
+    columns:
+      ask_id: {"kind": "ref", "label": "Ask id"}
+      schema_ver: {"kind": "integer", "label": "Schema ver"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      turns: {"kind": "integer", "label": "Turns"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      messages_json: {"kind": "json", "label": "Messages json"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  host:
+    description: "Hosts (VGENT) known to the server"
+    group: "Hosts & functions"
+    screens: ["#hosts"]
+    columns:
+      virca_id: {"kind": "text", "label": "Virca id"}
+      hostname: {"kind": "text", "label": "Hostname"}
+      os_type: {"kind": "text", "label": "Os type"}
+      os_name: {"kind": "text", "label": "Os name"}
+      os_version: {"kind": "text", "label": "Os version"}
+      os_arch: {"kind": "text", "label": "Os arch"}
+      version: {"kind": "text", "label": "Version"}
+      action_group: {"kind": "text", "label": "Action group"}
+      tags: {"kind": "text", "label": "Tags"}
+      cores: {"kind": "integer", "label": "Cores"}
+      state: {"kind": "enum", "label": "State", "description": "pending | accepted | rejected", "values": ["pending", "accepted", "rejected"]}
+      hb_interval_sec: {"kind": "duration_sec", "label": "Hb interval sec", "description": "what vgent reported in its hello"}
+      hb_target_sec: {"kind": "duration_sec", "label": "Hb target sec", "description": "server-managed interval; 0 = vgent's own"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      last_seen_ms: {"kind": "timestamp_ms", "label": "Last seen ms"}
+      system_cpu: {"kind": "number", "label": "System cpu"}
+      self_cpu: {"kind": "number", "label": "Self cpu"}
+      config_version: {"kind": "integer", "label": "Config version", "description": "server-managed tags/group version"}
+      applied_version: {"kind": "integer", "label": "Applied version", "description": "last version vgent confirmed"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      lib_digest: {"kind": "readonly", "label": "Lib digest"}
+      lib_state: {"kind": "text", "label": "Lib state"}
+      fingerprint: {"kind": "readonly", "label": "Fingerprint"}
+      run_user: {"kind": "text", "label": "Run user"}
+      last_ip: {"kind": "text", "label": "Last ip"}
+  user:
+    description: "User accounts"
+    group: "Access"
+    screens: ["#users"]
+    protected: "accounts: use Users"
+    columns:
+      username: {"kind": "text", "label": "Username"}
+      password_hash: {"kind": "secret", "label": "Password hash"}
+      role: {"kind": "text", "label": "Role"}
+      disabled: {"kind": "bool", "label": "Disabled"}
+      failed_count: {"kind": "integer", "label": "Failed count"}
+      locked_until_ms: {"kind": "timestamp_ms", "label": "Locked until ms"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+  user_session:
+    description: "Web login sessions"
+    group: "Access"
+    screens: ["#users"]
+    protected: "login sessions"
+    columns:
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      username: {"kind": "ref", "label": "Username"}
+      csrf: {"kind": "secret", "label": "Csrf"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+  password_invite:
+    description: "One-time password setup links"
+    group: "Access"
+    screens: ["#users"]
+    protected: "password invite links"
+    columns:
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      username: {"kind": "ref", "label": "Username"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+      used_ms: {"kind": "timestamp_ms", "label": "Used ms"}
+  audit_log:
+    description: "Audit log (append-only)"
+    group: "System"
+    screens: ["#audit"]
+    protected: "the audit log is append-only"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      at_ms: {"kind": "timestamp_ms", "label": "At ms"}
+      actor: {"kind": "text", "label": "Actor"}
+      action: {"kind": "text", "label": "Action"}
+      target: {"kind": "text", "label": "Target"}
+      detail: {"kind": "multiline", "label": "Detail"}
+  schedule:
+    description: "Schedules for ActionBooks, ActionFlows and asks"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      name: {"kind": "text", "label": "Name"}
+      kind: {"kind": "enum", "label": "Kind", "description": "book | flow | ask", "values": ["book", "flow", "ask"]}
+      target: {"kind": "text", "label": "Target", "description": "ActionBook, ActionFlow, or ask label"}
+      grp: {"kind": "text", "label": "Grp", "description": "action group (book only)"}
+      targets: {"kind": "text", "label": "Targets", "description": "'' or 'all', or vids/hostnames/conditions (book only)"}
+      params: {"kind": "json", "label": "Params"}
+      cron: {"kind": "text", "label": "Cron"}
+      purpose: {"kind": "text", "label": "Purpose"}
+      enabled: {"kind": "bool", "label": "Enabled"}
+      next_fire_ms: {"kind": "timestamp_ms", "label": "Next fire ms"}
+      last_fire_ms: {"kind": "timestamp_ms", "label": "Last fire ms"}
+      last_status: {"kind": "text", "label": "Last status"}
+      last_ref: {"kind": "text", "label": "Last ref", "description": "br_exid list (comma), a fw_exid, or ask:<id>"}
+      last_detail: {"kind": "multiline", "label": "Last detail"}
+      approval_state: {"kind": "enum", "label": "Approval state", "description": "not_needed | pending | approved | expired", "values": ["not_needed", "pending", "approved", "expired"]}
+      assignees: {"kind": "json", "label": "Assignees"}
+      approved_by: {"kind": "text", "label": "Approved by"}
+      approved_ms: {"kind": "timestamp_ms", "label": "Approved ms"}
+      approved_sha256: {"kind": "text", "label": "Approved sha256"}
+      approved_severity: {"kind": "text", "label": "Approved severity"}
+      approved_deps: {"kind": "json", "label": "Approved deps"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+      prompt: {"kind": "multiline", "label": "Prompt"}
+      run_as: {"kind": "text", "label": "Run as"}
+      ai_mode: {"kind": "text", "label": "Ai mode"}
+      ai_limits: {"kind": "json", "label": "Ai limits"}
+      delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last chose run_as (create/update), never a toggle"}
+      stages: {"kind": "json", "label": "Stages"}
+      stage: {"kind": "integer", "label": "Stage"}
+  schedule_run:
+    description: "Each firing of a schedule"
+    group: "Automation"
+    screens: ["#schedules", "#runs"]
+    columns:
+      schedule_id: {"kind": "text", "label": "Schedule id"}
+      planned_ms: {"kind": "timestamp_ms", "label": "Planned ms"}
+      fired_ms: {"kind": "timestamp_ms", "label": "Fired ms"}
+      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "failed"]}
+      ref: {"kind": "text", "label": "Ref"}
+      detail: {"kind": "multiline", "label": "Detail"}
+  proposal:
+    description: "Changes proposed by AI tokens, waiting for a person"
+    group: "Approvals"
+    screens: ["#settings/proposals"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      kind: {"kind": "enum", "label": "Kind", "description": "settings | approval_lines | default_approvers | upper_approver | invite_user | change_user", "values": ["settings", "approval_lines", "default_approvers", "upper_approver", "invite_user", "change_user"]}
+      payload: {"kind": "json", "label": "Payload"}
+      summary: {"kind": "multiline", "label": "Summary"}
+      reason: {"kind": "multiline", "label": "Reason"}
+      status: {"kind": "enum", "label": "Status", "description": "pending | applied | rejected | failed", "values": ["pending", "applied", "rejected", "failed"]}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      decided_by: {"kind": "text", "label": "Decided by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided ms"}
+      note: {"kind": "multiline", "label": "Note"}
+  function_request:
+    description: "Requests for new host functions"
+    group: "Hosts & functions"
+    screens: ["#requests", "#functions"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      title: {"kind": "multiline", "label": "Title"}
+      spec: {"kind": "multiline", "label": "Spec"}
+      os: {"kind": "text", "label": "Os"}
+      severity: {"kind": "text", "label": "Severity"}
+      status: {"kind": "enum", "label": "Status", "description": "open | claimed | fulfilled | declined", "values": ["open", "claimed", "fulfilled", "declined"]}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      claimed_by: {"kind": "text", "label": "Claimed by"}
+      claimed_ms: {"kind": "timestamp_ms", "label": "Claimed ms"}
+      note: {"kind": "multiline", "label": "Note", "description": "decline reason, or why force_new was used"}
+      function: {"kind": "text", "label": "Function", "description": "function file that fulfilled it"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  function_need:
+    description: "Who needs a requested function and why"
+    group: "Hosts & functions"
+    screens: ["#requests", "#functions"]
+    columns:
+      request_id: {"kind": "text", "label": "Request id"}
+      requester: {"kind": "text", "label": "Requester"}
+      purpose: {"kind": "text", "label": "Purpose"}
+      action_group: {"kind": "text", "label": "Action group"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  deploy_request:
+    description: "Requests to deploy a function file to a group"
+    group: "Hosts & functions"
+    screens: ["#requests", "#functions"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      name: {"kind": "text", "label": "Name"}
+      os: {"kind": "text", "label": "Os"}
+      version: {"kind": "integer", "label": "Version"}
+      base_version: {"kind": "integer", "label": "Base version", "description": "version deployed to the group when it was made (0 = none)"}
+      action_group: {"kind": "text", "label": "Action group"}
+      function_request: {"kind": "text", "label": "Function request"}
+      purpose: {"kind": "text", "label": "Purpose"}
+      severity: {"kind": "text", "label": "Severity"}
+      requester: {"kind": "text", "label": "Requester"}
+      status: {"kind": "enum", "label": "Status", "description": "pending | deployed | rejected | canceled | stale", "values": ["pending", "deployed", "rejected", "canceled", "stale"]}
+      assignees: {"kind": "json", "label": "Assignees"}
+      assign_reason: {"kind": "text", "label": "Assign reason"}
+      decided_by: {"kind": "text", "label": "Decided by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided ms"}
+      note: {"kind": "multiline", "label": "Note"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      bundle: {"kind": "text", "label": "Bundle", "description": "requests made together (one library install); decided together"}
+      file_sha256: {"kind": "readonly", "label": "File sha256", "description": "content of the file version it asks for ('' = made before it was kept)"}
+  deploy_history:
+    description: "Function file deploy history"
+    group: "Hosts & functions"
+    screens: ["#functions", "#groups"]
+    columns:
+      action_group: {"kind": "text", "label": "Action group"}
+      name: {"kind": "text", "label": "Name"}
+      os: {"kind": "text", "label": "Os"}
+      version: {"kind": "integer", "label": "Version"}
+      prev_version: {"kind": "integer", "label": "Prev version"}
+      by_whom: {"kind": "text", "label": "By whom"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      request_id: {"kind": "text", "label": "Request id"}
+  function_file:
+    description: "Host function files, all versions"
+    group: "Hosts & functions"
+    screens: ["#functions"]
+    columns:
+      name: {"kind": "text", "label": "Name", "description": "import name (file stem)"}
+      os: {"kind": "enum", "label": "Os", "description": "linux | darwin | windows", "values": ["linux", "darwin", "windows"]}
+      version: {"kind": "integer", "label": "Version"}
+      content: {"kind": "readonly", "label": "Content", "description": "a saved version never changes: deploys and hosts check it against its sha256; save a new version instead"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      functions: {"kind": "json", "label": "Functions", "description": "JSON [{name, severity, description}]"}
+      severity: {"kind": "text", "label": "Severity"}
+      state: {"kind": "enum", "label": "State", "description": "draft | review | approved | rejected", "values": ["draft", "review", "approved", "rejected"]}
+      note: {"kind": "multiline", "label": "Note", "description": "change note from the author"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      review_by: {"kind": "text", "label": "Review by"}
+      review_note: {"kind": "multiline", "label": "Review note"}
+      review_ms: {"kind": "timestamp_ms", "label": "Review ms"}
+  deployment:
+    description: "Function file versions deployed per action group"
+    group: "Hosts & functions"
+    screens: ["#functions", "#groups"]
+    columns:
+      action_group: {"kind": "text", "label": "Action group"}
+      name: {"kind": "text", "label": "Name"}
+      os: {"kind": "text", "label": "Os"}
+      version: {"kind": "integer", "label": "Version"}
+      deployed_by: {"kind": "text", "label": "Deployed by"}
+      deployed_ms: {"kind": "timestamp_ms", "label": "Deployed ms"}
+  book:
+    description: "ActionBooks, ActionFlows and ActionPages, all versions"
+    group: "Automation"
+    screens: ["#books", "#flows", "#pages"]
+    columns:
+      kind: {"kind": "enum", "label": "Kind", "description": "book (.book) | flow (.flow) | page (.page)", "values": ["book", "flow", "page"]}
+      name: {"kind": "text", "label": "Name"}
+      version: {"kind": "integer", "label": "Version"}
+      content: {"kind": "multiline", "label": "Content"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      title: {"kind": "multiline", "label": "Title"}
+      description: {"kind": "multiline", "label": "Description"}
+      severity: {"kind": "text", "label": "Severity"}
+      valid: {"kind": "bool", "label": "Valid"}
+      last_error: {"kind": "multiline", "label": "Last error"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  flow_review:
+    description: "ActionFlow reviews by content hash"
+    group: "Automation"
+    screens: ["#flows"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      review_by: {"kind": "text", "label": "Review by"}
+      review_ms: {"kind": "timestamp_ms", "label": "Review ms"}
+      note: {"kind": "multiline", "label": "Note"}
+  execution:
+    description: "ActionBook runs"
+    group: "Runs"
+    screens: ["#runs", "#action-logs"]
+    columns:
+      br_exid: {"kind": "text", "label": "Br exid"}
+      book: {"kind": "text", "label": "Book"}
+      version: {"kind": "integer", "label": "Version"}
+      host_id: {"kind": "text", "label": "Host id"}
+      hostname: {"kind": "text", "label": "Hostname"}
+      fw_exid: {"kind": "text", "label": "Fw exid", "description": "flow run that started it"}
+      status: {"kind": "enum", "label": "Status", "description": "sent | running | completed | failed | canceled | timeout | rejected", "values": ["sent", "running", "completed", "failed", "canceled", "timeout", "rejected"]}
+      severity: {"kind": "text", "label": "Severity"}
+      params: {"kind": "json", "label": "Params"}
+      requester: {"kind": "text", "label": "Requester"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+      err_code: {"kind": "text", "label": "Err code"}
+      err_msg: {"kind": "multiline", "label": "Err msg"}
+      result: {"kind": "multiline", "label": "Result"}
+      handoff_from: {"kind": "text", "label": "Handoff from", "description": "run whose handoff() started this one"}
+      event_seq: {"kind": "integer", "label": "Event seq", "description": "seq after the last incident event taken in (duplicate guard)"}
+      fw_call: {"kind": "integer", "label": "Fw call", "description": "call index in the flow run that started it (-1 = none)"}
+  flow_run:
+    description: "ActionFlow runs"
+    group: "Runs"
+    screens: ["#runs", "#flows"]
+    columns:
+      fw_exid: {"kind": "text", "label": "Fw exid"}
+      name: {"kind": "text", "label": "Name"}
+      version: {"kind": "integer", "label": "Version"}
+      status: {"kind": "enum", "label": "Status", "description": "running | completed | failed | canceled | timeout", "values": ["running", "completed", "failed", "canceled", "timeout"]}
+      params: {"kind": "json", "label": "Params"}
+      requester: {"kind": "text", "label": "Requester"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+      error: {"kind": "multiline", "label": "Error"}
+      result: {"kind": "multiline", "label": "Result"}
+      summary: {"kind": "multiline", "label": "Summary"}
+      durable: {"kind": "bool", "label": "Durable", "description": "@durable: resumed from its journal after a vserv restart"}
+      sha256: {"kind": "readonly", "label": "Sha256", "description": "flow content the run started with"}
+      pins: {"kind": "json", "label": "Pins", "description": "approved ActionBook versions, {name: version} or null"}
+      resumed_ms: {"kind": "timestamp_ms", "label": "Resumed ms", "description": "last resume after a vserv restart (0 = never)"}
+  mcp_token:
+    description: "MCP tokens"
+    group: "Access"
+    screens: ["#mcp"]
+    protected: "MCP tokens: use MCP"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      name: {"kind": "text", "label": "Name"}
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      role: {"kind": "text", "label": "Role"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_used_ms: {"kind": "timestamp_ms", "label": "Last used ms"}
+      revoked: {"kind": "bool", "label": "Revoked"}
+      owner: {"kind": "text", "label": "Owner", "description": "the person who made it for themselves; '' = issued by an admin"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+  setting:
+    description: "Settings and one-time migration markers"
+    group: "System"
+    screens: ["#settings/general"]
+    protected: "settings and migration markers: use Settings"
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "multiline", "label": "Value"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  approval:
+    description: "Run approvals"
+    group: "Approvals"
+    screens: ["#approvals"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      kind: {"kind": "enum", "label": "Kind", "description": "book | flow", "values": ["book", "flow"]}
+      name: {"kind": "text", "label": "Name"}
+      version: {"kind": "integer", "label": "Version"}
+      host: {"kind": "text", "label": "Host", "description": "book runs only"}
+      params: {"kind": "json", "label": "Params"}
+      severity: {"kind": "text", "label": "Severity"}
+      requester: {"kind": "text", "label": "Requester"}
+      via: {"kind": "enum", "label": "Via", "description": "web | mcp", "values": ["web", "mcp"]}
+      status: {"kind": "enum", "label": "Status", "description": "pending | approved | rejected | canceled | failed", "values": ["pending", "approved", "rejected", "canceled", "failed"]}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      approver: {"kind": "text", "label": "Approver"}
+      self_approved: {"kind": "bool", "label": "Self approved"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided ms"}
+      note: {"kind": "multiline", "label": "Note"}
+      target: {"kind": "text", "label": "Target", "description": "br_exid or fw_exid once started"}
+      assignees: {"kind": "json", "label": "Assignees"}
+      assign_reason: {"kind": "text", "label": "Assign reason"}
+      deps: {"kind": "json", "label": "Deps"}
+      purpose: {"kind": "text", "label": "Purpose"}
+      stages: {"kind": "json", "label": "Stages"}
+      stage: {"kind": "integer", "label": "Stage"}
+  principal_approver:
+    description: "Who approves for whom"
+    group: "Approvals"
+    screens: ["#settings/lines", "#approvals"]
+    columns:
+      principal: {"kind": "text", "label": "Principal", "description": "username, or mcp:<token name>"}
+      approver: {"kind": "text", "label": "Approver", "description": "username"}
+      set_by: {"kind": "text", "label": "Set by"}
+      set_ms: {"kind": "timestamp_ms", "label": "Set ms"}
+  approver_delegate:
+    description: "Approver delegations for a period"
+    group: "Approvals"
+    screens: ["#settings/lines", "#approvals"]
+    columns:
+      approver: {"kind": "text", "label": "Approver"}
+      delegate: {"kind": "text", "label": "Delegate"}
+      start_ms: {"kind": "timestamp_ms", "label": "Start ms"}
+      end_ms: {"kind": "timestamp_ms", "label": "End ms"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  trust_mark:
+    description: "Known/familiar marks for approval lines"
+    group: "Approvals"
+    screens: ["#approvals"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      kind: {"kind": "enum", "label": "Kind", "description": "host | book | flow", "values": ["host", "book", "flow"]}
+      name: {"kind": "text", "label": "Name", "description": "host vid, or ActionBook / ActionFlow name"}
+      version: {"kind": "integer", "label": "Version", "description": "0 for a host"}
+      grp: {"kind": "text", "label": "Grp", "description": "action group ('' for a host or an ActionFlow)"}
+      level: {"kind": "enum", "label": "Level", "description": "known | familiar", "values": ["known", "familiar"]}
+      note: {"kind": "multiline", "label": "Note"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  page_run:
+    description: "ActionPage report runs"
+    group: "Runs"
+    screens: ["#pages"]
+    columns:
+      pg_exid: {"kind": "text", "label": "Pg exid"}
+      name: {"kind": "text", "label": "Name"}
+      version: {"kind": "integer", "label": "Version"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      title: {"kind": "multiline", "label": "Title"}
+      params: {"kind": "json", "label": "Params"}
+      requester: {"kind": "text", "label": "Requester"}
+      via: {"kind": "enum", "label": "Via", "description": "web | mcp", "values": ["web", "mcp"]}
+      status: {"kind": "enum", "label": "Status", "description": "running | completed | failed | canceled | timeout", "values": ["running", "completed", "failed", "canceled", "timeout"]}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+      bytes: {"kind": "integer", "label": "Bytes"}
+      sources: {"kind": "json", "label": "Sources", "description": "every query: {source, opts, rows, truncated, filtered, ms, error?}"}
+      error: {"kind": "multiline", "label": "Error"}
+      error_line: {"kind": "integer", "label": "Error line"}
+      error_col: {"kind": "integer", "label": "Error col"}
+      log: {"kind": "json", "label": "Log", "description": "log() / info() / warn() / fatal() lines"}
+  chat_link:
+    description: "Slack accounts linked to users"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    protected: "chat account links"
+    columns:
+      slack_user: {"kind": "text", "label": "Slack user"}
+      username: {"kind": "text", "label": "Username"}
+      linked_ms: {"kind": "timestamp_ms", "label": "Linked ms"}
+      team_id: {"kind": "text", "label": "Team id"}
+      display_name: {"kind": "text", "label": "Display name"}
+      slack_email: {"kind": "text", "label": "Slack email"}
+      linked_by: {"kind": "text", "label": "Linked by"}
+  chat_link_code:
+    description: "One-time chat link codes"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    protected: "chat link codes"
+    columns:
+      code_hash: {"kind": "secret", "label": "Code hash"}
+      username: {"kind": "text", "label": "Username"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+  chat_message:
+    description: "Slack messages posted for approvals and requests"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      kind: {"kind": "enum", "label": "Kind", "description": "approval | deploy | proposal", "values": ["approval", "deploy", "proposal"]}
+      ref: {"kind": "text", "label": "Ref"}
+      channel: {"kind": "text", "label": "Channel"}
+      ts: {"kind": "text", "label": "Ts"}
+  chat_outbox:
+    description: "Slack messages waiting to be sent"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      op: {"kind": "text", "label": "Op"}
+      kind: {"kind": "text", "label": "Kind"}
+      ref: {"kind": "text", "label": "Ref"}
+      channel: {"kind": "text", "label": "Channel"}
+      slack_user: {"kind": "text", "label": "Slack user"}
+      payload: {"kind": "json", "label": "Payload"}
+      tries: {"kind": "integer", "label": "Tries"}
+      next_ms: {"kind": "timestamp_ms", "label": "Next ms"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  chat_seen_event:
+    description: "Slack event ids already handled"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      event_id: {"kind": "text", "label": "Event id"}
+      received_ms: {"kind": "timestamp_ms", "label": "Received ms"}
+  chat_outbox_dead:
+    description: "Slack messages that could not be sent"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      op: {"kind": "text", "label": "Op"}
+      kind: {"kind": "text", "label": "Kind"}
+      ref: {"kind": "text", "label": "Ref"}
+      channel: {"kind": "text", "label": "Channel"}
+      error: {"kind": "multiline", "label": "Error"}
+      failed_ms: {"kind": "timestamp_ms", "label": "Failed ms"}
+  chat_link_request:
+    description: "Slack users asking for an account"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      slack_user: {"kind": "text", "label": "Slack user"}
+      team_id: {"kind": "text", "label": "Team id"}
+      display_name: {"kind": "text", "label": "Display name"}
+      slack_email: {"kind": "text", "label": "Slack email"}
+      note: {"kind": "multiline", "label": "Note"}
+      requested_ms: {"kind": "timestamp_ms", "label": "Requested ms"}
+  chat_thread:
+    description: "Slack threads tied to ask requests"
+    group: "Chat"
+    screens: ["#settings/chat"]
+    columns:
+      team_id: {"kind": "text", "label": "Team id"}
+      channel: {"kind": "text", "label": "Channel"}
+      thread_ts: {"kind": "text", "label": "Thread ts"}
+      ask_id: {"kind": "integer", "label": "Ask id"}
+      requester: {"kind": "text", "label": "Requester"}
+      is_dm: {"kind": "bool", "label": "Is dm"}
+      agent_mode: {"kind": "bool", "label": "Agent mode"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+  ai_thread:
+    description: "AI conversation threads"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      kind: {"kind": "enum", "label": "Kind", "description": "interactive | ask_ticket | incident | schedule", "values": ["interactive", "ask_ticket", "incident", "schedule"]}
+      owner: {"kind": "text", "label": "Owner"}
+      title: {"kind": "multiline", "label": "Title"}
+      external_ref: {"kind": "text", "label": "External ref", "description": "slack:<ch>:<ts> | telegram:<chat>:<msg> | ask:<id>"}
+      status: {"kind": "enum", "label": "Status", "description": "active | closed", "values": ["active", "closed"]}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_message:
+    description: "Messages in AI threads"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      thread_id: {"kind": "ref", "label": "Thread id"}
+      seq: {"kind": "integer", "label": "Seq"}
+      run_id: {"kind": "text", "label": "Run id"}
+      role: {"kind": "enum", "label": "Role", "description": "user | assistant | system", "values": ["user", "assistant", "system"]}
+      text: {"kind": "multiline", "label": "Text"}
+      blocks_json: {"kind": "json", "label": "Blocks json"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  ai_run:
+    description: "AI agent runs"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      thread_id: {"kind": "ref", "label": "Thread id"}
+      trigger: {"kind": "enum", "label": "Trigger", "description": "user | interrupt_reply | approval_resume", "values": ["user", "interrupt_reply", "approval_resume"]}
+      status: {"kind": "enum", "label": "Status", "description": "queued | running | waiting_approval | waiting_user | completed | failed | canceled", "values": ["queued", "running", "waiting_approval", "waiting_user", "completed", "failed", "canceled"]}
+      waiting_ref: {"kind": "text", "label": "Waiting ref", "description": "approval:<id> | deploy:<id> | interrupt:<id>"}
+      waiting_json: {"kind": "json", "label": "Waiting json"}
+      profile: {"kind": "text", "label": "Profile"}
+      requested_profile: {"kind": "text", "label": "Requested profile", "description": "profile the user picked; resumes keep it"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      prompt_hash: {"kind": "readonly", "label": "Prompt hash"}
+      messages_json: {"kind": "json", "label": "Messages json"}
+      turns: {"kind": "integer", "label": "Turns"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      error: {"kind": "multiline", "label": "Error"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+  llm_usage:
+    description: "LLM token and cost usage and reservations"
+    group: "AI"
+    screens: ["#settings/llm"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      day: {"kind": "text", "label": "Day"}
+      consumer: {"kind": "text", "label": "Consumer"}
+      ref_id: {"kind": "text", "label": "Ref id"}
+      requester: {"kind": "text", "label": "Requester"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      status: {"kind": "text", "label": "Status"}
+      reserved_tokens: {"kind": "integer", "label": "Reserved tokens"}
+      reserved_micros: {"kind": "integer", "label": "Reserved micros"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cache_read: {"kind": "integer", "label": "Cache read"}
+      cache_write: {"kind": "integer", "label": "Cache write"}
+      actual_micros: {"kind": "integer", "label": "Actual micros"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+  ai_prompt_overlay:
+    description: "Admin edits layered on built-in prompts"
+    group: "AI"
+    screens: ["#settings/ai"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      scope: {"kind": "text", "label": "Scope"}
+      version: {"kind": "integer", "label": "Version"}
+      content: {"kind": "multiline", "label": "Content"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      by: {"kind": "text", "label": "By"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      note: {"kind": "multiline", "label": "Note"}
+  ai_profile:
+    description: "LLM provider profiles"
+    group: "AI"
+    screens: ["#settings/llm", "#settings/ai"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      base_url: {"kind": "text", "label": "Base url"}
+      api_key_sealed: {"kind": "secret", "label": "Api key sealed"}
+      key_hint: {"kind": "text", "label": "Key hint"}
+      tier: {"kind": "text", "label": "Tier"}
+      price_in: {"kind": "number", "label": "Price in"}
+      price_out: {"kind": "number", "label": "Price out"}
+      fallback_profile: {"kind": "text", "label": "Fallback profile"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_turn:
+    description: "Each LLM call of an AI run"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      run_id: {"kind": "text", "label": "Run id"}
+      turn_no: {"kind": "integer", "label": "Turn no"}
+      consumer: {"kind": "text", "label": "Consumer"}
+      owner: {"kind": "text", "label": "Owner"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      prompt_hash: {"kind": "readonly", "label": "Prompt hash"}
+      stop_reason: {"kind": "text", "label": "Stop reason"}
+      latency_ms: {"kind": "duration_ms", "label": "Latency ms"}
+      ttft_ms: {"kind": "duration_ms", "label": "Ttft ms"}
+      tool_ms: {"kind": "duration_ms", "label": "Tool ms"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cache_read: {"kind": "integer", "label": "Cache read"}
+      cache_write: {"kind": "integer", "label": "Cache write"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      tool_count: {"kind": "integer", "label": "Tool count"}
+      error: {"kind": "multiline", "label": "Error"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  ai_tool_span:
+    description: "Each tool call inside an LLM turn"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      turn_id: {"kind": "ref", "label": "Turn id"}
+      call_id: {"kind": "text", "label": "Call id"}
+      tool_name: {"kind": "text", "label": "Tool name"}
+      duration_ms: {"kind": "duration_ms", "label": "Duration ms"}
+      is_error: {"kind": "bool", "label": "Is error"}
+      output_bytes: {"kind": "integer", "label": "Output bytes"}
+      truncated: {"kind": "bool", "label": "Truncated"}
+      linked_ref: {"kind": "text", "label": "Linked ref"}
+incidents:
+  event_source:
+    description: "Event sources for incidents"
+    group: "Events"
+    screens: ["#settings/event", "#incidents"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      channel: {"kind": "text", "label": "Channel"}
+      adapter: {"kind": "text", "label": "Adapter"}
+      overrides: {"kind": "json", "label": "Overrides"}
+      created_by: {"kind": "text", "label": "Created by"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+      revoked: {"kind": "bool", "label": "Revoked"}
+  event_channel_webhook:
+    description: "Webhook tokens of event sources"
+    group: "Events"
+    screens: ["#settings/event"]
+    protected: "webhook tokens and secrets: use Incidents"
+    columns:
+      source: {"kind": "text", "label": "Source"}
+      token_hash: {"kind": "secret", "label": "Token hash"}
+      secret: {"kind": "secret", "label": "Secret"}
+  event_in:
+    description: "Incoming events waiting to be processed"
+    group: "Events"
+    screens: ["#settings/event", "#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      source: {"kind": "text", "label": "Source"}
+      channel: {"kind": "text", "label": "Channel"}
+      received_ms: {"kind": "timestamp_ms", "label": "Received ms"}
+      content_type: {"kind": "text", "label": "Content type"}
+      meta: {"kind": "json", "label": "Meta"}
+      raw: {"kind": "readonly", "label": "Raw"}
+      tries: {"kind": "integer", "label": "Tries"}
+      error: {"kind": "multiline", "label": "Error"}
+      dead: {"kind": "bool", "label": "Dead"}
+  alert_item:
+    description: "Normalized alerts"
+    group: "Alerts"
+    screens: ["#settings/alert", "#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      window_ms: {"kind": "duration_ms", "label": "Window ms"}
+      received_ms: {"kind": "timestamp_ms", "label": "Received ms"}
+      alert: {"kind": "multiline", "label": "Alert"}
+      done: {"kind": "bool", "label": "Done"}
+  event_adapter:
+    description: "Adapter definitions (YAML)"
+    group: "Events"
+    screens: ["#settings/event"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      version: {"kind": "integer", "label": "Version"}
+      yaml: {"kind": "multiline", "label": "Yaml"}
+      builtin: {"kind": "bool", "label": "Builtin"}
+      by: {"kind": "text", "label": "By"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+  incident_rules:
+    description: "Incident rule versions (YAML)"
+    group: "Incidents"
+    screens: ["#settings/incidentrules", "#incidents"]
+    columns:
+      version: {"kind": "integer", "label": "Version"}
+      yaml: {"kind": "multiline", "label": "Yaml"}
+      by: {"kind": "text", "label": "By"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      note: {"kind": "multiline", "label": "Note"}
+  incident:
+    description: "Incidents"
+    group: "Incidents"
+    screens: ["#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      window_ms: {"kind": "duration_ms", "label": "Window ms"}
+      group_key: {"kind": "text", "label": "Group key"}
+      title: {"kind": "multiline", "label": "Title"}
+      max_severity: {"kind": "text", "label": "Max severity"}
+      count: {"kind": "integer", "label": "Count"}
+      opened: {"kind": "bool", "label": "Opened"}
+      root_id: {"kind": "integer", "label": "Root id"}
+      prev_id: {"kind": "integer", "label": "Prev id"}
+      rules: {"kind": "json", "label": "Rules"}
+      members: {"kind": "json", "label": "Members"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  incident_log:
+    description: "Incident timeline"
+    group: "Incidents"
+    screens: ["#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      incident_id: {"kind": "integer", "label": "Incident id"}
+      ms: {"kind": "timestamp_ms", "label": "Ms"}
+      kind: {"kind": "text", "label": "Kind"}
+      text: {"kind": "multiline", "label": "Text"}
+  incident_action:
+    description: "Actions taken for incidents"
+    group: "Incidents"
+    screens: ["#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      incident_id: {"kind": "integer", "label": "Incident id"}
+      rule: {"kind": "text", "label": "Rule"}
+      idx: {"kind": "integer", "label": "Idx"}
+      kind: {"kind": "text", "label": "Kind"}
+      spec: {"kind": "multiline", "label": "Spec"}
+      group_key: {"kind": "text", "label": "Group key"}
+      status: {"kind": "text", "label": "Status"}
+      ref: {"kind": "text", "label": "Ref"}
+      result: {"kind": "multiline", "label": "Result"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
+  event_raw:
+    description: "Raw received events"
+    group: "Events"
+    screens: ["#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      source: {"kind": "text", "label": "Source"}
+      channel: {"kind": "text", "label": "Channel"}
+      received_ms: {"kind": "timestamp_ms", "label": "Received ms"}
+      content_type: {"kind": "text", "label": "Content type"}
+      raw: {"kind": "readonly", "label": "Raw"}
+  alert_trace:
+    description: "Links from alerts to raw events and incidents"
+    group: "Alerts"
+    screens: ["#incidents"]
+    columns:
+      item_id: {"kind": "integer", "label": "Item id"}
+      raw_id: {"kind": "integer", "label": "Raw id"}
+      incident_id: {"kind": "integer", "label": "Incident id"}
+  incident_state:
+    description: "Incident processor state"
+    group: "Incidents"
+    screens: ["#incidents"]
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "multiline", "label": "Value"}

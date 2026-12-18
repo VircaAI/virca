@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/scan/grype.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+# =============================================================================
+# ActionBook Built-in Functions: Grype Vulnerability Scanner (Linux)
+# =============================================================================
+# Requires: grype (on PATH or ${VGENT_HOME:-.}/lib/bin/grype), jq
+# Install: curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b "${VGENT_HOME:-.}/lib/bin"
+
+# -----------------------------------------------------------------------------
+# Grype Status
+# -----------------------------------------------------------------------------
+
+grype_install:
+  description: "Install grype to ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 120
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    if [ -x "$GRYPE_BIN" ]; then
+      "$GRYPE_BIN" version 2>/dev/null | grep '^Application:' -A1 | grep 'Version:' | awk '{print $2}'
+    else
+      BIN_DIR="${VGENT_HOME:-.}/lib/bin"
+      mkdir -p "$BIN_DIR"
+      curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b "$BIN_DIR" >/dev/null 2>&1
+      "$BIN_DIR/grype" version 2>/dev/null | grep '^Application:' -A1 | grep 'Version:' | awk '{print $2}'
+    fi
+  parser: single_value
+  returns: string
+
+
+grype_uninstall:
+  description: "Uninstall grype from ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 10
+  args: []
+  command: |
+    LOCAL_BIN="${VGENT_HOME:-.}/lib/bin/grype"
+    if [ -x "$LOCAL_BIN" ]; then
+      rm -f "$LOCAL_BIN" && echo "true" || echo "false"
+    else
+      echo "true"
+    fi
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# DB Update
+# -----------------------------------------------------------------------------
+
+grype_db_update:
+  description: "Update grype vulnerability database"
+  type: shell
+  timeout: 300
+  severity: warning
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    if output=$(GOMAXPROCS=1 nice -n 19 ionice -c 3 "$GRYPE_BIN" db update 2>&1); then
+      echo "ok"
+    else
+      echo "$output"
+    fi
+  parser: single_value
+  returns: string

@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: mysql (darwin). Read-only checks.
+env:
+  LANG: C
+
+mysql_version:
+  description: "MySQL/MariaDB server version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    (mysqld --version 2>/dev/null || mariadbd --version 2>/dev/null || mysql --version 2>/dev/null || echo 'not found') | head -n 1
+  parser: single_value
+  returns: string
+
+mysql_process_count:
+  description: "Number of running processes whose command matches mysqld|mariadbd"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[m]ysqld|[m]ariadbd' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+mysql_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+mysql_ping:
+  description: "Answer of mysqladmin ping (needs local access; 'access denied' still means the server answers)"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v mysqladmin >/dev/null && (mysqladmin ping 2>&1 | head -n 1) || echo 'mysqladmin not installed'
+  parser: single_value
+  returns: string

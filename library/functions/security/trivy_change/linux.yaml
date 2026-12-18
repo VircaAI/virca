@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/scan/trivy.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+# =============================================================================
+# ActionBook Built-in Functions: Trivy Vulnerability Scanner (Linux)
+# =============================================================================
+# Requires: trivy (on PATH or ${VGENT_HOME:-.}/lib/bin/trivy), jq
+# Install: curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "${VGENT_HOME:-.}/lib/bin"
+
+# -----------------------------------------------------------------------------
+# Trivy Status
+# -----------------------------------------------------------------------------
+
+trivy_install:
+  description: "Install trivy to ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 120
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    if [ -x "$TRIVY_BIN" ]; then
+      "$TRIVY_BIN" version -f json 2>/dev/null | jq -r '.Version // empty' || "$TRIVY_BIN" --version 2>/dev/null | awk '{print $2}'
+    else
+      BIN_DIR="${VGENT_HOME:-.}/lib/bin"
+      mkdir -p "$BIN_DIR"
+      curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$BIN_DIR" >/dev/null 2>&1
+      "$BIN_DIR/trivy" version -f json 2>/dev/null | jq -r '.Version // empty' || "$BIN_DIR/trivy" --version 2>/dev/null | awk '{print $2}'
+    fi
+  parser: single_value
+  returns: string
+
+
+trivy_uninstall:
+  description: "Uninstall trivy from ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 10
+  args: []
+  command: |
+    LOCAL_BIN="${VGENT_HOME:-.}/lib/bin/trivy"
+    if [ -x "$LOCAL_BIN" ]; then
+      rm -f "$LOCAL_BIN" && echo "true" || echo "false"
+    else
+      echo "true"
+    fi
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# DB Update
+# -----------------------------------------------------------------------------
+
+trivy_db_update:
+  description: "Update trivy vulnerability database"
+  type: shell
+  timeout: 300
+  severity: warning
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "false"; exit 0; }
+    GOMAXPROCS=1 nice -n 19 ionice -c 3 "$TRIVY_BIN" image --download-db-only --quiet >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

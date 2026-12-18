@@ -1,0 +1,238 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* VIRCA Official Design System Tokens (W3C DTCG-aligned semantic custom properties)
+   Single source of truth for the vserv Web UI (DS1-DS5).
+   Dual first-class themes: data-theme="light" & data-theme="dark". */
+
+:root {
+  --brand: #7c3aed;
+  --brand-fg: #ffffff;
+
+  --font-sans: "Inter Variable", Inter, "Pretendard", "Apple SD Gothic Neo", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 160ms;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+
+  --fs-num: 22px;
+  --fs-page: 18px;
+  --fs-head: 16px;
+  --fs-title: 15px;
+  --fs-body: 14px;
+  --fs-base: 14px;
+  --fs-sm: 12px;
+  --fs-xs: 11px;
+
+  --edge-warn: 2px;
+  --edge-major: 6px;
+
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 8px;
+  --r-xl: 10px;
+
+  --measure-prose: 76ch;
+  --measure-command: 88ch;
+  --measure-form: 760px;
+  --measure-docs: 960px;
+  --gap-caption: 5px;
+  --gap-heading: 8px;
+  --gap-block: 12px;
+  --gap-section: 20px;
+
+  --control-h: 36px;
+  --control-h-sm: 30px;
+  --bar-h: 48px;
+  --rail-w: 236px;
+  --layout-dashboard: 1440px;
+  --layout-docs: 820px;
+  --layout-docs-wide: 1040px;
+  --layout-subnav: 220px;
+  --layout-toc: 200px;
+  --layout-settings-form: 760px;
+  --layout-settings-table: 1120px;
+  --queue-w: 356px;
+  --drawer-w: 312px;
+}
+
+[data-density="compact"] {
+  --fs-num: 20px;
+  --fs-page: 16px;
+  --fs-head: 15px;
+  --fs-title: 14px;
+  --fs-body: 13px;
+  --fs-base: 13px;
+  --fs-sm: 12px;
+  --fs-xs: 11px;
+  --control-h: 32px;
+  --control-h-sm: 28px;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Official VIRCA Light Zinc surface scale */
+  --bg-window: #fafafa;
+  --bg-rail: #fafafa;
+  --bg-canvas: #fafafa;
+  --bg-drawer: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #f4f4f5;
+  --bg-inset: #f4f4f5;
+  --bg-hover: #f4f4f5;
+  --bg-disabled: #e5e5e5;
+
+  --card-border: #e4e4e7;
+  --card-shadow: 0 1px 2px rgba(9, 9, 11, 0.04);
+
+  --line-subtle: #f4f4f5;
+  --line-default: #e4e4e7;
+  --line-strong: #d4d4d8;
+
+  --ink-1: #09090b;
+  --ink-2: #3f3f46;
+  --ink-3: #52525b;
+  --icon-muted: var(--ink-3);
+  --ink-disabled: #737373;
+  --ink-inv: #ffffff;
+  --ink-mark: #18181b;
+
+  /* VIRCA Violet primary */
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-fg: #ffffff;
+  --accent-ink: #7c3aed;
+  --accent-soft: #f5f3ff;
+  --accent-border: #ddd6fe;
+
+  /* Status & O4 Severity (line vs fill) */
+  --ok: #15803d;
+  --ok-soft: #ecfdf5;
+  --ok-border: #a7f3d0;
+
+  --info: #1d4ed8;
+  --info-soft: #eff6ff;
+  --info-border: #bfdbfe;
+
+  --warn: #f59e0b;
+  --warn-surface: #ffffff;
+  --warn-soft: #fffbeb;
+  --warn-border: #fde68a;
+  --warn-ink: #b45309;
+  --warn-cta-bg: #fffbeb;
+  --warn-cta-line: #f59e0b;
+  --warn-cta-ink: #92400e;
+
+  --major: #dc2626;
+  --major-orange: #c2410c;
+  --major-orange-soft: #fff7ed;
+  --major-orange-border: #fed7aa;
+  --major-surface: #fef2f2;
+  --major-line: #fecaca;
+  --major-ink: #b91c1c;
+  --major-cta-bg: #dc2626;
+  --major-cta-ink: #ffffff;
+
+  /* Compatibility aliases for Tailwind utility consumers */
+  --bg-subtle: var(--bg-surface-2);
+  --bg-muted: var(--bg-surface-2);
+  --border-default: var(--line-default);
+  --border-strong: var(--line-strong);
+  --text-primary: var(--ink-1);
+  --text-secondary: var(--ink-2);
+  --text-muted: var(--ink-3);
+  --danger: var(--major-ink);
+  --danger-soft: var(--major-surface);
+  --danger-border: var(--major-line);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Official VIRCA Dark Zinc tonal elevation (DS2: no shadows) */
+  --bg-window: #09090b;
+  --bg-rail: #09090b;
+  --bg-canvas: #09090b;
+  --bg-drawer: #09090b;
+  --bg-surface: #18181b;
+  --bg-surface-2: #27272a;
+  --bg-inset: #09090b;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-disabled: #262626;
+
+  --card-border: #27272a;
+  --card-shadow: none;
+
+  --line-subtle: rgba(255, 255, 255, 0.08);
+  --line-default: #3f3f46;
+  --line-strong: #52525b;
+
+  --ink-1: #f4f4f5;
+  --ink-2: #d4d4d8;
+  --ink-3: #a1a1aa;
+  --icon-muted: var(--ink-3);
+  --ink-disabled: #737373;
+  --ink-inv: #09090b;
+  --ink-mark: #d4d4d8;
+
+  /* VIRCA Violet dark */
+  --accent: #a78bfa;
+  --accent-hover: #c4b5fd;
+  --accent-fg: #2e1065;
+  --accent-ink: #a78bfa;
+  --accent-soft: rgba(124, 58, 237, 0.16);
+  --accent-border: #5b21b6;
+
+  /* Status & O4 Severity dark */
+  --ok: #22c55e;
+  --ok-soft: rgba(34, 197, 94, 0.14);
+  --ok-border: rgba(34, 197, 94, 0.35);
+
+  --info: #60a5fa;
+  --info-soft: rgba(59, 130, 246, 0.14);
+  --info-border: rgba(96, 165, 250, 0.35);
+
+  --warn: #f59e0b;
+  --warn-surface: #18181b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.4);
+  --warn-ink: #fbbf24;
+  --warn-cta-bg: rgba(245, 158, 11, 0.12);
+  --warn-cta-line: rgba(245, 158, 11, 0.65);
+  --warn-cta-ink: #fde68a;
+
+  --major: #ef4444;
+  --major-orange: #fb923c;
+  --major-orange-soft: rgba(249, 115, 22, 0.16);
+  --major-orange-border: rgba(251, 146, 60, 0.4);
+  --major-surface: #1f1012;
+  --major-line: rgba(239, 68, 68, 0.5);
+  --major-ink: #f87171;
+  --major-cta-bg: #dc2626;
+  --major-cta-ink: #ffffff;
+
+  /* Compatibility aliases */
+  --bg-subtle: var(--bg-surface-2);
+  --bg-muted: #27272a;
+  --border-default: var(--line-default);
+  --border-strong: var(--line-strong);
+  --text-primary: var(--ink-1);
+  --text-secondary: var(--ink-2);
+  --text-muted: var(--ink-3);
+  --danger: var(--major-ink);
+  --danger-soft: var(--major-surface);
+  --danger-border: var(--major-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+  }
+}

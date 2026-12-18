@@ -1,0 +1,43 @@
+{%@
+  // SPDX-License-Identifier: Apache-2.0
+  @name        = book_report_digest
+  @title       = ActionBook report() digest
+  @description = What one ActionBook reported with report() over a period: totals, per host, per day and the latest values.
+  @tags        = runs, report
+  @param       = book: string, required, "ActionBook"
+  @param       = range: duration = 7d, "Period (up to 31d)"
+  @param       = fields: string, "report() keys to show, comma separated (empty = all)"
+%}
+{%
+let total = query("book/reports", {book: params.book, range: params.range, agg: {lines: "count", runs: "distinct(br_exid)", hosts: "distinct(host)"}});
+let days = [];
+for r in query("book/reports", {book: params.book, range: params.range, bucket: "1d"}) {
+    arr_add(days, {day: fmt(r.t, "date"), lines: r.count});
+}
+%}
+# {%= params.book %}: report() digest, last {%= params.range %}
+
+{%= value(total, {column: "lines", label: "report() lines", fmt: "num0"}) %}
+{%= value(total, {column: "runs", label: "Runs", fmt: "num0"}) %}
+{%= value(total, {column: "hosts", label: "Hosts", fmt: "num0"}) %}
+
+{% if total[0].lines == 0 { %}
+{%= callout("info", "No report() data from " + md_escape(params.book) + " in this period.") %}
+{% } else { %}
+## Per day
+
+{%= chart("bar", days, {x: "day", y: "lines", title: "report() lines per day"}) %}
+
+## Per host
+
+{%= table(query("book/reports", {book: params.book, range: params.range, group_by: ["host"], agg: {runs: "distinct(br_exid)", lines: "count", last: "max(time)"}, sort: "-lines"}), {columns: "host=Host, runs:num0=Runs, lines:num0=Reports, last:datetime=Last"}) %}
+
+## Latest values
+
+{% let latest = query("book/reports", {book: params.book, range: params.range, sort: "-time", limit: 50}); %}
+{% if params.fields == "" { %}
+{%= table(latest) %}
+{% } else { %}
+{%= table(latest, {columns: "time:datetime=Time, host=Host, step=Step, " + params.fields}) %}
+{% } %}
+{% } %}

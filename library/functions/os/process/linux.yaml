@@ -1,0 +1,555 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/process/process.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Process (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Process Query
+# -----------------------------------------------------------------------------
+
+find_process:
+  description: "Find process by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o pid=,comm=,user=,%cpu=,%mem=,stat=,args= 2>/dev/null | head -1
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+    - name: status
+      type: string
+      index: 5
+    - name: cmdline
+      type: string
+      index: 6
+      rest: true
+
+
+find_process_by_name:
+  description: "Find processes by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    ps aux | grep "{{name}}" | grep -v grep | awk '{print $2, $11, $1, $3, $4, $8, $11}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+    - name: status
+      type: string
+      index: 5
+    - name: cmdline
+      type: string
+      index: 6
+
+
+is_process_running:
+  description: "Check if process is running by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    [ -d "/proc/{{pid}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_process_list:
+  description: "All processes list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ps aux --no-headers | awk '{print $2, $11, $1, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+
+
+get_process_count:
+  description: "Running processes count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ps aux --no-headers | wc -l
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Process Resources
+# -----------------------------------------------------------------------------
+
+get_process_cpu:
+  description: "Process CPU usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o %cpu= 2>/dev/null | awk '{print $1+0}'
+  parser: single_value
+  returns: number
+
+
+get_process_memory:
+  description: "Process memory usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o %mem= 2>/dev/null | awk '{print $1+0}'
+  parser: single_value
+  returns: number
+
+
+get_process_rss:
+  description: "Process RSS memory (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o rss= 2>/dev/null | awk '{print $1+0}'
+  parser: single_value
+  returns: number
+
+
+get_process_vsz:
+  description: "Process virtual memory (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o vsz= 2>/dev/null | awk '{print $1+0}'
+  parser: single_value
+  returns: number
+
+
+get_process_threads:
+  description: "Process thread count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    cat /proc/{{pid}}/status 2>/dev/null | grep "^Threads:" | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+get_process_fds:
+  description: "Process file descriptor count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ls /proc/{{pid}}/fd 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+get_process_uptime:
+  description: "Process runtime"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o etime= 2>/dev/null | awk '{gsub(/^[ \t]+/, ""); print}'
+  parser: single_value
+  returns: string
+
+
+get_process_start_time:
+  description: "Process start time"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o lstart= 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Process Tree
+# -----------------------------------------------------------------------------
+
+get_child_processes:
+  description: "Child process list"
+  type: shell
+  severity: normal
+  args:
+    - name: ppid
+      type: number
+      required: true
+  command: |
+    ps --ppid {{ppid}} -o pid=,comm=,%cpu=,%mem= 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: cpu
+      type: number
+      index: 2
+    - name: memory
+      type: number
+      index: 3
+
+
+get_parent_pid:
+  description: "Parent process PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o ppid= 2>/dev/null | awk '{print $1+0}'
+  parser: single_value
+  returns: number
+
+
+get_process_tree:
+  description: "Process tree (pstree)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    pstree -p {{pid}} 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# Note: send_signal, kill_process, kill_process_force, kill_process_by_name
+#       moved to dangerous-system-operations.yaml
+
+is_process_running_by_name:
+  description: "Check if process is running by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    pgrep -f "{{name}}" > /dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Top Processes
+# -----------------------------------------------------------------------------
+
+get_top_cpu_processes:
+  description: "Top CPU consuming processes"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    ps aux --no-headers | sort -nrk 3 | head -{{count}} | awk '{name=$11; for(i=1;i<=NF;i++){if($i=="-jar"&&i+1<=NF){split($(i+1),a,"/");name=a[length(a)];break}} print $2,$3,$4,name}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: string
+      index: 3
+
+
+get_top_memory_processes:
+  description: "Top memory consuming processes"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    ps aux --no-headers | sort -nrk 4 | head -{{count}} | awk '{name=$11; for(i=1;i<=NF;i++){if($i=="-jar"&&i+1<=NF){split($(i+1),a,"/");name=a[length(a)];break}} print $2,$3,$4,name}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Process Info
+# -----------------------------------------------------------------------------
+
+get_process_cmdline:
+  description: "Process full command line"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    cat /proc/{{pid}}/cmdline 2>/dev/null | tr '\0' ' '
+  parser: single_value
+  returns: string
+
+
+get_process_cwd:
+  description: "Process working directory"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    readlink /proc/{{pid}}/cwd 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_process_exe:
+  description: "Process executable path"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    readlink /proc/{{pid}}/exe 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_process_user:
+  description: "Process running user"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o user= 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+get_process_status:
+  description: "Process status (R/S/D/Z/T)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o stat= 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Process Limits
+# -----------------------------------------------------------------------------
+
+get_process_limits:
+  description: "Process resource limits"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    cat /proc/{{pid}}/limits 2>/dev/null | awk 'NR>1 {print $1"_"$2, $3, $4}' | head -10
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: limit_name
+      type: string
+      index: 0
+    - name: soft
+      type: string
+      index: 1
+    - name: hard
+      type: string
+      index: 2
+
+
+get_process_open_files:
+  description: "Process open file list"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ls -la /proc/{{pid}}/fd 2>/dev/null | awk 'NR>1 {print $NF}'
+  parser: line_separated
+  returns: array
+
+
+get_process_env:
+  description: "Get environment variables of a process"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    cat /proc/{{pid}}/environ 2>/dev/null | tr '\0' '\n' | sort
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+
+
+get_process_env_var:
+  description: "Get specific environment variable of a process"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: name
+      type: string
+      required: true
+  command: |
+    cat /proc/{{pid}}/environ 2>/dev/null | tr '\0' '\n' | grep "^{{name}}=" | cut -d= -f2-
+  parser: single_value
+  returns: string
+
+
+get_process_env_list:
+  description: "Process environment variables list (array)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    cat /proc/{{pid}}/environ 2>/dev/null | tr '\0' '\n' | sort
+  parser: line_separated
+  returns: array

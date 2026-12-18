@@ -1,0 +1,311 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/process/process.yaml (Apache-2.0).
+# Read-only.
+
+# macOS process builtin functions
+
+find_process:
+  description: "Find process by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o pid=,user=,%cpu=,%mem=,args= 2>/dev/null | head -1 | awk '{pid=$1; owner=$2; cpu=$3; mem=$4; $1=$2=$3=$4=""; cmdline=$0; gsub(/^[ \t]+/, "", cmdline); split(cmdline, a, " "); print pid, owner, a[1], cpu, mem, cmdline}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: owner
+      type: string
+      index: 1
+    - name: name
+      type: identifier
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+    - name: cmdline
+      type: string
+      index: 5
+
+
+find_process_by_name:
+  description: "Find processes by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  # Same column-shift avoidance. Matching is on comm (full path), so a path fragment (an app name, say) finds it too.
+  command: |
+    ps -axwwo pid=,user=,pcpu=,pmem=,comm= | grep -i "{{name}}" | grep -v grep | head -10 | awk '{cname=$5; for (i=6;i<=NF;i++) cname=cname" "$i; gsub(/ /,"_",cname); print $1, $2, cname, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: owner
+      type: string
+      index: 1
+    - name: name
+      type: identifier
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+
+
+get_process_list:
+  description: "Process list"
+  type: shell
+  severity: normal
+  args: []
+  # Same column-shift avoidance. `-o ...=` prints no header, so no tail is needed.
+  command: |
+    ps -axwwo pid=,pcpu=,pmem=,comm= | awk '{name=$4; for (i=5;i<=NF;i++) name=name" "$i; gsub(/ /,"_",name); print $1, $2, $3, name}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: identifier
+      index: 3
+
+
+get_process_count:
+  description: "Process count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ps aux | wc -l | awk '{print $1 - 1}'
+  parser: single_value
+  returns: number
+
+
+is_process_running:
+  description: "Check if process is running by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} > /dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_process_running_by_name:
+  description: "Check if process is running by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    pgrep -f "{{name}}" > /dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_process_cpu:
+  description: "Process CPU usage"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o %cpu= 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+get_process_memory:
+  description: "Process memory usage"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o %mem= 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+get_process_rss:
+  description: "Process RSS memory (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -p {{pid}} -o rss= 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+get_process_threads:
+  description: "Process thread count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps -M -p {{pid}} 2>/dev/null | wc -l | awk '{print $1 - 1}'
+  parser: single_value
+  returns: number
+
+
+get_top_cpu_processes:
+  description: "Top processes by CPU usage"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  # The STARTED column of macOS ps has a variable width and contains spaces (e.g. "4 Jun26"), so taking
+  # COMMAND at the `ps aux` position ($11) lands on TIME instead. Name pid/%cpu/%mem/comm with -o and
+  # join comm (last) with the rest of the line, then turn spaces into _ so it is a single token (-ww: no width truncation, comm = full executable path).
+  command: |
+    ps -axwwo pid=,pcpu=,pmem=,comm= | sort -nrk 2 | head -{{count}} | awk '{name=$4; for (i=5;i<=NF;i++) name=name" "$i; gsub(/ /,"_",name); print $1, $2, $3, name}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: identifier
+      index: 3
+
+
+get_top_memory_processes:
+  description: "Top processes by memory usage"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  # Same column-shift avoidance as get_top_cpu_processes; only the sort key differs (%mem, field 3).
+  command: |
+    ps -axwwo pid=,pcpu=,pmem=,comm= | sort -nrk 3 | head -{{count}} | awk '{name=$4; for (i=5;i<=NF;i++) name=name" "$i; gsub(/ /,"_",name); print $1, $2, $3, name}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: identifier
+      index: 3
+
+
+get_child_processes:
+  description: "Child process list"
+  type: shell
+  severity: normal
+  args:
+    - name: ppid
+      type: number
+      required: true
+  command: |
+    pgrep -P {{ppid}} 2>/dev/null | while read pid; do
+      ps -p $pid -o pid=,comm= 2>/dev/null
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: identifier
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Process Environment Variables
+# -----------------------------------------------------------------------------
+
+get_process_env_list:
+  description: "Get environment variables of a process (array)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    ps eww -p {{pid}} 2>/dev/null | tail -1 | tr ' ' '\n' | grep '=' | sort
+  parser: line_separated
+  returns: array
+
+
+get_process_env_var:
+  description: "Get specific environment variable of a process"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    ps eww -p {{pid}} 2>/dev/null | tail -1 | tr ' ' '\n' | grep "^{{name}}=" | cut -d= -f2-
+  parser: single_value
+  returns: string

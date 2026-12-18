@@ -1,0 +1,513 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/process/process.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Process (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Process Query
+# -----------------------------------------------------------------------------
+
+find_process:
+  description: "Find process by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $cim = Get-CimInstance Win32_Process -Filter \"ProcessId={{pid}}\" -ErrorAction SilentlyContinue; $owner = if ($cim) { $o = $cim.GetOwner(); if ($o.User) { $o.User } else { '' } } else { '' }; $totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; $memPct = if ($totalMem -gt 0) { [math]::Round($p.WorkingSet64 / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output (\"$($p.Id) $($p.Name) $owner 0 $memPct Running $($cim.CommandLine)\") }"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+    - name: status
+      type: string
+      index: 5
+    - name: cmdline
+      type: string
+      index: 6
+      rest: true
+
+
+find_process_by_name:
+  description: "Find processes by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; Get-CimInstance Win32_Process -Filter \"Name like '%{{name}}%'\" -ErrorAction SilentlyContinue | ForEach-Object { $o = $_.GetOwner(); $user = if ($o.User) { $o.User } else { '' }; $memPct = if ($totalMem -gt 0) { [math]::Round($_.WorkingSetSize / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output \"$($_.ProcessId) $($_.Name) $user 0 $memPct Running $($_.CommandLine)\" }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+    - name: status
+      type: string
+      index: 5
+    - name: cmdline
+      type: string
+      index: 6
+
+
+is_process_running:
+  description: "Check if process is running by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Get-Process -Id {{pid}} -ErrorAction SilentlyContinue) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+get_process_list:
+  description: "All processes list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object { $o = $_.GetOwner(); $user = if ($o.User) { $o.User } else { '' }; $memPct = if ($totalMem -gt 0) { [math]::Round($_.WorkingSetSize / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output \"$($_.ProcessId) $($_.Name) $user 0 $memPct\" }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: user
+      type: string
+      index: 2
+    - name: cpu
+      type: number
+      index: 3
+    - name: memory
+      type: number
+      index: 4
+
+
+get_process_count:
+  description: "Running processes count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "(Get-Process -ErrorAction SilentlyContinue).Count"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Process Resources
+# -----------------------------------------------------------------------------
+
+get_process_cpu:
+  description: "Process CPU usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { [math]::Round($p.CPU, 2) } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_memory:
+  description: "Process memory usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; if ($totalMem -gt 0) { [math]::Round($p.WorkingSet64 / 1KB / $totalMem * 100, 2) } else { 0 } } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_rss:
+  description: "Process RSS memory (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { [math]::Round($p.WorkingSet64 / 1KB) } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_vsz:
+  description: "Process virtual memory (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { [math]::Round($p.VirtualMemorySize64 / 1KB) } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_threads:
+  description: "Process thread count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $p.Threads.Count } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_fds:
+  description: "Process file descriptor count (handle count)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $p.HandleCount } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_uptime:
+  description: "Process runtime"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $elapsed = (Get-Date) - $p.StartTime; '{0:D2}:{1:D2}:{2:D2}' -f [int]$elapsed.TotalHours, $elapsed.Minutes, $elapsed.Seconds } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_process_start_time:
+  description: "Process start time"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToString('yyyy-MM-dd HH:mm:ss') } else { '' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Process Tree
+# -----------------------------------------------------------------------------
+
+get_child_processes:
+  description: "Child process list"
+  type: shell
+  severity: normal
+  args:
+    - name: ppid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; Get-CimInstance Win32_Process -Filter \"ParentProcessId={{ppid}}\" -ErrorAction SilentlyContinue | ForEach-Object { $memPct = if ($totalMem -gt 0) { [math]::Round($_.WorkingSetSize / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output \"$($_.ProcessId) $($_.Name) 0 $memPct\" }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: cpu
+      type: number
+      index: 2
+    - name: memory
+      type: number
+      index: 3
+
+
+get_parent_pid:
+  description: "Parent process PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$cim = Get-CimInstance Win32_Process -Filter \"ProcessId={{pid}}\" -ErrorAction SilentlyContinue; if ($cim) { $cim.ParentProcessId } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_tree:
+  description: "Process tree (parent chain)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$chain = @(); $cur = {{pid}}; while ($cur -gt 0) { $cim = Get-CimInstance Win32_Process -Filter \"ProcessId=$cur\" -ErrorAction SilentlyContinue; if (-not $cim) { break }; $chain += \"$($cim.ProcessId):$($cim.Name)\"; $cur = $cim.ParentProcessId }; $chain -join ' -> '"
+  parser: single_value
+  returns: string
+
+
+is_process_running_by_name:
+  description: "Check if process is running by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Get-Process -Name \"*{{name}}*\" -ErrorAction SilentlyContinue) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Top Processes
+# -----------------------------------------------------------------------------
+
+get_top_cpu_processes:
+  description: "Top CPU consuming processes"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; Get-Process -ErrorAction SilentlyContinue | Sort-Object CPU -Descending | Select-Object -First {{count}} | ForEach-Object { $memPct = if ($totalMem -gt 0) { [math]::Round($_.WorkingSet64 / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output \"$($_.Id) $([math]::Round($_.CPU, 2)) $memPct $($_.Name)\" }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: string
+      index: 3
+
+
+get_top_memory_processes:
+  description: "Top memory consuming processes"
+  type: shell
+  severity: normal
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$totalMem = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize; Get-Process -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First {{count}} | ForEach-Object { $memPct = if ($totalMem -gt 0) { [math]::Round($_.WorkingSet64 / 1KB / $totalMem * 100, 2) } else { 0 }; Write-Output \"$($_.Id) $([math]::Round($_.CPU, 2)) $memPct $($_.Name)\" }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: cpu
+      type: number
+      index: 1
+    - name: memory
+      type: number
+      index: 2
+    - name: name
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Process Info
+# -----------------------------------------------------------------------------
+
+get_process_cmdline:
+  description: "Process full command line"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$cim = Get-CimInstance Win32_Process -Filter \"ProcessId={{pid}}\" -ErrorAction SilentlyContinue; if ($cim) { $cim.CommandLine } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_process_cwd:
+  description: "Process executable directory (Windows fallback for working directory)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$ep = (Get-CimInstance Win32_Process -Filter \"ProcessId={{pid}}\" -ErrorAction SilentlyContinue).ExecutablePath; if ($ep) { $ep | Split-Path -Parent } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_process_exe:
+  description: "Process executable path"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p -and $p.Path) { $p.Path } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_process_user:
+  description: "Process running user"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$cim = Get-CimInstance Win32_Process -Filter \"ProcessId={{pid}}\" -ErrorAction SilentlyContinue; if ($cim) { $o = $cim.GetOwner(); if ($o.User) { $o.User } else { '' } } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_process_status:
+  description: "Process status (Running/Suspended)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { if ($p.Responding) { 'Running' } else { 'Suspended' } } else { 'NotFound' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Process Limits
+# -----------------------------------------------------------------------------
+
+get_process_open_files:
+  description: "Process open handle count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { $p.HandleCount } else { 0 }"
+  parser: single_value
+  returns: number
+
+
+get_process_env:
+  description: "Get environment variables of a process"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if ($p) { try { $d = if ($p.Id -eq $PID) { [System.Environment]::GetEnvironmentVariables() } else { $p.StartInfo.EnvironmentVariables }; if ($d) { $d.Keys | Sort-Object | ForEach-Object { \"$_=$($d[$_])\" } } } catch { } }"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+
+
+get_process_env_var:
+  description: "Get specific environment variable of a process"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; $k = \"{{name}}\"; if ($p -and $k) { try { $d = if ($p.Id -eq $PID) { [System.Environment]::GetEnvironmentVariables() } else { $p.StartInfo.EnvironmentVariables }; if ($d -and $null -ne $d[$k]) { $d[$k] } else { '' } } catch { '' } } else { '' }"
+  parser: single_value
+  returns: string

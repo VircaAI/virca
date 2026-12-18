@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/storage/mount.yaml (Apache-2.0).
+# Read-only.
+
+# macOS mount functions
+
+get_mount_points:
+  description: "Mount point list (real filesystems only, excludes devfs/autofs/proc)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    mount | while read line; do
+      device=$(echo "$line" | awk '{print $1}')
+      mount_point=$(echo "$line" | awk '{print $3}')
+      fs_type=$(echo "$line" | sed 's/.*(\([^,]*\).*/\1/')
+      case "$fs_type" in
+        devfs|autofs|procfs|fdesc|kernfs|union) continue ;;
+      esac
+      [ -d "$mount_point" ] || continue
+      if echo "$line" | grep -q "read-only"; then
+        readonly="true"
+      else
+        readonly="false"
+      fi
+      echo "$device $mount_point $fs_type $readonly"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mount_point
+      type: string
+      index: 1
+    - name: fs_type
+      type: string
+      index: 2
+    - name: readonly
+      type: bool
+      index: 3
+
+
+get_mounts:
+  description: "Mount list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    df -Yl | tail -n +2 | awk '{
+      used_percent = ($3 > 0) ? int($3 * 100 / ($3 + $4)) : 0;
+      print $1, $9, $2, $3, $4, used_percent
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+    - name: used
+      type: number
+      index: 3
+    - name: available
+      type: number
+      index: 4
+    - name: usage_percent
+      type: number
+      index: 5
+
+
+get_mount_info:
+  description: "Mount info for path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    # Pull the details from the mount command
+    mount_line=$(mount | grep " {{path}} " 2>/dev/null || mount | grep "on {{path}}" 2>/dev/null | head -1)
+    if [ -n "$mount_line" ]; then
+      device=$(echo "$mount_line" | awk '{print $1}')
+      mount_point=$(echo "$mount_line" | awk '{print $3}')
+      # Extract the type and options
+      fs_type=$(echo "$mount_line" | sed -n 's/.*(\([^,]*\).*/\1/p')
+      options=$(echo "$mount_line" | sed -n 's/.*([^,]*, \(.*\))/\1/p')
+      echo "$device $mount_point $fs_type $options"
+    else
+      echo "- {{path}} - -"
+    fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mount_point
+      type: string
+      index: 1
+    - name: fs_type
+      type: string
+      index: 2
+    - name: options
+      type: string
+      index: 3
+
+
+is_mounted:
+  description: "Check if mounted"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    df "{{path}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_mount_type:
+  description: "Mount filesystem type"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    df -Yl "{{path}}" 2>/dev/null | tail -1 | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+get_nfs_mounts:
+  description: "NFS mount list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    mount | grep -i nfs | awk '{print $1, $3}' 2>/dev/null || true
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: source
+      type: string
+      index: 0
+    - name: mount_point
+      type: string
+      index: 1

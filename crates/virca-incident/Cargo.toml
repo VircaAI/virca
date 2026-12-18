@@ -1,0 +1,16 @@
+[package]
+name = "virca-incident"
+description = "Alert intake engine: adapters (mapping definitions), incidents by time window and group key, rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+chrono.workspace = true
