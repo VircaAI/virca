@@ -97,8 +97,8 @@ SOFTWARE.
 // it. Keyed by version so that an upgrade that still ships no file never reuses another release's
 // copyright notice.
 const UPSTREAM_LICENSES = new Map([
-  // https://github.com/meta/astryx/blob/v0.7.21/LICENSE
-  ["npm:@astryxdesign/core@0.7.21", `MIT License\n\nCopyright (c) 2026 Meta Platforms, Inc.\n\n${MIT_TERMS}`],
+  // https://github.com/meta/astryx/blob/v0.7.22/LICENSE
+  ["npm:@astryxdesign/core@0.7.22", `MIT License\n\nCopyright (c) 2026 Meta Platforms, Inc.\n\n${MIT_TERMS}`],
   // https://github.com/facebook/stylex/blob/d7e6174c5384c64b87bc5fde1f57eedd7c11c5aa/LICENSE
   ["npm:@stylexjs/stylex@0.19.2", `MIT License\n\nCopyright (c) Meta Platforms, Inc. and affiliates.\n\n${MIT_TERMS}`],
   // https://github.com/tokio-rs/valuable/blob/v0.1.1/LICENSE

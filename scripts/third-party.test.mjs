@@ -140,7 +140,7 @@ function listingOf(text, name, version) {
 }
 
 const pinned = [
-  ["@astryxdesign/core", "0.7.21", "Copyright (c) 2026 Meta Platforms, Inc."],
+  ["@astryxdesign/core", "0.7.22", "Copyright (c) 2026 Meta Platforms, Inc."],
   ["@stylexjs/stylex", "0.19.2", "Copyright (c) Meta Platforms, Inc. and affiliates."],
   ["valuable", "0.1.1", "Copyright (c) 2021 Valuable Contributors"],
 ];
@@ -157,9 +157,9 @@ test("another version, or a package with its own file, never gets the pinned tex
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "virca-unpinned-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const astryx = (p) => p.name === "@astryxdesign/core";
-  const bumped = vserv.npm.map((p) => (astryx(p) ? { ...p, version: "0.7.22", dir } : p));
+  const bumped = vserv.npm.map((p) => (astryx(p) ? { ...p, version: "0.7.23", dir } : p));
   const text = renderNotices({ ...vserv, npm: bumped });
-  assert.match(listingOf(text, "@astryxdesign/core", "0.7.22"), /ships no license file/);
+  assert.match(listingOf(text, "@astryxdesign/core", "0.7.23"), /ships no license file/);
   assert.ok(!text.includes("Copyright (c) 2026 Meta Platforms, Inc."));
 
   fs.writeFileSync(path.join(dir, "LICENSE"), "Own license\n");
