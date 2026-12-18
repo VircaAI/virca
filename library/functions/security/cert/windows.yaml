@@ -1,0 +1,348 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/security/tls/cert.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Certificate Monitoring (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Remote Certificate (TLS)
+# -----------------------------------------------------------------------------
+
+cert_expiry_days:
+  description: "Days until certificate expires for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      if (Get-Command openssl -ErrorAction SilentlyContinue) {
+        $expiry = (cmd /c "echo | openssl s_client -connect {{host}}:{{port}} -servername {{host}} 2>NUL | openssl x509 -noout -enddate 2>NUL") -replace 'notAfter=', ''
+        if (-not $expiry) { Write-Output -1; exit }
+        $expDate = [datetime]::ParseExact($expiry.Trim(), 'MMM  d HH:mm:ss yyyy zzz', [System.Globalization.CultureInfo]::InvariantCulture, 'AllowInnerWhite')
+        Write-Output ([math]::Floor(($expDate - (Get-Date)).TotalDays))
+      } else {
+        $req = [Net.HttpWebRequest]::Create("https://{{host}}:{{port}}/")
+        $req.ServerCertificateValidationCallback = { $true }
+        try { $req.GetResponse().Dispose() } catch { }
+        $cert = $req.ServicePoint.Certificate
+        if ($cert) {
+          $expDate = [datetime]::ParseExact($cert.GetExpirationDateString(), 'ddd MMM dd HH:mm:ss yyyy', [System.Globalization.CultureInfo]::InvariantCulture, 'AllowInnerWhite')
+          Write-Output ([math]::Floor(($expDate - (Get-Date)).TotalDays))
+        } else { Write-Output -1 }
+      }
+    } catch { Write-Output -1 }
+  parser: single_value
+  returns: number
+
+
+cert_info:
+  description: "Certificate subject, issuer, dates for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      $tcpClient = New-Object Net.Sockets.TcpClient("{{host}}", {{port}})
+      $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+      $sslStream.AuthenticateAsClient("{{host}}")
+      $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($sslStream.RemoteCertificate)
+      $sslStream.Dispose(); $tcpClient.Dispose()
+      $san = ($cert.Extensions | Where-Object { $_.Oid.FriendlyName -eq 'Subject Alternative Name' } | Select-Object -First 1)
+      $sanVal = if ($san) { $san.Format($false) } else { "" }
+      Write-Output "$($cert.Subject)|$($cert.Issuer)|$($cert.NotBefore)|$($cert.NotAfter)|$($cert.SerialNumber)|$sanVal"
+    } catch { Write-Output "|||||||" }
+  parser: delimiter_separated
+  delimiter: "|"
+  returns: struct
+  fields:
+    - name: subject
+      type: string
+      index: 0
+    - name: issuer
+      type: string
+      index: 1
+    - name: not_before
+      type: string
+      index: 2
+    - name: not_after
+      type: string
+      index: 3
+    - name: serial
+      type: string
+      index: 4
+    - name: san
+      type: string
+      index: 5
+
+
+cert_is_expired:
+  description: "Check if certificate is expired for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      $tcpClient = New-Object Net.Sockets.TcpClient("{{host}}", {{port}})
+      $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+      $sslStream.AuthenticateAsClient("{{host}}")
+      $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($sslStream.RemoteCertificate)
+      $sslStream.Dispose(); $tcpClient.Dispose()
+      if ($cert.NotAfter -lt (Get-Date)) { Write-Output "true" } else { Write-Output "false" }
+    } catch { Write-Output "true" }
+  parser: single_value
+  returns: bool
+
+
+cert_chain:
+  description: "Certificate chain for host:port (subject + issuer per cert)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      $tcpClient = New-Object Net.Sockets.TcpClient("{{host}}", {{port}})
+      $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+      $sslStream.AuthenticateAsClient("{{host}}")
+      $chain = New-Object Security.Cryptography.X509Certificates.X509Chain
+      $chain.Build($sslStream.RemoteCertificate) | Out-Null
+      $sslStream.Dispose(); $tcpClient.Dispose()
+      $i = 0
+      $chain.ChainElements | ForEach-Object {
+        $cert = $_.Certificate
+        Write-Output "$i $($cert.Subject)|$($cert.Issuer)|$($cert.NotAfter)"
+        $i++
+      }
+    } catch { }
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 2
+  returns: array
+  fields:
+    - name: depth
+      type: number
+      index: 0
+    - name: detail
+      type: string
+      index: 1
+
+
+cert_san:
+  description: "Subject Alternative Names for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      $tcpClient = New-Object Net.Sockets.TcpClient("{{host}}", {{port}})
+      $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+      $sslStream.AuthenticateAsClient("{{host}}")
+      $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($sslStream.RemoteCertificate)
+      $sslStream.Dispose(); $tcpClient.Dispose()
+      $san = $cert.Extensions | Where-Object { $_.Oid.FriendlyName -eq 'Subject Alternative Name' } | Select-Object -First 1
+      if ($san) {
+        $san.Format($false) -split ',\s*' | ForEach-Object {
+          $_ -replace 'DNS Name=', '' -replace 'IP Address=', ''
+        } | Where-Object { $_ }
+      }
+    } catch { }
+  parser: line_separated
+  returns: array
+
+
+cert_protocol:
+  description: "Negotiated TLS protocol and cipher for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    try {
+      $tcpClient = New-Object Net.Sockets.TcpClient("{{host}}", {{port}})
+      $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+      $sslStream.AuthenticateAsClient("{{host}}")
+      $proto = $sslStream.SslProtocol.ToString()
+      $cipher = $sslStream.CipherAlgorithm.ToString()
+      $sslStream.Dispose(); $tcpClient.Dispose()
+      Write-Output "$proto $cipher"
+    } catch { Write-Output "unknown unknown" }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: protocol
+      type: string
+      index: 0
+    - name: cipher
+      type: string
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Local Certificate File
+# -----------------------------------------------------------------------------
+
+cert_file_expiry_days:
+  description: "Days until local certificate file expires"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    try {
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("{{path}}")
+      Write-Output ([math]::Floor(($cert.NotAfter - (Get-Date)).TotalDays))
+    } catch { Write-Output -1 }
+  parser: single_value
+  returns: number
+
+
+cert_file_info:
+  description: "Certificate file subject, issuer, dates"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    try {
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("{{path}}")
+      $san = ($cert.Extensions | Where-Object { $_.Oid.FriendlyName -eq 'Subject Alternative Name' } | Select-Object -First 1)
+      $sanVal = if ($san) { $san.Format($false) } else { "" }
+      Write-Output "$($cert.Subject)|$($cert.Issuer)|$($cert.NotBefore)|$($cert.NotAfter)|$($cert.SerialNumber)|$sanVal"
+    } catch { Write-Output "|||||||" }
+  parser: delimiter_separated
+  delimiter: "|"
+  returns: struct
+  fields:
+    - name: subject
+      type: string
+      index: 0
+    - name: issuer
+      type: string
+      index: 1
+    - name: not_before
+      type: string
+      index: 2
+    - name: not_after
+      type: string
+      index: 3
+    - name: serial
+      type: string
+      index: 4
+    - name: san
+      type: string
+      index: 5
+
+
+cert_file_is_expired:
+  description: "Check if local certificate file is expired"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    try {
+      $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("{{path}}")
+      if ($cert.NotAfter -lt (Get-Date)) { Write-Output "true" } else { Write-Output "false" }
+    } catch { Write-Output "true" }
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Batch Check
+# -----------------------------------------------------------------------------
+
+cert_check_hosts:
+  description: "Check expiry days for multiple hosts (comma-separated)"
+  type: shell
+  severity: normal
+  timeout: 60
+  args:
+    - name: hosts
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    "{{hosts}}" -split ',' | ForEach-Object {
+      $h = $_.Trim()
+      if (-not $h) { return }
+      try {
+        $tcpClient = New-Object Net.Sockets.TcpClient($h, {{port}})
+        $sslStream = New-Object Net.Security.SslStream($tcpClient.GetStream(), $false, { $true })
+        $sslStream.AuthenticateAsClient($h)
+        $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($sslStream.RemoteCertificate)
+        $sslStream.Dispose(); $tcpClient.Dispose()
+        $days = [math]::Floor(($cert.NotAfter - (Get-Date)).TotalDays)
+        Write-Output "$h $days"
+      } catch { Write-Output "$h -1" }
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: host
+      type: string
+      index: 0
+    - name: days
+      type: number
+      index: 1

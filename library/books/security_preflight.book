@@ -1,0 +1,93 @@
+/**
+ * @name        = security_preflight
+ * @description = Before scanning: what there is to scan (OS packages, container images, application
+ *   directories with their size and JAR count, local filesystems only), which scanners are installed,
+ *   and whether the host can take a scan now (load, CPU, IO wait, memory). Read-only and light; run it
+ *   before the first scan and to pick a scan time.
+ * @param       = dirs: string, optional, "Application directories to size (default /opt /srv /usr/local /var/www /home)"
+ * @param       = max_cpu_pct: number, optional, "Busy above this CPU busy % (default 70)"
+ * @param       = max_iowait_pct: number, optional, "Busy above this IO wait % (default 20)"
+ * @param       = min_mem_mb: number, optional, "Busy below this available memory in MB (default 1024)"
+ * @param       = max_psi: number, optional, "Busy above this PSI pressure % for CPU, IO or memory (default 20)"
+ * @param       = max_size_mb: number, optional, "Paths up to this size go to security_scan_paths, larger ones to security_scan_full (default 5000)"
+ * @timeout     = 300
+ */
+// SPDX-License-Identifier: Apache-2.0
+import scan_scope;
+import trivy;
+import grype;
+import syft;
+
+ACTION "Security scan preflight" {
+  STEP "scanners" {
+    report({scanners: {trivy: is_trivy_installed(), grype: is_grype_installed(), syft: is_syft_installed()},
+            trivy_db_age_hours: trivy_db_age(), grype_db_age_hours: grype_db_age()});
+    ok("scanners");
+  }
+  STEP "targets" {
+    let rows = [];
+    if param("dirs", "") == "" {
+      rows = scan_targets();
+    } else {
+      rows = scan_targets(param("dirs", ""));
+    }
+    let mb = 0;
+    let jars = 0;
+    for r in rows {
+      if r.kind == "dir" {
+        mb = mb + r.size_mb;
+        jars = jars + r.count;
+      }
+    }
+    let small = [];
+    let large = [];
+    for r in rows {
+      if r.kind == "dir" && r.note == "-" {
+        if r.size_mb <= num(param("max_size_mb", 5000)) {
+          small = arr_add(small, r.name);
+        } else {
+          large = arr_add(large, r.name);
+        }
+      }
+    }
+    report({targets: rows, app_dirs_mb: mb, jar_files: jars,
+            advice: {os_packages: "security_scan (minor)", paths: small, paths_book: "security_scan_paths (warning)",
+                     large_paths: large, large_paths_book: "security_scan_full (major)"}});
+    ok(str(len(rows)) + " targets, " + str(mb) + " MB in application directories");
+  }
+  STEP "load" {
+    let l = scan_load();
+    let why = [];
+    if l.cpu_busy_pct > num(param("max_cpu_pct", 70)) {
+      why = arr_add(why, "CPU busy " + str(l.cpu_busy_pct) + "%");
+    }
+    if l.cpu_psi > num(param("max_psi", 20)) {
+      why = arr_add(why, "CPU pressure " + str(l.cpu_psi) + "%");
+    }
+    if l.iowait_pct > num(param("max_iowait_pct", 20)) {
+      why = arr_add(why, "IO wait " + str(l.iowait_pct) + "%");
+    }
+    if l.io_psi > num(param("max_psi", 20)) {
+      why = arr_add(why, "IO pressure " + str(l.io_psi) + "%");
+    }
+    if l.mem_available_mb < num(param("min_mem_mb", 1024)) {
+      why = arr_add(why, "available memory " + str(l.mem_available_mb) + " MB");
+    }
+    if l.mem_psi > num(param("max_psi", 20)) {
+      why = arr_add(why, "memory pressure " + str(l.mem_psi) + "%");
+    }
+    if l.scanners_running > 0 {
+      why = arr_add(why, "a scanner is already running");
+    }
+    if l.cpus < 2 {
+      why = arr_add(why, "one CPU only: a scan competes with the services");
+    }
+    report({load: l, busy: len(why) > 0, reasons: why});
+    if len(why) > 0 {
+      warn("not now: " + str(why) + "; pick a quieter time");
+      ok("busy");
+    } else {
+      ok("can scan now");
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: mysql
+title: "MySQL / MariaDB database"
+role: db
+description: "MySQL or MariaDB: version, processes, port, mysqladmin ping. Queries inside the database come later with credentials."
+detect:
+  processes: [mysqld, mariadbd]
+  packages: [mysql, mysql-server, mariadb, mariadb-server, mysql-community-server]
+tags: [role=db]
+functions: [mysql_basic]
+books: [mysql_check]

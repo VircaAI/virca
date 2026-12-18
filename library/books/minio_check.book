@@ -1,0 +1,20 @@
+/**
+ * @name        = minio_check
+ * @description = MinIO through the mc client: installed, version, uptime, disk use, buckets. Read-only.
+ * @param       = alias: string, optional, "mc alias of the server (default local)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import minio;
+
+ACTION "MinIO check" {
+  STEP "server" {
+    let a = param("alias", "local");
+    if minio_is_installed() {
+      report({version: minio_version(a), uptime: minio_uptime(a), disk: minio_disk_usage(a), buckets: minio_buckets(a)});
+    } else {
+      report({installed: false});
+    }
+    ok("server");
+  }
+}

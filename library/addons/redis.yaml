@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: redis
+title: "Redis"
+role: cache
+description: "Redis: version, processes, port, ping, memory, clients, replication."
+detect:
+  processes: [redis-server]
+  packages: [redis, redis-server]
+tags: [role=cache]
+functions: [redis_basic, redis]
+books: [redis_check]

@@ -1,0 +1,20 @@
+/**
+ * @name        = kong_check
+ * @description = Kong gateway through its Admin API: reachable, version, database, services and routes count. Read-only.
+ * @param       = admin_url: string, optional, "Admin API URL (default http://localhost:8001)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import kong;
+
+ACTION "Kong check" {
+  STEP "gateway" {
+    let u = param("admin_url", "http://localhost:8001");
+    if kong_is_available(u) {
+      report({version: kong_version(u), database: kong_db_status(u), services: kong_service_count(u), routes: kong_route_count(u)});
+    } else {
+      report({available: false, admin_url: u});
+    }
+    ok("gateway");
+  }
+}

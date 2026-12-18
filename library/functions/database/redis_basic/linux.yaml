@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: redis (linux). Read-only checks.
+env:
+  LANG: C
+
+redis_version:
+  description: "Redis server version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v redis-server >/dev/null && redis-server --version | sed 's/.*v=\([^ ]*\).*/\1/' || echo 'not found'
+  parser: single_value
+  returns: string
+
+redis_process_count:
+  description: "Number of running processes whose command matches redis-server"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$f" 2>/dev/null; echo; done | grep -cE -- '[r]edis-server' || true
+  parser: single_value
+  returns: number
+
+redis_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    awk -v p="$(printf ':%04X' {{port}})" '$4 == "0A" && substr($2, length($2) - 4) == p' /proc/net/tcp /proc/net/tcp6 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+redis_ping:
+  description: "Answer of redis-cli PING on the local server"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v redis-cli >/dev/null && (redis-cli ping 2>&1 | head -n 1) || echo 'redis-cli not installed'
+  parser: single_value
+  returns: string

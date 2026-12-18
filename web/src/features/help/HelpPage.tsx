@@ -1,0 +1,1011 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { useQuery } from "@tanstack/react-query";
+import { Check, Copy, KeyRound, Search } from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import { api, appOriginPath } from "../../api/client";
+import { PageLayout } from "../../components/layout/PageLayout";
+import type { OverviewResponse } from "../../api/types";
+import { Badge, SeverityPill } from "../../components/ui/Badge";
+import { Button } from "../../components/ui/Button";
+import { Skeleton } from "../../components/ui/Card";
+import { FieldError, Input } from "../../components/ui/Input";
+import { useToast } from "../../components/ui/Toast";
+import { cn } from "../../lib/format";
+import { stepLabel } from "../settings/core/PolicyRules";
+import { ApprovalHelp } from "./ApprovalHelp";
+import { StepOptions } from "./StepOptions";
+import { VgentHelp } from "./VgentHelp";
+import { SubNav } from "../../components/layout/SubNav";
+import { navigate } from "../../router/hashRouter";
+import type { RoutePageProps } from "../../router/routes";
+import type { McpTokenRecord } from "../users/ApproverDialog";
+
+export interface SetupStep {
+  key: string;
+  title: string;
+  required: boolean;
+  state: string;
+  facts: string;
+  next: string;
+  tools?: string[];
+  person?: string;
+  can?: boolean;
+  prompt?: string | null;
+}
+
+export interface SetupStatusApiResponse {
+  complete: boolean;
+  next_step: string | null;
+  steps: SetupStep[];
+  later: Array<{ title: string; command: string }>;
+  how_to_lead?: string;
+}
+
+interface BuiltinDoc {
+  category: string;
+  name: string;
+  args: string;
+  returns: string;
+  description: string;
+}
+
+interface ReferenceTopicResponse {
+  topic?: string;
+  text?: string;
+  builtins?: BuiltinDoc[];
+  role_names?: string[];
+  role_info?: Array<{ name: string; description: string; decide_max: string; builtin: boolean }>;
+  roles?: Array<Record<string, string>>;
+  approval?: {
+    free_max: string;
+    rules: Array<{ when: string; steps: string[] }>;
+    default_steps: string[];
+    familiar: { new_host_days: number; window_days: number; min_success: number };
+    default_approvers: string[];
+  };
+}
+
+const HELP_SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, string]>]> = [
+  [
+    "Start here",
+    [
+      ["start", "Getting started"],
+      ["overview", "How VIRCA works"],
+      ["setup", "Set up VIRCA"],
+      ["roles", "Roles and permissions"],
+      ["approval", "How approval works"],
+    ],
+  ],
+  [
+    "Use",
+    [
+      ["ask", "Ask and the AI runner"],
+      ["vgent", "VGENT on hosts: runs and settings"],
+    ],
+  ],
+  [
+    "Write",
+    [
+      ["function", "Host Functions (YAML)"],
+      ["actionbook", "Host Books (ActionBook .book)"],
+      ["actionflow", "Workflows (ActionFlow .flow)"],
+    ],
+  ],
+  ["Reference", [["builtins", "Built-in functions"]]],
+];
+
+const ALL_TOPICS = HELP_SECTIONS.flatMap(([, items]) => items);
+
+export function buildGettingStartedCommand(token: string, origin?: string): string {
+  const base = origin ?? appOriginPath();
+  return `claude mcp add --transport http -s local virca ${base}/mcp --header "Authorization: Bearer ${token}"`;
+}
+
+const WIDE_HELP_TOPICS = new Set(["roles", "builtins", "setup"]);
+
+export function HelpPage({ me, route }: RoutePageProps) {
+  const rawTopic = route.segments[0];
+  const topic = ALL_TOPICS.some(([k]) => k === rawTopic) ? (rawTopic as string) : "start";
+  const title = ALL_TOPICS.find(([k]) => k === topic)?.[1] ?? "Getting started";
+
+  useEffect(() => {
+    if (rawTopic !== topic) navigate(`help/${topic}`, true);
+  }, [rawTopic, topic]);
+  const canManageTokens = me.permissions.includes("tokens.manage");
+
+  return (
+    <PageLayout
+      archetype="docs" wide={WIDE_HELP_TOPICS.has(topic)} tocKey={topic} className="virca-docs"
+      subNav={
+        <div className="virca-stack">
+          <SubNav
+            label="Help topics"
+            base="help"
+            current={topic}
+            groups={HELP_SECTIONS.map(([group, items]) => ({
+              group,
+              items: items.map(([key, label]) => ({ key, label })),
+            }))}
+          />
+          <p className="px-2.5 pt-2 border-t border-[var(--border-default)] text-[11px] text-[var(--text-muted)] m-0">
+            AI tools read the same content over MCP (<code className="font-mono">get_reference</code>) or{" "}
+            <code className="font-mono">GET /api/reference/:topic</code>.
+          </p>
+        </div>
+      }
+    >
+      {topic === "start" && <GettingStartedView canManageTokens={canManageTokens} vgentPort={me.vgent_port} />}
+      {topic === "overview" && <HowItWorksView />}
+      {topic === "ask" && <AskHelpView />}
+      {topic !== "start" && topic !== "overview" && topic !== "ask" && (
+        <ReferenceTopicView key={topic} topic={topic} title={title} me={me} />
+      )}
+    </PageLayout>
+  );
+}
+
+function HelpHeader({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <header className="virca-docs-header">
+      <h2 data-toc-ignore className="m-0 text-[length:var(--fs-page)] tracking-[-0.015em] font-semibold text-[var(--ink-1)]">
+        {title}
+      </h2>
+      {children}
+    </header>
+  );
+}
+
+function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: boolean; vgentPort: number }) {
+  const [setupToken, setSetupToken] = useState<{ name: string; token: string } | null>(null);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenErr, setTokenErr] = useState<string | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const statusQ = useQuery({
+    queryKey: ["help", "setup-status"],
+    queryFn: () => api.get<SetupStatusApiResponse>("/api/setup-status").catch(() => null),
+  });
+
+  const st = statusQ.data;
+  const host = typeof window !== "undefined" ? window.location.hostname : "localhost";
+  const commandText = buildGettingStartedCommand(setupToken?.token ?? "<token>");
+
+  async function handleCreateSetupToken() {
+    setTokenBusy(true);
+    setTokenErr(null);
+    try {
+      const { tokens } = await api
+        .get<{ tokens: McpTokenRecord[] }>("/api/mcp-tokens")
+        .catch(() => ({ tokens: [] as McpTokenRecord[] }));
+      const existing = new Set(tokens.map((t) => t.name));
+      let name = "ai_setup";
+      for (let i = 2; existing.has(name); i += 1) {
+        name = `ai_setup_${i}`;
+      }
+      const created = await api.post<{ name: string; token: string }>("/api/mcp-tokens", {
+        name,
+        role: "ai-setup",
+        expires_hours: 24,
+      });
+      setSetupToken(created);
+      setCopiedCmd(false);
+    } catch (e) {
+      setTokenErr(e instanceof Error ? e.message : "Failed to create setup token");
+    } finally {
+      setTokenBusy(false);
+    }
+  }
+
+  function handleCopyCommand() {
+    if (commandText.includes("<token>")) return;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(commandText);
+    }
+    setCopiedCmd(true);
+  }
+
+  const nextStep = st?.steps.find((x) => x.key === st.next_step);
+  const optionalSteps = st?.steps.filter((x) => !x.required) ?? [];
+  const requiredSteps = st?.steps.filter((x) => x.required) ?? [];
+  const requiredDone = requiredSteps.filter((x) => x.state === "done").length;
+
+  return (
+    <>
+      <HelpHeader title="Getting started" />
+      <div className="virca-stack text-xs text-[var(--text-secondary)] leading-relaxed">
+        <p className="m-0">
+          VIRCA runs automation on your servers safely: <strong>AI writes</strong> functions, ActionBooks, and
+          ActionFlows, <strong>people decide</strong> through roles and approval lines, and{" "}
+          <strong>VIRCA executes</strong> with every step in Audit.
+        </p>
+
+        {st && (
+          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong className="text-[var(--text-primary)]">
+                {st.complete
+                  ? "Setup is complete."
+                  : `Setup: ${st.steps.filter((x) => x.state === "done").length} of ${st.steps.length} steps done.`}
+              </strong>{" "}
+              {nextStep && <span>Next: {nextStep.title}.</span>}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate("help/setup")}
+              className="text-[var(--accent)] hover:underline font-medium cursor-pointer"
+            >
+              See the checklist
+            </button>
+          </div>
+        )}
+
+        <section className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">1. Connect a host</h3>
+          <p className="m-0">
+            Install the VGENT package (<code className="font-mono">virca-vgent-…tar.gz</code>) on each server and point
+            it at this vserv:
+          </p>
+          <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono text-xs overflow-x-auto text-[var(--text-primary)]">
+            {`mkdir -p ~/virca && cd ~/virca\ntar xzf virca-vgent-<version>-<os>-<arch>.tar.gz      # creates ./vgent\nvgent/bin/virca.sh start --vserv ${host}:${vgentPort}`}
+          </pre>
+          <p>
+            On Windows, use <code>{`bin\\virca.ps1 start -Vserv ${host}:${vgentPort}`}</code>. See{" "}
+            <a className="text-[var(--accent)]" href="#help/vgent">
+              VGENT on hosts
+            </a>{" "}
+            for settings and limits.
+          </p>
+          <p>
+            Started this way, VGENT does not come back after a reboot or a crash. To have the host start it, register it
+            with systemd, launchd or a scheduled task: the steps are in <code>vgent/doc/INSTALL.md</code>.
+          </p>
+        </section>
+
+        <section className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">2. Let an AI tool set up with you</h3>
+          <p className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
+            Setup is done{" "}
+            <strong className="text-[var(--text-primary)]">through an AI tool connected with a setup token</strong>{" "}
+            (role <code className="font-mono">ai-setup</code>). It builds the settings, hosts, groups, and checks;{" "}
+            <strong className="text-[var(--text-primary)]">you decide</strong> what it proposes. Keep using{" "}
+            <strong className="text-[var(--text-primary)]">this token and this folder for any setup work later</strong>{" "}
+            too: a daily token such as <code className="font-mono">operator</code> cannot do setup.
+          </p>
+
+          <ol className="list-decimal pl-5 virca-stack m-0">
+            <li>
+              <strong className="text-[var(--text-primary)]">Make an empty folder</strong> and go into it:
+              <pre className="mt-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]">
+                mkdir -p ~/virca/setup &amp;&amp; cd ~/virca/setup
+              </pre>
+            </li>
+            <li>
+              <strong className="text-[var(--text-primary)]">Create a setup token</strong> (role{" "}
+              <code className="font-mono">ai-setup</code>, valid for 24 hours; extend it in MCP → Tokens → Temporary
+              when it ends):
+              {canManageTokens ? (
+                <div className="mt-2 virca-stack">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => void handleCreateSetupToken()}
+                      disabled={tokenBusy || Boolean(setupToken)}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {tokenBusy ? "Creating..." : "Create setup token"}
+                    </Button>
+                    <span className="text-[var(--text-muted)]">
+                      {setupToken ? (
+                        <>
+                          Token <strong className="text-[var(--text-primary)]">{setupToken.name}</strong> created, valid
+                          for 24 hours, and filled into the command below. Copy it now: it is not shown again.
+                        </>
+                      ) : (
+                        "The token is shown once, filled into the command of the next step."
+                      )}
+                    </span>
+                  </div>
+                  <FieldError message={tokenErr} />
+                </div>
+              ) : (
+                <p className="mt-1 text-[var(--text-muted)] m-0">
+                  Ask an admin for one; it is created in MCP with New token.
+                </p>
+              )}
+            </li>
+            <li>
+              <div className="virca-stack">
+                <div>
+                  <strong className="text-[var(--text-primary)]">Connect Claude Code</strong> to this vserv (run it in
+                  that folder):
+                </div>
+                <div className="virca-command flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2">
+                  <pre
+                    data-testid="getting-started-cmd"
+                    className="m-0 flex-1 font-mono text-xs whitespace-pre-wrap break-all text-[var(--text-primary)]"
+                  >
+                    {commandText}
+                  </pre>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={canManageTokens && !setupToken}
+                    title={canManageTokens && !setupToken ? "Create a setup token first (step 2)" : "Copy command"}
+                    onClick={handleCopyCommand}
+                  >
+                    {copiedCmd ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedCmd ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+                {canManageTokens && !setupToken && (
+                  <p className="m-0 text-[var(--text-muted)]">
+                    Do step 2 first: <strong>Create setup token</strong> fills &lt;token&gt; in this command, then Copy
+                    turns on.
+                  </p>
+                )}
+                <p className="m-0 text-[var(--text-muted)]">
+                  Already added (for example with <code className="font-mono">&lt;token&gt;</code>, or an old token)?
+                  Remove it first, then add again:
+                </p>
+                <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]">
+                  claude mcp remove virca -s local
+                </pre>
+              </div>
+            </li>
+            <li>
+              <strong className="text-[var(--text-primary)]">Start Claude Code</strong> in the same folder:
+              <pre className="mt-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]">
+                claude
+              </pre>
+            </li>
+            <li>
+              <strong className="text-[var(--text-primary)]">Start the setup</strong>: type this in Claude Code (or just
+              say hello):
+              <pre className="mt-3 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2 font-mono text-xs text-[var(--accent)] font-semibold">
+                /mcp__virca__setup
+              </pre>
+            </li>
+          </ol>
+
+          {optionalSteps.length > 0 && (
+            <div className="virca-stack pt-2">
+              <p className="m-0">
+                <strong className="text-[var(--text-primary)]">When it is done</strong>, run the others when you need
+                them, <strong className="text-[var(--text-primary)]">in the same folder with the setup token</strong>:
+              </p>
+              <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+                <table className="virca-table">
+                  <thead>
+                    <tr>
+                      <th>Command</th>
+                      <th>What it does</th>
+                      <th>Now</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td className="font-mono whitespace-nowrap">/mcp__virca__setup</td>
+                      <td>The whole setup, step by step</td>
+                      <td>
+                        {requiredDone === requiredSteps.length ? (
+                          <Badge tone="ok">Done</Badge>
+                        ) : (
+                          <span className="text-[var(--text-muted)]">
+                            {requiredDone} of {requiredSteps.length} required steps
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                    {optionalSteps.map((x) => (
+                      <tr key={x.key}>
+                        <td className="font-mono whitespace-nowrap">/mcp__virca__setup_{x.key}</td>
+                        <td>{x.title.replace(/\s*\((optional|repeat[^)]*)\)\s*$/, "")}</td>
+                        <td>
+                          {x.state === "done" ? (
+                            <Badge tone="ok">Done</Badge>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">Not yet</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <LibraryGuide />
+        <section className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">3. Your part as a person</h3>
+          <ul className="list-disc pl-5 space-y-1 m-0">
+            <li>
+              Check hosts in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("hosts")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Hosts
+              </button>{" "}
+              and remove any you do not recognize.
+            </li>
+            <li>
+              Apply or reject proposals in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("settings/proposals")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Settings → Proposals
+              </button>
+              .
+            </li>
+            <li>
+              Review runs in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("approvals")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Approvals
+              </button>{" "}
+              and deploy and function requests in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("requests")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Requests
+              </button>
+              .
+            </li>
+            <li>
+              Check approver chains in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("settings/chain")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Settings → Approver chain
+              </button>{" "}
+              and{" "}
+              <button
+                type="button"
+                onClick={() => navigate("settings/lines")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Approval lines
+              </button>
+              .
+            </li>
+            <li>
+              An administrator can connect Slack in <a className="text-[var(--accent-ink)] underline" href="#settings/chat">Settings → Chat</a>{" "}
+              and link teammates in <a className="text-[var(--accent-ink)] underline" href="#users/slack">Users → Slack mapping</a>.
+              Run <code>/virca login</code> in Slack or open <a className="text-[var(--accent-ink)] underline" href="#account/slack">Account → Slack</a>{" "}
+              to use App Home and message buttons with your own roles.
+            </li>
+          </ul>
+        </section>
+
+        <section className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">4. Daily work</h3>
+          <p className="m-0">
+            When setup is done, everyone connects their own AI tool in{" "}
+            <button
+              type="button"
+              onClick={() => navigate("account/tokens")}
+              className="text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              Account → My AI tokens
+            </button>
+            . An admin can also issue shared tokens in{" "}
+            <button
+              type="button"
+              onClick={() => navigate("mcp")}
+              className="text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              MCP
+            </button>
+            .
+          </p>
+        </section>
+      </div>
+    </>
+  );
+}
+
+function LibraryGuide() {
+  return (
+    <section className="help-guide">
+      <h3>Base and library add-ons</h3>
+      <p>
+        Inspect processes and packages with <code>inspect_host</code>. Ask what the host does for the business. Use one
+        OS and purpose per action group, such as <code>order-api-linux</code>. Creating a group with{" "}
+        <code>function.write</code> requests base OS, process, disk and network checks and brings <code>os_check</code>.
+      </p>
+      <p>
+        Use MCP <code>list_library</code> and <code>match_library</code> to find software add-ons. Confirm each choice
+        before calling <code>install_library(addon, group)</code>. A group can have several add-ons. Each add-on bundles
+        files for a supervisor to review. Open each Diff in <a href="#requests">Requests</a> before choosing Deploy all.
+        Repeat the install after deployment to save books such as <code>nginx_check</code>.
+      </p>
+      <h3>Vulnerability and SBOM scanning</h3>
+      <p>
+        Select the security add-on manually. Automatic matching skips it. Review the default <code>scan_scope</code> and{" "}
+        <code>vuln_scan</code> with Trivy (<code>trivy</code>), Grype (<code>grype</code>) and Syft (<code>syft</code>).
+        Optional <code>*_scan</code> and <code>*_change</code> files require separate deployment.
+      </p>
+      <p>
+        Start with <code>security_preflight</code>. Choose <code>security_scan</code>, <code>security_scan_paths</code>{" "}
+        or <code>security_scan_full</code> for the intended scope. <code>security_install</code> changes the host.
+      </p>
+    </section>
+  );
+}
+function HowItWorksView() {
+  const ovQ = useQuery({
+    queryKey: ["help", "overview"],
+    queryFn: () => api.get<OverviewResponse>("/api/overview"),
+  });
+  // Never guess the threshold: a wrong one tells people a run starts without approval.
+  const unavailable = !ovQ.data && ovQ.isError;
+  const runText = ovQ.data
+    ? `Approval needed above ${ovQ.data.approval_free_max}`
+    : ovQ.isError
+      ? "Approval threshold unavailable (could not load it)"
+      : "Approval needed above …";
+
+  return (
+    <>
+      <HelpHeader title="How VIRCA works" />
+      <div className="virca-sections text-xs text-[var(--text-secondary)]">
+        <LibraryGuide />
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Execution flow</h3>
+        <div className="grid gap-2 sm:grid-cols-5">
+          {[
+            ["Function file", "YAML commands a host may run, with severity"],
+            ["Deploy request", "Supervisor approves it for an action group"],
+            ["ActionBook", "Steps on one host that call deployed functions"],
+            ["Run", runText],
+            ["Report", "Structured findings for people and AI"],
+          ].map(([head, desc]) => (
+            <div
+              key={head}
+              className={cn(
+                "rounded-[var(--r-lg)] border p-2.5",
+                head === "Run" && unavailable
+                  ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn-ink)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--text-muted)]",
+              )}
+            >
+              <div className="font-semibold text-[var(--text-primary)]">{head}</div>
+              <div role={head === "Run" && unavailable ? "alert" : undefined} className="mt-1 text-[11px]">{desc}</div>
+            </div>
+          ))}
+        </div>
+        <p className="m-0">
+          An <strong>ActionFlow</strong> runs on vserv and coordinates ActionBooks across hosts. Someone other than its
+          author reviews a flow before it can run.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where to go</h3>
+        <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+          <table className="virca-table">
+            <thead>
+              <tr>
+                <th>Area</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ["hosts", "Hosts", "Accept hosts, assign action groups, inspect live metrics"],
+                ["functions", "Host Functions", "YAML function definitions and deploy requests"],
+                ["books", "Host Books", "Single-host ActionBook runbooks"],
+                ["flows", "Workflows", "Multi-host ActionFlow orchestrations"],
+                ["approvals", "Approvals", "Review run approvals and proposals"],
+                ["requests", "Requests", "Review deploy and function requests"],
+              ].map(([target, name, desc]) => (
+                <tr key={target}>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={() => navigate(target)}
+                      className="font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                    >
+                      {name}
+                    </button>
+                  </td>
+                  <td>{desc}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function AskHelpView() {
+  return (
+    <>
+      <HelpHeader title="Ask and the AI runner" />
+      <div className="virca-stack text-xs text-[var(--text-secondary)]">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Overview</h3>
+        <p className="m-0">
+          Ask takes requests from outside VIRCA (Slack <code className="font-mono">/virca ask</code>, webhooks, or the
+          Ask page) and lets an AI handle them with the requester's permissions. VSERV calls the AI API of the
+          profile routed for Ask requests (Settings → AI); without one, new requests are refused with
+          "ai not configured".
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
+        <p className="m-0">
+          <code className="font-mono">POST /api/hook/ask/&lt;source&gt;</code> with{" "}
+          <code className="font-mono">Authorization: Bearer &lt;token&gt;</code> and optional{" "}
+          <code className="font-mono">X-Virca-Signature: sha256=&lt;hmac&gt;</code>.
+        </p>
+      </div>
+    </>
+  );
+}
+
+function ReferenceTopicView({ topic, title, me }: { topic: string; title: string; me: RoutePageProps["me"] }) {
+  const toast = useToast();
+  const [builtinSearch, setBuiltinSearch] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const refQ = useQuery({
+    queryKey: ["help", "reference", topic],
+    queryFn: () => api.get<ReferenceTopicResponse>(`/api/reference/${encodeURIComponent(topic)}`),
+  });
+
+  const setupQ = useQuery({
+    queryKey: ["help", "setup-status"],
+    queryFn: () => api.get<SetupStatusApiResponse>("/api/setup-status").catch(() => null),
+    enabled: topic === "setup",
+  });
+
+  const data = refQ.data;
+  const builtins = data?.builtins ?? [];
+
+  const filteredBuiltins = useMemo(() => {
+    const q = builtinSearch.trim().toLowerCase();
+    if (!q) return builtins;
+    return builtins.filter((b) => `${b.name} ${b.args} ${b.description} ${b.category}`.toLowerCase().includes(q));
+  }, [builtins, builtinSearch]);
+
+  const categories = new Map<string, BuiltinDoc[]>();
+  for (const builtin of filteredBuiltins) {
+    const list = categories.get(builtin.category) ?? [];
+    list.push(builtin);
+    categories.set(builtin.category, list);
+  }
+  const copyPayload = useMemo(() => {
+    if (!data) return "";
+    if (topic === "roles" && data.roles && data.role_names) {
+      return (
+        (data.text || "") +
+        "\n\n" +
+        data.roles
+          .map(
+            (x) =>
+              `${x.permission} | ${x.action} | ${data.role_names!.map((k) => `${k}: ${x[k] || "-"}`).join(" | ")} | MCP: ${x.mcp}`,
+          )
+          .join("\n")
+      );
+    }
+    const base = data.text || "";
+    if (builtins.length === 0) return base;
+    return `${base}\n\nBuilt-in functions:\n${builtins.map((b) => `${b.name}(${b.args}) -> ${b.returns}: ${b.description}`).join("\n")}`;
+  }, [data, topic, builtins]);
+
+  return (
+    <>
+      <HelpHeader title={title}>
+        {copyPayload && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(copyPayload);
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1800);
+              } catch {
+                toast.push("Could not copy the reference. Check clipboard access and try again.", "error");
+              }
+            }}
+          >
+            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? "Copied" : "Copy"}
+          </Button>
+        )}
+      </HelpHeader>
+      <div className="virca-sections text-xs text-[var(--text-secondary)]">
+        {topic === "roles" && (
+          <a href="#help/approval" className="text-[var(--accent)]">
+            How approval works
+          </a>
+        )}
+        {topic === "approval" ? (
+          <ApprovalHelp username={me.username} />
+        ) : topic === "vgent" ? (
+          <VgentHelp />
+        ) : refQ.isLoading ? (
+          <Skeleton className="h-32 w-full" />
+        ) : refQ.isError ? (
+          <FieldError message={refQ.error instanceof Error ? refQ.error.message : "Failed to load reference."} />
+        ) : topic === "roles" && data?.role_names && data.role_info ? (
+          <RolesReferenceBody data={data} me={me} />
+        ) : (
+          <>
+            {topic === "setup" && setupQ.data && (
+              <section className="virca-stack">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Setup checklist</h3>
+                <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+                  <table className="virca-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Step</th>
+                        <th>State</th>
+                        <th>Now</th>
+                        <th>Next</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {setupQ.data.steps.map((s, idx) => (
+                        <tr key={s.key}>
+                          <td>{idx + 1}</td>
+                          <td className="font-semibold text-[var(--text-primary)]">
+                            {s.title}{" "}
+                            {!s.required && <span className="font-normal text-[var(--text-muted)]">optional</span>}
+                          </td>
+                          <td>
+                            <Badge tone={s.state === "done" ? "ok" : s.state === "partial" ? "warn" : "neutral"}>
+                              {s.state}
+                            </Badge>
+                          </td>
+                          <td className="text-[var(--text-muted)]">{s.facts}</td>
+                          <td>
+                            {s.state !== "done" && (
+                              <div>
+                                <div>{s.next}</div>
+                                {s.person && <div className="text-[var(--text-muted)]">Person: {s.person}</div>}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            )}
+
+            {(topic === "actionbook" || topic === "actionflow") && (
+              <>
+                <p>
+                  {topic === "actionflow"
+                    ? "ActionFlows coordinate books across hosts on VSERV."
+                    : "ActionBooks run on a host and call its deployed functions."}
+                </p>
+                <StepOptions flow={topic === "actionflow"} />
+              </>
+            )}
+            {data?.text && (
+              <section className="virca-stack">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">{["function", "actionbook", "actionflow"].includes(topic) ? "Syntax reference" : "Reference"}</h3>
+                <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono text-xs whitespace-pre-wrap overflow-x-auto text-[var(--text-primary)]">
+                  {data.text}
+                </pre>
+              </section>
+            )}
+
+            {builtins.length > 0 && (
+              <div className="virca-stack">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">
+                    Built-in functions ({builtins.length})
+                  </h3>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <Input
+                      value={builtinSearch}
+                      onChange={(e) => setBuiltinSearch(e.target.value)}
+                      placeholder="Search name or description"
+                      className="pl-8 w-60 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+                  <table className="virca-table">
+                    <thead>
+                      <tr>
+                        <th>Call</th>
+                        <th>Returns</th>
+                        <th>What it does</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Array.from(categories, ([category, entries]) => (
+                        <Fragment key={category}>
+                          <tr>
+                            <th colSpan={3}>{category}</th>
+                          </tr>
+                          {entries.map((b) => (
+                            <tr key={`${b.category}-${b.name}`}>
+                              <td className="font-mono whitespace-nowrap text-[var(--text-primary)]">
+                                <strong>{b.name}</strong>({b.args})
+                              </td>
+                              <td className="font-mono text-xs text-[var(--text-muted)]">{b.returns}</td>
+                              <td>{b.description}</td>
+                            </tr>
+                          ))}
+                        </Fragment>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: RoutePageProps["me"] }) {
+  const cols = data.role_names ?? [];
+  const infoMap = Object.fromEntries((data.role_info ?? []).map((r) => [r.name, r]));
+  const ap = data.approval;
+  const rows = data.roles ?? [];
+  const areas = Array.from(new Set(rows.map((r) => r.area)));
+
+  return (
+    <div className="virca-sections">
+      <p className="m-0">
+        Three separate settings decide what happens to a request: <strong>roles</strong> say what someone may do,{" "}
+        <strong>approval lines</strong> say who decides and in which order, and <strong>familiarity</strong> says how
+        much checking a request needs.
+      </p>
+
+      <div className="virca-stack">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">1. Roles</h3>
+          {me.permissions.includes("roles.manage") && (
+            <button
+              type="button"
+              onClick={() => navigate("settings/roles")}
+              className="text-[var(--accent)] hover:underline cursor-pointer"
+            >
+              Manage roles
+            </button>
+          )}
+        </div>
+        <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+          <table className="virca-table">
+            <thead>
+              <tr>
+                <th>Role</th>
+                <th>Decides up to</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cols.map((k) => {
+                const info = infoMap[k];
+                return (
+                  <tr key={k}>
+                    <td className="font-semibold text-[var(--text-primary)]">
+                      {k} {info && !info.builtin && <Badge tone="accent">custom</Badge>}
+                    </td>
+                    <td>
+                      {info?.decide_max ? (
+                        <SeverityPill severity={info.decide_max} />
+                      ) : (
+                        <span className="text-[var(--text-muted)]">nothing</span>
+                      )}
+                    </td>
+                    <td>{info?.description}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {ap && (
+        <div className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">
+            2. Approval lines (free up to {ap.free_max})
+          </h3>
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+            <table className="virca-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>When</th>
+                  <th>Steps</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ap.rules.map((r, i) => (
+                  <tr key={i}>
+                    <td>{i + 1}</td>
+                    <td>{r.when.replace("new_target", "new target")}</td>
+                    <td>{r.steps.map(stepLabel).join(" → ")}</td>
+                  </tr>
+                ))}
+                <tr>
+                  <td>—</td>
+                  <td className="text-[var(--text-muted)]">anything else</td>
+                  <td>{ap.default_steps.map(stepLabel).join(" → ")}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="virca-stack">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">3. Every permission</h3>
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+            <table className="virca-table">
+              <thead>
+                <tr>
+                  <th>Permission</th>
+                  {cols.map((c) => (
+                    <th key={c}>{c}</th>
+                  ))}
+                  <th>Over MCP</th>
+                </tr>
+              </thead>
+              <tbody>
+                {areas.flatMap((area) => [
+                  <tr key={`area-${area}`}>
+                    <td
+                      colSpan={cols.length + 2}
+                      className="bg-[var(--bg-subtle)] font-semibold text-[var(--text-primary)]"
+                    >
+                      {area}
+                    </td>
+                  </tr>,
+                  ...rows
+                    .filter((x) => x.area === area)
+                    .map((x) => (
+                      <tr key={x.permission}>
+                        <td>
+                          <div>{x.action}</div>
+                          <code className="font-mono text-[11px] text-[var(--text-muted)]">{x.permission}</code>
+                        </td>
+                        {cols.map((c) => (
+                          <td key={c}>
+                            {x[c] === "yes" ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--ok)]" />
+                            ) : x[c] ? (
+                              <Badge>{x[c]}</Badge>
+                            ) : (
+                              <span className="text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                        ))}
+                        <td className="text-[var(--text-muted)]">{x.mcp}</td>
+                      </tr>
+                    )),
+                ])}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

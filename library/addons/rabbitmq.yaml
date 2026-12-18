@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: rabbitmq
+title: "RabbitMQ broker"
+role: queue
+description: "RabbitMQ: status, queues, connections, alarms (read-only)."
+detect:
+  cmdline: [rabbit_prelaunch, "-s rabbit", rabbitmq]
+  packages: [rabbitmq-server, rabbitmq]
+tags: [role=queue]
+functions: [rabbitmq]
+books: [rabbitmq_check]

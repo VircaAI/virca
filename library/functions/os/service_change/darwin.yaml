@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/service/service.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Service Control (launchctl) - WARNING
+# -----------------------------------------------------------------------------
+
+start_service:
+  description: "Start service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    launchctl start "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+stop_service:
+  description: "Stop service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    launchctl stop "{{name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+restart_service:
+  description: "Restart service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    launchctl kickstart -k "system/{{name}}" 2>/dev/null && echo "true" || \
+    (launchctl stop "{{name}}" 2>/dev/null; sleep 1; launchctl start "{{name}}" 2>/dev/null && echo "true" || echo "false")
+  parser: single_value
+  returns: bool
+
+
+load_service:
+  description: "Load service (plist file)"
+  type: shell
+  severity: warning
+  args:
+    - name: plist_path
+      type: path
+      required: true
+  command: |
+    launchctl load "{{plist_path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+unload_service:
+  description: "Unload service (plist file)"
+  type: shell
+  severity: warning
+  args:
+    - name: plist_path
+      type: path
+      required: true
+  command: |
+    launchctl unload "{{plist_path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

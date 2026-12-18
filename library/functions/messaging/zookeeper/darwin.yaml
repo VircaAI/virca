@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/messaging/zookeeper/zookeeper.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: ZooKeeper
+# =============================================================================
+# Requires: nc (netcat)
+# Uses ZooKeeper 4-letter commands
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+zk_is_available:
+  description: "Check if ZooKeeper responds to ruok"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    result=$(echo "ruok" | timeout 5 nc {{host}} {{port}} 2>/dev/null)
+    [ "$result" = "imok" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Status
+# =============================================================================
+
+zk_status:
+  description: "Server mode (leader/follower/standalone)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Mode:' | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+zk_version:
+  description: "ZooKeeper version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Zookeeper version:' | sed 's/^Zookeeper version: //' | cut -d',' -f1
+  parser: single_value
+  returns: string
+
+
+zk_srvr:
+  description: "Full srvr output"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Stats
+# =============================================================================
+
+zk_connections:
+  description: "Number of alive connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Connections:' | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+zk_outstanding_requests:
+  description: "Outstanding requests"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Outstanding:' | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+zk_latency:
+  description: "Avg/min/max latency"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Latency min/avg/max:' | sed 's/^Latency min\/avg\/max: //' | awk -F'/' '{print $1, $2, $3}'
+  # Split the single line on whitespace into a struct. `single_value` can only yield bool/number/string,
+  # so the server validator rejected the import with "produces bool or number or string, not 'struct'"
+  # (observed 2026-10-01). `line_parser` only means something with `line_separated`, so it is dropped too.
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: min
+      type: number
+      index: 0
+    - name: avg
+      type: number
+      index: 1
+    - name: max
+      type: number
+      index: 2
+
+
+zk_node_count:
+  description: "Znode count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Node count:' | awk '{print $3}'
+  parser: single_value
+  returns: number
+
+
+zk_watch_count:
+  description: "Watch count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "wchs" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep 'Total watches:' | awk '{print $NF}'
+  parser: single_value
+  returns: number
+
+
+zk_packets:
+  description: "Packets received/sent"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    srvr=$(echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null)
+    received=$(echo "$srvr" | grep '^Received:' | awk '{print $2}')
+    sent=$(echo "$srvr" | grep '^Sent:' | awk '{print $2}')
+    echo "$received $sent"
+  # Split the single line on whitespace into a struct. `single_value` can only yield bool/number/string,
+  # so the server validator rejected the import with "produces bool or number or string, not 'struct'"
+  # (observed 2026-10-01). `line_parser` only means something with `line_separated`, so it is dropped too.
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: received
+      type: number
+      index: 0
+    - name: sent
+      type: number
+      index: 1
+
+
+# =============================================================================
+# Monitoring
+# =============================================================================
+
+zk_mntr:
+  description: "Full mntr output (key=value pairs)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "mntr" | timeout 5 nc {{host}} {{port}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+zk_is_leader:
+  description: "Check if this node is leader"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    mode=$(echo "srvr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^Mode:' | awk '{print $2}')
+    [ "$mode" = "leader" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+zk_followers:
+  description: "Follower count (leader only)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "mntr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^zk_synced_followers' | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+zk_pending_syncs:
+  description: "Pending syncs (leader only)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    echo "mntr" | timeout 5 nc {{host}} {{port}} 2>/dev/null | grep '^zk_pending_syncs' | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Health
+# =============================================================================
+
+zk_is_writable:
+  description: "Check if ZooKeeper is writable (not read-only)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "2181"
+  command: |
+    result=$(echo "isro" | timeout 5 nc {{host}} {{port}} 2>/dev/null)
+    [ "$result" = "rw" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

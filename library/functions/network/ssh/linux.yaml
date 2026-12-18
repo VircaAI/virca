@@ -1,0 +1,283 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/ssh/ssh.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: SSH (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Prerequisite
+# -----------------------------------------------------------------------------
+
+ssh_is_installed:
+  description: "Check if sshd/ssh exists"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    (command -v sshd || command -v ssh) >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Status
+# -----------------------------------------------------------------------------
+
+ssh_is_running:
+  description: "Check if sshd is running"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    pgrep -x sshd >/dev/null 2>&1 || systemctl is-active sshd >/dev/null 2>&1 || systemctl is-active ssh >/dev/null 2>&1
+    [ $? -eq 0 ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ssh_version:
+  description: "SSH version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    ssh -V 2>&1 | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+ssh_port:
+  description: "Configured SSH port"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    grep -E '^Port ' /etc/ssh/sshd_config 2>/dev/null | awk '{print $2}' || echo 22
+  parser: single_value
+  returns: number
+
+
+ssh_config:
+  description: "Key sshd_config settings"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    grep -E '^(Port|PermitRootLogin|PasswordAuthentication|PubkeyAuthentication|MaxAuthTries|MaxSessions|AllowUsers|AllowGroups|LoginGraceTime)' /etc/ssh/sshd_config 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Connection Check
+# -----------------------------------------------------------------------------
+
+ssh_check:
+  description: "Check SSH connectivity to remote host"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: 22
+    - name: timeout_sec
+      type: number
+      required: false
+      default: 5
+  command: |
+    nc -z -w {{timeout_sec}} {{host}} {{port}} 2>/dev/null || timeout {{timeout_sec}} bash -c "echo > /dev/tcp/{{host}}/{{port}}" 2>/dev/null
+    [ $? -eq 0 ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ssh_host_key_fingerprint:
+  description: "Get remote host key fingerprint"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: 22
+  command: |
+    ssh-keyscan -p {{port}} {{host}} 2>/dev/null | ssh-keygen -lf - 2>/dev/null | head -1
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Keys
+# -----------------------------------------------------------------------------
+
+ssh_authorized_keys:
+  description: "List authorized keys for user"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: user
+      type: identifier
+      required: false
+      default: ""
+  # user is an identifier and the home directory comes from the user database: eval would re-parse the
+  # escaped argument and run whatever it contains.
+  command: |
+    if [ -n "{{user}}" ]; then
+      home=$(getent passwd "{{user}}" | cut -d: -f6)
+      [ -n "$home" ] && cat "$home/.ssh/authorized_keys" 2>/dev/null
+    else
+      cat ~/.ssh/authorized_keys 2>/dev/null
+    fi
+  parser: line_separated
+  returns: array
+
+
+ssh_authorized_key_count:
+  description: "Number of authorized keys"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: user
+      type: identifier
+      required: false
+      default: ""
+  # user is an identifier and the home directory comes from the user database: eval would re-parse the
+  # escaped argument and run whatever it contains.
+  command: |
+    if [ -n "{{user}}" ]; then
+      home=$(getent passwd "{{user}}" | cut -d: -f6)
+      if [ -n "$home" ]; then grep -c -v '^$\|^#' "$home/.ssh/authorized_keys" 2>/dev/null || echo 0; else echo 0; fi
+    else
+      grep -c -v '^$\|^#' ~/.ssh/authorized_keys 2>/dev/null || echo 0
+    fi
+  parser: single_value
+  returns: number
+
+
+ssh_host_keys:
+  description: "List host key files"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    ls /etc/ssh/ssh_host_*_key.pub 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Security / Audit
+# -----------------------------------------------------------------------------
+
+ssh_failed_logins:
+  description: "Failed SSH login count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: minutes
+      type: number
+      required: false
+      default: 60
+  command: |
+    journalctl -u sshd --since "{{minutes}} minutes ago" --no-pager 2>/dev/null | grep -c "Failed password" || grep "Failed password" /var/log/auth.log 2>/dev/null | tail -n 10000 | awk -v cutoff="$(date -d '{{minutes}} minutes ago' '+%b %e %H:%M' 2>/dev/null)" '$0 >= cutoff' | wc -l | tr -d ' ' || grep -c "Failed password" /var/log/secure 2>/dev/null || echo 0
+  parser: single_value
+  returns: number
+
+
+ssh_failed_login_ips:
+  description: "IPs with failed logins"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: minutes
+      type: number
+      required: false
+      default: 60
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    journalctl -u sshd --since "{{minutes}} minutes ago" --no-pager 2>/dev/null | grep "Failed password" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort | uniq -c | sort -rn | head -{{count}} | awk '{print $2, $1}' || grep "Failed password" /var/log/auth.log 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort | uniq -c | sort -rn | head -{{count}} | awk '{print $2, $1}' || grep "Failed password" /var/log/secure 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort | uniq -c | sort -rn | head -{{count}} | awk '{print $2, $1}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: ip
+      type: string
+      index: 0
+    - name: attempts
+      type: number
+      index: 1
+
+
+ssh_active_sessions:
+  description: "Current SSH sessions"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    who | grep -E 'pts|ttys' | awk '{print $1, $5, $2}' | sed 's/[()]//g'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: ip
+      type: string
+      index: 1
+    - name: tty
+      type: string
+      index: 2
+
+
+ssh_active_session_count:
+  description: "Number of active SSH sessions"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    who | grep -cE 'pts|ttys' || echo 0
+  parser: single_value
+  returns: number
+
+
+ssh_last_logins:
+  description: "Recent successful logins"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    last -n {{count}} | head -{{count}}
+  parser: line_separated
+  returns: array

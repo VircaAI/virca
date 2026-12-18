@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/util/text/text.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Text/Log Monitoring (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Log Waiting (for service startup monitoring)
+# -----------------------------------------------------------------------------
+
+wait_for_text:
+  description: "Wait until specific text appears in file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    end=$(($(date +%s) + {{timeout}}))
+    while [ $(date +%s) -lt $end ]; do
+      if grep -q "{{pattern}}" "{{file}}" 2>/dev/null; then
+        echo "true"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "false"
+  parser: single_value
+  returns: bool
+
+
+wait_for_text_since:
+  description: "Wait for text starting from specific line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: start_line
+      type: number
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    end=$(($(date +%s) + {{timeout}}))
+    while [ $(date +%s) -lt $end ]; do
+      if tail -n +{{start_line}} "{{file}}" 2>/dev/null | grep -q "{{pattern}}"; then
+        echo "true"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "false"
+  parser: single_value
+  returns: bool
+
+
+tail_follow:
+  description: "tail -f pattern watch (with timeout)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    start=$(date +%s)
+    timeout {{timeout}} tail -F "{{file}}" 2>/dev/null | while read line; do
+      if echo "$line" | grep -q "{{pattern}}"; then
+        elapsed=$(($(date +%s) - start))
+        echo "true $line $elapsed"
+        exit 0
+      fi
+    done
+    echo "false - {{timeout}}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: found
+      type: bool
+      index: 0
+    - name: line
+      type: string
+      index: 1
+    - name: elapsed
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Pattern Counting
+# -----------------------------------------------------------------------------
+
+count_pattern_occurrences:
+  description: "Total pattern occurrences"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -o "{{pattern}}" "{{file}}" 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+count_error_lines:
+  description: "Lines containing ERROR count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    grep -ci "error" "{{file}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+count_warning_lines:
+  description: "Lines containing WARNING/WARN count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    grep -ciE "warning|warn" "{{file}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Log Analysis
+# -----------------------------------------------------------------------------
+
+get_errors:
+  description: "Get ERROR lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 20
+  command: |
+    grep -i "error" "{{file}}" 2>/dev/null | tail -n {{lines}}
+  parser: line_separated
+  returns: array
+
+
+get_warnings:
+  description: "Get WARNING lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 20
+  command: |
+    grep -iE "warning|warn" "{{file}}" 2>/dev/null | tail -n {{lines}}
+  parser: line_separated
+  returns: array
+
+
+get_exceptions:
+  description: "Get Exception lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 10
+  command: |
+    grep -i "exception" "{{file}}" 2>/dev/null | tail -n {{lines}}
+  parser: line_separated
+  returns: array
+
+
+get_recent_errors:
+  description: "Recent errors (with timestamp)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: minutes
+      type: number
+      required: false
+      default: 10
+  command: |
+    # ERROR lines within the last N minutes (rough heuristic)
+    lines=$(wc -l < "{{file}}" 2>/dev/null || echo "0")
+    check_lines=$(({{minutes}} * 100))  # assumes roughly 100 lines per minute
+    [ $check_lines -gt $lines ] && check_lines=$lines
+    tail -n $check_lines "{{file}}" 2>/dev/null | grep -i "error"
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Log Rate Monitoring
+# -----------------------------------------------------------------------------
+
+get_log_rate:
+  description: "Log growth rate (lines/second)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: seconds
+      type: number
+      required: false
+      default: 5
+  command: |
+    before=$(wc -l < "{{file}}" 2>/dev/null || echo "0")
+    sleep {{seconds}}
+    after=$(wc -l < "{{file}}" 2>/dev/null || echo "0")
+    rate=$(( (after - before) / {{seconds}} ))
+    echo "$rate"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Log Context
+# -----------------------------------------------------------------------------
+
+get_context_around:
+  description: "Context around specific pattern"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: before
+      type: number
+      required: false
+      default: 3
+    - name: after
+      type: number
+      required: false
+      default: 3
+  command: |
+    grep -B {{before}} -A {{after}} "{{pattern}}" "{{file}}" 2>/dev/null | tail -20
+  parser: line_separated
+  returns: array
+
+
+get_stack_trace:
+  description: "Extract last stack trace"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    # Take the lines starting with `at` that follow an Exception or Error
+    tac "{{file}}" 2>/dev/null | grep -m1 -B50 "Exception\|Error" | tac | head -30
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Timestamp Extraction
+# -----------------------------------------------------------------------------
+
+get_last_log_time:
+  description: "Extract last log timestamp"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    tail -1 "{{file}}" 2>/dev/null | grep -oE "^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}" | head -1
+  parser: single_value
+  returns: string
+
+
+get_first_log_time:
+  description: "Extract first log timestamp"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    head -1 "{{file}}" 2>/dev/null | grep -oE "^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}" | head -1
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Unique Patterns
+# -----------------------------------------------------------------------------
+
+get_unique_errors:
+  description: "Unique error messages list"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    grep -i "error" "{{file}}" 2>/dev/null | sort | uniq -c | sort -rn | head -20 | awk '{$1=""; print substr($0,2)}'
+  parser: line_separated
+  returns: array
+
+
+count_unique_patterns:
+  description: "Unique pattern occurrence count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -o "{{pattern}}" "{{file}}" 2>/dev/null | sort | uniq -c | sort -rn
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: count
+      type: number
+      index: 0
+    - name: pattern
+      type: string
+      index: 1
+      rest: true

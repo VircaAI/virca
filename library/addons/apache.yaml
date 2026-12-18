@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: apache
+title: "Apache HTTP server"
+role: web
+description: "Apache httpd: version, configuration test, processes, port, HTTP checks."
+detect:
+  processes: [httpd, apache2]
+  packages: [httpd, apache2, apache2-bin]
+tags: [role=web]
+functions: [apache_basic, http]
+books: [apache_check]

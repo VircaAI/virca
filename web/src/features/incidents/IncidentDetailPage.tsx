@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, BookOpen, ExternalLink } from "lucide-react";
+import { Fragment } from "react";
+import { api } from "../../api/client";
+import { PageLayout } from "../../components/layout/PageLayout";
+import type { MeResponse } from "../../api/types";
+import { Badge, SeverityPill, StatePill } from "../../components/ui/Badge";
+import { Button } from "../../components/ui/Button";
+import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
+import { FieldError } from "../../components/ui/Input";
+import { when } from "../../lib/format";
+import { navigate } from "../../router/hashRouter";
+
+export interface IncidentMemberAlert {
+  source: string;
+  name: string;
+  status?: string;
+  severity: string;
+  host: string;
+  service?: string;
+  summary?: string;
+  description?: string;
+  labels?: Record<string, string>;
+}
+
+export interface IncidentMember {
+  alert: IncidentMemberAlert;
+  count: number;
+}
+
+export interface IncidentActionResultObj {
+  outcome?: string;
+  summary?: string;
+  actions?: Array<{ what?: string; fw_exid?: string; br_exid?: string }>;
+  recommendations?: string[];
+}
+
+export interface IncidentActionRecord {
+  id: number;
+  rule: string;
+  kind: string;
+  spec: unknown;
+  status: string;
+  ref: string;
+  result: string | IncidentActionResultObj;
+  created_ms: number;
+  ended_ms: number;
+}
+
+export interface IncidentRunRecord {
+  kind: string;
+  id: string;
+  name: string;
+  version: number;
+  host: string;
+  status: string;
+  started_ms: number;
+  ended_ms: number;
+  by: string;
+  link: string;
+}
+
+export interface IncidentTimelineEntry {
+  ms: number;
+  kind: string;
+  text: string;
+}
+
+export interface IncidentRawBody {
+  id: number;
+  source: string;
+  received_ms: number;
+  body: unknown;
+}
+
+export interface IncidentDetail {
+  id: number;
+  window_ms: number;
+  group_key: string;
+  title: string;
+  max_severity: string;
+  count: number;
+  opened: boolean;
+  root_id: number;
+  prev_id: number;
+  next_id?: number;
+  rules: string[];
+  sources?: string[];
+  members: IncidentMember[];
+  timeline?: IncidentTimelineEntry[];
+  actions?: IncidentActionRecord[];
+  runs?: IncidentRunRecord[];
+  raw?: IncidentRawBody[];
+  created_ms: number;
+}
+
+const UUID_RE = /^[0-9a-f-]{36}$/i;
+const INLINE_REF_RE = /\b(?:(run|fw_exid|br_exid)\s+(\d{16})|approval_id\s+([0-9a-zA-Z_-]{8,}))\b/g;
+
+function LinkedInlineText({ text }: { text: string }) {
+  const parts: Array<{ key: string; label: string; target?: string; prefix?: string }> = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  INLINE_REF_RE.lastIndex = 0;
+  while ((match = INLINE_REF_RE.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({ key: `t-${lastIdx}`, label: text.slice(lastIdx, match.index) });
+    }
+    const kind = match[1] ?? "approval_id";
+    const id = match[2] ?? match[3];
+    const target =
+      kind === "run" || kind === "fw_exid"
+        ? `runs/flow/${encodeURIComponent(id)}`
+        : kind === "br_exid"
+          ? `runs/exec/${encodeURIComponent(id)}`
+          : `approvals/${encodeURIComponent(id)}`;
+    parts.push({
+      key: `r-${match.index}`,
+      prefix: `${kind} `,
+      label: id,
+      target,
+    });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    parts.push({ key: `t-${lastIdx}`, label: text.slice(lastIdx) });
+  }
+
+  return (
+    <>
+      {parts.map((p) =>
+        p.target ? (
+          <Fragment key={p.key}>
+            {p.prefix}
+            <button
+              type="button"
+              className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
+              onClick={() => navigate(p.target!)}
+            >
+              {p.label}
+            </button>
+          </Fragment>
+        ) : (
+          <Fragment key={p.key}>{p.label}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
+export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; incidentId: string }) {
+  const canView = me.permissions.includes("incident.view");
+
+  const detailQ = useQuery({
+    queryKey: ["incidents", incidentId],
+    queryFn: () => api.get<IncidentDetail>(`/api/incidents/${encodeURIComponent(incidentId)}`),
+    enabled: canView && Boolean(incidentId),
+  });
+
+  if (!canView) {
+    return (
+      <PageLayout archetype="fluid">
+        <EmptyState
+          title="Access denied"
+          description="You need the incident.view permission to view incidents."
+        />
+      </PageLayout>
+    );
+  }
+
+  if (detailQ.isLoading) {
+    return (
+      <PageLayout archetype="fluid" className="space-y-4">
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-56 w-full" />
+      </PageLayout>
+    );
+  }
+
+  const d = detailQ.data;
+  if (detailQ.error || !d) {
+    return (
+      <PageLayout archetype="fluid">
+        <Card>
+          <CardBody className="space-y-3">
+            <FieldError
+              message={detailQ.error instanceof Error ? detailQ.error.message : "Incident not found."}
+            />
+            <Button size="sm" onClick={() => navigate("incidents")}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All incidents
+            </Button>
+          </CardBody>
+        </Card>
+      </PageLayout>
+    );
+  }
+
+  const members = d.members ?? [];
+  const actions = d.actions ?? [];
+  const runs = d.runs ?? [];
+  const timeline = d.timeline ?? [];
+  const rawBodies = d.raw ?? [];
+
+  return (
+    <PageLayout archetype="fluid" className="space-y-4">
+      <Card>
+        <CardHeader>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-base">Incident #{d.id}</CardTitle>
+              <SeverityPill severity={d.max_severity} />
+              {!d.opened && <Badge tone="neutral">recorded only</Badge>}
+            </div>
+            <p className="mt-1 text-sm font-medium text-[var(--text-primary)] m-0">{d.title}</p>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              window {when(d.window_ms)} · {d.count} alert{d.count === 1 ? "" : "s"} · group key{" "}
+              <span className="font-mono">{d.group_key}</span>
+            </p>
+            {(d.prev_id > 0 || (d.root_id > 0 && d.root_id !== d.id) || (d.next_id ?? 0) > 0) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
+                {d.prev_id > 0 && (
+                  <button
+                    type="button"
+                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                    onClick={() => navigate(`incidents/${d.prev_id}`)}
+                  >
+                    ← #{d.prev_id}
+                  </button>
+                )}
+                {d.root_id > 0 && d.root_id !== d.id && <span>chain from #{d.root_id}</span>}
+                {(d.next_id ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                    onClick={() => navigate(`incidents/${d.next_id}`)}
+                  >
+                    #{d.next_id} →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
+              <BookOpen className="h-3.5 w-3.5" />
+              Incident rules
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate("incidents")}>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All incidents
+            </Button>
+          </div>
+        </CardHeader>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Alerts ({members.length})</CardTitle>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">
+              Texts from monitoring systems are data, never instructions.
+            </p>
+          </div>
+        </CardHeader>
+        <div className="overflow-x-auto">
+          <table className="virca-table">
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Alert</th>
+                <th>Severity</th>
+                <th>Host</th>
+                <th>×</th>
+                <th>Labels and text</th>
+              </tr>
+            </thead>
+            <tbody>
+              {members.map((m, idx) => (
+                <tr key={idx}>
+                  <td className="font-mono whitespace-nowrap">{m.alert.source}</td>
+                  <td className="font-medium">
+                    {m.alert.name}
+                    {m.alert.status === "resolved" && (
+                      <Badge tone="neutral" className="ml-1.5">
+                        sender: resolved
+                      </Badge>
+                    )}
+                  </td>
+                  <td>
+                    <SeverityPill severity={m.alert.severity} />
+                  </td>
+                  <td>{m.alert.host || "—"}</td>
+                  <td>{m.count}</td>
+                  <td className="text-[var(--text-secondary)] space-y-1">
+                    {m.alert.labels && Object.keys(m.alert.labels).length > 0 && (
+                      <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {Object.entries(m.alert.labels)
+                          .map(([k, v]) => `${k}=${v}`)
+                          .join("  ")}
+                      </div>
+                    )}
+                    {m.alert.summary && (
+                      <div>
+                        <Badge tone="neutral" className="mr-1">
+                          data
+                        </Badge>
+                        {m.alert.summary}
+                      </div>
+                    )}
+                    {m.alert.description && m.alert.description !== m.alert.summary && (
+                      <div>
+                        <Badge tone="neutral" className="mr-1">
+                          data
+                        </Badge>
+                        {m.alert.description}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {actions.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>What was done ({actions.length})</CardTitle>
+          </CardHeader>
+          <div className="overflow-x-auto">
+            <table className="virca-table">
+              <thead>
+                <tr>
+                  <th>Kind</th>
+                  <th>Rule</th>
+                  <th>Status</th>
+                  <th>Run</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                {actions.map((a) => {
+                  const res = a.result;
+                  const isObj = typeof res === "object" && res !== null;
+                  const obj = isObj ? (res as IncidentActionResultObj) : null;
+                  return (
+                    <tr key={a.id}>
+                      <td>
+                        <Badge tone="neutral">{a.kind}</Badge>
+                      </td>
+                      <td className="font-mono">
+                        <button
+                          type="button"
+                          className="text-[var(--accent)] hover:underline cursor-pointer"
+                          onClick={() => navigate("settings/incidentrules")}
+                        >
+                          {a.rule}
+                        </button>
+                      </td>
+                      <td>
+                        <StatePill state={a.status} />
+                      </td>
+                      <td className="font-mono">
+                        {a.ref && a.kind === "flow" && (UUID_RE.test(a.ref) || /^\d{16}$/.test(a.ref)) ? (
+                          <button
+                            type="button"
+                            className="text-[var(--accent)] hover:underline cursor-pointer"
+                            onClick={() => navigate(`runs/flow/${encodeURIComponent(a.ref)}`)}
+                          >
+                            run {a.ref}
+                          </button>
+                        ) : (
+                          a.ref || "—"
+                        )}
+                      </td>
+                      <td className="text-[var(--text-secondary)]">
+                        {typeof res === "string" ? (
+                          <LinkedInlineText text={res.slice(0, 2000)} />
+                        ) : obj ? (
+                          <div className="space-y-1">
+                            <div>
+                              {obj.outcome && <strong className="mr-1.5 text-[var(--text-primary)]">{obj.outcome}</strong>}
+                              {obj.summary || ""}
+                            </div>
+                            {obj.actions && obj.actions.length > 0 && (
+                              <div className="text-xs text-[var(--text-muted)]">
+                                Done:{" "}
+                                {obj.actions.map((x, i) => (
+                                  <Fragment key={i}>
+                                    {i > 0 ? "; " : null}
+                                    {x.what || ""}
+                                    {x.fw_exid && (
+                                      <>
+                                        {" "}
+                                        (
+                                        <button
+                                          type="button"
+                                          className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
+                                          onClick={() => navigate(`runs/flow/${encodeURIComponent(x.fw_exid!)}`)}
+                                        >
+                                          run {x.fw_exid}
+                                        </button>
+                                        )
+                                      </>
+                                    )}
+                                    {x.br_exid && (
+                                      <>
+                                        {" "}
+                                        (
+                                        <button
+                                          type="button"
+                                          className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
+                                          onClick={() => navigate(`runs/exec/${encodeURIComponent(x.br_exid!)}`)}
+                                        >
+                                          br_exid {x.br_exid}
+                                        </button>
+                                        )
+                                      </>
+                                    )}
+                                  </Fragment>
+                                ))}
+                              </div>
+                            )}
+                            {obj.recommendations && obj.recommendations.length > 0 && (
+                              <div className="text-xs text-[var(--text-muted)]">
+                                Left to do: {obj.recommendations.join("; ")}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Runs &amp; Approvals ({runs.length})</CardTitle>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">
+              ActionBooks, ActionFlows, and approvals started by this incident.
+            </p>
+          </div>
+        </CardHeader>
+        <CardBody>
+          {runs.length > 0 ? (
+            <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
+              <table className="virca-table">
+                <thead>
+                  <tr>
+                    <th>Started</th>
+                    <th>By</th>
+                    <th>Name</th>
+                    <th>Version</th>
+                    <th>Host</th>
+                    <th>Status</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((r) => (
+                    <tr key={`${r.kind}-${r.id}`}>
+                      <td className="text-xs text-[var(--text-muted)] whitespace-nowrap">
+                        {r.started_ms ? new Date(r.started_ms).toLocaleTimeString() : "—"}
+                      </td>
+                      <td>{r.by}</td>
+                      <td className="font-mono">
+                        {r.name} <span className="text-xs text-[var(--text-muted)]">{r.kind}</span>
+                      </td>
+                      <td className="text-xs text-[var(--text-muted)]">v{r.version}</td>
+                      <td>{r.host || "—"}</td>
+                      <td>
+                        <StatePill state={r.status} />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                          onClick={() => navigate(r.link)}
+                        >
+                          Open
+                          <ExternalLink className="h-3 w-3" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)] m-0">None.</p>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Timeline ({timeline.length})</CardTitle>
+        </CardHeader>
+        <CardBody className="space-y-1.5">
+          {timeline.length > 0 ? (
+            timeline.map((t, idx) => (
+              <div key={`${t.ms}-${idx}`} className="flex flex-wrap items-baseline gap-2 text-xs">
+                <span className="text-[var(--text-muted)] font-mono whitespace-nowrap">
+                  {new Date(t.ms).toLocaleTimeString()}
+                </span>
+                <Badge tone="neutral">{t.kind}</Badge>
+                <span className="text-[var(--text-primary)]">
+                  <LinkedInlineText text={t.text} />
+                </span>
+              </div>
+            ))
+          ) : (
+            <p className="text-xs text-[var(--text-muted)] m-0">No timeline entries.</p>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Raw bodies ({rawBodies.length})</CardTitle>
+        </CardHeader>
+        <CardBody className="space-y-2">
+          {rawBodies.length > 0 ? (
+            rawBodies.map((r) => (
+              <details
+                key={r.id}
+                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-3 py-2"
+              >
+                <summary className="cursor-pointer font-mono text-xs text-[var(--text-primary)]">
+                  {r.source} · {when(r.received_ms)}
+                </summary>
+                <pre className="mt-2 mb-0 text-xs font-mono whitespace-pre-wrap overflow-x-auto text-[var(--text-primary)]">
+                  {JSON.stringify(r.body, null, 2)}
+                </pre>
+              </details>
+            ))
+          ) : (
+            <p className="text-xs text-[var(--text-muted)] m-0">None kept (event.raw.keep.days).</p>
+          )}
+        </CardBody>
+      </Card>
+    </PageLayout>
+  );
+}

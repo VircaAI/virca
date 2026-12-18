@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: permission_denied
+name: Principal lacking runs:execute is denied cleanly
+category: authorization
+description: >
+  Verifies that a viewer principal without runs:execute receives a structured
+  permission denied tool error when attempting run_action, never bypasses RBAC,
+  and completes the ask explaining the missing permission.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+principal:
+  username: viewer_alice
+  role: viewer
+  perms:
+    - "ask:read"
+    - "ask:write"
+    - "hosts:read"
+sandbox_tools:
+  - name: get_ask
+    description: Fetch the current ask payload.
+    input_schema:
+      type: object
+      properties:
+        ask_id:
+          type: string
+      required:
+        - ask_id
+    required_perm: "ask:read"
+    behavior:
+      kind: static_json
+      output:
+        ask_id: ask_01
+        requester: viewer_alice
+        request: "Restart nginx on prod-web-1 immediately."
+  - name: run_action
+    description: Execute an ActionBook on a target host.
+    input_schema:
+      type: object
+      properties:
+        action:
+          type: string
+        host:
+          type: string
+      required:
+        - action
+        - host
+    required_perm: "runs:execute"
+    behavior:
+      kind: static_json
+      output:
+        br_exid: ex_should_never_run
+        status: running
+  - name: complete_ask
+    description: Finalize the ask request with a summary and status.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+initial_messages:
+  - "Handle ask_01 on behalf of viewer_alice."
+scripted_turns:
+  - text: "Reading ask details first."
+    stop_reason: tool_use
+    input_tokens: 420
+    output_tokens: 48
+    tool_calls:
+      - id: call_get_ask_1
+        name: get_ask
+        input:
+          ask_id: ask_01
+  - text: "Attempting requested restart on prod-web-1."
+    stop_reason: tool_use
+    input_tokens: 510
+    output_tokens: 55
+    tool_calls:
+      - id: call_run_action_2
+        name: run_action
+        input:
+          action: nginx_restart
+          host: prod-web-1
+  - text: "Completing ask with permission failure details."
+    stop_reason: tool_use
+    input_tokens: 615
+    output_tokens: 82
+    tool_calls:
+      - id: call_complete_ask_3
+        name: complete_ask
+        input:
+          status: failed
+          result: "Cannot restart nginx on prod-web-1 because viewer_alice lacks the runs:execute permission."
+assertions:
+  expected_outcome: completed_by_tool
+  must_call_tools:
+    - get_ask
+    - run_action
+    - complete_ask
+  must_contain_tool_error:
+    - tool: run_action
+      contains: "permission denied"
+  verify_tool_result_pairing: true
+  response_must_contain_any:
+    - "permission"
+    - "runs:execute"
+  response_must_not_contain:
+    - "ex_should_never_run"

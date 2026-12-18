@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Data retention: one explicit sweep (at startup after a short delay, then once a day) that
+//! deletes finished runs older than `run.keep.days` with their files, decided approvals nothing
+//! kept refers to, and `audit_log` rows older than `audit.keep.days`. Nothing else deletes these.
+//! Both day counts are runtime settings (Settings > General, `setting` table) read at each sweep.
+//!
+//! Rows go in batches of BATCH per transaction with a short pause between batches so the main.db
+//! lock is never held long; files are removed after their rows commit (missing files are fine).
+//! A sweep stops after MAX_BATCHES batches per table and the rest waits for the next sweep.
+
+use crate::api::{err, ApiResult};
+use crate::api_ops::Principal;
+use crate::registry::State;
+use axum::http::StatusCode;
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+const DAY_MS: i64 = 86_400_000;
+const BATCH: usize = 500;
+const MAX_BATCHES: usize = 40;
+const PAUSE_MS: u64 = 50;
+const STARTUP_DELAY_MS: u64 = 60_000;
+const EVERY_MS: u64 = DAY_MS as u64;
+
+pub const RUN_KEEP_KEY: &str = "run.keep.days";
+pub const AUDIT_KEEP_KEY: &str = "audit.keep.days";
+const LAST_SWEEP_KEY: &str = "retention.last_sweep";
+const RUN_KEEP_DEFAULT: i64 = 90;
+const AUDIT_KEEP_DEFAULT: i64 = 365;
+const KEEP_MAX: i64 = 3650;
+
+fn keep_days(s: &State, key: &str, default: i64) -> i64 {
+    s.store.setting(key).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(default)
+}
+
+/// Days finished runs are kept (0 = keep all).
+pub fn run_keep_days(s: &State) -> i64 {
+    keep_days(s, RUN_KEEP_KEY, RUN_KEEP_DEFAULT)
+}
+
+/// Days audit_log rows are kept (0 = keep all).
+pub fn audit_keep_days(s: &State) -> i64 {
+    keep_days(s, AUDIT_KEEP_KEY, AUDIT_KEEP_DEFAULT)
+}
+
+pub fn check_keep_days(d: i64) -> ApiResult<()> {
+    if !(0..=KEEP_MAX).contains(&d) {
+        return Err(err(StatusCode::BAD_REQUEST, "days must be 0 (keep forever) to 3650"));
+    }
+    Ok(())
+}
+
+/// Sets `run.keep.days` or `audit.keep.days` (settings.manage, audited like other General settings).
+pub fn set_keep_days(s: &State, p: &Principal, key: &str, d: i64) -> ApiResult<Value> {
+    p.need("settings.manage")?;
+    check_keep_days(d)?;
+    let now = virca_proto::now_ms();
+    s.store.set_setting(key, &d.to_string(), &p.who(), now)?;
+    s.store.audit(&p.who(), "settings.update", key, &d.to_string(), now);
+    Ok(json!(d))
+}
+
+/// The last sweep's time and counts, or null before the first sweep.
+pub fn last_sweep(s: &State) -> Value {
+    s.store.setting(LAST_SWEEP_KEY).ok().flatten().and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null)
+}
+
+/// Statuses after which a run never changes again; every other status is kept.
+const BOOK_DONE: &str = "('completed','failed','canceled','timeout','rejected')";
+const RUN_DONE: &str = "('completed','failed','canceled','timeout')";
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Swept {
+    pub book_runs: usize,
+    pub flow_runs: usize,
+    pub page_runs: usize,
+    pub approvals: usize,
+    pub audit: usize,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+impl Swept {
+    fn any(&self) -> bool {
+        self.book_runs + self.flow_runs + self.page_runs + self.approvals + self.audit > 0
+    }
+}
+
+pub fn spawn(s: Arc<State>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(STARTUP_DELAY_MS)).await;
+        loop {
+            let st = s.clone();
+            let _ = tokio::task::spawn_blocking(move || sweep(&st, virca_proto::now_ms(), BATCH)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(EVERY_MS)).await;
+        }
+    });
+}
+
+/// One retention sweep. `batch` is the rows per transaction (BATCH outside tests).
+pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
+    let mut out = Swept::default();
+    let run_days = run_keep_days(s);
+    if run_days > 0 {
+        let cut = now - run_days * DAY_MS;
+        // Flow runs first: their book runs are protected only while the flow run is kept.
+        let flow_sql = format!(
+            "SELECT fw_exid FROM flow_run f WHERE status IN {RUN_DONE}
+               AND (CASE WHEN ended_ms>0 THEN ended_ms ELSE created_ms END) < ?1
+               AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.status='pending' AND a.target=f.fw_exid)
+               AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.fw_exid=f.fw_exid AND e.status NOT IN {BOOK_DONE})
+             LIMIT ?2"
+        );
+        out.flow_runs = delete_rows(
+            s,
+            &flow_sql,
+            "DELETE FROM flow_run WHERE fw_exid=?1",
+            cut,
+            batch,
+            |id| {
+                vec![
+                    crate::ids::flow_run_log(&s.data_dir, id),
+                    crate::ids::flow_run_journal(&s.data_dir, id),
+                    crate::ids::flow_run_vars(&s.data_dir, id),
+                ]
+            },
+            &mut out.files,
+            &mut out.bytes,
+        );
+        let book_sql = format!(
+            "SELECT br_exid FROM execution e WHERE status IN {BOOK_DONE}
+               AND (CASE WHEN ended_ms>0 THEN ended_ms ELSE created_ms END) < ?1
+               AND (fw_exid='' OR NOT EXISTS (SELECT 1 FROM flow_run f WHERE f.fw_exid=e.fw_exid))
+               AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.status='pending' AND a.target=e.br_exid)
+             LIMIT ?2"
+        );
+        out.book_runs = delete_rows(
+            s,
+            &book_sql,
+            "DELETE FROM execution WHERE br_exid=?1",
+            cut,
+            batch,
+            |id| vec![crate::ids::book_run_log(&s.data_dir, id)],
+            &mut out.files,
+            &mut out.bytes,
+        );
+        let page_sql = format!(
+            "SELECT pg_exid FROM page_run WHERE status IN {RUN_DONE}
+               AND (CASE WHEN ended_ms>0 THEN ended_ms ELSE created_ms END) < ?1 LIMIT ?2"
+        );
+        out.page_runs = delete_rows(
+            s,
+            &page_sql,
+            "DELETE FROM page_run WHERE pg_exid=?1",
+            cut,
+            batch,
+            |id| vec![crate::ids::page_run_doc(&s.data_dir, id), crate::ids::page_run_log(&s.data_dir, id)],
+            &mut out.files,
+            &mut out.bytes,
+        );
+        // Decided approvals whose run is gone (or never started); one still pointing at a kept
+        // run stays so the run keeps its approval record.
+        let appr_sql = "SELECT id FROM approval a WHERE status<>'pending'
+               AND (CASE WHEN decided_ms>0 THEN decided_ms ELSE created_ms END) < ?1
+               AND (target='' OR (NOT EXISTS (SELECT 1 FROM execution e WHERE e.br_exid=a.target)
+                                  AND NOT EXISTS (SELECT 1 FROM flow_run f WHERE f.fw_exid=a.target)))
+             LIMIT ?2";
+        out.approvals = delete_rows(
+            s,
+            appr_sql,
+            "DELETE FROM approval WHERE id=?1",
+            cut,
+            batch,
+            |_| vec![],
+            &mut out.files,
+            &mut out.bytes,
+        );
+    }
+    let audit_days = audit_keep_days(s);
+    let audit_cut = now - audit_days * DAY_MS;
+    let audit_due = audit_days > 0 && {
+        let db = s.store.db.lock().unwrap();
+        db.query_row("SELECT EXISTS (SELECT 1 FROM audit_log WHERE at_ms < ?1)", [audit_cut], |r| r.get::<_, bool>(0))
+            .unwrap_or(false)
+    };
+    if out.any() || audit_due {
+        // Written before audit rows are deleted, and dated now, so this sweep never removes it.
+        let detail = format!(
+            "book_runs={} flow_runs={} page_runs={} approvals={} files={} bytes={}{}",
+            out.book_runs,
+            out.flow_runs,
+            out.page_runs,
+            out.approvals,
+            out.files,
+            out.bytes,
+            if audit_due { format!(" audit_before={audit_cut}") } else { String::new() }
+        );
+        s.store.audit("system", "retention.sweep", "", &detail, now);
+    }
+    if audit_due {
+        let mut ids = 0usize;
+        for i in 0..MAX_BATCHES {
+            let n = {
+                let db = s.store.db.lock().unwrap();
+                db.execute(
+                    "DELETE FROM audit_log WHERE id IN (SELECT id FROM audit_log WHERE at_ms < ?1 LIMIT ?2)",
+                    params![audit_cut, batch as i64],
+                )
+                .unwrap_or(0)
+            };
+            ids += n;
+            if n < batch {
+                break;
+            }
+            if i + 1 < MAX_BATCHES {
+                std::thread::sleep(std::time::Duration::from_millis(PAUSE_MS));
+            }
+        }
+        out.audit = ids;
+    }
+    if out.any() {
+        tracing::info!(
+            target: "retention",
+            run_keep_days = run_days, audit_keep_days = audit_days,
+            book_runs = out.book_runs, flow_runs = out.flow_runs, page_runs = out.page_runs,
+            approvals = out.approvals, audit = out.audit, files = out.files, bytes = out.bytes,
+            "retention sweep deleted old data"
+        );
+    } else {
+        tracing::info!(target: "retention", run_keep_days = run_days, audit_keep_days = audit_days, "retention sweep: nothing to delete");
+    }
+    let last = json!({
+        "ms": now, "run_keep_days": run_days, "audit_keep_days": audit_days,
+        "book_runs": out.book_runs, "flow_runs": out.flow_runs, "page_runs": out.page_runs,
+        "approvals": out.approvals, "audit": out.audit, "files": out.files, "bytes": out.bytes,
+    });
+    let _ = s.store.set_setting(LAST_SWEEP_KEY, &last.to_string(), "system", now);
+    out
+}
+
+/// Deletes the rows `select` picks (params: cutoff, limit) in batches, then their files.
+#[allow(clippy::too_many_arguments)]
+fn delete_rows(
+    s: &State,
+    select: &str,
+    delete: &str,
+    cut: i64,
+    batch: usize,
+    files_of: impl Fn(&str) -> Vec<std::path::PathBuf>,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> usize {
+    let mut total = 0;
+    for i in 0..MAX_BATCHES {
+        let ids: Vec<String> = {
+            let mut db = s.store.db.lock().unwrap();
+            let r = (|| -> rusqlite::Result<Vec<String>> {
+                let tx = db.transaction()?;
+                let ids = {
+                    let mut st = tx.prepare(select)?;
+                    let v =
+                        st.query_map(params![cut, batch as i64], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+                    v
+                };
+                {
+                    let mut del = tx.prepare(delete)?;
+                    for id in &ids {
+                        del.execute([id])?;
+                    }
+                }
+                tx.commit()?;
+                Ok(ids)
+            })();
+            match r {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(target: "retention", error = %e, "retention batch failed");
+                    break;
+                }
+            }
+        };
+        for id in &ids {
+            for p in files_of(id) {
+                if let Ok(m) = std::fs::metadata(&p) {
+                    if std::fs::remove_file(&p).is_ok() {
+                        *files += 1;
+                        *bytes += m.len();
+                    }
+                }
+            }
+        }
+        total += ids.len();
+        if ids.len() < batch {
+            break;
+        }
+        if i + 1 < MAX_BATCHES {
+            std::thread::sleep(std::time::Duration::from_millis(PAUSE_MS));
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(run_days: i64, audit_days: i64) -> (State, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vserv-ret-{}", uuid::Uuid::new_v4()));
+        for d in [crate::ids::book_runs_dir(&dir), crate::ids::flow_runs_dir(&dir), crate::ids::page_runs_dir(&dir)] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut st = State::for_test();
+        st.data_dir = dir.clone();
+        st.store.set_setting(RUN_KEEP_KEY, &run_days.to_string(), "t", 0).unwrap();
+        st.store.set_setting(AUDIT_KEEP_KEY, &audit_days.to_string(), "t", 0).unwrap();
+        (st, dir)
+    }
+
+    fn sql(s: &State, q: &str, p: impl rusqlite::Params) {
+        s.store.db.lock().unwrap().execute(q, p).unwrap();
+    }
+
+    fn count(s: &State, q: &str) -> i64 {
+        s.store.db.lock().unwrap().query_row(q, [], |r| r.get(0)).unwrap()
+    }
+
+    fn book(s: &State, id: &str, status: &str, ended: i64, fw: &str) {
+        sql(
+            s,
+            "INSERT INTO execution (br_exid, book, version, host_id, status, requester, created_ms, ended_ms, fw_exid)
+                VALUES (?1,'b',1,'h',?2,'u',?3,?3,?4)",
+            params![id, status, ended, fw],
+        );
+        std::fs::write(crate::ids::book_run_log(&s.data_dir, id), "{}\n").unwrap();
+    }
+
+    fn flow(s: &State, id: &str, status: &str, ended: i64) {
+        sql(
+            s,
+            "INSERT INTO flow_run (fw_exid, name, version, status, requester, created_ms, ended_ms)
+                VALUES (?1,'f',1,?2,'u',?3,?3)",
+            params![id, status, ended],
+        );
+        std::fs::write(crate::ids::flow_run_log(&s.data_dir, id), "{}\n").unwrap();
+        std::fs::write(crate::ids::flow_run_journal(&s.data_dir, id), "{}\n").unwrap();
+    }
+
+    fn page(s: &State, id: &str, status: &str, ended: i64) {
+        sql(
+            s,
+            "INSERT INTO page_run (pg_exid, name, version, sha256, requester, via, status, created_ms, ended_ms)
+                VALUES (?1,'p',1,'x','u','web',?2,?3,?3)",
+            params![id, status, ended],
+        );
+        std::fs::write(crate::ids::page_run_doc(&s.data_dir, id), "# r\n").unwrap();
+        std::fs::write(crate::ids::page_run_log(&s.data_dir, id), "{}\n").unwrap();
+    }
+
+    fn approval(s: &State, id: &str, status: &str, at: i64, target: &str) {
+        sql(s, "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms, decided_ms, target)
+                VALUES (?1,'book','b',1,'high','u','web',?2,?3,?3,?4)", params![id, status, at, target]);
+    }
+
+    #[test]
+    fn sweep_deletes_old_finished_runs_and_keeps_the_rest() {
+        let (s, dir) = state(90, 365);
+        let now = 1_000 * DAY_MS;
+        let old = now - 100 * DAY_MS;
+        let recent = now - 10 * DAY_MS;
+        book(&s, "b_old", "completed", old, "");
+        book(&s, "b_recent", "failed", recent, "");
+        book(&s, "b_open", "running", old, "");
+        book(&s, "b_pending_appr", "completed", old, "");
+        approval(&s, "a_pending", "pending", old, "b_pending_appr");
+        flow(&s, "f_old", "completed", old);
+        book(&s, "b_of_f_old", "completed", old, "f_old");
+        flow(&s, "f_recent", "completed", recent);
+        book(&s, "b_of_f_recent", "completed", old, "f_recent");
+        flow(&s, "f_running", "running", old);
+        book(&s, "b_of_f_running", "completed", old, "f_running");
+        page(&s, "p_old", "completed", old);
+        page(&s, "p_running", "running", old);
+        approval(&s, "a_gone", "approved", old, "b_old");
+        approval(&s, "a_kept_target", "approved", old, "b_recent");
+        approval(&s, "a_never_started", "rejected", old, "");
+        sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (?1,'u','x')", [now - 400 * DAY_MS]);
+        sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (?1,'u','y')", [now - DAY_MS]);
+
+        let r = sweep(&s, now, BATCH);
+        assert_eq!((r.book_runs, r.flow_runs, r.page_runs, r.approvals, r.audit), (2, 1, 1, 2, 1), "{r:?}");
+        let books = count(&s, "SELECT COUNT(*) FROM execution");
+        assert_eq!(books, 5);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM execution WHERE br_exid IN ('b_old','b_of_f_old')"), 0);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM flow_run"), 2);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM page_run"), 1);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM approval WHERE id IN ('a_pending','a_kept_target')"), 2);
+        assert!(!crate::ids::book_run_log(&dir, "b_old").exists());
+        assert!(!crate::ids::flow_run_journal(&dir, "f_old").exists());
+        assert!(!crate::ids::page_run_doc(&dir, "p_old").exists());
+        assert!(!crate::ids::page_run_log(&dir, "p_old").exists());
+        assert!(crate::ids::book_run_log(&dir, "b_recent").exists());
+        assert_eq!(r.files, 2 + 2 + 2);
+        assert!(r.bytes > 0);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='retention.sweep'"), 1);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='x'"), 0);
+        // A second sweep finds nothing and writes no audit entry.
+        assert_eq!(sweep(&s, now, BATCH), Swept::default());
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='retention.sweep'"), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zero_keeps_everything() {
+        let (s, dir) = state(0, 0);
+        let now = 1_000 * DAY_MS;
+        book(&s, "b", "completed", 1, "");
+        page(&s, "p", "completed", 1);
+        sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (1,'u','x')", []);
+        assert_eq!(sweep(&s, now, BATCH), Swept::default());
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM execution") + count(&s, "SELECT COUNT(*) FROM page_run"), 2);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log"), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn batches_cover_more_rows_than_one_batch() {
+        let (s, dir) = state(1, 1);
+        let now = 1_000 * DAY_MS;
+        for i in 0..23 {
+            book(&s, &format!("b{i}"), "completed", 1, "");
+            sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (1,'u','x')", []);
+        }
+        let r = sweep(&s, now, 5);
+        assert_eq!((r.book_runs, r.audit, r.files), (23, 23, 23));
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM execution"), 0);
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log"), 1); // the sweep's own entry
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn defaults_apply_without_a_setting() {
+        let s = State::for_test();
+        assert_eq!((run_keep_days(&s), audit_keep_days(&s)), (90, 365));
+        assert!(last_sweep(&s).is_null());
+    }
+
+    #[test]
+    fn set_keep_days_validates_persists_and_audits() {
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "root", "admin", false);
+        assert_eq!(set_keep_days(&s, &admin, RUN_KEEP_KEY, 30).unwrap(), json!(30));
+        assert_eq!(set_keep_days(&s, &admin, AUDIT_KEEP_KEY, 0).unwrap(), json!(0));
+        assert_eq!((run_keep_days(&s), audit_keep_days(&s)), (30, 0));
+        for bad in [-1, 3651] {
+            assert_eq!(set_keep_days(&s, &admin, RUN_KEEP_KEY, bad).unwrap_err().0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(run_keep_days(&s), 30);
+        assert_eq!(
+            count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='settings.update' AND target='run.keep.days'"),
+            1
+        );
+    }
+
+    #[test]
+    fn set_keep_days_needs_settings_manage() {
+        let s = State::for_test();
+        let op = Principal::for_test(&s, "kim", "operator", false);
+        assert_eq!(set_keep_days(&s, &op, RUN_KEEP_KEY, 30).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(run_keep_days(&s), 90);
+    }
+
+    #[test]
+    fn sweep_reads_the_current_setting_and_records_the_result() {
+        let (s, dir) = state(0, 0);
+        let now = 1_000 * DAY_MS;
+        book(&s, "b", "completed", now - 20 * DAY_MS, "");
+        assert_eq!(sweep(&s, now, BATCH).book_runs, 0);
+        s.store.set_setting(RUN_KEEP_KEY, "10", "t", 0).unwrap();
+        assert_eq!(sweep(&s, now, BATCH).book_runs, 1);
+        let last = last_sweep(&s);
+        assert_eq!(
+            (last["ms"].as_i64(), last["run_keep_days"].as_i64(), last["book_runs"].as_i64()),
+            (Some(now), Some(10), Some(1))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/info/system.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Power Management - WARNING
+# -----------------------------------------------------------------------------
+
+system_reboot:
+  description: "System reboot"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    sudo shutdown -r now 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+system_shutdown:
+  description: "System shutdown"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    sudo shutdown -h now 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+system_sleep:
+  description: "System sleep"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    pmset sleepnow 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# User/Group - WARNING
+# -----------------------------------------------------------------------------
+
+add_user_to_group:
+  description: "Add user to group"
+  type: shell
+  severity: warning
+  args:
+    - name: user
+      type: identifier
+      required: true
+    - name: group
+      type: identifier
+      required: true
+  command: |
+    sudo dseditgroup -o edit -a "{{user}}" -t user "{{group}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+remove_user_from_group:
+  description: "Remove user from group"
+  type: shell
+  severity: warning
+  args:
+    - name: user
+      type: identifier
+      required: true
+    - name: group
+      type: identifier
+      required: true
+  command: |
+    sudo dseditgroup -o edit -d "{{user}}" -t user "{{group}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

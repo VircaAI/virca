@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! 2-layer prompt management (`D3`):
+//! - Layer 0: immutable built-in prompt bundle embedded from `library/prompts/*.md` at compile time.
+//! - Layer 1: append-only admin overlays in SQLite (`ai_prompt_overlay`) restricted strictly to
+//!   `site_policy` and `task:<id>` addenda, with full version history and 1-click revert.
+
+use std::sync::OnceLock;
+
+use axum::http::StatusCode;
+use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use virca_ai::{compose_system_prompt, PromptCatalog};
+use virca_proto::now_ms;
+
+use crate::api::{err, ApiResult};
+use crate::api_ops::Principal;
+use crate::registry::State;
+
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/prompt_files.rs"));
+}
+
+/// The embedded `(path, content)` pairs, for tests that compare them with `library/prompts/` on disk.
+#[cfg(test)]
+pub(crate) fn embedded_files_for_test() -> &'static [(&'static str, &'static str)] {
+    embedded::PROMPTS
+}
+
+const MAX_OVERLAY_BYTES: usize = 8_000;
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS ai_prompt_overlay (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  scope    TEXT NOT NULL,
+  version  INTEGER NOT NULL,
+  content  TEXT NOT NULL,
+  sha256   TEXT NOT NULL,
+  by       TEXT NOT NULL,
+  ms       INTEGER NOT NULL,
+  note     TEXT NOT NULL DEFAULT '',
+  UNIQUE(scope, version)
+);
+CREATE INDEX IF NOT EXISTS ai_prompt_overlay_scope ON ai_prompt_overlay(scope, version DESC);
+";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverlayVersion {
+    pub scope: String,
+    pub version: i64,
+    pub content: String,
+    pub sha256: String,
+    pub by: String,
+    pub ms: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedPrompt {
+    pub system: String,
+    #[allow(dead_code)]
+    pub prompt_id: String,
+    #[allow(dead_code)]
+    pub builtin_ver: u32,
+    #[allow(dead_code)]
+    pub overlay_ver: i64,
+    #[allow(dead_code)]
+    pub prompt_sha256: String,
+}
+
+pub fn catalog() -> &'static PromptCatalog {
+    static CAT: OnceLock<PromptCatalog> = OnceLock::new();
+    CAT.get_or_init(|| {
+        PromptCatalog::from_embedded(embedded::PROMPTS).expect("embedded library/prompts/*.md must be valid")
+    })
+}
+
+pub fn base_body() -> &'static str {
+    &catalog().get("base").expect("embedded library/prompts/base.md").body
+}
+
+pub fn prompt_body(id: &str) -> Option<&'static str> {
+    catalog().get(id).map(|d| d.body.as_str())
+}
+
+/// Validates that `scope` is an allowed Layer 1 addendum (`site_policy` or `task:<id>` for a known
+/// non-base prompt). Layer 0 (`base` or raw prompt bodies) cannot be overwritten (`D3`).
+pub fn validate_scope(scope: &str) -> ApiResult<()> {
+    let s = scope.trim();
+    if s == "site_policy" {
+        return Ok(());
+    }
+    if let Some(task_id) = s.strip_prefix("task:") {
+        if task_id != "base" && catalog().contains(task_id) {
+            return Ok(());
+        }
+    }
+    Err(err(
+        StatusCode::BAD_REQUEST,
+        "scope must be 'site_policy' or 'task:<prompt_id>' (Layer 0 base prompt cannot be overwritten)",
+    ))
+}
+
+fn sha256_hex(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+pub fn latest_overlay(s: &State, scope: &str) -> Option<OverlayVersion> {
+    let db = s.store.db.lock().unwrap();
+    db.query_row(
+        "SELECT scope, version, content, sha256, by, ms, note
+         FROM ai_prompt_overlay WHERE scope=?1 ORDER BY version DESC LIMIT 1",
+        [scope],
+        |r| {
+            Ok(OverlayVersion {
+                scope: r.get(0)?,
+                version: r.get(1)?,
+                content: r.get(2)?,
+                sha256: r.get(3)?,
+                by: r.get(4)?,
+                ms: r.get(5)?,
+                note: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
+    let cat = catalog();
+    let base = cat.get("base").expect("embedded base prompt");
+    let task = cat.get(prompt_id);
+    let task_body = task.map(|d| d.body.as_str()).unwrap_or("");
+    let builtin_ver = task.map(|d| d.version).unwrap_or(base.version);
+    let lang = crate::approval::language_rule(s);
+    let sp = latest_overlay(s, "site_policy");
+    let ta = latest_overlay(s, &format!("task:{prompt_id}"));
+    let overlay_ver = sp.as_ref().map(|o| o.version).unwrap_or(0) + ta.as_ref().map(|o| o.version).unwrap_or(0);
+    let system = compose_system_prompt(
+        &base.body,
+        task_body,
+        &lang,
+        sp.as_ref().map(|o| o.content.as_str()),
+        ta.as_ref().map(|o| o.content.as_str()),
+    );
+    let prompt_sha256 = sha256_hex(&system);
+    RenderedPrompt { system, prompt_id: prompt_id.to_string(), builtin_ver, overlay_ver, prompt_sha256 }
+}
+
+pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
+    p.need("view")?;
+    let cat = catalog();
+    let builtins: Vec<Value> = cat
+        .list()
+        .into_iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "version": d.version,
+                "task": d.task,
+                "vars": d.vars,
+                "sha256": sha256_hex(&d.body),
+                "immutable": true,
+            })
+        })
+        .collect();
+
+    let mut scopes = vec!["site_policy".to_string()];
+    for d in cat.list() {
+        if d.id != "base" {
+            scopes.push(format!("task:{}", d.id));
+        }
+    }
+    let overlays: Vec<Value> = scopes
+        .into_iter()
+        .map(|scope| {
+            let active = latest_overlay(s, &scope);
+            json!({
+                "scope": scope,
+                "active": active,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "layer0": builtins,
+        "layer1_overlays": overlays,
+        "can_edit": p.has("settings.manage"),
+    }))
+}
+
+pub fn history(s: &State, p: &Principal, scope: &str) -> ApiResult<Value> {
+    p.need("view")?;
+    validate_scope(scope)?;
+    let db = s.store.db.lock().unwrap();
+    let mut stmt = db
+        .prepare(
+            "SELECT scope, version, content, sha256, by, ms, note
+             FROM ai_prompt_overlay WHERE scope=?1 ORDER BY version DESC LIMIT 50",
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rows: Vec<OverlayVersion> = stmt
+        .query_map([scope], |r| {
+            Ok(OverlayVersion {
+                scope: r.get(0)?,
+                version: r.get(1)?,
+                content: r.get(2)?,
+                sha256: r.get(3)?,
+                by: r.get(4)?,
+                ms: r.get(5)?,
+                note: r.get(6)?,
+            })
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .flatten()
+        .collect();
+    Ok(json!({ "scope": scope, "versions": rows }))
+}
+
+pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &str) -> ApiResult<OverlayVersion> {
+    p.need("settings.manage")?;
+    validate_scope(scope)?;
+    let content = content.trim();
+    if content.len() > MAX_OVERLAY_BYTES {
+        return Err(err(StatusCode::BAD_REQUEST, format!("overlay content exceeds {MAX_OVERLAY_BYTES} bytes")));
+    }
+    let note = note.trim();
+    let sha = sha256_hex(content);
+    let now = now_ms();
+    let by = p.who();
+    let version: i64 = {
+        let db = s.store.db.lock().unwrap();
+        let next: i64 = db
+            .query_row("SELECT COALESCE(MAX(version), 0) + 1 FROM ai_prompt_overlay WHERE scope=?1", [scope], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+        db.execute(
+            "INSERT INTO ai_prompt_overlay (scope, version, content, sha256, by, ms, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![scope, next, content, sha, by, now, note],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        next
+    };
+    s.store.audit(&by, "ai.prompt_overlay.put", scope, &format!("v{version} ({note})"), now);
+    Ok(OverlayVersion {
+        scope: scope.to_string(),
+        version,
+        content: content.to_string(),
+        sha256: sha,
+        by,
+        ms: now,
+        note: note.to_string(),
+    })
+}
+
+pub fn revert_overlay(
+    s: &State,
+    p: &Principal,
+    scope: &str,
+    target_version: i64,
+    note: &str,
+) -> ApiResult<OverlayVersion> {
+    p.need("settings.manage")?;
+    validate_scope(scope)?;
+    let prev_content: String = {
+        let db = s.store.db.lock().unwrap();
+        db.query_row(
+            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
+            params![scope, target_version],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("overlay {scope} v{target_version} not found")))?
+    };
+    let effective_note =
+        if note.trim().is_empty() { format!("revert to v{target_version}") } else { note.trim().to_string() };
+    let saved = put_overlay(s, p, scope, &prev_content, &effective_note)?;
+    s.store.audit(
+        &p.who(),
+        "ai.prompt_overlay.revert",
+        scope,
+        &format!("to v{target_version} -> v{}", saved.version),
+        saved.ms,
+    );
+    Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_catalog_has_all_core_prompts() {
+        let cat = catalog();
+        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_readonly", "schedule_propose"] {
+            let doc = cat.get(id).unwrap_or_else(|| panic!("missing prompt {id}"));
+            assert!(doc.version >= 1);
+            assert!(!doc.body.is_empty());
+        }
+    }
+
+    /// Each prompt file names itself: its file stem is its `id`, and its `task` is the expected one.
+    #[test]
+    fn each_prompt_file_stem_is_its_id_and_task() {
+        let want: &[(&str, &str)] = &[
+            ("base", "base"),
+            ("schedule_propose", "schedule_propose"),
+            ("schedule_readonly", "schedule_readonly"),
+            ("work_ask", "ask"),
+            ("work_incident", "incident"),
+            ("work_interactive", "ask_interactive"),
+        ];
+        let files = embedded_files_for_test();
+        let mut stems: Vec<&str> = files.iter().map(|(p, _)| p.strip_suffix(".md").unwrap_or(p)).collect();
+        stems.sort();
+        assert_eq!(stems, want.iter().map(|w| w.0).collect::<Vec<_>>(), "prompt files");
+        for (path, content) in files {
+            let stem = path.strip_suffix(".md").unwrap_or(path);
+            let one = PromptCatalog::from_embedded(&[(path, content)]).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let docs = one.list();
+            assert_eq!(docs.len(), 1, "{path}");
+            let task = want.iter().find(|w| w.0 == stem).map(|w| w.1).unwrap();
+            assert_eq!((docs[0].id.as_str(), docs[0].task.as_str()), (stem, task), "{path}: id and task");
+        }
+    }
+
+    #[test]
+    fn overlay_crud_rollback_and_layer0_protection() {
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "admin", "admin", false);
+
+        // Layer 0 base cannot be overwritten.
+        assert!(put_overlay(&s, &admin, "base", "hack", "").is_err());
+        assert!(put_overlay(&s, &admin, "task:base", "hack", "").is_err());
+        assert!(put_overlay(&s, &admin, "task:nonexistent", "hack", "").is_err());
+
+        // Layer 1 site_policy append-only versioning and 1-click revert.
+        let v1 = put_overlay(&s, &admin, "site_policy", "Always verify staging.", "initial").unwrap();
+        assert_eq!(v1.version, 1);
+        let v2 = put_overlay(&s, &admin, "site_policy", "No prod changes on Friday.", "policy v2").unwrap();
+        assert_eq!(v2.version, 2);
+
+        let composed_v2 = compose_for_task(&s, "work_ask");
+        assert!(composed_v2.system.contains("Virca: AI creates"));
+        assert!(composed_v2.system.contains("<site_policy>\nNo prod changes on Friday.\n</site_policy>"));
+        assert_eq!(composed_v2.overlay_ver, 2);
+
+        let v3 = revert_overlay(&s, &admin, "site_policy", 1, "").unwrap();
+        assert_eq!(v3.version, 3);
+        assert_eq!(v3.content, "Always verify staging.");
+
+        let composed_v3 = compose_for_task(&s, "work_ask");
+        assert!(composed_v3.system.contains("<site_policy>\nAlways verify staging.\n</site_policy>"));
+        assert_ne!(composed_v2.prompt_sha256, composed_v3.prompt_sha256);
+
+        let hist = history(&s, &admin, "site_policy").unwrap();
+        assert_eq!(hist["versions"].as_array().unwrap().len(), 3);
+    }
+}

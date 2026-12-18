@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in VSERV, VGENT, the Web UI or the library does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems do not belong here: report them privately as described in SECURITY.md.
+        Remove secrets from everything you paste: VIRCA tokens (`vmcp_`, `vask_`, `vsrc_`, `vevt_`), setup codes, passwords, API keys and files from `keys/`.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `vserv version` and, if a host is involved, `vgent version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux amd64
+        - Linux arm64
+        - macOS arm64
+        - Windows x64 (built from source)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest steps, configuration or ActionBook that show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from `vserv.log.*`, `vgent.log.*` or the run log, with secrets removed.
+      render: text

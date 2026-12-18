@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/info/env.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Environment (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Environment Variables
+# -----------------------------------------------------------------------------
+
+get_env:
+  description: "Get environment variable value"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "[Environment]::GetEnvironmentVariable('{{name}}')"
+  parser: single_value
+  returns: string
+
+
+env_exists:
+  description: "Environment variable exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if ([Environment]::GetEnvironmentVariable('{{name}}') -ne $null) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+get_all_env:
+  description: "All environment variables"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem Env: | Sort-Object Name | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }"
+  parser: line_separated
+  line_parser: equals_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: value
+      type: string
+      index: 1
+      rest: true
+
+
+get_env_names:
+  description: "Environment variable names list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Get-ChildItem Env: | Select-Object -ExpandProperty Name | Sort-Object"
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Path Inspection
+# -----------------------------------------------------------------------------
+
+get_path:
+  description: "PATH environment variable"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$env:PATH"
+  parser: single_value
+  returns: string
+
+
+get_path_dirs:
+  description: "PATH directories list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$env:PATH -split ';' | Where-Object { $_ -ne '' }"
+  parser: line_separated
+  returns: array
+
+
+is_in_path:
+  description: "Check if directory is in PATH"
+  type: shell
+  severity: normal
+  args:
+    - name: dir
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (($env:PATH -split ';') -contains '{{dir}}') { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+which_command:
+  description: "Find command path"
+  type: shell
+  severity: normal
+  args:
+    - name: command
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Get-Command '{{command}}' -ErrorAction Stop).Source } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+command_exists:
+  description: "Command exists"
+  type: shell
+  severity: normal
+  args:
+    - name: command
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if (Get-Command '{{command}}' -ErrorAction SilentlyContinue) { 'true' } else { 'false' }"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Common Environment Variables
+# -----------------------------------------------------------------------------
+
+get_home:
+  description: "Home directory"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$env:USERPROFILE"
+  parser: single_value
+  returns: string
+
+
+get_user:
+  description: "Current user"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$env:USERNAME"
+  parser: single_value
+  returns: string
+
+
+get_shell:
+  description: "Current shell (command processor)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$env:COMSPEC"
+  parser: single_value
+  returns: string
+
+
+get_pwd:
+  description: "Current directory"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "(Get-Location).Path"
+  parser: single_value
+  returns: string
+
+
+get_lang:
+  description: "System language"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "(Get-Culture).Name"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Java Environment
+# -----------------------------------------------------------------------------
+
+get_java_home:
+  description: "JAVA_HOME"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "if ($env:JAVA_HOME) { $env:JAVA_HOME } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_java_version:
+  description: "Java version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { $out = & java -version 2>&1 | Select-Object -First 1; if ($out -match '\"([^\"]+)\"') { $matches[1] } else { '' } } catch { '' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Limits
+# -----------------------------------------------------------------------------
+
+get_max_open_files:
+  description: "Maximum open files limit (not applicable on Windows)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    powershell -NoProfile -NonInteractive -Command "-1"
+  parser: single_value
+  returns: number

@@ -1,0 +1,740 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/cloud/openstack/openstack.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: OpenStack
+# =============================================================================
+# Requires: openstack CLI (python-openstackclient), jq
+# Auth via OS_* environment variables or clouds.yaml
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+os_is_installed:
+  description: "OpenStack CLI is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    which openstack >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+os_is_authenticated:
+  description: "OpenStack auth is valid"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack token issue -f json 2>/dev/null | jq -r '.id' | grep -q '.' && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Compute (Nova)
+# =============================================================================
+
+os_server_list:
+  description: "Instance list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack server list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Status) \(.Flavor) \(.Networks | gsub(" "; ""))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: flavor
+      type: string
+      index: 2
+    - name: networks
+      type: string
+      index: 3
+
+
+os_server_count:
+  description: "Instance count by status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack server list -f json 2>/dev/null | jq -r 'group_by(.Status) | .[] | "\(.[0].Status) \(length)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: status
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+os_server_detail:
+  description: "Instance detail"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: server
+      type: string
+      required: true
+  command: |
+    openstack server show "{{server}}" -f json 2>/dev/null
+  parser: raw
+  returns: string
+
+
+os_server_console_log:
+  description: "Instance console log (last N lines)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: server
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: "50"
+  command: |
+    openstack console log show "{{server}}" --lines {{lines}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+os_flavor_list:
+  description: "Flavor list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack flavor list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.VCPUs) \(.RAM) \(.Disk)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: vcpus
+      type: number
+      index: 1
+    - name: ram_mb
+      type: number
+      index: 2
+    - name: disk_gb
+      type: number
+      index: 3
+
+
+os_hypervisor_list:
+  description: "Hypervisor list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack hypervisor list -f json 2>/dev/null | jq -r '.[] | "\(.["Hypervisor Hostname"]) \(.State) \(.Status)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: hostname
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: status
+      type: string
+      index: 2
+
+
+os_hypervisor_stats:
+  description: "Hypervisor resource summary"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack hypervisor stats show -f json 2>/dev/null | jq -r '"\(.vcpus_used)/\(.vcpus) \(.memory_mb_used)/\(.memory_mb) \(.local_gb_used)/\(.local_gb) \(.running_vms)"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: vcpus
+      type: string
+      index: 0
+    - name: memory_mb
+      type: string
+      index: 1
+    - name: disk_gb
+      type: string
+      index: 2
+    - name: running_vms
+      type: number
+      index: 3
+
+
+os_keypair_list:
+  description: "SSH keypair list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack keypair list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Fingerprint)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: fingerprint
+      type: string
+      index: 1
+
+
+os_availability_zones:
+  description: "Compute availability zones"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack availability zone list -f json 2>/dev/null | jq -r '.[] | "\(.["Zone Name"]) \(.["Zone Status"])"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Network (Neutron)
+# =============================================================================
+
+os_network_list:
+  description: "Network list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack network list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Status) \(.["Is Admin State Up"])"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: admin_up
+      type: string
+      index: 2
+
+
+os_subnet_list:
+  description: "Subnet list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack subnet list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Subnet) \(.Network)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: cidr
+      type: string
+      index: 1
+    - name: network
+      type: string
+      index: 2
+
+
+os_router_list:
+  description: "Router list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack router list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Status) \(.State)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+os_floating_ip_list:
+  description: "Floating IP list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack floating ip list -f json 2>/dev/null | jq -r '.[] | "\(.["Floating IP Address"]) \(.["Fixed IP Address"] // "-") \(.Status)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: floating_ip
+      type: string
+      index: 0
+    - name: fixed_ip
+      type: string
+      index: 1
+    - name: status
+      type: string
+      index: 2
+
+
+os_security_group_list:
+  description: "Security group list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack security group list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Description | gsub(" "; "_"))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: description
+      type: string
+      index: 1
+
+
+os_port_list:
+  description: "Port list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack port list -f json 2>/dev/null | jq -r '.[] | "\(.Name // .ID) \(.Status) \(.["Fixed IP Addresses"] | .[0].ip_address // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Block Storage (Cinder)
+# =============================================================================
+
+os_volume_list:
+  description: "Volume list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack volume list -f json 2>/dev/null | jq -r '.[] | "\(.Name // .ID) \(.Status) \(.Size) \(.Type // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: size_gb
+      type: number
+      index: 2
+    - name: type
+      type: string
+      index: 3
+
+
+os_volume_count:
+  description: "Volume count by status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack volume list -f json 2>/dev/null | jq -r 'group_by(.Status) | .[] | "\(.[0].Status) \(length)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: status
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+os_snapshot_list:
+  description: "Volume snapshot list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack volume snapshot list -f json 2>/dev/null | jq -r '.[] | "\(.Name // .ID) \(.Status) \(.Size)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: size_gb
+      type: number
+      index: 2
+
+
+os_volume_type_list:
+  description: "Volume type list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack volume type list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.IsPublic)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: is_public
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Image (Glance)
+# =============================================================================
+
+os_image_list:
+  description: "Image list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack image list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Status) \(.Size // 0 | . / 1024 / 1024 | floor)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: size_mb
+      type: number
+      index: 2
+
+
+os_image_count:
+  description: "Image count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack image list -f json 2>/dev/null | jq 'length'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Identity (Keystone)
+# =============================================================================
+
+os_project_list:
+  description: "Project list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack project list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+
+
+os_user_list:
+  description: "User list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack user list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+
+
+os_role_list:
+  description: "Role list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack role list -f json 2>/dev/null | jq -r '.[] | .Name'
+  parser: line_separated
+  returns: array
+
+
+os_service_list:
+  description: "Service catalog"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack service list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Type) \(.Enabled)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: type
+      type: string
+      index: 1
+    - name: enabled
+      type: string
+      index: 2
+
+
+os_endpoint_list:
+  description: "Endpoint list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack endpoint list -f json 2>/dev/null | jq -r '.[] | "\(.["Service Name"]) \(.Interface) \(.URL)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: service
+      type: string
+      index: 0
+    - name: interface
+      type: string
+      index: 1
+    - name: url
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Object Storage (Swift)
+# =============================================================================
+
+os_container_list:
+  description: "Object storage container list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack container list -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Count) \(.Bytes)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: object_count
+      type: number
+      index: 1
+    - name: bytes
+      type: number
+      index: 2
+
+
+os_container_detail:
+  description: "Container detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    openstack container show "{{container}}" -f json 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Quota / Limits
+# =============================================================================
+
+os_quota_compute:
+  description: "Compute quota usage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack quota show -f json 2>/dev/null | jq -r '"\(.cores) \(.ram) \(.instances) \(.floating_ips // "-")"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cores
+      type: string
+      index: 0
+    - name: ram_mb
+      type: string
+      index: 1
+    - name: instances
+      type: string
+      index: 2
+    - name: floating_ips
+      type: string
+      index: 3
+
+
+os_limits:
+  description: "Absolute limits (used/max)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    openstack limits show --absolute -f json 2>/dev/null | jq -r '.[] | "\(.Name) \(.Value)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: value
+      type: number
+      index: 1
+
+
+# =============================================================================
+# Stack (Heat)
+# =============================================================================
+
+os_stack_list:
+  description: "Heat stack list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    openstack stack list -f json 2>/dev/null | jq -r '.[] | "\(.["Stack Name"]) \(.["Stack Status"]) \(.["Creation Time"])"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: created
+      type: string
+      index: 2
+
+
+os_stack_detail:
+  description: "Stack detail"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: stack
+      type: string
+      required: true
+  command: |
+    openstack stack show "{{stack}}" -f json 2>/dev/null
+  parser: raw
+  returns: string

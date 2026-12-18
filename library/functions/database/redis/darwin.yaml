@@ -1,0 +1,576 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/database/redis/redis.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Redis
+# =============================================================================
+# Requires: redis-cli
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+redis_is_installed:
+  description: "redis-cli is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    which redis-cli >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+redis_info:
+  description: "Full INFO output"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO 2>/dev/null
+  parser: raw
+  returns: string
+
+
+redis_uptime:
+  description: "Uptime in seconds"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO server 2>/dev/null | grep '^uptime_in_seconds:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+redis_role:
+  description: "Master/slave role"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO replication 2>/dev/null | grep '^role:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# Memory
+# =============================================================================
+
+redis_memory_used:
+  description: "Used memory in bytes"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO memory 2>/dev/null | grep '^used_memory:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+redis_memory_human:
+  description: "Used memory human readable"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO memory 2>/dev/null | grep '^used_memory_human:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+redis_memory_peak:
+  description: "Peak memory human readable"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO memory 2>/dev/null | grep '^used_memory_peak_human:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+redis_memory_fragmentation:
+  description: "Memory fragmentation ratio"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO memory 2>/dev/null | grep '^mem_fragmentation_ratio:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Clients & Connections
+# =============================================================================
+
+redis_connected_clients:
+  description: "Number of connected clients"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO clients 2>/dev/null | grep '^connected_clients:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+redis_blocked_clients:
+  description: "Number of blocked clients"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO clients 2>/dev/null | grep '^blocked_clients:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+redis_max_clients:
+  description: "Max clients config"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning CONFIG GET maxclients 2>/dev/null | tail -1
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Performance
+# =============================================================================
+
+redis_ops_per_sec:
+  description: "Instantaneous ops per second"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO stats 2>/dev/null | grep '^instantaneous_ops_per_sec:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+redis_hit_rate:
+  description: "Cache hit rate percentage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    info=$(redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO stats 2>/dev/null)
+    hits=$(echo "$info" | grep '^keyspace_hits:' | cut -d: -f2 | tr -d '\r')
+    misses=$(echo "$info" | grep '^keyspace_misses:' | cut -d: -f2 | tr -d '\r')
+    total=$((hits + misses))
+    if [ "$total" -eq 0 ]; then
+      echo "0"
+    else
+      awk "BEGIN {printf \"%.2f\", ($hits / $total) * 100}"
+    fi
+  parser: single_value
+  returns: number
+
+
+redis_latency:
+  description: "Ping latency in milliseconds"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning --latency -c 1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="avg:") print $(i+1)}'
+  parser: single_value
+  returns: number
+
+
+redis_slowlog:
+  description: "Recent slow queries"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+    - name: count
+      type: number
+      required: false
+      default: "10"
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning SLOWLOG GET {{count}} 2>/dev/null | awk '
+    /^[0-9]+\)/ { id=$1; gsub(/\)/,"",id) }
+    /^ *1\) \(integer\)/ { ts=$3 }
+    /^ *2\) \(integer\)/ { dur=$3 }
+    /^ *3\) / { cmd=""; getline; gsub(/^ *[0-9]+\) "/, ""); gsub(/"$/, ""); cmd=$0 }
+    cmd != "" { print id, ts, dur, cmd; cmd="" }
+    '
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: number
+      index: 0
+    - name: timestamp
+      type: number
+      index: 1
+    - name: duration_us
+      type: number
+      index: 2
+    - name: command
+      type: string
+      index: 3
+
+
+redis_connected_slaves:
+  description: "Number of connected replicas"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO replication 2>/dev/null | grep '^connected_slaves:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Keyspace
+# =============================================================================
+
+redis_dbsize:
+  description: "Total key count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning DBSIZE 2>/dev/null | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+redis_keyspace:
+  description: "Per-database key info"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO keyspace 2>/dev/null | grep '^db[0-9]' | sed 's/:/ /' | sed 's/,/ /g' | awk '{
+      db=$1
+      keys=""; expires=""
+      for(i=2;i<=NF;i++) {
+        split($i,kv,"=")
+        if(kv[1]=="keys") keys=kv[2]
+        if(kv[1]=="expires") expires=kv[2]
+      }
+      print db, keys, expires
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: db
+      type: string
+      index: 0
+    - name: keys
+      type: number
+      index: 1
+    - name: expires
+      type: number
+      index: 2
+
+
+# =============================================================================
+# Persistence
+# =============================================================================
+
+redis_last_save:
+  description: "Last RDB save timestamp"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning LASTSAVE 2>/dev/null | awk '{print $2}'
+  parser: single_value
+  returns: number
+
+
+redis_last_save_status:
+  description: "Last bgsave status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO persistence 2>/dev/null | grep '^rdb_last_bgsave_status:' | cut -d: -f2 | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+redis_aof_enabled:
+  description: "AOF is enabled"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "6379"
+    - name: password
+      type: string
+      required: false
+      default: ""
+  command: |
+    result=$(redis-cli -h "{{host}}" -p {{port}} $([ -n "{{password}}" ] && echo "-a {{password}}") --no-auth-warning INFO persistence 2>/dev/null | grep '^aof_enabled:' | cut -d: -f2 | tr -d '\r')
+    [ "$result" = "1" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

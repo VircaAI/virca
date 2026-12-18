@@ -1,0 +1,102 @@
+# Working with AI agents
+
+VIRCA is built to be operated *through* AI tools. It ships no model weights; you connect external MCP-capable tools, or your own LLM API provider inside VIRCA Action Server (VSERV).
+
+## Connecting an AI tool
+
+VIRCA Action Server (VSERV) serves MCP (Streamable HTTP) at `http://<vserv>:7801/mcp`. Each AI window or bot gets its own **MCP token** with a role:
+
+```sh
+claude mcp add --transport http virca http://127.0.0.1:7801/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+The token page fills in this command for you. The token is shown once and stored only as a hash.
+
+- **One token per agent.** Actions are attributed to the token (`mcp:<name>`), so you always know which window did what.
+- **Tokens are users.** They have a role, an upper approver and an expiry, and can be assigned as approvers like anyone else.
+- **Personal tokens.** Each person can create their own operator token under Account → My AI tokens; they become its upper approver. The token is theirs: it stops working while they are disabled or after their end date, and it ends no later than they do.
+- Keep high-privilege tokens on a different OS user or machine: processes of the same OS user can read each other's config files.
+
+## What an AI can do
+
+The same things a person can do with the same role, through dozens of MCP tools:
+
+| Area | Examples |
+|---|---|
+| Hosts and groups | `list_hosts`, `inspect_host` (read-only usage, processes, filesystems), `create_action_group` |
+| Library | `match_library`, `install_library` |
+| Functions | `validate_function`, `create_function`, `request_deploy`, `request_function` |
+| Books and flows | `validate_actionbook`, `create_actionbook`, `create_actionflow`, `review_actionflow` |
+| Runs | `execute`, `get_execution_result`, `get_execution_report`, `search_action_logs` |
+| Schedules | `preview_schedule`, `create_schedule` |
+| Approvals | `list_approvals`, `approve_run`, `reject_run` (if the role allows) |
+| Notifications | `put_notify_rule`, `silence`, `list_notification_feed` |
+| Setup | `get_setup_status`, `get_reference`, `propose_change` |
+
+What an AI cannot do through MCP, by design:
+
+- **Manage users, tokens and settings directly.** It proposes; an admin applies.
+- **Receive secrets** (Slack tokens, API keys, mail passwords). Anything sent through MCP ends up in conversation logs, so secrets are typed only into the Web UI. This applies to people using MCP too.
+
+VSERV also serves its own **authoring reference** (`get_reference`), so the AI writes function files and ActionBooks in the right format instead of guessing.
+
+## Guided setup
+
+After installation, the admin creates an **ai-setup** token from Help → Getting started and types `/mcp__virca__setup` in their AI tool. The AI reads the setup checklist, which VSERV computes from the current state, and walks through it:
+
+| Step | Done when |
+|---|---|
+| hosts | hosts are accepted and none are waiting |
+| groups | groups have descriptions and tags, and every host is in one |
+| deciders | at least one human supervisor exists |
+| functions | functions are deployed (library first) |
+| books | an ActionBook exists and has run |
+| lines | the approval lines were reviewed and saved |
+| notify | at least one notification rule exists |
+| daily | an operator token exists and every token has an upper approver |
+
+Optional steps cover automation (flows and schedules), adding hosts, people, incidents, security checks (vulnerability scans with the security add-on), Slack and AI settings (`Settings → AI`). Each has its own command (`/mcp__virca__setup_<step>`). Keep using the ai-setup token for later configuration work; daily operations use operator tokens.
+
+## Runners: VIRCA starts the AI
+
+Asks, incidents and AI schedules always run on the built-in runner against the AI API configured in Settings → AI. With no usable profile for their route, new Asks are refused, queued Asks fail and incident AI actions fail, each with "ai not configured":
+
+- **Admin switch.** Settings → AI → "Turn AI off" (`ai.enabled`, default on, `settings.manage`, audited as `ai.enabled`) stops every AI entry point at once with "ai disabled: an admin turned AI off in Settings -> AI": Asks (web/webhook 503, Slack reply, queued Asks fail), AI schedules, incident AI actions, AI threads, and `ai_ask`/`ai_struct` in ActionBooks (through VGENT) and ActionFlows. It is checked before profiles and budgets; a model call already running finishes, and no turn or tool call runs after it.
+
+- **Built-in (in-process API runner).** VSERV runs the agent loop directly against a configured provider (`anthropic`, `openai`, including keyless loopback endpoints such as Ollama/vLLM, or `gemini`) using `Settings → AI`. Tool calls go through the same RBAC, approval lines and audit log as MCP, acting with the requester's (or the incident processor's) own permissions. Asks checkpoint conversation state in SQLite across `wait_ask` approvals and resume automatically.
+- **Audit of AI calls.** Every model API call (Ask, AI schedules, interactive AI threads, incident AI, and book/flow `ai_ask`/`ai_struct`) writes one `ai.call` audit entry: the actor is who the call runs for (`kim (ask #12, ai agent)`, `kim (ask #12, external agent)` for tool calls of an external runner, `admin (incident #3, ai agent)`, `system` for books and flows), the target is the run id, and the detail is `consumer=ask provider=anthropic model=… in=… out=… cost=$… ok` or `error=…`. Prompts, answers and keys are never recorded. Calls refused before reaching the provider (AI off, not configured, limits) are not calls and are not audited as `ai.call`.
+- Incident agents continue the same conversation for the same group key for `action.ai.session.hours` (24 hours).
+- **External runners** can still claim Asks over the API with a temporary token owned by the requester (`POST /api/ask/claim`).
+
+### Providers, model profiles, routing and budgets
+
+Configure server-side AI under **Settings → AI**:
+
+- **Shared default provider**: Anthropic, OpenAI-compatible (HTTPS, or HTTP on loopback without an API key), or Gemini. API keys are encrypted at rest and never exposed after save.
+- **Named model profiles and task routing**: admins can define named profiles (`fast`, `strong`, or custom names; `default` is reserved for the shared provider) with optional fallback profiles and per-task routes (`ai.route.<task>`) across Ask tickets, interactive threads, incidents, AI schedules and ActionBooks.
+- **Budgets and limits**: daily token and USD caps (`llm.daily.*`, including schedule budget share `llm.daily.schedule_share_pct`), per-Ask turn/token/USD limits (`llm.ask.*`), tool output truncation (`llm.max_tool_output_bytes`) and Ask wait timeout (`ask.wait_timeout_hours`).
+
+### AI schedules
+
+Schedules support `kind: "ask"` alongside `book` and `flow` (requires a configured AI profile, minimum 15-minute interval):
+
+- **`read_only` mode** (`normal` severity): runs without pre-approval under `TaskToolPolicy::ReadOnlyAsk`.
+- **`propose` mode** (`major` severity): requires approval bound to the SHA-256 of `(prompt, run_as, ai_mode)` and re-approval when `ai_limits` expand.
+- **`run_as` delegation**: checked against the delegator's roles at registration and re-checked on every fire (`owner_inactive` or `role_exceeded` skips the run and emits `schedule.failed`).
+
+### Operational AI endpoints
+
+VSERV exposes authenticated endpoints for AI administration and runtime inspection:
+
+- `/api/settings/llm`, `/api/settings/llm/test`, `/api/settings/llm/models`
+- `/api/ai/prompts`, `/api/ai/profiles`, `/api/ai/routes`
+- `/api/ai/threads`, `/api/ai/runs/:id/{stream,cancel,trace,export-eval}`
+
+### Cost and accounts
+
+VIRCA adds no fee for AI. Usage is billed directly by your configured provider (or runs locally on loopback), within the daily budget set in Settings → AI.
+
+## LLM inside ActionBooks
+
+`ai_ask` and `ai_struct` let an ActionBook or ActionFlow ask a model a question, such as "summarize this log". They are optional, go through VSERV using the provider and model profiles configured in **Settings → AI**, and accept `opts.tier` (`"fast"` or `"strong"`) or an admin-defined `opts.profile` while ignoring raw model IDs (`opts.model`).

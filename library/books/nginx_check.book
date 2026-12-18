@@ -1,0 +1,26 @@
+/**
+ * @name        = nginx_check
+ * @description = nginx health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 80)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import nginx_basic;
+
+ACTION "nginx check" {
+  STEP "status" {
+    let port = num(param("port", 80));
+    let procs = nginx_process_count();
+    let listeners = nginx_listening(port);
+    report({version: nginx_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("nginx is not running");
+    }
+    ok("running");
+  }
+  STEP "config" {
+    report({config_test: nginx_config_test()});
+    ok("config");
+  }
+}

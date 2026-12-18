@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/network/firewall/firewall.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Firewall (Windows)
+# =============================================================================
+# Requires: PowerShell 5.1+ with NetSecurity module (Get-NetFirewallRule,
+#           Get-NetFirewallProfile, Get-NetFirewallPortFilter)
+
+firewall_type:
+  description: "Detect active firewall type (always windows_firewall on Windows)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $null = Get-NetFirewallProfile -ErrorAction Stop
+        'windows_firewall'
+      } catch { 'unknown' }
+    "
+  parser: single_value
+  returns: string
+
+
+firewall_status:
+  description: "Check if Windows Firewall is enabled on any profile"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $enabled = Get-NetFirewallProfile -ErrorAction Stop | Where-Object { $_.Enabled -eq $true }
+        if ($enabled) { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_rules:
+  description: "List firewall rules (DisplayName, Direction, Action, Enabled)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-NetFirewallRule | Select-Object DisplayName, Direction, Action, Enabled |
+        ForEach-Object {
+          '{0} {1} {2} {3}' -f $_.DisplayName, $_.Direction, $_.Action, $_.Enabled
+        }
+    "
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: display_name
+      type: string
+      index: 0
+    - name: direction
+      type: string
+      index: 1
+    - name: action
+      type: string
+      index: 2
+    - name: enabled
+      type: string
+      index: 3
+
+
+firewall_open_ports:
+  description: "List ports allowed through the firewall (enabled Allow rules)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-NetFirewallRule -Action Allow -Enabled True -ErrorAction SilentlyContinue |
+        Get-NetFirewallPortFilter |
+        Where-Object { $_.LocalPort -ne 'Any' } |
+        ForEach-Object { '{0}/{1}' -f $_.LocalPort, $_.Protocol }
+    "
+  parser: line_separated
+  returns: array
+
+
+firewall_is_port_open:
+  description: "Check if a specific port is allowed in the firewall"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: identifier
+      required: false
+      default: "TCP"
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        $match = Get-NetFirewallRule -Action Allow -Enabled True -ErrorAction SilentlyContinue |
+          Get-NetFirewallPortFilter |
+          Where-Object { $_.LocalPort -eq '{{port}}' -and $_.Protocol -eq '{{protocol}}' }
+        if ($match) { 'true' } else { 'false' }
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+firewall_profiles:
+  description: "Windows Firewall profile status (Domain, Private, Public)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      Get-NetFirewallProfile -ErrorAction SilentlyContinue |
+        ForEach-Object {
+          '{0} {1} {2}' -f $_.Name, $_.Enabled, $_.DefaultInboundAction
+        }
+    "
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: profile
+      type: string
+      index: 0
+    - name: enabled
+      type: string
+      index: 1
+    - name: default_inbound
+      type: string
+      index: 2
+
+
+firewall_denied_count:
+  description: "Count of Block rules in the firewall"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        (Get-NetFirewallRule -Action Block -ErrorAction Stop).Count
+      } catch { 0 }
+    "
+  parser: single_value
+  returns: number

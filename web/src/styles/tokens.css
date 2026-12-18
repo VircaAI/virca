@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+@import "@virca/ui/styles/base.css";
+@import "tailwindcss";
+/* Class names in tests do not belong in the bundle (see NOT_BUNDLED in scripts/web-fingerprint.mjs). */
+@source not "../test";
+@source not "../**/*.{test,spec}.{ts,tsx}";
+
+@theme inline {
+  --text-xs: var(--fs-sm);
+  --text-sm: var(--fs-base);
+}

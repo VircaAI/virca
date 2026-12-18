@@ -1,0 +1,317 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/util/text/text.yaml (Apache-2.0).
+# Read-only.
+
+# Text file functions (tail, wc, grep, ...)
+
+tail:
+  description: "Last N lines of file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 10
+  command: |
+    tail -n {{lines}} "{{file}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+head:
+  description: "First N lines of file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 10
+  command: |
+    head -n {{lines}} "{{file}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_line:
+  description: "Read specific line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: line_num
+      type: number
+      required: true
+  command: |
+    sed -n '{{line_num}}p' "{{file}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+line_count:
+  description: "File line count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+  command: |
+    wc -l < "{{file}}" 2>/dev/null | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+word_count:
+  description: "File word count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+  command: |
+    wc -w < "{{file}}" 2>/dev/null | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+char_count:
+  description: "File character count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+  command: |
+    wc -c < "{{file}}" 2>/dev/null | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+file_stats:
+  description: "File statistics (lines/words/chars)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+  command: |
+    wc "{{file}}" 2>/dev/null | awk '{print $1, $2, $3}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: lines
+      type: number
+      index: 0
+    - name: words
+      type: number
+      index: 1
+    - name: chars
+      type: number
+      index: 2
+
+
+file_contains:
+  description: "File contains pattern"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -q "{{pattern}}" "{{file}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+grep_file:
+  description: "Search pattern in file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep "{{pattern}}" "{{file}}" 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+grep_count:
+  description: "Pattern matching line count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -c "{{pattern}}" "{{file}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+grep_first:
+  description: "First matching line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -m 1 "{{pattern}}" "{{file}}" 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+grep_last:
+  description: "Last matching line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep "{{pattern}}" "{{file}}" 2>/dev/null | tail -1
+  parser: single_value
+  returns: string
+
+
+wait_for_text:
+  description: "Wait until pattern appears"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    end=$(($(date +%s) + {{timeout}}))
+    while [ $(date +%s) -lt $end ]; do
+      if grep -q "{{pattern}}" "{{file}}" 2>/dev/null; then
+        echo "true"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "false"
+  parser: single_value
+  returns: bool
+
+
+wait_for_text_since:
+  description: "Wait for pattern after specific line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: start_line
+      type: number
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    end=$(($(date +%s) + {{timeout}}))
+    while [ $(date +%s) -lt $end ]; do
+      if tail -n +{{start_line}} "{{file}}" 2>/dev/null | grep -q "{{pattern}}"; then
+        echo "true"
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_file_mtime:
+  description: "File modification time (timestamp)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+  command: |
+    stat -f %m "{{file}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+get_new_lines:
+  description: "New lines after specific line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: last_line
+      type: number
+      required: true
+  command: |
+    tail -n +$(({{last_line}} + 1)) "{{file}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+count_pattern_occurrences:
+  description: "Total pattern occurrences"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: path
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    grep -o "{{pattern}}" "{{file}}" 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number

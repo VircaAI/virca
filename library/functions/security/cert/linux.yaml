@@ -1,0 +1,319 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/tls/cert.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Certificate Monitoring
+# =============================================================================
+# Requires: openssl, jq
+
+# -----------------------------------------------------------------------------
+# Remote Certificate (TLS)
+# -----------------------------------------------------------------------------
+
+cert_expiry_days:
+  description: "Days until certificate expires for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    expiry=$(echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/notAfter=//')
+    if [ -z "$expiry" ]; then echo "-1"; exit 0; fi
+    exp_epoch=$(date -d "$expiry" +%s 2>/dev/null || date -jf "%b %d %H:%M:%S %Y %Z" "$expiry" +%s 2>/dev/null || echo "0")
+    now_epoch=$(date +%s)
+    echo $(( (exp_epoch - now_epoch) / 86400 ))
+  parser: single_value
+  returns: number
+
+
+cert_info:
+  description: "Certificate subject, issuer, dates for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    pem=$(echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" 2>/dev/null)
+    subject=$(echo "$pem" | openssl x509 -noout -subject 2>/dev/null | sed 's/subject=//')
+    issuer=$(echo "$pem" | openssl x509 -noout -issuer 2>/dev/null | sed 's/issuer=//')
+    start=$(echo "$pem" | openssl x509 -noout -startdate 2>/dev/null | sed 's/notBefore=//')
+    end=$(echo "$pem" | openssl x509 -noout -enddate 2>/dev/null | sed 's/notAfter=//')
+    serial=$(echo "$pem" | openssl x509 -noout -serial 2>/dev/null | sed 's/serial=//')
+    san=$(echo "$pem" | openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -v 'Subject Alternative Name' | sed 's/^[[:space:]]*//')
+    echo "${subject}|${issuer}|${start}|${end}|${serial}|${san}"
+  parser: delimiter_separated
+  delimiter: "|"
+  returns: struct
+  fields:
+    - name: subject
+      type: string
+      index: 0
+    - name: issuer
+      type: string
+      index: 1
+    - name: not_before
+      type: string
+      index: 2
+    - name: not_after
+      type: string
+      index: 3
+    - name: serial
+      type: string
+      index: 4
+    - name: san
+      type: string
+      index: 5
+
+
+cert_is_expired:
+  description: "Check if certificate is expired for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" 2>/dev/null | openssl x509 -noout -checkend 0 2>/dev/null
+    if [ $? -eq 0 ]; then echo "false"; else echo "true"; fi
+  parser: single_value
+  returns: bool
+
+
+cert_chain:
+  description: "Certificate chain for host:port (subject + issuer per cert)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    tmpdir=$(mktemp -d) && trap "rm -rf $tmpdir" EXIT
+    echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" -showcerts 2>/dev/null | \
+      awk '/BEGIN CERTIFICATE/,/END CERTIFICATE/{print}' | \
+      csplit -z -f "$tmpdir/cert_" - '/BEGIN CERTIFICATE/' '{*}' >/dev/null 2>/dev/null
+    i=0
+    for f in "$tmpdir"/cert_*; do
+      [ -f "$f" ] || continue
+      subject=$(openssl x509 -noout -subject -in "$f" 2>/dev/null | sed 's/subject=//')
+      issuer=$(openssl x509 -noout -issuer -in "$f" 2>/dev/null | sed 's/issuer=//')
+      end=$(openssl x509 -noout -enddate -in "$f" 2>/dev/null | sed 's/notAfter=//')
+      echo "$i $subject|$issuer|$end"
+      i=$((i+1))
+    done
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 2
+  returns: array
+  fields:
+    - name: depth
+      type: number
+      index: 0
+    - name: detail
+      type: string
+      index: 1
+
+
+cert_san:
+  description: "Subject Alternative Names for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" 2>/dev/null | \
+      openssl x509 -noout -ext subjectAltName 2>/dev/null | \
+      grep -v 'Subject Alternative Name' | \
+      sed 's/^[[:space:]]*//; s/DNS://g; s/IP Address://g; s/, /\n/g'
+  parser: line_separated
+  returns: array
+
+
+cert_protocol:
+  description: "Negotiated TLS protocol and cipher for host:port"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    result=$(echo | openssl s_client -connect "{{host}}:{{port}}" -servername "{{host}}" 2>/dev/null)
+    line=$(echo "$result" | grep '^New,' | head -1)
+    if [ -n "$line" ]; then
+      proto=$(echo "$line" | awk -F', ' '{print $2}')
+      cipher=$(echo "$line" | sed 's/.*Cipher is //')
+    else
+      proto=$(echo "$result" | grep -i 'Protocol' | head -1 | awk -F: '{print $2}' | xargs)
+      cipher=$(echo "$result" | grep -i 'Cipher' | head -1 | awk -F: '{print $2}' | xargs)
+    fi
+    echo "${proto} ${cipher}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: protocol
+      type: string
+      index: 0
+    - name: cipher
+      type: string
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Local Certificate File
+# -----------------------------------------------------------------------------
+
+cert_file_expiry_days:
+  description: "Days until local certificate file expires"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    expiry=$(openssl x509 -noout -enddate -in "{{path}}" 2>/dev/null | sed 's/notAfter=//')
+    if [ -z "$expiry" ]; then echo "-1"; exit 0; fi
+    exp_epoch=$(date -d "$expiry" +%s 2>/dev/null || date -jf "%b %d %H:%M:%S %Y %Z" "$expiry" +%s 2>/dev/null || echo "0")
+    now_epoch=$(date +%s)
+    echo $(( (exp_epoch - now_epoch) / 86400 ))
+  parser: single_value
+  returns: number
+
+
+cert_file_info:
+  description: "Certificate file subject, issuer, dates"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    subject=$(openssl x509 -noout -subject -in "{{path}}" 2>/dev/null | sed 's/subject=//')
+    issuer=$(openssl x509 -noout -issuer -in "{{path}}" 2>/dev/null | sed 's/issuer=//')
+    start=$(openssl x509 -noout -startdate -in "{{path}}" 2>/dev/null | sed 's/notBefore=//')
+    end=$(openssl x509 -noout -enddate -in "{{path}}" 2>/dev/null | sed 's/notAfter=//')
+    serial=$(openssl x509 -noout -serial -in "{{path}}" 2>/dev/null | sed 's/serial=//')
+    san=$(openssl x509 -noout -ext subjectAltName -in "{{path}}" 2>/dev/null | grep -v 'Subject Alternative Name' | sed 's/^[[:space:]]*//')
+    echo "${subject}|${issuer}|${start}|${end}|${serial}|${san}"
+  parser: delimiter_separated
+  delimiter: "|"
+  returns: struct
+  fields:
+    - name: subject
+      type: string
+      index: 0
+    - name: issuer
+      type: string
+      index: 1
+    - name: not_before
+      type: string
+      index: 2
+    - name: not_after
+      type: string
+      index: 3
+    - name: serial
+      type: string
+      index: 4
+    - name: san
+      type: string
+      index: 5
+
+
+cert_file_is_expired:
+  description: "Check if local certificate file is expired"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    openssl x509 -noout -checkend 0 -in "{{path}}" 2>/dev/null
+    if [ $? -eq 0 ]; then echo "false"; else echo "true"; fi
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Batch Check
+# -----------------------------------------------------------------------------
+
+cert_check_hosts:
+  description: "Check expiry days for multiple hosts (comma-separated)"
+  type: shell
+  severity: normal
+  timeout: 60
+  args:
+    - name: hosts
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: false
+      default: "443"
+  command: |
+    echo "{{hosts}}" | tr ',' '\n' | while read -r host; do
+      host=$(echo "$host" | xargs)
+      [ -z "$host" ] && continue
+      expiry=$(echo | openssl s_client -connect "${host}:{{port}}" -servername "${host}" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/notAfter=//')
+      if [ -z "$expiry" ]; then
+        echo "${host} -1"
+      else
+        exp_epoch=$(date -d "$expiry" +%s 2>/dev/null || date -jf "%b %d %H:%M:%S %Y %Z" "$expiry" +%s 2>/dev/null || echo "0")
+        now_epoch=$(date +%s)
+        echo "${host} $(( (exp_epoch - now_epoch) / 86400 ))"
+      fi
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: host
+      type: string
+      index: 0
+    - name: days
+      type: number
+      index: 1

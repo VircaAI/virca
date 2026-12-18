@@ -1,0 +1,317 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/scheduler/cron.yaml (Apache-2.0).
+# Read-only.
+
+# Cron / scheduling functions (macOS)
+
+get_crontab:
+  description: "User crontab list"
+  type: shell
+  severity: normal
+  args:
+    - name: user
+      type: identifier
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{user}}" ]; then
+      crontab -u "{{user}}" -l 2>/dev/null | grep -v '^#' | grep -v '^$' || echo ""
+    else
+      crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$' || echo ""
+    fi
+  parser: line_separated
+  returns: array
+
+
+has_cron_job:
+  description: "Cron job exists"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+    - name: user
+      type: identifier
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{user}}" ]; then
+      crontab -u "{{user}}" -l 2>/dev/null | grep -q "{{pattern}}" && echo "true" || echo "false"
+    else
+      crontab -l 2>/dev/null | grep -q "{{pattern}}" && echo "true" || echo "false"
+    fi
+  parser: single_value
+  returns: bool
+
+
+get_system_crons:
+  description: "System cron directory jobs"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    for f in /etc/cron.d/* /usr/local/etc/cron.d/* 2>/dev/null; do
+      if [ -f "$f" ]; then
+        echo "$f"
+      fi
+    done
+  parser: line_separated
+  returns: array
+
+
+get_cron_daily:
+  description: "Daily cron job list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/periodic/daily 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+get_cron_weekly:
+  description: "Weekly cron job list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/periodic/weekly 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+get_cron_monthly:
+  description: "Monthly cron job list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/periodic/monthly 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+# macOS launchd (counterpart of systemd timers)
+get_launchd_agents:
+  description: "LaunchAgents list (launchctl)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    launchctl list 2>/dev/null | tail -n +2 | awk '{
+      pid = ($1 == "-") ? 0 : $1;
+      status = ($2 == "-") ? "stopped" : "running";
+      label = $3;
+      print pid, status, label
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: label
+      type: string
+      index: 2
+
+
+get_launchd_daemons:
+  description: "System LaunchDaemons details"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sudo launchctl list 2>/dev/null | tail -n +2 | head -20 | awk '{
+      pid = ($1 == "-") ? 0 : $1;
+      status = ($2 == "-") ? "stopped" : "running";
+      label = $3;
+      print pid, status, label
+    }' || launchctl list 2>/dev/null | tail -n +2 | head -20 | awk '{
+      pid = ($1 == "-") ? 0 : $1;
+      status = ($2 == "-") ? "stopped" : "running";
+      label = $3;
+      print pid, status, label
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: label
+      type: string
+      index: 2
+
+
+get_crontab_entries:
+  description: "Crontab entry list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$' | awk '{
+      schedule = $1" "$2" "$3" "$4" "$5;
+      cmd = "";
+      for(i=6; i<=NF; i++) cmd = cmd " " $i;
+      print schedule, cmd
+    }' || true
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: schedule
+      type: string
+      index: 0
+    - name: command
+      type: string
+      index: 1
+
+
+get_cron_directories:
+  description: "Cron directory information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    for dir in /etc/periodic/daily /etc/periodic/weekly /etc/periodic/monthly; do
+      if [ -d "$dir" ]; then
+        count=$(ls -1 "$dir" 2>/dev/null | wc -l | tr -d ' ')
+        echo "$dir $count"
+      fi
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: path
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+get_periodic_scripts:
+  description: "Periodic script count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    daily=$(ls -1 /etc/periodic/daily 2>/dev/null | wc -l | tr -d ' ')
+    weekly=$(ls -1 /etc/periodic/weekly 2>/dev/null | wc -l | tr -d ' ')
+    monthly=$(ls -1 /etc/periodic/monthly 2>/dev/null | wc -l | tr -d ' ')
+    echo "$daily $weekly $monthly"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: daily
+      type: number
+      index: 0
+    - name: weekly
+      type: number
+      index: 1
+    - name: monthly
+      type: number
+      index: 2
+
+
+get_launch_agents:
+  description: "User LaunchAgents list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls ~/Library/LaunchAgents/*.plist 2>/dev/null | xargs -I{} basename {} .plist || echo ""
+  parser: line_separated
+  returns: array
+
+
+get_launch_daemons:
+  description: "System LaunchDaemons list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /Library/LaunchDaemons/*.plist 2>/dev/null | xargs -I{} basename {} .plist || echo ""
+  parser: line_separated
+  returns: array
+
+
+is_launchd_loaded:
+  description: "Launchd job is loaded"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    launchctl list 2>/dev/null | grep -q "{{name}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_launchd_status:
+  description: "Launchd job status"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    launchctl list 2>/dev/null | grep "{{name}}" | head -1 | awk '{
+      pid = ($1 == "-") ? 0 : $1;
+      state = (pid > 0) ? "running" : "stopped";
+      print pid, state, $3
+    }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: label
+      type: string
+      index: 2
+
+
+get_at_jobs:
+  description: "At scheduled job list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    atq 2>/dev/null | awk '{print $1, $2, $3, $4, $5}' || echo ""
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: job_id
+      type: number
+      index: 0
+    - name: date
+      type: string
+      index: 1
+    - name: time
+      type: string
+      index: 2
+    - name: queue
+      type: string
+      index: 3
+    - name: user
+      type: identifier
+      index: 4

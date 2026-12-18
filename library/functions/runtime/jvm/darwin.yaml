@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/runtime/jvm/jvm.yaml (Apache-2.0).
+# Read-only.
+
+# JVM functions
+
+get_java_processes:
+  description: "Java process list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    jps -l 2>/dev/null | grep -v Jps | awk '{print $1, $2}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+
+
+get_jvm_heap_usage:
+  description: "JVM heap memory usage"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jstat -gc {{pid}} 2>/dev/null | tail -1 | awk '{
+      # S0U, S1U, EU, OU (Used) in KB
+      used = ($3 + $4 + $6 + $8) / 1024;
+      # S0C, S1C, EC, OC (Capacity) in KB
+      capacity = ($1 + $2 + $5 + $7) / 1024;
+      percent = (capacity > 0) ? int(used * 100 / capacity) : 0;
+      printf "%.0f %.0f %d\n", used, capacity, percent
+    }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: used
+      type: number
+      index: 0
+    - name: max
+      type: number
+      index: 1
+    - name: percent
+      type: number
+      index: 2
+
+
+get_jvm_gc_info:
+  description: "JVM GC information"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jstat -gc {{pid}} 2>/dev/null | tail -1 | awk '{
+      # YGC, YGCT, FGC, FGCT
+      young_count = $13;
+      young_time = $14 * 1000;
+      full_count = $15;
+      full_time = $16 * 1000;
+      printf "%d %.0f %d %.0f\n", young_count, young_time, full_count, full_time
+    }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: young_count
+      type: number
+      index: 0
+    - name: young_time
+      type: number
+      index: 1
+    - name: full_count
+      type: number
+      index: 2
+    - name: full_time
+      type: number
+      index: 3
+
+
+get_jvm_thread_count:
+  description: "JVM thread count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jcmd {{pid}} Thread.print 2>/dev/null | grep -c "^\"" || echo "0"
+  parser: single_value
+  returns: number
+
+
+get_jvm_options:
+  description: "JVM options list"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jcmd {{pid}} VM.command_line 2>/dev/null | grep "jvm_args:" | sed 's/jvm_args: //' | tr ' ' '\n' | grep -v "^$"
+  parser: line_separated
+  returns: array
+
+
+jvm_thread_dump:
+  description: "Generate Java thread dump (kill -3)"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    kill -3 {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+jvm_heap_dump:
+  description: "Generate Java heap dump"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: path
+      type: path
+      required: true
+  command: |
+    jmap -dump:format=b,file="{{path}}" {{pid}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+jvm_trigger_gc:
+  description: "Trigger Java GC"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jcmd {{pid}} GC.run 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+jvm_get_heap_usage:
+  description: "JVM heap memory usage"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jstat -gc {{pid}} 2>/dev/null | tail -1 | awk '{
+      # S0U, S1U, EU, OU (Used)
+      used = $3 + $4 + $6 + $8;
+      # S0C, S1C, EC, OC (Capacity)
+      capacity = $1 + $2 + $5 + $7;
+      percent = (capacity > 0) ? int(used * 100 / capacity) : 0;
+      print int(used), int(capacity), percent
+    }'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: used_kb
+      type: number
+      index: 0
+    - name: capacity_kb
+      type: number
+      index: 1
+    - name: percent
+      type: number
+      index: 2
+
+
+jvm_get_thread_count:
+  description: "JVM thread count"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jcmd {{pid}} Thread.print 2>/dev/null | grep -c "^\"" || echo "0"
+  parser: single_value
+  returns: number
+
+
+jvm_get_gc_stats:
+  description: "JVM GC statistics"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jstat -gcutil {{pid}} 2>/dev/null | tail -1 | awk '{print $1, $2, $3, $4, $5, $7, $8}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: s0_percent
+      type: number
+      index: 0
+    - name: s1_percent
+      type: number
+      index: 1
+    - name: eden_percent
+      type: number
+      index: 2
+    - name: old_percent
+      type: number
+      index: 3
+    - name: meta_percent
+      type: number
+      index: 4
+    - name: young_gc_count
+      type: number
+      index: 5
+    - name: full_gc_count
+      type: number
+      index: 6
+
+
+jvm_get_version:
+  description: "Java version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    java -version 2>&1 | head -1 | awk -F'"' '{print $2}'
+  parser: single_value
+  returns: string
+
+
+jvm_get_java_home:
+  description: "JAVA_HOME path"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    if [ -n "$JAVA_HOME" ]; then
+      echo "$JAVA_HOME"
+    else
+      /usr/libexec/java_home 2>/dev/null || echo ""
+    fi
+  parser: single_value
+  returns: string
+
+
+jvm_list_java_processes:
+  description: "Java process list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    jps -l 2>/dev/null | grep -v "^$" | awk '{print $1, $2}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pid
+      type: number
+      index: 0
+    - name: name
+      type: string
+      index: 1
+
+
+jvm_get_vm_flags:
+  description: "Get JVM flags"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    jcmd {{pid}} VM.flags 2>/dev/null | tail -n +2
+  parser: single_value
+  returns: string
+
+
+jvm_get_system_properties:
+  description: "JVM system properties"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: property
+      type: identifier
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{property}}" ]; then
+      jcmd {{pid}} VM.system_properties 2>/dev/null | grep "^{{property}}=" | cut -d'=' -f2-
+    else
+      jcmd {{pid}} VM.system_properties 2>/dev/null | tail -n +2
+    fi
+  parser: single_value
+  returns: string

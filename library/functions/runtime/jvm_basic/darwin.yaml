@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: jvm (darwin). Read-only checks.
+env:
+  LANG: C
+
+java_version:
+  description: "Java runtime version on the PATH"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v java >/dev/null && java -version 2>&1 | head -n 1 || echo 'not found'
+  parser: single_value
+  returns: string
+
+jvm_processes:
+  description: "Running Java processes: pid, RSS and main class or jar"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    ps -eo pid=,rss=,args= | awk '$3 ~ /java$/ {m=""; for(i=4;i<=NF;i++){ if($i=="-jar"){m=$(i+1); break} if($i !~ /^-/ && prev !~ /^-(cp|classpath)$/){m=$i; break} prev=$i } print $1, $2, m}' || true
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 3
+  fields:
+    - {name: pid, type: number, index: 0}
+    - {name: rss_kb, type: number, index: 1}
+    - {name: main, type: string, index: 2}
+  returns: array

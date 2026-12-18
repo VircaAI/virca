@@ -1,0 +1,21 @@
+/**
+ * @name        = zookeeper_check
+ * @description = ZooKeeper on this host: reachable, version, mode, connections, outstanding requests. Read-only.
+ * @param       = port: number, optional, "Client port (default 2181)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import zookeeper;
+
+ACTION "ZooKeeper check" {
+  STEP "server" {
+    let port = num(param("port", 2181));
+    if zk_is_available("localhost", port) {
+      report({version: zk_version("localhost", port), leader: zk_is_leader("localhost", port),
+              connections: zk_connections("localhost", port), outstanding: zk_outstanding_requests("localhost", port)});
+    } else {
+      report({available: false, port: port});
+    }
+    ok("server");
+  }
+}

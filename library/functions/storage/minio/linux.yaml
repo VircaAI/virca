@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/storage/object/minio.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: MinIO
+# =============================================================================
+# Requires: mc (MinIO Client)
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+minio_is_installed:
+  description: "mc (MinIO Client) is installed"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    which mc >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Server
+# =============================================================================
+
+minio_server_info:
+  description: "Server info"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin info {{alias}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+minio_version:
+  description: "MinIO server version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin info {{alias}} --json 2>/dev/null | jq -r '.info.servers[0].version // empty'
+  parser: single_value
+  returns: string
+
+
+minio_uptime:
+  description: "Server uptime"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin info {{alias}} --json 2>/dev/null | jq -r '.info.servers[0].uptime // empty'
+  parser: single_value
+  returns: string
+
+
+minio_disk_usage:
+  description: "Disk usage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin info {{alias}} --json 2>/dev/null | jq -r '[.info.servers[].disks[] | {used: .usedspace, total: .totalspace, available: .availspace}] | add // empty | "\(.used) \(.total) \(.available)"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: used
+      type: number
+      index: 0
+    - name: total
+      type: number
+      index: 1
+    - name: available
+      type: number
+      index: 2
+
+
+# =============================================================================
+# Buckets
+# =============================================================================
+
+minio_buckets:
+  description: "Bucket list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc ls {{alias}} 2>/dev/null | awk '{print $NF}' | sed 's|/$||'
+  parser: line_separated
+  returns: array
+
+
+minio_bucket_count:
+  description: "Bucket count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc ls {{alias}} 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+minio_bucket_size:
+  description: "Bucket disk usage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+    - name: bucket
+      type: string
+      required: true
+  command: |
+    mc du {{alias}}/{{bucket}} 2>/dev/null | tail -1 | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+minio_bucket_list:
+  description: "Bucket contents"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+    - name: bucket
+      type: string
+      required: true
+  command: |
+    mc ls {{alias}}/{{bucket}} 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+# =============================================================================
+# Health
+# =============================================================================
+
+minio_health:
+  description: "Server health check"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc ready {{alias}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+minio_disk_info:
+  description: "Per-disk status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin info {{alias}} --json 2>/dev/null | jq '.info.servers[].disks'
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Service
+# =============================================================================
+
+minio_service_status:
+  description: "Service status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin service status {{alias}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+minio_policies:
+  description: "Policy list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: alias
+      type: string
+      required: false
+      default: "local"
+  command: |
+    mc admin policy list {{alias}} 2>/dev/null
+  parser: line_separated
+  returns: array

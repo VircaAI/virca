@@ -1,0 +1,903 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/container/openshift/openshift.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: OpenShift
+# =============================================================================
+# Requires: oc, jq
+# OpenShift-specific functions (k8s.yaml covers standard kubectl operations)
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+oc_is_installed:
+  description: "oc CLI is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    which oc >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+oc_is_logged_in:
+  description: "oc is authenticated"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc whoami >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+oc_whoami:
+  description: "Current logged-in user"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc whoami 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# Cluster
+# =============================================================================
+
+oc_cluster_version:
+  description: "OpenShift cluster version and update status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get clusterversion version -o json 2>/dev/null | jq -r '"\(.status.desired.version) \(.status.conditions[] | select(.type=="Available") | .status) \(.status.conditions[] | select(.type=="Progressing") | .status)"'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: version
+      type: string
+      index: 0
+    - name: available
+      type: string
+      index: 1
+    - name: progressing
+      type: string
+      index: 2
+
+
+oc_cluster_id:
+  description: "Cluster ID"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get clusterversion version -o json 2>/dev/null | jq -r '.spec.clusterID'
+  parser: single_value
+  returns: string
+
+
+oc_api_url:
+  description: "API server URL"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc whoami --show-server 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+oc_console_url:
+  description: "Web console URL"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get route console -n openshift-console -o json 2>/dev/null | jq -r '"https://\(.spec.host)"'
+  parser: single_value
+  returns: string
+
+
+oc_cluster_conditions:
+  description: "Cluster version conditions"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get clusterversion version -o json 2>/dev/null | jq -r '.status.conditions[] | "\(.type) \(.status) \(.message // "-" | gsub(" "; "_"))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: type
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: message
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Nodes
+# =============================================================================
+
+oc_node_list:
+  description: "Nodes with roles and status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get nodes -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name) \(.status.conditions[] | select(.type=="Ready") | .status) \([.metadata.labels | to_entries[] | select(.key | startswith("node-role.kubernetes.io/")) | .key | split("/")[1]] | join(","))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: ready
+      type: string
+      index: 1
+    - name: roles
+      type: string
+      index: 2
+
+
+oc_node_count:
+  description: "Node count by role"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    master=$(oc get nodes -l node-role.kubernetes.io/master -o name 2>/dev/null | wc -l | tr -d ' ')
+    worker=$(oc get nodes -l node-role.kubernetes.io/worker -o name 2>/dev/null | wc -l | tr -d ' ')
+    infra=$(oc get nodes -l node-role.kubernetes.io/infra -o name 2>/dev/null | wc -l | tr -d ' ')
+    echo "$master $worker $infra"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: master
+      type: number
+      index: 0
+    - name: worker
+      type: number
+      index: 1
+    - name: infra
+      type: number
+      index: 2
+
+
+# =============================================================================
+# Projects
+# =============================================================================
+
+oc_projects:
+  description: "Project list with status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get projects -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name) \(.status.phase)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+
+
+oc_project_count:
+  description: "Project count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get projects -o json 2>/dev/null | jq '[.items[]] | length'
+  parser: single_value
+  returns: number
+
+
+oc_current_project:
+  description: "Current active project"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    oc project -q 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# DeploymentConfig
+# =============================================================================
+
+oc_deploymentconfigs:
+  description: "DeploymentConfig list with replica status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get dc $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.readyReplicas // 0)/\(.spec.replicas // 0) \(.status.latestVersion)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: ready
+      type: string
+      index: 2
+    - name: version
+      type: number
+      index: 3
+
+
+oc_dc_not_ready:
+  description: "DeploymentConfigs where ready < desired"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get dc $ns_flag -o json 2>/dev/null | jq -r '.items[] | select((.status.readyReplicas // 0) < (.spec.replicas // 0)) | "\(.metadata.namespace) \(.metadata.name) \(.status.readyReplicas // 0)/\(.spec.replicas // 0)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: ready
+      type: string
+      index: 2
+
+
+oc_rollout_history:
+  description: "DeploymentConfig rollout history"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; fi
+    oc rollout history dc/{{name}} $ns_flag 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Builds
+# =============================================================================
+
+oc_buildconfigs:
+  description: "BuildConfig list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get bc $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.strategy.type) \(.status.lastVersion // 0)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: strategy
+      type: string
+      index: 2
+    - name: last_version
+      type: number
+      index: 3
+
+
+oc_builds:
+  description: "Build list with status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get builds $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.phase) \(.status.duration // 0 | . / 1000000000 | floor)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: phase
+      type: string
+      index: 2
+    - name: duration_sec
+      type: number
+      index: 3
+
+
+oc_builds_failed:
+  description: "Failed builds"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get builds $ns_flag -o json 2>/dev/null | jq -r '.items[] | select(.status.phase == "Failed" or .status.phase == "Error") | "\(.metadata.namespace) \(.metadata.name) \(.status.phase) \(.status.message // "-" | gsub(" "; "_"))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: phase
+      type: string
+      index: 2
+    - name: message
+      type: string
+      index: 3
+
+
+oc_build_logs:
+  description: "Build logs (last N lines)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: build
+      type: string
+      required: true
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+    - name: lines
+      type: number
+      required: false
+      default: "50"
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; fi
+    oc logs build/{{build}} $ns_flag --tail={{lines}} 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Routes
+# =============================================================================
+
+oc_routes:
+  description: "Route list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get routes $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.host) \(.spec.to.name) \(.spec.tls.termination // "none")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: host
+      type: string
+      index: 2
+    - name: service
+      type: string
+      index: 3
+    - name: tls
+      type: string
+      index: 4
+
+
+oc_route_detail:
+  description: "Route detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; fi
+    oc get route "{{name}}" $ns_flag -o json 2>/dev/null
+  parser: raw
+  returns: string
+
+
+oc_routes_not_admitted:
+  description: "Routes not admitted by router"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get routes $ns_flag -o json 2>/dev/null | jq -r '.items[] | select(.status.ingress == null or (.status.ingress | length == 0) or (.status.ingress[]?.conditions[]? | select(.type=="Admitted" and .status!="True"))) | "\(.metadata.namespace) \(.metadata.name) \(.spec.host)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: host
+      type: string
+      index: 2
+
+
+# =============================================================================
+# ImageStreams
+# =============================================================================
+
+oc_imagestreams:
+  description: "ImageStream list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get is $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.tags // [] | length)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: tag_count
+      type: number
+      index: 2
+
+
+oc_imagestream_tags:
+  description: "ImageStream tags"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; fi
+    oc get istag $ns_flag -o json 2>/dev/null | jq -r '.items[] | select(.metadata.name | startswith("{{name}}:")) | "\(.metadata.name) \(.image.dockerImageReference | split("@")[0])"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: tag
+      type: string
+      index: 0
+    - name: image
+      type: string
+      index: 1
+
+
+# =============================================================================
+# Operators
+# =============================================================================
+
+oc_clusteroperators:
+  description: "ClusterOperator status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get clusteroperators -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name) \(.status.conditions[] | select(.type=="Available") | .status) \(.status.conditions[] | select(.type=="Degraded") | .status) \(.status.conditions[] | select(.type=="Progressing") | .status)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: available
+      type: string
+      index: 1
+    - name: degraded
+      type: string
+      index: 2
+    - name: progressing
+      type: string
+      index: 3
+
+
+oc_operators_degraded:
+  description: "Degraded cluster operators"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get clusteroperators -o json 2>/dev/null | jq -r '.items[] | select(.status.conditions[] | .type=="Degraded" and .status=="True") | "\(.metadata.name) \(.status.conditions[] | select(.type=="Degraded") | .message // "-" | gsub(" "; "_"))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: message
+      type: string
+      index: 1
+
+
+oc_csv_list:
+  description: "ClusterServiceVersion (installed operators)"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get csv $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.phase)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: phase
+      type: string
+      index: 2
+
+
+oc_subscriptions:
+  description: "Operator subscriptions"
+  type: shell
+  severity: normal
+  timeout: 15
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get subscriptions.operators.coreos.com $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.channel) \(.status.currentCSV // "-") \(.status.state // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: channel
+      type: string
+      index: 2
+    - name: csv
+      type: string
+      index: 3
+    - name: state
+      type: string
+      index: 4
+
+
+oc_catalogsources:
+  description: "CatalogSource list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get catalogsources -A -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.connectionState.lastObservedState // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Machines (OCP 4.x)
+# =============================================================================
+
+oc_machines:
+  description: "Machine list"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get machines -A -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.phase // "-") \(.spec.providerSpec.value.instanceType // .spec.providerSpec.value.vmSize // "-")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: phase
+      type: string
+      index: 2
+    - name: instance_type
+      type: string
+      index: 3
+
+
+oc_machinesets:
+  description: "MachineSet list with replica status"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get machinesets -A -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.status.readyReplicas // 0)/\(.spec.replicas // 0)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: ready
+      type: string
+      index: 2
+
+
+oc_machineset_not_ready:
+  description: "MachineSets where ready < desired"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    oc get machinesets -A -o json 2>/dev/null | jq -r '.items[] | select((.status.readyReplicas // 0) < (.spec.replicas // 0)) | "\(.metadata.namespace) \(.metadata.name) \(.status.readyReplicas // 0)/\(.spec.replicas // 0)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: ready
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Quota / Limits
+# =============================================================================
+
+oc_clusterresourcequotas:
+  description: "ClusterResourceQuota list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get clusterresourcequotas -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name) \(.status.total.used // {} | to_entries | map("\(.key)=\(.value)") | join(",")) \(.status.total.hard // {} | to_entries | map("\(.key)=\(.value)") | join(","))"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: used
+      type: string
+      index: 1
+    - name: hard
+      type: string
+      index: 2
+
+
+oc_limitranges:
+  description: "LimitRange list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: namespace
+      type: string
+      required: false
+      default: ""
+  command: |
+    ns_flag=""
+    if [ -n "{{namespace}}" ]; then ns_flag="-n {{namespace}}"; else ns_flag="-A"; fi
+    oc get limitranges $ns_flag -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.limits | length)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: namespace
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: limit_count
+      type: number
+      index: 2
+
+
+# =============================================================================
+# Security
+# =============================================================================
+
+oc_sccs:
+  description: "SecurityContextConstraints list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get scc -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name) \(.allowPrivilegedContainer) \(.runAsUser.type)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: privileged
+      type: string
+      index: 1
+    - name: run_as_user
+      type: string
+      index: 2
+
+
+oc_oauth_clients:
+  description: "OAuth client list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    oc get oauthclients -o json 2>/dev/null | jq -r '.items[] | .metadata.name'
+  parser: line_separated
+  returns: array

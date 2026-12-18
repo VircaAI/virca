@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+# Before a vulnerability scan: what there is to scan, and whether the host can take a scan now.
+# Read-only. Directory sizing stays on local filesystems, with a time limit per directory.
+
+
+scan_load:
+  description: "Whether the host's CPU, IO and memory are free enough for a scan, measured over three seconds: CPU busy %, IO wait %, available memory, pressure stall (PSI some avg10, -1 when the kernel has none) for each, 1-minute load per CPU, and scanners already running"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 1)
+    read -r l1 _ < /proc/loadavg
+    s1=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6, $6}' /proc/stat)
+    sleep 3
+    s2=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6, $6}' /proc/stat)
+    set -- $s1 $s2
+    dt=$(( $4 - $1 )); [ "$dt" -gt 0 ] || dt=1
+    busy=$(( 100 * (dt - ($5 - $2)) / dt ))
+    iow=$(( 100 * ($6 - $3) / dt ))
+    mem=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+    psi() { [ -r "/proc/pressure/$1" ] && awk '/^some/{split($2, a, "="); print int(a[2])}' "/proc/pressure/$1" || echo -1; }
+    running=0
+    for p in /proc/[0-9]*/comm; do
+      read -r c < "$p" 2>/dev/null || continue
+      case "$c" in trivy|grype|syft) running=$((running + 1));; esac
+    done
+    echo "cpus=$cpus"
+    echo "load_per_cpu=$(awk -v l="$l1" -v c="$cpus" 'BEGIN{printf "%.2f", l / c}')"
+    echo "cpu_busy_pct=$busy"
+    echo "cpu_psi=$(psi cpu)"
+    echo "iowait_pct=$iow"
+    echo "io_psi=$(psi io)"
+    echo "mem_available_mb=${mem:-0}"
+    echo "mem_psi=$(psi memory)"
+    echo "scanners_running=$running"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - {name: cpus, type: number, index: 0}
+    - {name: load_per_cpu, type: number, index: 1}
+    - {name: cpu_busy_pct, type: number, index: 2}
+    - {name: cpu_psi, type: number, index: 3}
+    - {name: iowait_pct, type: number, index: 4}
+    - {name: io_psi, type: number, index: 5}
+    - {name: mem_available_mb, type: number, index: 6}
+    - {name: mem_psi, type: number, index: 7}
+    - {name: scanners_running, type: number, index: 8}
+
+
+scan_targets:
+  description: "What a scan would cover: OS packages, container images, and the size and JAR count of application directories (local filesystems only, 20 s per directory). One row per target: kind, name, count, size_mb, note"
+  type: shell
+  severity: normal
+  timeout: 180
+  args:
+    - {name: dirs, type: string, required: false, default: "/opt /srv /usr/local /var/www /home"}
+  command: |
+    if command -v dpkg-query >/dev/null 2>&1; then
+      echo "packages dpkg $(dpkg-query -f '.\n' -W 2>/dev/null | wc -l) 0 -"
+    elif command -v rpm >/dev/null 2>&1; then
+      echo "packages rpm $(rpm -qa 2>/dev/null | wc -l) 0 -"
+    elif command -v apk >/dev/null 2>&1; then
+      echo "packages apk $(apk info 2>/dev/null | wc -l) 0 -"
+    fi
+    for rt in docker podman; do
+      command -v "$rt" >/dev/null 2>&1 || continue
+      n=$(timeout 20 "$rt" images -q 2>/dev/null | sort -u | wc -l)
+      echo "images $rt $n 0 -"
+    done
+    for d in {{dirs}}; do
+      [ -d "$d" ] || continue
+      fs=$(stat -f -c %T "$d" 2>/dev/null)
+      case "$fs" in nfs*|cifs|smb*|fuse*|afs|ceph|glusterfs) echo "dir $d 0 0 network-skipped"; continue;; esac
+      mb=$(timeout 20 nice -n 19 ionice -c 3 du -sxm "$d" 2>/dev/null | awk '{print $1}')
+      jars=$(timeout 20 nice -n 19 ionice -c 3 find "$d" -xdev -maxdepth 8 -name '*.jar' -type f 2>/dev/null | head -n 100000 | wc -l)
+      note="-"; [ -z "$mb" ] && { mb=0; note="timed-out"; }
+      echo "dir $d $jars $mb $note"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 5
+  fields:
+    - {name: kind, type: string, index: 0}
+    - {name: name, type: string, index: 1}
+    - {name: count, type: number, index: 2}
+    - {name: size_mb, type: number, index: 3}
+    - {name: note, type: string, index: 4}
+  returns: array

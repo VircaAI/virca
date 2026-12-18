@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+# Before a vulnerability scan: what there is to scan, and whether the host can take a scan now.
+# Read-only. Directory sizing stays on local filesystems, with a time limit per directory.
+
+
+scan_load:
+  description: "Whether the host's CPU and memory are free enough for a scan: CPUs, 1-minute load per CPU, CPU busy %, available memory, scanners already running. macOS has no IO wait or PSI: those fields are -1"
+  type: shell
+  severity: normal
+  timeout: 15
+  args: []
+  command: |
+    cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)
+    l1=$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}')
+    idle=$(top -l 2 -n 0 -s 2 2>/dev/null | awk '/CPU usage/{v=$7} END{gsub("%","",v); print int(v)}')
+    page=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)
+    mem=$(vm_stat 2>/dev/null | awk -v p="$page" '/Pages free|Pages inactive|Pages speculative/{gsub("\\.","",$NF); s+=$NF} END{print int(s*p/1048576)}')
+    running=$(ps -axo comm= 2>/dev/null | awk -F/ '{print $NF}' | grep -cE '^(trivy|grype|syft)$')
+    echo "cpus=$cpus"
+    echo "load_per_cpu=$(awk -v l="${l1:-0}" -v c="$cpus" 'BEGIN{printf "%.2f", l / c}')"
+    echo "cpu_busy_pct=$(( 100 - ${idle:-100} ))"
+    echo "cpu_psi=-1"
+    echo "iowait_pct=-1"
+    echo "io_psi=-1"
+    echo "mem_available_mb=${mem:-0}"
+    echo "mem_psi=-1"
+    echo "scanners_running=$running"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - {name: cpus, type: number, index: 0}
+    - {name: load_per_cpu, type: number, index: 1}
+    - {name: cpu_busy_pct, type: number, index: 2}
+    - {name: cpu_psi, type: number, index: 3}
+    - {name: iowait_pct, type: number, index: 4}
+    - {name: io_psi, type: number, index: 5}
+    - {name: mem_available_mb, type: number, index: 6}
+    - {name: mem_psi, type: number, index: 7}
+    - {name: scanners_running, type: number, index: 8}
+
+
+scan_targets:
+  description: "What a scan would cover: Homebrew packages, container images, and the size and JAR count of application directories (local filesystems only, 20 s per directory). One row per target: kind, name, count, size_mb, note"
+  type: shell
+  severity: normal
+  timeout: 180
+  args:
+    - {name: dirs, type: string, required: false, default: "/opt /usr/local /Applications"}
+  command: |
+    lim() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+    if command -v brew >/dev/null 2>&1; then
+      echo "packages brew $(brew list -1 2>/dev/null | wc -l | tr -d ' ') 0 -"
+    fi
+    for rt in docker podman; do
+      command -v "$rt" >/dev/null 2>&1 || continue
+      n=$(lim 20 "$rt" images -q 2>/dev/null | sort -u | wc -l | tr -d ' ')
+      echo "images $rt $n 0 -"
+    done
+    for d in {{dirs}}; do
+      [ -d "$d" ] || continue
+      case "$(df -P "$d" 2>/dev/null | awk 'NR==2{print $1}')" in //*|*:/*) echo "dir $d 0 0 network-skipped"; continue;; esac
+      mb=$(lim 20 nice -n 19 du -sxm "$d" 2>/dev/null | awk '{print $1}')
+      jars=$(lim 20 nice -n 19 find -x "$d" -maxdepth 8 -name '*.jar' -type f 2>/dev/null | head -n 100000 | wc -l | tr -d ' ')
+      note="-"; [ -z "$mb" ] && { mb=0; note="timed-out"; }
+      echo "dir $d $jars $mb $note"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 5
+  fields:
+    - {name: kind, type: string, index: 0}
+    - {name: name, type: string, index: 1}
+    - {name: count, type: number, index: 2}
+    - {name: size_mb, type: number, index: 3}
+    - {name: note, type: string, index: 4}
+  returns: array

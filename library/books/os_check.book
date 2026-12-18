@@ -1,0 +1,32 @@
+/**
+ * @name        = os_check
+ * @description = Basic health of the host: OS, uptime, load, memory, disks over a threshold,
+ *   top processes and listening ports. Read-only.
+ * @param       = disk_threshold: number, optional, "Report filesystems at or above this use %"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import os_basic;
+
+ACTION "OS check" {
+  STEP "system" {
+    report({os: os_info(), uptime_seconds: uptime_seconds(), load: load_average(), memory: memory_info()});
+    ok("system");
+  }
+  STEP "disks" {
+    let t = num(param("disk_threshold", 80));
+    let rows = disk_usage();
+    let over = [];
+    for r in rows {
+      if r.used_pct >= t {
+        over = arr_add(over, r);
+      }
+    }
+    report({threshold_pct: t, filesystems: len(rows), over_threshold: over});
+    ok("disks");
+  }
+  STEP "processes" {
+    report({top_processes: top_processes(10), listening_ports: listening_ports()});
+    ok("processes");
+  }
+}

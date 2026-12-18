@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/info/env.yaml (Apache-2.0).
+# Read-only.
+
+# Environment variable functions
+
+get_env:
+  description: "Environment variable value"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    printenv "{{name}}" 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+get_env_or:
+  description: "Environment variable or default"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+    - name: default_value
+      type: string
+      required: true
+  command: |
+    val=$(printenv "{{name}}" 2>/dev/null)
+    if [ -n "$val" ]; then
+      echo "$val"
+    else
+      echo "{{default_value}}"
+    fi
+  parser: single_value
+  returns: string
+
+
+has_env:
+  description: "Environment variable exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    printenv "{{name}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_path:
+  description: "PATH environment variable"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$PATH"
+  parser: single_value
+  returns: string
+
+
+get_path_dirs:
+  description: "PATH as array"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$PATH" | tr ':' '\n'
+  parser: line_separated
+  returns: array
+
+
+is_in_path:
+  description: "PATH contains directory"
+  type: shell
+  severity: normal
+  args:
+    - name: dir
+      type: path
+      required: true
+  command: |
+    echo "$PATH" | tr ':' '\n' | grep -qx "{{dir}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_home:
+  description: "HOME directory"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$HOME"
+  parser: single_value
+  returns: string
+
+
+get_user:
+  description: "Current username"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    whoami
+  parser: single_value
+  returns: string
+
+
+get_shell:
+  description: "Current shell"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$SHELL"
+  parser: single_value
+  returns: string
+
+
+get_lang:
+  description: "LANG setting"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "${LANG:-C}"
+  parser: single_value
+  returns: string
+
+
+get_tz:
+  description: "Timezone"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    if [ -n "$TZ" ]; then
+      echo "$TZ"
+    else
+      readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||' || echo "Unknown"
+    fi
+  parser: single_value
+  returns: string
+
+
+get_term:
+  description: "Terminal type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "${TERM:-unknown}"
+  parser: single_value
+  returns: string
+
+
+get_env_like:
+  description: "Environment variables matching pattern"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    env | grep "{{pattern}}" | while IFS='=' read -r key value; do
+      echo "$key $value"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: identifier
+      index: 0
+    - name: value
+      type: string
+      index: 1

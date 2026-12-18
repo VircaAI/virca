@@ -1,0 +1,61 @@
+[package]
+name = "vserv"
+description = "VSERV - registers, reviews, approves, deploys and runs functions on vgent hosts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "vserv"
+path = "src/main.rs"
+
+[dependencies]
+virca-conf.workspace = true
+virca-log.workspace = true
+virca-proto.workspace = true
+virca-incident.workspace = true
+virca-ai.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+clap.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+rusqlite = { workspace = true, features = ["hooks"] }
+axum.workspace = true
+argon2.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chacha20poly1305.workspace = true
+ureq.workspace = true
+rpassword.workspace = true
+ed25519-dalek.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
+socket2.workspace = true
+actionbook.workspace = true
+regex.workspace = true
+serde_yaml.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "0.26"
+base64 = "0.22"
+
+[build-dependencies]
+flate2.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+# TypeScript bindings for the web UI (web/src/api/generated), checked and written by src/ts_bindings.rs.
+ts-rs = "12"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

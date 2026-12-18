@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/scheduler/cron.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Cron & Timers (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Cron Jobs (Read-Only)
+# -----------------------------------------------------------------------------
+
+get_crontab:
+  description: "Current user crontab"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    crontab -l 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+get_crontab_for_user:
+  description: "Specific user crontab"
+  type: shell
+  severity: normal
+  args:
+    - name: user
+      type: string
+      required: true
+  command: |
+    crontab -u {{user}} -l 2>/dev/null || echo ""
+  parser: line_separated
+  returns: array
+
+
+get_cron_jobs:
+  description: "Cron job list (excluding comments/empty lines)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    crontab -l 2>/dev/null | grep -v "^#" | grep -v "^$" | awk '{
+      min=$1; hour=$2; day=$3; month=$4; dow=$5;
+      $1=$2=$3=$4=$5="";
+      cmd=substr($0,6);
+      gsub(/^[ \t]+/, "", cmd);
+      print min, hour, day, month, dow, cmd
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: minute
+      type: string
+      index: 0
+    - name: hour
+      type: string
+      index: 1
+    - name: day
+      type: string
+      index: 2
+    - name: month
+      type: string
+      index: 3
+    - name: weekday
+      type: string
+      index: 4
+    - name: command
+      type: string
+      index: 5
+      rest: true
+
+
+has_cron_job:
+  description: "Check if specific command exists in cron"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    crontab -l 2>/dev/null | grep -v "^#" | grep -q "{{pattern}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+count_cron_jobs:
+  description: "Cron job count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    crontab -l 2>/dev/null | grep -v "^#" | grep -v "^$" | wc -l
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# System Cron
+# -----------------------------------------------------------------------------
+
+get_system_cron:
+  description: "/etc/crontab content"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /etc/crontab 2>/dev/null | grep -v "^#" | grep -v "^$"
+  parser: line_separated
+  returns: array
+
+
+get_cron_daily:
+  description: "Daily cron scripts list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/cron.daily 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_cron_hourly:
+  description: "Hourly cron scripts list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/cron.hourly 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_cron_weekly:
+  description: "Weekly cron scripts list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/cron.weekly 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_cron_monthly:
+  description: "Monthly cron scripts list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /etc/cron.monthly 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Systemd Timers
+# -----------------------------------------------------------------------------
+
+get_timers:
+  description: "systemd timer list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    systemctl list-timers --no-pager --no-legend 2>/dev/null | awk '{print $NF, $1, $2, $3}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: next_day
+      type: string
+      index: 1
+    - name: next_time
+      type: string
+      index: 2
+    - name: left
+      type: string
+      index: 3
+
+
+get_active_timers:
+  description: "Active timer list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    systemctl list-timers --no-pager --no-legend 2>/dev/null | awk '{print $NF}'
+  parser: line_separated
+  returns: array
+
+
+is_timer_active:
+  description: "Timer is active"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    systemctl is-active {{name}}.timer >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_timer_info:
+  description: "Timer details"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    next=$(systemctl show {{name}}.timer -p NextElapseUSecRealtime --value 2>/dev/null)
+    last=$(systemctl show {{name}}.timer -p LastTriggerUSec --value 2>/dev/null)
+    active=$(systemctl is-active {{name}}.timer 2>/dev/null || echo "unknown")
+    echo "{{name}} $active $next $last"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: next_run
+      type: string
+      index: 2
+    - name: last_run
+      type: string
+      index: 3
+
+
+count_timers:
+  description: "Active timer count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    systemctl list-timers --no-pager --no-legend 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# At Jobs (if available)
+# -----------------------------------------------------------------------------
+
+get_at_jobs:
+  description: "At job list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    atq 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+count_at_jobs:
+  description: "At job count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    atq 2>/dev/null | wc -l
+  parser: single_value
+  returns: number

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+name: docker
+title: "Docker host"
+role: container
+description: "Docker: engine status, containers, images, disk use. Changing containers is optional (docker_change)."
+detect:
+  processes: [dockerd, containerd]
+  packages: [docker-ce, docker.io, docker, moby-engine, docker-desktop]
+tags: [role=container]
+functions: [docker]
+optional: [docker_change]
+books: [docker_check]

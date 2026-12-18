@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/security/scan/trivy.yaml (Apache-2.0).
+# Read-only.
+
+
+is_trivy_installed:
+  description: "Check if trivy is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+trivy_version:
+  description: "Trivy version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "not installed"; exit 0; }
+    nice -n 19 "$TRIVY_BIN" version -f json 2>/dev/null | jq -r '.Version // empty' || nice -n 19 "$TRIVY_BIN" --version 2>/dev/null | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+trivy_db_age:
+  description: "Trivy vulnerability DB age in hours"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "-1"; exit 0; }
+    db_time=$(nice -n 19 "$TRIVY_BIN" version -f json 2>/dev/null | jq -r '.VulnerabilityDB.UpdatedAt // empty')
+    if [ -z "$db_time" ]; then echo "-1"; exit 0; fi
+    # Drop nanoseconds/microseconds: 2026-03-19T12:35:06.232779536Z -> 2026-03-19T12:35:06Z
+    clean=$(echo "$db_time" | sed 's/ *(.*//; s/\.[0-9]*Z$/Z/')
+    db_epoch=$(date -d "$clean" +%s 2>/dev/null \
+      || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$clean" +%s 2>/dev/null \
+      || date -u -j -f "%Y-%m-%d %H:%M:%S +0000 UTC" "$clean" +%s 2>/dev/null \
+      || python3 -c 'import sys,datetime; s=sys.argv[1].replace(" UTC","").replace("Z","+00:00"); print(int(datetime.datetime.fromisoformat(s).timestamp()))' "$clean" 2>/dev/null \
+      || echo "0")
+    if [ "$db_epoch" -le 0 ]; then echo "-1"; exit 0; fi
+    now_epoch=$(date +%s)
+    echo $(( (now_epoch - db_epoch) / 3600 ))
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# OS / Filesystem Scan
+# -----------------------------------------------------------------------------

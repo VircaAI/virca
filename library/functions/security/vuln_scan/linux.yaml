@@ -1,0 +1,362 @@
+# SPDX-License-Identifier: Apache-2.0
+# Guarded vulnerability scans: each one limits the scanner and watches the host, pausing the scan while
+# the services need the CPU, IO or memory. Read-only, but a scan is real load, so the severity grows with
+# how much it reads: OS packages minor, one bounded path warning, a large path or the whole disk major.
+
+
+vuln_scan_os:
+  description: "Vulnerabilities in the OS packages only (package database, no disk walk). Guarded: CPU cap (systemd-run CPUQuota as root with systemd, otherwise GOMAXPROCS=1), soft memory limit (MemoryHigh, GOMEMLIMIT), lowest CPU and IO priority, and a watchdog every 3 seconds on CPU, IO and memory (busy %, IO wait, available memory, PSI) with optional pacing (run run_seconds, rest rest_seconds) that pauses the scan (SIGSTOP) after two busy checks, resumes it after two calm ones, and stops it after max_pause_seconds paused. status: done | stopped | error"
+  type: shell
+  severity: minor
+  timeout: 3700
+  args:
+    - {name: scanner, type: string, required: false, default: "trivy"}
+    - {name: cpu_pct, type: number, required: false, default: "50"}
+    - {name: max_cpu_pct, type: number, required: false, default: "80"}
+    - {name: max_iowait_pct, type: number, required: false, default: "20"}
+    - {name: min_mem_mb, type: number, required: false, default: "1024"}
+    - {name: max_psi, type: number, required: false, default: "20"}
+    - {name: max_pause_seconds, type: number, required: false, default: "600"}
+    - {name: max_seconds, type: number, required: false, default: "3600"}
+    - {name: run_seconds, type: number, required: false, default: "3"}
+    - {name: rest_seconds, type: number, required: false, default: "0"}
+  command: |
+    say() { echo "status=$1"; echo "reason=$2"; echo "target=${TARGET:--}"; echo "size_mb=${SIZE:-0}"; echo "seconds=${3:-0}"; echo "paused_seconds=${4:-0}"; echo "limits=${LIMITS:--}"; echo "critical=${5:-0}"; echo "high=${6:-0}"; echo "medium=${7:-0}"; echo "low=${8:-0}"; echo "total=${9:-0}"; }
+    case "{{scanner}}" in
+      trivy) BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")" ;;
+      grype) BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")" ;;
+      *) say error "unknown scanner {{scanner}}"; exit 0 ;;
+    esac
+    [ -x "$BIN" ] || { say error "{{scanner}} is not installed"; exit 0; }
+    command -v jq >/dev/null 2>&1 || { say error "jq is not installed"; exit 0; }
+    out=$(mktemp); trap 'rm -f "$out"' EXIT
+    half=$(awk '/^MemAvailable:/{print int($2/2048)}' /proc/meminfo)
+    export GOMEMLIMIT="${half:-512}MiB"
+    if [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      cap="systemd-run --quiet --scope -p CPUQuota={{cpu_pct}}% -p MemoryHigh=${half:-512}M -p IOWeight=10 --"
+      LIMITS="cgroup CPUQuota={{cpu_pct}}% MemoryHigh=${half:-512}M IOWeight=10"
+    else
+      cap=""; export GOMAXPROCS=1
+      LIMITS="GOMAXPROCS=1 GOMEMLIMIT=${half:-512}MiB"
+    fi
+    prio="nice -n 19 ionice -c 3"
+    extra=""; [ "{{scanner}}" = trivy ] && "$BIN" rootfs --help 2>/dev/null | grep -q -- '--parallel' && extra="--parallel 1"
+    TARGET="OS packages"
+    start=$(date +%s)
+    if [ "{{scanner}}" = trivy ]; then
+      setsid $cap $prio "$BIN" rootfs / --pkg-types os --scanners vuln $extra --format json --quiet > "$out" 2>/dev/null &
+    else
+      setsid $cap $prio "$BIN" dir:/ -o json -q --exclude '/proc/**' --exclude '/sys/**' --exclude '/dev/**' > "$out" 2>/dev/null &
+    fi
+    pid=$!
+    psi() { [ -r "/proc/pressure/$1" ] && awk '/^some/{split($2, a, "="); print int(a[2])}' "/proc/pressure/$1" || echo 0; }
+    snap() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6, $6}' /proc/stat; }
+    sig() { kill -"$1" -- "-$pid" 2>/dev/null; }
+    prev=$(snap)
+    check() {
+      now=$(snap); set -- $prev $now; prev=$now
+      dt=$(( $4 - $1 )); [ "$dt" -gt 0 ] || dt=1
+      busy=$(( 100 * (dt - ($5 - $2)) / dt )); iow=$(( 100 * ($6 - $3) / dt ))
+      mem=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+      why=""
+      [ "$busy" -gt {{max_cpu_pct}} ] && why="CPU busy ${busy}%"
+      [ "$(psi cpu)" -gt {{max_psi}} ] && why="CPU pressure $(psi cpu)%"
+      [ "$iow" -gt {{max_iowait_pct}} ] && why="IO wait ${iow}%"
+      [ "$(psi io)" -gt {{max_psi}} ] && why="IO pressure $(psi io)%"
+      [ "$mem" -lt {{min_mem_mb}} ] && why="available memory ${mem} MB"
+      [ "$(psi memory)" -gt {{max_psi}} ] && why="memory pressure $(psi memory)%"
+    }
+    strikes=0; calm=0; paused=0; paused_total=0; pause_start=0; why=""; last_why=""
+    while kill -0 "$pid" 2>/dev/null; do
+      # Pacing: run run_seconds, then rest rest_seconds (SIGSTOP), so a scan takes longer but lighter.
+      if [ {{rest_seconds}} -gt 0 ] && [ "$paused" = 0 ]; then
+        sleep {{run_seconds}}; sig STOP; sleep {{rest_seconds}}; sig CONT
+      else
+        sleep 3
+      fi
+      check
+      t=$(date +%s)
+      if [ -n "$why" ]; then strikes=$((strikes + 1)); calm=0; else calm=$((calm + 1)); strikes=0; fi
+      if [ "$paused" = 0 ] && [ "$strikes" -ge 2 ]; then
+        sig STOP; paused=1; pause_start=$t; last_why=$why
+      elif [ "$paused" = 1 ] && [ "$calm" -ge 2 ]; then
+        sig CONT; paused=0; paused_total=$(( paused_total + t - pause_start ))
+      fi
+      cur=$paused_total; [ "$paused" = 1 ] && cur=$(( paused_total + t - pause_start ))
+      if [ "$cur" -gt {{max_pause_seconds}} ] || [ $(( t - start )) -gt {{max_seconds}} ]; then
+        sig CONT; sig TERM; sleep 2; sig KILL
+        wait "$pid" 2>/dev/null
+        r="paused over {{max_pause_seconds}} s, last: ${last_why:-$why}"; [ $(( t - start )) -gt {{max_seconds}} ] && r="time limit {{max_seconds}} s"
+        say stopped "$r" $(( t - start )) "$cur"; exit 0
+      fi
+    done
+    wait "$pid" 2>/dev/null
+    secs=$(( $(date +%s) - start ))
+    if [ "{{scanner}}" = trivy ]; then
+      q='[.Results[]?.Vulnerabilities[]?.Severity]'
+    else
+      q='[.matches[]?.vulnerability.severity | ascii_upcase]'
+    fi
+    set -- $(jq -r "$q | [(map(select(.==\"CRITICAL\"))|length), (map(select(.==\"HIGH\"))|length), (map(select(.==\"MEDIUM\"))|length), (map(select(.==\"LOW\"))|length), length] | @tsv" "$out" 2>/dev/null)
+    [ $# -eq 5 ] || { say error "the scanner gave no result" "$secs" "$paused_total"; exit 0; }
+    say done - "$secs" "$paused_total" "$1" "$2" "$3" "$4" "$5"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - {name: status, type: string, index: 0}
+    - {name: reason, type: string, index: 1}
+    - {name: target, type: string, index: 2}
+    - {name: size_mb, type: number, index: 3}
+    - {name: seconds, type: number, index: 4}
+    - {name: paused_seconds, type: number, index: 5}
+    - {name: limits, type: string, index: 6}
+    - {name: critical, type: number, index: 7}
+    - {name: high, type: number, index: 8}
+    - {name: medium, type: number, index: 9}
+    - {name: low, type: number, index: 10}
+    - {name: total, type: number, index: 11}
+
+
+vuln_scan_path:
+  description: "Vulnerabilities in the application packages under one path (JARs, node_modules, Python and Go binaries), up to max_size_mb. Refuses the whole disk, system pseudo filesystems and network filesystems, and paths it cannot size in 60 s; larger paths need vuln_scan_path_large. Guarded: CPU cap (systemd-run CPUQuota as root with systemd, otherwise GOMAXPROCS=1), soft memory limit (MemoryHigh, GOMEMLIMIT), lowest CPU and IO priority, and a watchdog every 3 seconds on CPU, IO and memory (busy %, IO wait, available memory, PSI) with optional pacing (run run_seconds, rest rest_seconds) that pauses the scan (SIGSTOP) after two busy checks, resumes it after two calm ones, and stops it after max_pause_seconds paused. status: done | stopped | error"
+  type: shell
+  severity: warning
+  timeout: 3700
+  args:
+    - {name: path, type: path, required: true}
+    - {name: max_size_mb, type: number, required: false, default: "5000"}
+    - {name: scanner, type: string, required: false, default: "trivy"}
+    - {name: cpu_pct, type: number, required: false, default: "50"}
+    - {name: max_cpu_pct, type: number, required: false, default: "80"}
+    - {name: max_iowait_pct, type: number, required: false, default: "20"}
+    - {name: min_mem_mb, type: number, required: false, default: "1024"}
+    - {name: max_psi, type: number, required: false, default: "20"}
+    - {name: max_pause_seconds, type: number, required: false, default: "600"}
+    - {name: max_seconds, type: number, required: false, default: "3600"}
+    - {name: run_seconds, type: number, required: false, default: "3"}
+    - {name: rest_seconds, type: number, required: false, default: "0"}
+  command: |
+    say() { echo "status=$1"; echo "reason=$2"; echo "target=${TARGET:--}"; echo "size_mb=${SIZE:-0}"; echo "seconds=${3:-0}"; echo "paused_seconds=${4:-0}"; echo "limits=${LIMITS:--}"; echo "critical=${5:-0}"; echo "high=${6:-0}"; echo "medium=${7:-0}"; echo "low=${8:-0}"; echo "total=${9:-0}"; }
+    case "{{scanner}}" in
+      trivy) BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")" ;;
+      grype) BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")" ;;
+      *) say error "unknown scanner {{scanner}}"; exit 0 ;;
+    esac
+    [ -x "$BIN" ] || { say error "{{scanner}} is not installed"; exit 0; }
+    command -v jq >/dev/null 2>&1 || { say error "jq is not installed"; exit 0; }
+    out=$(mktemp); trap 'rm -f "$out"' EXIT
+    TARGET="{{path}}"
+    [ -e "$TARGET" ] || { say error "no such path"; exit 0; }
+    real=$(readlink -f "$TARGET")
+    case "$real" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*) say error "system pseudo filesystem: not scanned"; exit 0;; esac
+    case "$(stat -f -c %T "$real" 2>/dev/null)" in nfs*|cifs|smb*|fuse*|afs|ceph|glusterfs) say error "network filesystem: not scanned, scan it on its own server"; exit 0;; esac
+    SIZE=$(timeout 60 nice -n 19 ionice -c 3 du -sxm "$real" 2>/dev/null | awk '{print $1}')
+    [ "$real" = / ] && { say error "the whole disk is not a path scan: use vuln_scan_os, or vuln_scan_path_large"; exit 0; }
+    [ -n "$SIZE" ] || { say error "could not size the path in 60 s: use vuln_scan_path_large"; exit 0; }
+    [ "$SIZE" -le {{max_size_mb}} ] || { say error "${SIZE} MB is over max_size_mb {{max_size_mb}}: use vuln_scan_path_large"; exit 0; }
+    half=$(awk '/^MemAvailable:/{print int($2/2048)}' /proc/meminfo)
+    export GOMEMLIMIT="${half:-512}MiB"
+    if [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      cap="systemd-run --quiet --scope -p CPUQuota={{cpu_pct}}% -p MemoryHigh=${half:-512}M -p IOWeight=10 --"
+      LIMITS="cgroup CPUQuota={{cpu_pct}}% MemoryHigh=${half:-512}M IOWeight=10"
+    else
+      cap=""; export GOMAXPROCS=1
+      LIMITS="GOMAXPROCS=1 GOMEMLIMIT=${half:-512}MiB"
+    fi
+    prio="nice -n 19 ionice -c 3"
+    extra=""; [ "{{scanner}}" = trivy ] && "$BIN" rootfs --help 2>/dev/null | grep -q -- '--parallel' && extra="--parallel 1"
+    start=$(date +%s)
+    if [ "{{scanner}}" = trivy ]; then
+      setsid $cap $prio "$BIN" fs "$real" --scanners vuln $extra --format json --quiet > "$out" 2>/dev/null &
+    else
+      setsid $cap $prio "$BIN" dir:"$real" -o json -q > "$out" 2>/dev/null &
+    fi
+    pid=$!
+    psi() { [ -r "/proc/pressure/$1" ] && awk '/^some/{split($2, a, "="); print int(a[2])}' "/proc/pressure/$1" || echo 0; }
+    snap() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6, $6}' /proc/stat; }
+    sig() { kill -"$1" -- "-$pid" 2>/dev/null; }
+    prev=$(snap)
+    check() {
+      now=$(snap); set -- $prev $now; prev=$now
+      dt=$(( $4 - $1 )); [ "$dt" -gt 0 ] || dt=1
+      busy=$(( 100 * (dt - ($5 - $2)) / dt )); iow=$(( 100 * ($6 - $3) / dt ))
+      mem=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+      why=""
+      [ "$busy" -gt {{max_cpu_pct}} ] && why="CPU busy ${busy}%"
+      [ "$(psi cpu)" -gt {{max_psi}} ] && why="CPU pressure $(psi cpu)%"
+      [ "$iow" -gt {{max_iowait_pct}} ] && why="IO wait ${iow}%"
+      [ "$(psi io)" -gt {{max_psi}} ] && why="IO pressure $(psi io)%"
+      [ "$mem" -lt {{min_mem_mb}} ] && why="available memory ${mem} MB"
+      [ "$(psi memory)" -gt {{max_psi}} ] && why="memory pressure $(psi memory)%"
+    }
+    strikes=0; calm=0; paused=0; paused_total=0; pause_start=0; why=""; last_why=""
+    while kill -0 "$pid" 2>/dev/null; do
+      # Pacing: run run_seconds, then rest rest_seconds (SIGSTOP), so a scan takes longer but lighter.
+      if [ {{rest_seconds}} -gt 0 ] && [ "$paused" = 0 ]; then
+        sleep {{run_seconds}}; sig STOP; sleep {{rest_seconds}}; sig CONT
+      else
+        sleep 3
+      fi
+      check
+      t=$(date +%s)
+      if [ -n "$why" ]; then strikes=$((strikes + 1)); calm=0; else calm=$((calm + 1)); strikes=0; fi
+      if [ "$paused" = 0 ] && [ "$strikes" -ge 2 ]; then
+        sig STOP; paused=1; pause_start=$t; last_why=$why
+      elif [ "$paused" = 1 ] && [ "$calm" -ge 2 ]; then
+        sig CONT; paused=0; paused_total=$(( paused_total + t - pause_start ))
+      fi
+      cur=$paused_total; [ "$paused" = 1 ] && cur=$(( paused_total + t - pause_start ))
+      if [ "$cur" -gt {{max_pause_seconds}} ] || [ $(( t - start )) -gt {{max_seconds}} ]; then
+        sig CONT; sig TERM; sleep 2; sig KILL
+        wait "$pid" 2>/dev/null
+        r="paused over {{max_pause_seconds}} s, last: ${last_why:-$why}"; [ $(( t - start )) -gt {{max_seconds}} ] && r="time limit {{max_seconds}} s"
+        say stopped "$r" $(( t - start )) "$cur"; exit 0
+      fi
+    done
+    wait "$pid" 2>/dev/null
+    secs=$(( $(date +%s) - start ))
+    if [ "{{scanner}}" = trivy ]; then
+      q='[.Results[]?.Vulnerabilities[]?.Severity]'
+    else
+      q='[.matches[]?.vulnerability.severity | ascii_upcase]'
+    fi
+    set -- $(jq -r "$q | [(map(select(.==\"CRITICAL\"))|length), (map(select(.==\"HIGH\"))|length), (map(select(.==\"MEDIUM\"))|length), (map(select(.==\"LOW\"))|length), length] | @tsv" "$out" 2>/dev/null)
+    [ $# -eq 5 ] || { say error "the scanner gave no result" "$secs" "$paused_total"; exit 0; }
+    say done - "$secs" "$paused_total" "$1" "$2" "$3" "$4" "$5"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - {name: status, type: string, index: 0}
+    - {name: reason, type: string, index: 1}
+    - {name: target, type: string, index: 2}
+    - {name: size_mb, type: number, index: 3}
+    - {name: seconds, type: number, index: 4}
+    - {name: paused_seconds, type: number, index: 5}
+    - {name: limits, type: string, index: 6}
+    - {name: critical, type: number, index: 7}
+    - {name: high, type: number, index: 8}
+    - {name: medium, type: number, index: 9}
+    - {name: low, type: number, index: 10}
+    - {name: total, type: number, index: 11}
+
+
+vuln_scan_path_large:
+  description: "Vulnerabilities under a large path or the whole disk (/): a full walk, so it reads much more. Refuses system pseudo filesystems and network filesystems. Guarded: CPU cap (systemd-run CPUQuota as root with systemd, otherwise GOMAXPROCS=1), soft memory limit (MemoryHigh, GOMEMLIMIT), lowest CPU and IO priority, and a watchdog every 3 seconds on CPU, IO and memory (busy %, IO wait, available memory, PSI) with optional pacing (run run_seconds, rest rest_seconds) that pauses the scan (SIGSTOP) after two busy checks, resumes it after two calm ones, and stops it after max_pause_seconds paused. status: done | stopped | error"
+  type: shell
+  severity: major
+  timeout: 3700
+  args:
+    - {name: path, type: path, required: true}
+    - {name: scanner, type: string, required: false, default: "trivy"}
+    - {name: cpu_pct, type: number, required: false, default: "50"}
+    - {name: max_cpu_pct, type: number, required: false, default: "80"}
+    - {name: max_iowait_pct, type: number, required: false, default: "20"}
+    - {name: min_mem_mb, type: number, required: false, default: "1024"}
+    - {name: max_psi, type: number, required: false, default: "20"}
+    - {name: max_pause_seconds, type: number, required: false, default: "600"}
+    - {name: max_seconds, type: number, required: false, default: "3600"}
+    - {name: run_seconds, type: number, required: false, default: "3"}
+    - {name: rest_seconds, type: number, required: false, default: "0"}
+  command: |
+    say() { echo "status=$1"; echo "reason=$2"; echo "target=${TARGET:--}"; echo "size_mb=${SIZE:-0}"; echo "seconds=${3:-0}"; echo "paused_seconds=${4:-0}"; echo "limits=${LIMITS:--}"; echo "critical=${5:-0}"; echo "high=${6:-0}"; echo "medium=${7:-0}"; echo "low=${8:-0}"; echo "total=${9:-0}"; }
+    case "{{scanner}}" in
+      trivy) BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")" ;;
+      grype) BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")" ;;
+      *) say error "unknown scanner {{scanner}}"; exit 0 ;;
+    esac
+    [ -x "$BIN" ] || { say error "{{scanner}} is not installed"; exit 0; }
+    command -v jq >/dev/null 2>&1 || { say error "jq is not installed"; exit 0; }
+    out=$(mktemp); trap 'rm -f "$out"' EXIT
+    TARGET="{{path}}"
+    [ -e "$TARGET" ] || { say error "no such path"; exit 0; }
+    real=$(readlink -f "$TARGET")
+    case "$real" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*) say error "system pseudo filesystem: not scanned"; exit 0;; esac
+    case "$(stat -f -c %T "$real" 2>/dev/null)" in nfs*|cifs|smb*|fuse*|afs|ceph|glusterfs) say error "network filesystem: not scanned, scan it on its own server"; exit 0;; esac
+    SIZE=$(timeout 60 nice -n 19 ionice -c 3 du -sxm "$real" 2>/dev/null | awk '{print $1}')
+    half=$(awk '/^MemAvailable:/{print int($2/2048)}' /proc/meminfo)
+    export GOMEMLIMIT="${half:-512}MiB"
+    if [ "$(id -u)" = 0 ] && command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+      cap="systemd-run --quiet --scope -p CPUQuota={{cpu_pct}}% -p MemoryHigh=${half:-512}M -p IOWeight=10 --"
+      LIMITS="cgroup CPUQuota={{cpu_pct}}% MemoryHigh=${half:-512}M IOWeight=10"
+    else
+      cap=""; export GOMAXPROCS=1
+      LIMITS="GOMAXPROCS=1 GOMEMLIMIT=${half:-512}MiB"
+    fi
+    prio="nice -n 19 ionice -c 3"
+    extra=""; [ "{{scanner}}" = trivy ] && "$BIN" rootfs --help 2>/dev/null | grep -q -- '--parallel' && extra="--parallel 1"
+    start=$(date +%s)
+    if [ "{{scanner}}" = trivy ]; then
+      setsid $cap $prio "$BIN" fs "$real" --scanners vuln $extra --format json --quiet > "$out" 2>/dev/null &
+    else
+      setsid $cap $prio "$BIN" dir:"$real" -o json -q > "$out" 2>/dev/null &
+    fi
+    pid=$!
+    psi() { [ -r "/proc/pressure/$1" ] && awk '/^some/{split($2, a, "="); print int(a[2])}' "/proc/pressure/$1" || echo 0; }
+    snap() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6, $6}' /proc/stat; }
+    sig() { kill -"$1" -- "-$pid" 2>/dev/null; }
+    prev=$(snap)
+    check() {
+      now=$(snap); set -- $prev $now; prev=$now
+      dt=$(( $4 - $1 )); [ "$dt" -gt 0 ] || dt=1
+      busy=$(( 100 * (dt - ($5 - $2)) / dt )); iow=$(( 100 * ($6 - $3) / dt ))
+      mem=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo)
+      why=""
+      [ "$busy" -gt {{max_cpu_pct}} ] && why="CPU busy ${busy}%"
+      [ "$(psi cpu)" -gt {{max_psi}} ] && why="CPU pressure $(psi cpu)%"
+      [ "$iow" -gt {{max_iowait_pct}} ] && why="IO wait ${iow}%"
+      [ "$(psi io)" -gt {{max_psi}} ] && why="IO pressure $(psi io)%"
+      [ "$mem" -lt {{min_mem_mb}} ] && why="available memory ${mem} MB"
+      [ "$(psi memory)" -gt {{max_psi}} ] && why="memory pressure $(psi memory)%"
+    }
+    strikes=0; calm=0; paused=0; paused_total=0; pause_start=0; why=""; last_why=""
+    while kill -0 "$pid" 2>/dev/null; do
+      # Pacing: run run_seconds, then rest rest_seconds (SIGSTOP), so a scan takes longer but lighter.
+      if [ {{rest_seconds}} -gt 0 ] && [ "$paused" = 0 ]; then
+        sleep {{run_seconds}}; sig STOP; sleep {{rest_seconds}}; sig CONT
+      else
+        sleep 3
+      fi
+      check
+      t=$(date +%s)
+      if [ -n "$why" ]; then strikes=$((strikes + 1)); calm=0; else calm=$((calm + 1)); strikes=0; fi
+      if [ "$paused" = 0 ] && [ "$strikes" -ge 2 ]; then
+        sig STOP; paused=1; pause_start=$t; last_why=$why
+      elif [ "$paused" = 1 ] && [ "$calm" -ge 2 ]; then
+        sig CONT; paused=0; paused_total=$(( paused_total + t - pause_start ))
+      fi
+      cur=$paused_total; [ "$paused" = 1 ] && cur=$(( paused_total + t - pause_start ))
+      if [ "$cur" -gt {{max_pause_seconds}} ] || [ $(( t - start )) -gt {{max_seconds}} ]; then
+        sig CONT; sig TERM; sleep 2; sig KILL
+        wait "$pid" 2>/dev/null
+        r="paused over {{max_pause_seconds}} s, last: ${last_why:-$why}"; [ $(( t - start )) -gt {{max_seconds}} ] && r="time limit {{max_seconds}} s"
+        say stopped "$r" $(( t - start )) "$cur"; exit 0
+      fi
+    done
+    wait "$pid" 2>/dev/null
+    secs=$(( $(date +%s) - start ))
+    if [ "{{scanner}}" = trivy ]; then
+      q='[.Results[]?.Vulnerabilities[]?.Severity]'
+    else
+      q='[.matches[]?.vulnerability.severity | ascii_upcase]'
+    fi
+    set -- $(jq -r "$q | [(map(select(.==\"CRITICAL\"))|length), (map(select(.==\"HIGH\"))|length), (map(select(.==\"MEDIUM\"))|length), (map(select(.==\"LOW\"))|length), length] | @tsv" "$out" 2>/dev/null)
+    [ $# -eq 5 ] || { say error "the scanner gave no result" "$secs" "$paused_total"; exit 0; }
+    say done - "$secs" "$paused_total" "$1" "$2" "$3" "$4" "$5"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - {name: status, type: string, index: 0}
+    - {name: reason, type: string, index: 1}
+    - {name: target, type: string, index: 2}
+    - {name: size_mb, type: number, index: 3}
+    - {name: seconds, type: number, index: 4}
+    - {name: paused_seconds, type: number, index: 5}
+    - {name: limits, type: string, index: 6}
+    - {name: critical, type: number, index: 7}
+    - {name: high, type: number, index: 8}
+    - {name: medium, type: number, index: 9}
+    - {name: low, type: number, index: 10}
+    - {name: total, type: number, index: 11}

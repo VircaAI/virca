@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/VircaAI/virca/security/advisories/new
+    about: Never report a vulnerability in a public issue. Use GitHub private vulnerability reporting, or email ask@virca.ai if you cannot. See SECURITY.md.
+  - name: Commercial license and other questions
+    url: mailto:ask@virca.ai
+    about: Licensing, partnerships and anything that is not a bug or a feature request.

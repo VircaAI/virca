@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/storage/disk.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Disk (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# I/O Stats
+# -----------------------------------------------------------------------------
+
+disk_iostat:
+  description: "Disk I/O statistics"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk 2>$null | Where-Object { $_.Name -ne '_Total' } | ForEach-Object {
+      $name = ($_.Name -split ' ' | Select-Object -Last 1) -replace '[^a-zA-Z0-9_]', '_'
+      $rs = [math]::Round($_.DiskReadsPersec, 2)
+      $ws = [math]::Round($_.DiskWritesPersec, 2)
+      $rbk = [math]::Round($_.DiskReadBytesPersec / 1024, 2)
+      $wbk = [math]::Round($_.DiskWriteBytesPersec / 1024, 2)
+      $await = [math]::Round($_.AvgDiskSecPerTransfer * 1000, 2)
+      $util = [math]::Round($_.PercentDiskTime, 2)
+      Write-Output "$name 0 0 $rs $ws $rbk $wbk $await $util"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: rrqm_s
+      type: number
+      index: 1
+    - name: wrqm_s
+      type: number
+      index: 2
+    - name: r_s
+      type: number
+      index: 3
+    - name: w_s
+      type: number
+      index: 4
+    - name: rkb_s
+      type: number
+      index: 5
+    - name: wkb_s
+      type: number
+      index: 6
+    - name: await
+      type: number
+      index: 7
+    - name: util
+      type: number
+      index: 8
+
+
+disk_io_by_device:
+  description: "I/O stats for specific device"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk 2>$null | Where-Object { $_.Name -like "*{{device}}*" -and $_.Name -ne '_Total' } | Select-Object -First 1 | ForEach-Object {
+      $name = ($_.Name -split ' ' | Select-Object -Last 1) -replace '[^a-zA-Z0-9_]', '_'
+      $rs = [math]::Round($_.DiskReadsPersec, 2)
+      $ws = [math]::Round($_.DiskWritesPersec, 2)
+      $rbk = [math]::Round($_.DiskReadBytesPersec / 1024, 2)
+      $wbk = [math]::Round($_.DiskWriteBytesPersec / 1024, 2)
+      $await = [math]::Round($_.AvgDiskSecPerTransfer * 1000, 2)
+      $util = [math]::Round($_.PercentDiskTime, 2)
+      Write-Output "$name 0 0 $rs $ws $rbk $wbk $await $util"
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: rrqm_s
+      type: number
+      index: 1
+    - name: wrqm_s
+      type: number
+      index: 2
+    - name: r_s
+      type: number
+      index: 3
+    - name: w_s
+      type: number
+      index: 4
+    - name: rkb_s
+      type: number
+      index: 5
+    - name: wkb_s
+      type: number
+      index: 6
+    - name: await
+      type: number
+      index: 7
+    - name: util
+      type: number
+      index: 8
+
+
+# -----------------------------------------------------------------------------
+# SMART
+# -----------------------------------------------------------------------------
+
+disk_smart_is_installed:
+  description: "smartctl exists"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if (Get-Command smartctl -ErrorAction SilentlyContinue) { Write-Output "true" } else { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+disk_smart_health:
+  description: "SMART health status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -H {{device}} 2>$null | Select-String "overall-health" | ForEach-Object { ($_ -split ':')[1].Trim() }
+  parser: single_value
+  returns: string
+
+
+disk_smart_info:
+  description: "SMART info summary"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -i {{device}} 2>$null
+  parser: single_value
+  returns: string
+
+
+disk_smart_errors:
+  description: "SMART error count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    $count = (smartctl -l error {{device}} 2>$null | Select-String "Error" | Measure-Object).Count
+    Write-Output $count
+  parser: single_value
+  returns: number
+
+
+disk_smart_temperature:
+  description: "Disk temperature"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -A {{device}} 2>$null | Select-String -i "temperature" | Select-Object -First 1 | ForEach-Object { ($_ -split '\s+')[10] }
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Partition / Block
+# -----------------------------------------------------------------------------
+
+disk_partitions:
+  description: "Partition list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    Get-CimInstance Win32_DiskPartition 2>$null | ForEach-Object {
+      $name = $_.Name -replace '[^a-zA-Z0-9#,_]', '_'
+      $size = [math]::Round($_.Size / 1GB, 1)
+      $type = if ($_.BootPartition) { "boot" } else { "part" }
+      Write-Output "$name ${size}G $type"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+disk_block_devices:
+  description: "Block device list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    Get-CimInstance Win32_DiskDrive 2>$null | ForEach-Object {
+      $name = $_.DeviceID -replace '\\\\\.\\', ''
+      $size = if ($_.Size) { [math]::Round($_.Size / 1GB, 1) } else { 0 }
+      $model = ($_.Model -replace '\s+', '_').Trim()
+      Write-Output "$name ${size}G disk $model"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: model
+      type: string
+      index: 3
+      rest: true

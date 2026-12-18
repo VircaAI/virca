@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: redis (darwin). Read-only checks.
+env:
+  LANG: C
+
+redis_version:
+  description: "Redis server version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v redis-server >/dev/null && redis-server --version | sed 's/.*v=\([^ ]*\).*/\1/' || echo 'not found'
+  parser: single_value
+  returns: string
+
+redis_process_count:
+  description: "Number of running processes whose command matches redis-server"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[r]edis-server' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+redis_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+redis_ping:
+  description: "Answer of redis-cli PING on the local server"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v redis-cli >/dev/null && (redis-cli ping 2>&1 | head -n 1) || echo 'redis-cli not installed'
+  parser: single_value
+  returns: string

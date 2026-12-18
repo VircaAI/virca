@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Any flat JSON alert. Copy and edit this definition when a product's fields have other names.
+name: generic
+version: 1
+description: Flat JSON with common field names
+labels_from: [labels, tags]
+fields:
+  name:        {first: [name, alertname, title, rule, event]}
+  status:      {first: [status, state], map: {firing: firing, alerting: firing, problem: firing, on: firing, open: firing, triggered: firing, resolved: resolved, ok: resolved, off: resolved, closed: resolved, recovered: resolved}, default: firing}
+  severity:    {first: [severity, level, priority], map: {critical: critical, fatal: critical, high: critical, p1: critical, error: major, major: major, p2: major, warning: warning, warn: warning, medium: warning, p3: warning, info: minor, low: minor, minor: minor, normal: normal, none: normal}, default: warning}
+  host:        {first: [host, hostname, instance, server], regex: "^([^:]+)"}
+  service:     {first: [service, app, application, job]}
+  group:       {first: [group, project]}
+  summary:     {first: [summary, message, title, text]}
+  description: {first: [description, details, detail]}
+  starts_ms:   {first: [time, timestamp, starts_at, startsAt], time: auto}

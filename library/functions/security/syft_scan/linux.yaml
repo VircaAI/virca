@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/sbom/syft.yaml (Apache-2.0).
+# Read-only, but each scan is real load on the host, so its severity grows with what it reads:
+# minor for an SBOM file, warning for one path, image or JAR, major for the whole disk or every image.
+# Prefer the guarded scans in vuln_scan, which limit the scanner and pause it while the host is busy.
+
+
+syft_os_packages:
+  description: "List OS packages (SBOM) from root filesystem"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan dir:/ -o json -q 2>/dev/null | \
+      jq -r '.artifacts[]? | "\(.name) \(.version) \(.type)"' | sort -u
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+syft_os_package_count:
+  description: "Count of OS packages"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan dir:/ -o json -q 2>/dev/null | \
+      jq '[.artifacts[]?] | length'
+  parser: single_value
+  returns: number
+
+
+syft_os_summary:
+  description: "OS package count by type"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan dir:/ -o json -q 2>/dev/null | \
+      jq -r '[.artifacts[]?.type] | group_by(.) | map({type: .[0], count: length}) | .[] | "\(.type) \(.count)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: type
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Filesystem / Project SBOM
+# -----------------------------------------------------------------------------
+
+syft_fs_packages:
+  description: "List packages in filesystem path"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan dir:"{{path}}" -o json -q 2>/dev/null | \
+      jq -r '.artifacts[]? | "\(.name) \(.version) \(.type)"' | sort -u
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+syft_fs_package_count:
+  description: "Count of packages in filesystem path"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan dir:"{{path}}" -o json -q 2>/dev/null | \
+      jq '[.artifacts[]?] | length'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Docker Image SBOM
+# -----------------------------------------------------------------------------
+
+syft_image_packages:
+  description: "List packages in Docker image"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{image}}" -o json -q 2>/dev/null | \
+      jq -r '.artifacts[]? | "\(.name) \(.version) \(.type)"' | sort -u
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+syft_image_package_count:
+  description: "Count of packages in Docker image"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{image}}" -o json -q 2>/dev/null | \
+      jq '[.artifacts[]?] | length'
+  parser: single_value
+  returns: number
+
+
+syft_image_summary:
+  description: "Image package count by type"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{image}}" -o json -q 2>/dev/null | \
+      jq -r '[.artifacts[]?.type] | group_by(.) | map({type: .[0], count: length}) | .[] | "\(.type) \(.count)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: type
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# SBOM Export (CycloneDX / SPDX)
+# -----------------------------------------------------------------------------
+
+syft_cyclonedx:
+  description: "Generate CycloneDX JSON SBOM"
+  type: shell
+  severity: major
+  timeout: 300
+  args:
+    - name: target
+      type: string
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{target}}" -o cyclonedx-json -q 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+syft_spdx:
+  description: "Generate SPDX JSON SBOM"
+  type: shell
+  severity: major
+  timeout: 300
+  args:
+    - name: target
+      type: string
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{target}}" -o spdx-json -q 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# JAR / Java Archive SBOM
+# -----------------------------------------------------------------------------
+
+syft_jar_packages:
+  description: "List packages in JAR file"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{path}}" -o json -q 2>/dev/null | \
+      jq -r '.artifacts[]? | "\(.name) \(.version) \(.type)"' | sort -u
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+syft_jar_package_count:
+  description: "Count of packages in JAR file"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "syft is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 SYFT_PARALLELISM=1 nice -n 19 ionice -c 3 "$SYFT_BIN" scan "{{path}}" -o json -q 2>/dev/null | \
+      jq '[.artifacts[]?] | length'
+  parser: single_value
+  returns: number

@@ -1,0 +1,414 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/info/macos.yaml (Apache-2.0).
+# Read-only.
+
+# macOS-only functions
+
+# Disk
+get_volumes:
+  description: "Mounted volumes list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ls /Volumes 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_volume_info:
+  description: "Volume information"
+  type: shell
+  severity: normal
+  args:
+    - name: volume
+      type: identifier
+      required: true
+  command: |
+    df -h "/Volumes/{{volume}}" 2>/dev/null | tail -1 | awk '{print $2, $3, $4, $5}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: total
+      type: string
+      index: 0
+    - name: used
+      type: string
+      index: 1
+    - name: free
+      type: string
+      index: 2
+    - name: percent
+      type: string
+      index: 3
+
+
+eject_volume:
+  description: "Eject volume"
+  type: shell
+  severity: normal
+  args:
+    - name: volume
+      type: identifier
+      required: true
+  command: |
+    diskutil eject "/Volumes/{{volume}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# Hardware info
+get_hardware_model:
+  description: "Hardware model"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sysctl -n hw.model
+  parser: single_value
+  returns: string
+
+
+get_serial_number:
+  description: "Serial number"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    system_profiler SPHardwareDataType | grep "Serial Number" | awk -F: '{print $2}' | sed 's/^ //'
+  parser: single_value
+  returns: string
+
+
+get_total_memory:
+  description: "Total memory (GB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sysctl -n hw.memsize | awk '{print $1 / 1024 / 1024 / 1024}'
+  parser: single_value
+  returns: number
+
+
+get_cpu_cores:
+  description: "CPU core count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sysctl -n hw.ncpu
+  parser: single_value
+  returns: number
+
+
+get_cpu_physical_cores:
+  description: "Physical CPU core count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    sysctl -n hw.physicalcpu
+  parser: single_value
+  returns: number
+
+
+is_apple_silicon:
+  description: "Check if Apple Silicon"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [ "$(uname -m)" = "arm64" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# Battery (laptops)
+get_battery_percent:
+  description: "Battery level"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    pmset -g batt | grep -o '[0-9]*%' | head -1 | sed 's/%//'
+  parser: single_value
+  returns: number
+
+
+is_charging:
+  description: "Check if charging"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    pmset -g batt | grep -q "charging" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_on_battery:
+  description: "Check if on battery power"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    pmset -g batt | grep -q "Battery Power" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_battery_health:
+  description: "Battery status"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    system_profiler SPPowerDataType | grep "Condition" | awk -F: '{print $2}' | sed 's/^ //'
+  parser: single_value
+  returns: string
+
+
+# Power management
+caffeinate:
+  description: "Prevent sleep (seconds)"
+  type: shell
+  severity: normal
+  args:
+    - name: seconds
+      type: number
+      required: true
+  command: |
+    caffeinate -t {{seconds}} &
+    echo "true"
+  parser: single_value
+  returns: bool
+
+
+# Users / sessions
+get_current_user:
+  description: "Current user"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    whoami
+  parser: single_value
+  returns: string
+
+
+get_logged_users:
+  description: "Logged in users list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    who | awk '{print $1}' | sort | uniq
+  parser: line_separated
+  returns: array
+
+
+is_screen_locked:
+  description: "Check if screen is locked"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    python3 -c "import Quartz; print('true' if Quartz.CGSessionCopyCurrentDictionary().get('CGSSessionScreenIsLocked', 0) else 'false')" 2>/dev/null || echo "unknown"
+  parser: single_value
+  returns: string
+
+
+# Applications
+is_app_running:
+  description: "Check if app is running"
+  type: shell
+  severity: normal
+  args:
+    - name: app_name
+      type: identifier
+      required: true
+  command: |
+    pgrep -x "{{app_name}}" > /dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+open_app:
+  description: "Open app"
+  type: shell
+  severity: normal
+  args:
+    - name: app_name
+      type: identifier
+      required: true
+  command: |
+    open -a "{{app_name}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+quit_app:
+  description: "Quit app"
+  type: shell
+  severity: normal
+  args:
+    - name: app_name
+      type: identifier
+      required: true
+  command: |
+    osascript -e 'quit app "{{app_name}}"' 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_running_apps:
+  description: "Running apps list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    osascript -e 'tell application "System Events" to get name of every process whose background only is false' 2>/dev/null | tr ',' '\n' | sed 's/^ //'
+  parser: line_separated
+  returns: array
+
+
+# Notifications
+send_notification:
+  description: "Send macOS notification"
+  type: shell
+  severity: normal
+  args:
+    - name: title
+      type: string
+      required: true
+    - name: message
+      type: string
+      required: true
+  command: |
+    osascript -e 'display notification "{{message}}" with title "{{title}}"' 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# Clipboard
+get_clipboard:
+  description: "Clipboard content"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    pbpaste 2>/dev/null
+  parser: raw
+  returns: string
+
+
+set_clipboard:
+  description: "Copy to clipboard"
+  type: shell
+  severity: normal
+  args:
+    - name: content
+      type: string
+      required: true
+  command: |
+    echo "{{content}}" | pbcopy 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# Sound
+play_sound:
+  description: "Play system sound"
+  type: shell
+  severity: normal
+  args:
+    - name: sound
+      type: identifier
+      required: false
+      default: "Glass"
+  command: |
+    afplay "/System/Library/Sounds/{{sound}}.aiff" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+say:
+  description: "Text to speech"
+  type: shell
+  severity: normal
+  args:
+    - name: text
+      type: string
+      required: true
+  command: |
+    say "{{text}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_volume:
+  description: "System volume (0-100)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    osascript -e 'output volume of (get volume settings)'
+  parser: single_value
+  returns: number
+
+
+set_volume:
+  description: "Set system volume"
+  type: shell
+  severity: normal
+  args:
+    - name: level
+      type: number
+      required: true
+  command: |
+    osascript -e 'set volume output volume {{level}}' 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# Spotlight
+spotlight_search:
+  description: "Spotlight search"
+  type: shell
+  severity: normal
+  args:
+    - name: query
+      type: string
+      required: true
+    - name: limit
+      type: number
+      required: false
+      default: 10
+  command: |
+    mdfind "{{query}}" 2>/dev/null | head -{{limit}}
+  parser: line_separated
+  returns: array
+
+
+# Time Machine
+is_time_machine_running:
+  description: "Check if Time Machine backup is running"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    tmutil status | grep -q "Running = 1" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_last_backup_date:
+  description: "Last backup date"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    tmutil latestbackup 2>/dev/null | xargs basename 2>/dev/null || echo ""
+  parser: single_value
+  returns: string

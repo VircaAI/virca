@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# WhaTap "Webhook JSON" notification with the default template (Event settings -> 3rd-party
+# plugin -> Webhook JSON). WhaTap has no signature: add the source token as a user header
+# "Authorization: Bearer vevt_...".
+name: whatap
+version: 1
+description: WhaTap Webhook JSON with the default template
+labels: [pcode, projectName, oid, oname, okind, onode, metricName, metricValue, metricThreshold, uuid]
+fields:
+  name:        {first: [title, metricName]}
+  status:      {path: status, map: {on: firing, off: resolved}, default: firing}
+  severity:    {path: level, map: {Critical: critical, Fatal: critical, Warning: warning, Info: minor, None: normal}, default: warning}
+  host:        {first: [oname, onode]}
+  service:     {path: projectName}
+  group:       {path: pcode}
+  summary:     {path: title}
+  description: {path: message}
+  starts_ms:   {path: time, time: auto}
+fingerprint: [pcode, oid, metricName]
+group_by: [group, host]

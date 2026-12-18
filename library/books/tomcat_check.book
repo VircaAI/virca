@@ -1,0 +1,27 @@
+/**
+ * @name        = tomcat_check
+ * @description = Tomcat health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 8080)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import tomcat_basic;
+import jvm_basic;
+
+ACTION "Tomcat check" {
+  STEP "status" {
+    let port = num(param("port", 8080));
+    let procs = tomcat_process_count();
+    let listeners = tomcat_listening(port);
+    report({version: tomcat_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("Tomcat is not running");
+    }
+    ok("running");
+  }
+  STEP "jvm" {
+    report({java_processes: jvm_processes()});
+    ok("jvm");
+  }
+}

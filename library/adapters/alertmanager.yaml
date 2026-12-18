@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Prometheus Alertmanager webhook (webhook_configs, version 4): one alert per element of "alerts".
+name: alertmanager
+version: 1
+description: Prometheus Alertmanager webhook
+each: alerts
+labels_from: [^commonLabels, labels]
+fields:
+  name:        {first: [labels.alertname]}
+  status:      {path: status, map: {firing: firing, resolved: resolved}, default: firing}
+  severity:    {first: [labels.severity, ^commonLabels.severity], map: {critical: critical, page: critical, error: major, major: major, warning: warning, warn: warning, info: minor, none: normal}, default: warning}
+  host:        {first: [labels.host, labels.hostname, labels.instance], regex: "^([^:]+)"}
+  service:     {first: [labels.service, labels.job]}
+  group:       {path: ^groupKey}
+  summary:     {first: [annotations.summary, annotations.description, labels.alertname]}
+  description: {path: annotations.description}
+  starts_ms:   {path: startsAt, time: rfc3339}
+fingerprint: {path: fingerprint}
+group_by: [group]
