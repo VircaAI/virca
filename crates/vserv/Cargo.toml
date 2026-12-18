@@ -46,7 +46,7 @@ serde_yaml.workspace = true
 chrono.workspace = true
 flate2.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-webpki-roots = "0.26"
+webpki-roots = "1.0"
 base64 = "0.22"
 
 [build-dependencies]
