@@ -283,7 +283,7 @@ chacha20poly1305 0.10.1
   Source: https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305
   License text: T027, Apache-2.0 text below
 
-chrono 0.4.45
+chrono 0.4.46
   License: MIT OR Apache-2.0
   Source: https://github.com/chronotope/chrono
   License text: T028
@@ -614,7 +614,7 @@ hyper-timeout 0.5.2
   Source: https://github.com/hjr3/hyper-timeout
   License text: T076, Apache-2.0 text below
 
-hyper-util 0.1.21
+hyper-util 0.1.22
   License: MIT
   Source: https://github.com/hyperium/hyper-util
   License text: T077
@@ -2814,7 +2814,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-T028: chrono 0.4.45
+T028: chrono 0.4.46
 ------------------------------------------------------------------------------
 
 Rust-chrono is dual-licensed under The MIT License [1] and
@@ -4976,7 +4976,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-T077: hyper-util 0.1.21
+T077: hyper-util 0.1.22
 ------------------------------------------------------------------------------
 
 Copyright (c) 2023-2025 Sean McArthur
