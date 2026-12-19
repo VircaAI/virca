@@ -71,7 +71,7 @@ make() {
     "VIRCA Copyright (c) 2026 Whatap Global Inc." \
     "License: AGPL-3.0-only, or a commercial license from Whatap Global Inc. See COMMERCIAL.md or https://virca.ai." \
     "$(release_source_line)" > "$d/doc/VERSION"
-  release_notices "$prog" "$d/doc/THIRD_PARTY_NOTICES"
+  release_notices "$prog" "$d/doc"
   {
     echo "$title $VER for Linux ($arch)"
     echo ""

@@ -661,9 +661,14 @@ fn header_block_rules_cover_the_whole_block_and_only_the_block() {
 /// Directories the header scan never enters: VCS data, planning documents, build output and dependencies.
 const SCAN_SKIP_DIRS: &[&str] = &[".git", "planning", "target", "dist", "node_modules"];
 
-/// The notice files, which carry the project and third-party copyright notices on purpose.
-const NOTICE_FILES: &[&str] =
-    &["NOTICE", "THIRD_PARTY_NOTICES", "LICENSE", "library/LICENSE", "LICENSES/Apache-2.0.txt"];
+/// The notice files, which carry the project and third-party copyright notices on purpose. Every
+/// file under `LICENSES/` is a license text too (see [`is_license_text`]).
+const NOTICE_FILES: &[&str] = &["NOTICE", "THIRD_PARTY_NOTICES", "LICENSE", "library/LICENSE"];
+
+/// A license text under `LICENSES/`: kept verbatim, so never given an SPDX header.
+fn is_license_text(rel: &str) -> bool {
+    rel.starts_with("LICENSES/")
+}
 
 /// Local secret files, which the scan never reads.
 fn is_secret_file(name: &str) -> bool {
@@ -703,6 +708,7 @@ fn header_scan_files(root: &Path) -> Vec<String> {
         !parts.iter().any(|d| SCAN_SKIP_DIRS.contains(d))
             && !is_secret_file(name)
             && !NOTICE_FILES.contains(&rel.as_str())
+            && !is_license_text(rel)
             && root.join(rel).is_file()
     });
     rels.sort();
@@ -765,6 +771,7 @@ fn governance_license_files_and_packaging_scripts_are_valid() {
     for rel in [
         "LICENSE",
         "LICENSES/Apache-2.0.txt",
+        "LICENSES/AGPL-3.0-only.txt",
         "library/LICENSE",
         "COMMERCIAL.md",
         "CONTRIBUTING.md",
@@ -783,6 +790,11 @@ fn governance_license_files_and_packaging_scripts_are_valid() {
         std::fs::read(root.join("library/LICENSE")).expect("library/LICENSE"),
         std::fs::read(root.join("LICENSES/Apache-2.0.txt")).expect("LICENSES/Apache-2.0.txt"),
         "library/LICENSE must match LICENSES/Apache-2.0.txt"
+    );
+    assert_eq!(
+        std::fs::read(root.join("LICENSE")).expect("LICENSE"),
+        std::fs::read(root.join("LICENSES/AGPL-3.0-only.txt")).expect("LICENSES/AGPL-3.0-only.txt"),
+        "LICENSES/AGPL-3.0-only.txt must match LICENSE"
     );
 
     // Every shell script under packaging/ and scripts/ must pass POSIX/bash syntax checks.

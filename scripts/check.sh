@@ -40,12 +40,24 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "[6/8] THIRD_PARTY_NOTICES matches Cargo.lock and web/package-lock.json; SBOMs are valid"
-node "$ROOT/scripts/generate-third-party-notices.mjs" --target all --out "$TMP/THIRD_PARTY_NOTICES" >/dev/null
+node "$ROOT/scripts/generate-third-party-notices.mjs" --target all --out "$TMP/THIRD_PARTY_NOTICES" --licenses "$TMP/LICENSES" >/dev/null
 if ! cmp -s "$TMP/THIRD_PARTY_NOTICES" "$ROOT/THIRD_PARTY_NOTICES"; then
   diff -u "$ROOT/THIRD_PARTY_NOTICES" "$TMP/THIRD_PARTY_NOTICES" | head -40 >&2 || true
   echo "THIRD_PARTY_NOTICES is stale: run 'node scripts/generate-third-party-notices.mjs' and commit it" >&2
   exit 1
 fi
+# LICENSES/ holds exactly the texts the notice names, plus VIRCA's own AGPL-3.0 and Apache-2.0 and
+# CC-BY-3.0 for the vendored SPDX schema (NOTICE).
+want="$( (ls "$TMP/LICENSES"; echo AGPL-3.0-only.txt; echo Apache-2.0.txt; echo CC-BY-3.0.txt) | sort -u)"
+have="$(ls "$ROOT/LICENSES" | sort)"
+if [ "$want" != "$have" ]; then
+  diff <(echo "$have") <(echo "$want") >&2 || true
+  echo "LICENSES/ is stale: run 'node scripts/generate-third-party-notices.mjs' and commit it" >&2
+  exit 1
+fi
+for f in "$TMP"/LICENSES/*; do
+  cmp -s "$f" "$ROOT/LICENSES/$(basename "$f")" || { echo "LICENSES/$(basename "$f") differs from the package's file" >&2; exit 1; }
+done
 echo "      SPDX 2.3 SBOMs for vserv and vgent are valid"
 for prog in vserv vgent; do
   node "$ROOT/scripts/generate-sbom.mjs" --target "$prog" --out "$TMP/$prog.spdx.json" >/dev/null

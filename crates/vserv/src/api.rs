@@ -159,7 +159,12 @@ async fn json_api_errors(req: axum::extract::Request, next: axum::middleware::Ne
     Response::from_parts(parts, axum::body::Body::from(json!({ "error": msg }).to_string()))
 }
 
-/// License and notice files shipped inside the binary, served at `/legal/<name>`.
+mod license_files {
+    include!(concat!(env!("OUT_DIR"), "/license_files.rs"));
+}
+
+/// License and notice files shipped inside the binary, served at `/legal/<name>`. The license texts
+/// that THIRD_PARTY_NOTICES names (`LICENSES/*.txt`) are served at `/legal/LICENSES/<file>`.
 const LEGAL: &[(&str, &str)] = &[
     ("LICENSE", include_str!("../../../LICENSE")),
     ("COMMERCIAL.md", include_str!("../../../COMMERCIAL.md")),
@@ -195,6 +200,7 @@ pub fn router(state: Arc<State>) -> Router {
         )
         .route("/api/about", get(about))
         .route("/legal/:name", get(legal))
+        .route("/legal/LICENSES/:name", get(legal_license))
         .route("/api/me/password", put(change_own_password))
         .route("/api/invite/:token", get(peek_invite).post(accept_invite))
         .route("/api/hosts", get(list_hosts))
@@ -568,6 +574,14 @@ async fn about(AxState(s): AxState<Arc<State>>, _a: Auth) -> ApiResult<Json<serd
 /// Public on purpose: AGPL users must be able to read the license and find the source.
 async fn legal(Path(name): Path<String>) -> Response {
     match LEGAL.iter().find(|(n, _)| *n == name) {
+        Some((_, text)) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], *text).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// One license text from `LICENSES/`, public like [`legal`].
+async fn legal_license(Path(name): Path<String>) -> Response {
+    match license_files::LICENSE_FILES.iter().find(|(n, _)| *n == name) {
         Some((_, text)) => ([(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")], *text).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -2835,6 +2849,15 @@ mod tests {
         assert_eq!(send("/api/health").await.status(), StatusCode::OK);
         assert_eq!(send("/legal/LICENSE").await.status(), StatusCode::OK);
         assert_eq!(send("/legal/THIRD_PARTY_NOTICES").await.status(), StatusCode::OK);
+        // Every license text the notice names is served, and nothing outside LICENSES/.
+        for rel in include_str!("../../../THIRD_PARTY_NOTICES").split(|c: char| c.is_whitespace() || c == ',') {
+            let Some(file) = rel.strip_prefix("LICENSES/") else { continue };
+            // The notice's own explanation names patterns (LICENSES/<SPDX-ID>.txt), not files.
+            if file.ends_with(".txt") && file.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+                assert_eq!(send(&format!("/legal/{rel}")).await.status(), StatusCode::OK, "{file}");
+            }
+        }
+        assert_eq!(send("/legal/LICENSES/NOPE.txt").await.status(), StatusCode::NOT_FOUND);
     }
 
     /// The JSON the Web UI reads has exactly the shape of the TypeScript types generated from the
@@ -3082,19 +3105,26 @@ mod tests {
         let text = String::from_utf8(body).expect("utf-8 notices");
         assert!(text.starts_with("THIRD-PARTY SOFTWARE NOTICES\n"), "{}", &text[..80.min(text.len())]);
         for needle in [
-            "SIL OPEN FONT LICENSE Version 1.1",
             "Inter Project Authors",
-            "Lucide icons",
-            "lucide-react ",
+            "\nlucide-react ",
+            "LICENSES/LicenseRef-fontsource-variable-inter-",
             "Rust crates: ",
             "npm packages in the Web UI: ",
             "\ntokio ",
             "\naxum ",
             "\nreact ",
-            "Apache License",
+            "LICENSES/Apache-2.0.txt",
         ] {
             assert!(text.contains(needle), "THIRD_PARTY_NOTICES lacks {needle:?}");
         }
+        // The Inter font's own license file is served verbatim from LICENSES/.
+        let inter = text
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .find(|w| w.starts_with("LICENSES/LicenseRef-fontsource-variable-inter-"))
+            .unwrap();
+        let (res, body) = get_with(&app, &format!("/legal/{inter}"), None).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(String::from_utf8(body).unwrap().contains("SIL OPEN FONT LICENSE Version 1.1"));
         let (res, _) = get_with(&app, "/legal/NOTICE", None).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert!(include_str!("../../../NOTICE").contains("THIRD_PARTY_NOTICES"), "NOTICE points at the full notices");
@@ -3663,6 +3693,7 @@ mod tests {
             exc("GET", "/favicon.svg", S::OK),
             exc("GET", "/favicon.ico", S::OK),
             exc("GET", "/legal/:name", S::OK),
+            exc("GET", "/legal/LICENSES/:name", S::OK),
             exc("GET", "/api/health", S::OK),
             exc("GET", "/api/setup", S::OK),
             Exception {
@@ -3700,6 +3731,7 @@ mod tests {
             .split('/')
             .enumerate()
             .map(|(at, seg)| match seg {
+                ":name" if path.starts_with("/legal/LICENSES/") => "MIT.txt".to_string(),
                 ":name" if path.starts_with("/legal/") => "LICENSE".to_string(),
                 ":token" => "no-such-invite".to_string(),
                 s if s.starts_with(':') => (1..).map(|n: u32| n.to_string()).find(|v| !taken(at, v)).unwrap(),
