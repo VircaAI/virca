@@ -122,4 +122,4 @@ VIRCA is dual licensed: **AGPL-3.0-only** or a **commercial license** from Whata
 - Functions, ActionBooks and ActionFlows that you write are yours.
 - We accept issues now. Outside pull requests open once the CLA service is live; see [`CONTRIBUTING.md`](CONTRIBUTING.md). Third-party notices are in [`NOTICE`](NOTICE).
 
-Copyright (c) 2026 Whatap Global Inc. and contributors · https://virca.ai · ask@virca.ai
+Copyright (c) 2026 Whatap Global Inc. · https://virca.ai · ask@virca.ai
