@@ -104,7 +104,7 @@
       "items": [
         { "key": "general", "label": "General", "permissions": ["settings.manage"] },
         { "key": "ai", "label": "AI", "permissions": ["settings.manage"] },
-        { "key": "limits", "label": "Run log limits", "permissions": ["settings.manage"] }
+        { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] }
       ]
     }
   ],

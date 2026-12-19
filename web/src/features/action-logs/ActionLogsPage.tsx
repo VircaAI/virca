@@ -85,7 +85,7 @@ export function ActionLogsPage({ me }: RoutePageProps) {
             </p>
           </div>
           <a className="text-xs text-[var(--accent)]" href="#settings/limits">
-            Run log limits
+            Action log limits
           </a>
         </CardHeader>
         <CardBody className="space-y-4">

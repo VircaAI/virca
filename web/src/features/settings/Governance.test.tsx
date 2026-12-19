@@ -115,7 +115,7 @@ describe("Governance & Settings (PR7)", () => {
     expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(5);
     expect(screen.getByRole("button", { name: "Roles and permissions" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Run log limits" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Action log limits" })).toBeInTheDocument();
     adminRender.unmount();
 
     // 2) User with only roles.manage sees only the Access group (empty groups hidden)

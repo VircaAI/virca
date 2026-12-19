@@ -85,7 +85,7 @@ A book run lives on its host, not on the connection. It can run for days or week
 - **VSERV restart.** Open book runs stay open and wait for their hosts to reconnect (same rules). Workflow (ActionFlow) runs execute inside VSERV, so they end as failed (`server_restart`) unless the flow is durable (below); the book runs they started keep going.
 - **Host never comes back.** A sweep fails the run with `host_offline` once its host has been offline longer than `run.host.offline.grace.hours` (vserv.conf, default 24), or with `timeout` once it is past the book's `@timeout` plus 10 minutes without an outcome.
 - **VGENT restart or upgrade** cancels its runs; VSERV marks them `host_lost` when VGENT reconnects.
-- **Log caps are per hour** (Settings → Run log limits): a busy hour drops extra lines with one note, the next hour logs again.
+- **Log caps are per hour** (Settings → Action log limits): a busy hour drops extra lines with one note, the next hour logs again.
 - A workflow run may last up to 30 days (`@timeout`, default 1 hour); `book_wait` / `book_run` accept waits up to the same bound.
 
 ### Durable flows

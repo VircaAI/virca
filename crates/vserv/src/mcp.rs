@@ -475,7 +475,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "get_execution_result",
-            "Debug view of an ActionBook run: status and the full run log (steps, log() lines). Use get_execution_report to act on a run.",
+            "Debug view of an ActionBook run: status and the full action log (steps, log() lines). Use get_execution_report to act on a run.",
             json!({"br_exid": s}),
             &["br_exid"],
         ),

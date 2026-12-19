@@ -45,7 +45,7 @@ export function RunLogPage({ base, active }: { base: string; active: boolean }) 
         }}
       >
         <summary className="cursor-pointer section-title">
-          Run log <span className="font-normal text-xs text-[var(--ink-2)]">steps and log() lines, for debugging</span>
+          Action log <span className="font-normal text-xs text-[var(--ink-2)]">steps and log() lines, for debugging</span>
         </summary>
         <div className="mt-3 space-y-3 text-xs">
           <FieldError message={error?.message} />

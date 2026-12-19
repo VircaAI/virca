@@ -50,7 +50,7 @@ it("keeps settings navigation mounted when a settings chunk rejects", async () =
   shell("#settings/roles");
   expect(await screen.findByText("Could not display this page")).toBeVisible();
   const nav = screen.getByRole("navigation", { name: "Settings navigation" });
-  fireEvent.click(screen.getByRole("button", { name: "Run log limits" }));
+  fireEvent.click(screen.getByRole("button", { name: "Action log limits" }));
   expect(await screen.findByText("Working limits")).toBeVisible();
   expect(nav).toBeInTheDocument();
 });
