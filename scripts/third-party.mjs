@@ -264,76 +264,160 @@ export function isApache2Text(text) {
 // A copyright statement: "Copyright" with (c), © or a year, or capitalized before a holder's name
 // ("Copyright Individual contributors"). The license prose also has lines that start with the word:
 // "copyright notice that is included in...", "Copyright License. Subject to...".
-const COPYRIGHT_STATEMENT = /^copyright\s+(?:\(c\)|©|\d{4})/i;
-const COPYRIGHT_HOLDER = /^Copyright\s+(?!License\b)\p{Lu}/u;
+const COPYRIGHT_STATEMENT = /^(?:copyright|\(c\)|©)\s*(?:\(c\)|©|\d{4})/i;
+const COPYRIGHT_HOLDER = /^Copyright\s+(?!License\b|Owner\b|Notice\b|notice\b|holders?\b)\p{Lu}/u;
+const TEMPLATE_LINE = /\[yyyy\]|\{yyyy\}|<year>|\[name of copyright owner\]|\{name of copyright owner\}|<copyright holders?>|<owner>/i;
+
+/** True for a line that states a copyright (not license prose that starts with the word). */
+export function isCopyrightLine(line) {
+  const t = line.trim().replace(/^(?:\/\/|#|\*)\s*/, "");
+  return COPYRIGHT_STATEMENT.test(t) || COPYRIGHT_HOLDER.test(t) || /^all rights reserved\.?$/i.test(t);
+}
+
+/** The copyright lines a file states, template placeholders left out. */
+export function copyrightLines(text) {
+  return text
+    .split("\n")
+    .filter((l) => isCopyrightLine(l) && !TEMPLATE_LINE.test(l))
+    .map((l) => l.trim().replace(/^(?:\/\/|#|\*)\s*/, ""));
+}
 
 /** Copyright lines that a project added to its copy of the Apache-2.0 text (template lines skipped). */
 export function apacheCopyrights(text) {
-  return text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => (COPYRIGHT_STATEMENT.test(l) || COPYRIGHT_HOLDER.test(l)) && !/\[yyyy\]|\{yyyy\}|\[name of copyright owner\]|\{name of copyright owner\}/i.test(l));
+  return copyrightLines(text);
+}
+
+// --- Matching a package's license file against the standard (SPDX) texts in LICENSES/ ----------
+//
+// A file counts as a standard license only when, after its copyright lines and its title lines are
+// removed, every remaining word equals the SPDX reference text (URLs and punctuation aside). The
+// only gaps allowed are the SPDX placeholders (<year>, <copyright holders>, ...) and, for
+// Apache-2.0, leaving out the appendix. Anything else, however small, keeps the package's own text.
+
+const STANDARD_SKIP = new Set(["AGPL-3.0-only", "CC-BY-3.0"]);
+const words = (t) => t.replace(/https?:\/\/\S+/g, " ").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const isTitleLine = (l) => {
+  const t = l.trim();
+  return t.length > 0 && t.length <= 80 && /\b(licen[cs]e|notice)\b/i.test(t) && !/[.;:,]$/.test(t) && t.split(/\s+/).length <= 10;
+};
+function licenseBody(text) {
+  // Copyright lines, and the template's own unfilled one ("Copyright [yyyy] [name of copyright owner]").
+  const lines = text.replace(/\r\n/g, "\n").split("\n").filter((l) => !isCopyrightLine(l) && !TEMPLATE_LINE.test(l));
+  // Title lines ("MIT License", "UNICODE LICENSE V3", "COPYRIGHT AND PERMISSION NOTICE") at the top only.
+  while (lines.length && (!lines[0].trim() || isTitleLine(lines[0]))) lines.shift();
+  return lines.join("\n");
+}
+const templateCache = new Map();
+function standardTemplates(root) {
+  if (templateCache.has(root)) return templateCache.get(root);
+  const dir = path.join(root, "LICENSES");
+  const out = [];
+  for (const f of fs.readdirSync(dir).sort()) {
+    const id = f.replace(/\.txt$/, "");
+    if (!f.endsWith(".txt") || id.startsWith("LicenseRef-") || STANDARD_SKIP.has(id)) continue;
+    const w = words(licenseBody(fs.readFileSync(path.join(dir, f), "utf8")).replace(/<[^>]*>/g, " zzplaceholderzz "));
+    const parts = w.split("zzplaceholderzz").map((x) => x.trim().replace(/ /g, "\\s"));
+    let body = parts.filter(Boolean).join("(?:\\s\\S+){0,12}\\s");
+    if (id === "Apache-2.0") {
+      // The appendix (how to apply the license) is not part of the terms: a copy may leave it out,
+      // but when present it must be the official one word for word.
+      const end = "end\\sof\\sterms\\sand\\sconditions";
+      const cut = body.indexOf(end) + end.length;
+      body = `${body.slice(0, cut)}(?:${body.slice(cut)})?`;
+    }
+    out.push([id, new RegExp(`^${body}$`)]);
+  }
+  templateCache.set(root, out);
+  return out;
+}
+
+/** The SPDX id whose standard text `text` is (copyright lines aside), or null for any other text. */
+export function standardLicense(text, root = ROOT) {
+  const w = words(licenseBody(text));
+  if (!w) return null;
+  for (const [id, re] of standardTemplates(root)) if (re.test(w)) return id;
+  return null;
+}
+
+/** `LicenseRef-<package>-<version>-<file>`: REUSE allows letters, digits, '.' and '-'. */
+function licenseRefName(p, fileName) {
+  const clean = (s) => s.replace(/[^A-Za-z0-9.]+/g, "-").replace(/^-+|-+$/g, "");
+  return `LicenseRef-${clean(p.name)}-${clean(p.version)}-${clean(fileName)}`;
+}
+
+/** SPDX ids named in a license expression ("MIT OR Apache-2.0", "Apache-2.0 WITH LLVM-exception"). */
+function expressionIds(expr) {
+  return [...new Set((expr || "").replace(/[()]/g, " ").split(/\s+/).filter((t) => t && !/^(AND|OR|WITH)$/.test(t)))];
 }
 
 function title(p) {
   return `${p.name} ${p.version}`;
 }
 
-/** THIRD_PARTY_NOTICES text for a collected target. Output depends only on the inputs. */
+/**
+ * THIRD_PARTY_NOTICES for a collected target, and the license texts it points to. Each license
+ * text is one file under LICENSES/: the SPDX text for a standard license, or the package's own
+ * file, verbatim, as LicenseRef-*.txt when it differs from the standard text in any word.
+ * Returns `{ text, refs }`; `refs` are the LicenseRef files ({ name, text }) to write.
+ */
 export function renderNotices({ target, rust, npm }, root = ROOT) {
-  const apacheText = fs.readFileSync(path.join(root, "LICENSES/Apache-2.0.txt"), "utf8");
-  const texts = new Map(); // hash -> { id, text, users: [] }
-  const order = [];
-  const lines = [];
-  const add = (text, user) => {
-    const h = hash(text);
-    let t = texts.get(h);
-    if (!t) {
-      t = { id: null, text: text.replace(/\r\n/g, "\n").replace(/\s+$/, ""), users: [] };
-      texts.set(h, t);
-      order.push(t);
-    }
-    if (!t.users.includes(user)) t.users.push(user);
-    return t;
-  };
+  const refsByHash = new Map(); // hash -> { name, text }
   const describe = (p) => {
-    const refs = [];
-    let apache = false;
-    const extraCopyrights = [];
-    for (const f of readLicenseFiles(p)) {
-      if (isApache2Text(f.text)) {
-        apache = true;
-        extraCopyrights.push(...apacheCopyrights(f.text));
-      } else {
-        refs.push(add(f.text, title(p)));
+    const files = new Set();
+    const copyrights = [];
+    const own = readLicenseFiles(p);
+    for (const f of own) {
+      if (!f.text.trim()) throw new Error(`${title(p)} has no license text in ${p.dir}/${f.name} (the file is empty)`);
+      copyrights.push(...copyrightLines(f.text));
+      const id = standardLicense(f.text, root);
+      if (id) {
+        files.add(`LICENSES/${id}.txt`);
+        continue;
       }
+      const h = hash(f.text);
+      let ref = refsByHash.get(h);
+      if (!ref) {
+        ref = { name: licenseRefName(p, f.name), text: f.text.replace(/\r\n/g, "\n").replace(/\s+$/, "") + "\n" };
+        refsByHash.set(h, ref);
+      }
+      files.add(`LICENSES/${ref.name}.txt`);
     }
-    return { refs, apache, extraCopyrights };
+    let shipsNone = false;
+    if (own.length === 0) {
+      // No license file in the package: the standard text of every license its metadata names.
+      // A choice (OR only) needs the texts of the licenses VIRCA takes it under; anything else needs all.
+      const have = (id) => fs.existsSync(path.join(root, "LICENSES", `${id}.txt`));
+      const all = expressionIds(p.license);
+      const choice = /\bOR\b/.test(p.license || "") && !/\b(AND|WITH)\b/.test(p.license || "");
+      const ids = choice ? all.filter(have) : all;
+      const missing = ids.filter((id) => !have(id));
+      if (ids.length === 0 || missing.length) {
+        throw new Error(`${title(p)} ships no license file and LICENSES/ has no standard text for '${p.license || "no license"}'`);
+      }
+      for (const id of ids) files.add(`LICENSES/${id}.txt`);
+      shipsNone = true;
+    }
+    return { files: [...files].sort(), copyrights: [...new Set(copyrights)], shipsNone };
   };
 
   const thirdRust = rust.packages.filter((p) => !p.workspace);
   const rustInfo = thirdRust.map((p) => [p, describe(p)]);
   const npmInfo = npm.map((p) => [p, describe(p)]);
-  const featured = [
-    ["@fontsource-variable/inter", "Inter typeface, bundled in the Web UI (SIL Open Font License 1.1)"],
-    ["lucide-react", "Lucide icons, bundled in the Web UI (ISC License)"],
-  ];
-  const featuredIds = new Set();
-  for (const [name] of featured) {
-    const hit = npmInfo.find(([p]) => p.name === name);
-    for (const r of hit?.[1].refs ?? []) featuredIds.add(r);
-  }
-  let n = 0;
-  for (const t of order) t.id = `T${String(++n).padStart(3, "0")}`;
-  const anyApache = [...rustInfo, ...npmInfo].some(([, d]) => d.apache);
 
   const programs = { vserv: "vserv (VSERV, with its embedded Web UI)", vgent: "vgent (VGENT)", all: "vserv, vgent and the Web UI" };
-  lines.push(
+  const lines = [
     "THIRD-PARTY SOFTWARE NOTICES",
     "",
     `VIRCA ${programs[target]} includes the third-party software listed below.`,
     "VIRCA itself is licensed under AGPL-3.0-only, or a commercial license from Whatap Global Inc. (see LICENSE,",
     "COMMERCIAL.md and NOTICE). Each component below remains under its own license.",
+    "",
+    "Each entry lists the component's copyright notices and the files under LICENSES/ that hold its",
+    "license texts. LICENSES/<SPDX-ID>.txt is the standard text of that license (from the SPDX License",
+    "List; Apache-2.0 is the text published at apache.org). It is used only where the component's own",
+    "license file matches it word for word apart from its title and copyright lines; the copyright",
+    "lines are kept in the entry. Where a component's file differs in any other word, it is kept",
+    "verbatim as LICENSES/LicenseRef-<component>-<version>-<file>.txt.",
     "",
     `Generated by scripts/generate-third-party-notices.mjs --target ${target} from Cargo.lock and`,
     "web/package-lock.json. Do not edit by hand; regenerate it when dependencies change.",
@@ -341,39 +425,18 @@ export function renderNotices({ target, rust, npm }, root = ROOT) {
     `Rust crates: ${thirdRust.length}`,
     ...(target === "vgent" ? [] : [`npm packages in the Web UI: ${npm.length}`]),
     "",
-  );
-
+  ];
   const rule = "=".repeat(78);
   const section = (name) => lines.push(rule, name, rule, "");
-  if (target !== "vgent") {
-    section("Fonts and icons");
-    for (const [name, heading] of featured) {
-      const hit = npmInfo.find(([p]) => p.name === name);
-      if (!hit) throw new Error(`${name} is not a Web UI runtime package`);
-      // The full text must appear here, so a package without one never falls back to a link.
-      if (hit[1].refs.length === 0 || hit[1].refs.some((r) => !r.text.trim())) {
-        throw new Error(`${title(hit[0])} has no license text in ${hit[0].dir}: run 'npm --prefix web ci'`);
-      }
-      lines.push(`${heading}: ${title(hit[0])}`, "");
-      for (const r of hit[1].refs) lines.push(r.text, "");
-    }
-  }
-
   const listing = (info) => {
     for (const [p, d] of info) {
-      const ids = d.refs.map((r) => (featuredIds.has(r) ? `${r.id} (shown above)` : r.id));
-      if (d.apache) ids.push("Apache-2.0 text below");
-      lines.push(`${title(p)}`);
+      lines.push(title(p));
       lines.push(`  License: ${p.license || "NOASSERTION"}`);
       if (p.repository) lines.push(`  Source: ${p.repository}`);
-      for (const c of [...new Set(d.extraCopyrights)]) lines.push(`  ${c}`);
-      if (ids.length) lines.push(`  License text: ${ids.join(", ")}`);
-      else
-        lines.push(
-          `  License text: the package ships no license file; the standard ${p.license || "license"} text applies`,
-          `  (https://spdx.org/licenses/), with copyright held by its authors${p.author ? ` (${p.author})` : ""}.`,
-        );
-      lines.push("");
+      for (const c of d.copyrights) lines.push(`  ${c}`);
+      if (d.copyrights.length === 0) lines.push(`  Copyright: its authors${p.author ? ` (${p.author})` : ""}`);
+      if (d.shipsNone) lines.push("  (The package ships no license file; the standard texts of its licenses apply.)");
+      lines.push(`  License texts: ${d.files.join(", ")}`, "");
     }
   };
   section("Rust crates");
@@ -382,14 +445,11 @@ export function renderNotices({ target, rust, npm }, root = ROOT) {
     section("npm packages in the Web UI");
     listing(npmInfo);
   }
+  const refs = [...refsByHash.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+  return { text: lines.join("\n").replace(/\n+$/, "\n"), refs };
+}
 
-  section("License texts");
-  if (anyApache) {
-    lines.push("Apache License 2.0 (used by the packages marked 'Apache-2.0 text below')", "", apacheText.replace(/\s+$/, ""), "");
-  }
-  for (const t of order) {
-    if (featuredIds.has(t)) continue;
-    lines.push("-".repeat(78), `${t.id}: ${t.users.join(", ")}`, "-".repeat(78), "", t.text, "");
-  }
-  return lines.join("\n").replace(/\n+$/, "\n");
+/** Every file under LICENSES/ the notices point to, for a check that none is missing. */
+export function referencedLicenseFiles(noticeText) {
+  return [...new Set([...noticeText.matchAll(/LICENSES\/[A-Za-z0-9.-]+\.txt/g)].map((m) => m[0]))].sort();
 }

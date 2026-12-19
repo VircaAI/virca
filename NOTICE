@@ -4,6 +4,7 @@ Copyright (c) 2026 Whatap Global Inc. and contributors
 vserv and vgent are licensed under the GNU Affero General Public License v3.0 only (see LICENSE).
 A commercial license is also available (see COMMERCIAL.md).
 Files under library/ are licensed under the Apache License 2.0 (see library/LICENSE).
+Every license text, VIRCA's own and the third-party ones, is a separate file under LICENSES/.
 
 ------------------------------------------------------------------------
 Third-party material included in this repository
@@ -33,7 +34,8 @@ Inter font (bundled via @fontsource-variable/inter in web/)
 https://rsms.me/inter/
 SIL Open Font License 1.1 (OFL-1.1)
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
-The full OFL-1.1 text is at the top of THIRD_PARTY_NOTICES.
+The full OFL-1.1 text, as the package ships it, is in
+LICENSES/LicenseRef-fontsource-variable-inter-<version>-LICENSE.txt.
 
 SPDX 2.3 JSON Schema (scripts/vendor/spdx-spec-2.3/spdx-schema.json, unmodified;
 used only to check SBOMs, not part of any binary or release archive)
@@ -41,13 +43,16 @@ https://github.com/spdx/spdx-spec/blob/v2.3/schemas/spdx-schema.json
 Creative Commons Attribution License 3.0 Unported (CC-BY-3.0)
 https://creativecommons.org/licenses/by/3.0/legalcode
 Copyright (c) 2010-2022 Linux Foundation and its Contributors.
+The full CC-BY-3.0 text is in LICENSES/CC-BY-3.0.txt.
 
 ------------------------------------------------------------------------
 Rust crates and npm packages
 ------------------------------------------------------------------------
 
 THIRD_PARTY_NOTICES lists every Rust crate linked into vserv and vgent and
-every npm package bundled into the Web UI, with the license texts they ship.
-vserv serves it at /legal/THIRD_PARTY_NOTICES, and each release archive
-carries the notice for its own program in doc/THIRD_PARTY_NOTICES.
+every npm package bundled into the Web UI, with its copyright notices and the
+files under LICENSES/ that hold its license texts. vserv serves both at
+/legal/THIRD_PARTY_NOTICES and /legal/LICENSES/<file>, and each release
+archive carries the notice for its own program in doc/THIRD_PARTY_NOTICES
+with the texts it names in doc/LICENSES/.
 Dependencies are limited to the permissive licenses listed in CONTRIBUTING.md and enforced by deny.toml and web/scripts/check-web-policy.mjs.

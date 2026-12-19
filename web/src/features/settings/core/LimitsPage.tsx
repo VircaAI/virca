@@ -64,7 +64,7 @@ export function LimitsPage(_props: { me: MeResponse }) {
       const body = Object.fromEntries(ROWS.map(([key]) => [key, values[key]]));
       const response = await api.put<{ limits: LogLimits }>("/api/settings/log-limits", body);
       setValues(response.limits);
-      toast.push("Run log limits saved.", "ok");
+      toast.push("Action log limits saved.", "ok");
       void qc.invalidateQueries({ queryKey: ["governance", "settings", "log-limits"] });
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to save log limits");
@@ -91,7 +91,7 @@ export function LimitsPage(_props: { me: MeResponse }) {
       <Card>
         <CardBody>
           <FieldError
-            message={limitsQ.error instanceof Error ? limitsQ.error.message : "Failed to load run log limits."}
+            message={limitsQ.error instanceof Error ? limitsQ.error.message : "Failed to load action log limits."}
           />
         </CardBody>
       </Card>
@@ -104,7 +104,7 @@ export function LimitsPage(_props: { me: MeResponse }) {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>Run log limits</CardTitle>
+          <CardTitle>Action log limits</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             One-hour windows per run cap <code className="font-mono">log()</code> and{" "}
             <code className="font-mono">report()</code> so a runaway loop cannot flood disks or the UI. The agent and

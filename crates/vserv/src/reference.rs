@@ -123,7 +123,7 @@ ACTION "Disk report" {                        // title: always English
 - Every import must be deployed to the action group you run in (vserv refuses to save otherwise).
 - Results for people and AI come from report(...) (read with get_execution_report). ok/fail take a
   message only; there is no return value.
-- log("...") / info / warn add lines to the run log (debugging).
+- log("...") / info / warn add lines to the action log (debugging).
 - ai_ask(prompt, {system?, tier?, profile?, max_tokens?}) returns text; ai_struct(prompt, {system?, schema?,
   tier?, profile?, max_tokens?}) returns a struct/array (with schema the answer is validated against it).
   tier is "fast" or "strong", profile names a saved AI profile, max_tokens is 1-16000 (default 16000).
@@ -252,7 +252,7 @@ Syntax
 - {%= expr %}: prints the value, Markdown-escaped (fragments from table/chart/value/callout pass through).
 - Everything else is Markdown, printed as is. `inline code`, ``` fences and \{% stay text.
 - print(x, ...) writes without escaping; md_escape(v) escapes data you print yourself.
-- fail("why") stops the page with an error at that line; log/info/warn/fatal go to the run log.
+- fail("why") stops the page with an error at that line; log/info/warn/fatal go to the action log.
 
 Output functions
 - table(rows, {columns: "key:fmt=Label, ...", sort: "key desc", limit: N}) -> Markdown table (max 1000 rows). rows: array of structs, or a struct (key/value).

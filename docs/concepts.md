@@ -46,7 +46,7 @@ A book or flow takes the highest severity of the functions it uses.
 
 A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`. A host belongs to exactly one group. Functions are deployed **per group**, and a run can target the whole group or part of it with one approval. Groups and hosts carry free-form **tags** (`env=prod, team=order`) instead of fixed fields: a group's tags apply to all its hosts, and a host can add its own (the `tag=` line of `vgent.conf`, or the Hosts page). Approval-line rules, host filters and notifications match tags.
 
-![Action Groups with tags, hosts and deployed function files](images/action-groups.png)
+![Library → Action Groups with tags, hosts and deployed function files](images/action-groups.png)
 
 ## Approval
 

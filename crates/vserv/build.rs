@@ -3,7 +3,8 @@
 //! Embeds the VIRCA library (`library/base.yaml`, `library/addons`, `library/functions`, `library/books`,
 //! `library/pages`)
 //! into vserv (`$OUT_DIR/library_files.rs`), the AI prompt catalog (`library/prompts/*.md`) into
-//! `$OUT_DIR/prompt_files.rs`, and the built Web UI (`web/dist/`) into `$OUT_DIR/web_assets.rs`.
+//! `$OUT_DIR/prompt_files.rs`, the license texts (`LICENSES/*.txt`) into `$OUT_DIR/license_files.rs`,
+//! and the built Web UI (`web/dist/`) into `$OUT_DIR/web_assets.rs`.
 //! Also sets `VSERV_VERSION_LINE`, the first line of `vserv version`.
 
 use std::path::{Path, PathBuf};
@@ -294,6 +295,22 @@ pub fn get(path: &str) -> Option<Asset> {
     std::fs::write(out_dir.join("web_assets.rs"), src).unwrap();
 }
 
+/// Every license text under `LICENSES/` (`$OUT_DIR/license_files.rs`), served at `/legal/LICENSES/<file>`.
+fn emit_licenses(out_dir: &Path) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../LICENSES");
+    let mut files = Vec::new();
+    walk_ext(&root, &["txt"], &mut files);
+    let mut src = String::from("pub const LICENSE_FILES: &[(&str, &str)] = &[\n");
+    for f in &files {
+        println!("cargo:rerun-if-changed={}", f.display());
+        let name = f.file_name().unwrap().to_string_lossy();
+        let abs = f.canonicalize().unwrap();
+        src.push_str(&format!("    ({name:?}, include_str!({:?})),\n", abs.to_string_lossy()));
+    }
+    src.push_str("];\n");
+    std::fs::write(out_dir.join("license_files.rs"), src).unwrap();
+}
+
 fn main() {
     let var = |k: &str| std::env::var(k).unwrap();
     println!(
@@ -305,5 +322,6 @@ fn main() {
     let out_dir = PathBuf::from(var("OUT_DIR"));
     emit_library(&out_dir);
     emit_prompts(&out_dir);
+    emit_licenses(&out_dir);
     emit_web_assets(&out_dir);
 }

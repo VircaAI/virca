@@ -55,7 +55,7 @@ Writing a function and needing one are separate jobs, possibly done by different
 
 No half-finished book or queued run is left waiting in between. Approving a function never approves a run that uses it.
 
-![Requests page with a pending deploy request](images/requests.png)
+![Requests (Decisions Inbox) with a pending deploy request and its diff](images/requests.png)
 
 ## ActionBooks
 

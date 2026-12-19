@@ -143,4 +143,4 @@ The same decision, with the same checks, from:
 
 While a request waits, the Web UI, the Ask page and Slack show who decides it and why that line was chosen.
 
-![Approval detail: who decides, which rule chose the line, and how familiar the target is](images/approval-detail.png)
+![Approval detail: risk rationale, the approval chain and how familiar the target is](images/approval-detail.png)

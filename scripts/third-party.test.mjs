@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { buildSbom } from "./generate-sbom.mjs";
 import { spdxProblems } from "./validate-spdx.mjs";
-import { apacheCopyrights, cargoMetadata, collect, isApache2Text, npmPackages, renderNotices, ROOT, rustPackages, spdxExpression } from "./third-party.mjs";
+import { cargoMetadata, collect, copyrightLines, npmPackages, referencedLicenseFiles, renderNotices, ROOT, rustPackages, spdxExpression, standardLicense } from "./third-party.mjs";
 
 const meta = cargoMetadata();
 const vserv = collect("vserv", { meta });
@@ -23,16 +23,31 @@ test("legacy slash licenses become SPDX OR expressions", () => {
   assert.equal(spdxExpression(undefined), null);
 });
 
-test("Apache-2.0 copies collapse but keep the project's own copyright lines", () => {
-  const text = "                                 Apache License\n                           Version 2.0, January 2004\n\n   TERMS AND CONDITIONS FOR USE\n...\n   Copyright [yyyy] [name of copyright owner]\n\nCopyright 2019 The Example Authors\n";
-  assert.ok(isApache2Text(text));
-  assert.deepEqual(apacheCopyrights(text), ["Copyright 2019 The Example Authors"]);
-  assert.ok(!isApache2Text("MIT License\n\nPermission is hereby granted"));
+const std = (id) => fs.readFileSync(path.join(ROOT, "LICENSES", `${id}.txt`), "utf8");
+const MIT_BODY = std("MIT").slice(std("MIT").indexOf("Permission is hereby granted"));
+
+test("a file is a standard license only when every word but the copyright lines matches", () => {
+  const mit = `The MIT License (MIT)\n\nCopyright (c) 2016 Alex Crichton\n\n${MIT_BODY}`;
+  assert.equal(standardLicense(mit), "MIT");
+  assert.equal(standardLicense(mit.replace(/\n/g, "\r\n").replace(/ {2,}/g, " ")), "MIT", "line endings and spacing aside");
+  assert.equal(standardLicense(mit.replace("WITHOUT WARRANTY OF ANY KIND", "WITHOUT ANY WARRANTY")), null, "one changed phrase");
+  assert.equal(standardLicense(`${mit}\nThis file also covers the vendored foo library.\n`), null, "an added sentence");
+  assert.equal(standardLicense(mit.replace("Copyright (c) 2016 Alex Crichton", "Portions by Alex Crichton")), null, "an unrecognized notice line");
+  assert.equal(standardLicense(""), null);
 });
 
-test("the Apache-2.0 terms themselves are not copyright statements", () => {
-  const standard = fs.readFileSync(path.join(ROOT, "LICENSES/Apache-2.0.txt"), "utf8");
-  assert.deepEqual(apacheCopyrights(standard), []);
+test("Apache-2.0 matches with or without its filled-in appendix, never with extra terms", () => {
+  const apache = std("Apache-2.0");
+  const terms = apache.slice(0, apache.indexOf("END OF TERMS AND CONDITIONS") + "END OF TERMS AND CONDITIONS".length);
+  assert.equal(standardLicense(apache), "Apache-2.0");
+  assert.equal(standardLicense(`${terms}\n`), "Apache-2.0");
+  assert.equal(standardLicense(apache.replace("[yyyy] [name of copyright owner]", "2019 The Example Authors")), "Apache-2.0");
+  assert.equal(standardLicense(apache.replace(/attach the following\s+boilerplate notice/, "attach this notice")), null, "a reworded appendix");
+  assert.equal(standardLicense(`${terms}\n\nAdditional terms: no use in weapons.\n`), null);
+});
+
+test("copyright statements are kept; license prose that starts with the word is not one", () => {
+  assert.deepEqual(copyrightLines(std("Apache-2.0")), []);
   const prose = [
     "      copyright notice that is included in or attached to the work",
     "      copyright license to reproduce, prepare Derivative Works of,",
@@ -46,7 +61,7 @@ test("the Apache-2.0 terms themselves are not copyright statements", () => {
     "Copyright 2018-2022 RustCrypto Developers",
     "Copyright Individual contributors",
   ];
-  assert.deepEqual(apacheCopyrights([...prose, ...genuine.map((l) => `   ${l}`)].join("\r\n")), genuine);
+  assert.deepEqual(copyrightLines([...prose, ...genuine.map((l) => `   ${l}`)].join("\r\n")), genuine);
 });
 
 /** A repository root whose lockfile names react and @types/react, with react installed. */
@@ -120,16 +135,29 @@ test("targets: vgent has no Web UI packages, vserv bundles them", () => {
   assert.ok(!vserv.rust.packages.some((p) => p.name === "tonic-build"), "build dependencies are not linked");
 });
 
-test("notices carry the Inter OFL text and every package", () => {
-  const text = renderNotices(vserv);
-  assert.match(text, /SIL OPEN FONT LICENSE Version 1\.1/);
-  assert.match(text, /Lucide icons/);
+test("notices list every package, and every license text they name exists", () => {
+  const { text, refs } = renderNotices(vserv);
   for (const p of [...vserv.rust.packages.filter((p) => !p.workspace), ...vserv.npm]) {
     assert.ok(text.includes(`\n${p.name} ${p.version}\n`), `${p.name} ${p.version} listed`);
   }
-  const vgentText = renderNotices(vgent);
-  assert.doesNotMatch(vgentText, /SIL OPEN FONT LICENSE/);
-  assert.equal(renderNotices(vgent), vgentText, "deterministic");
+  const refNames = new Set(refs.map((r) => `LICENSES/${r.name}.txt`));
+  for (const rel of referencedLicenseFiles(text)) {
+    assert.ok(refNames.has(rel) || fs.existsSync(path.join(ROOT, rel)), `${rel} exists`);
+  }
+  const inter = refs.find((r) => r.name.startsWith("LicenseRef-fontsource-variable-inter-"));
+  assert.ok(inter && /SIL OPEN FONT LICENSE Version 1\.1/.test(inter.text), "the Inter OFL file is kept verbatim");
+  assert.deepEqual(renderNotices(vserv), { text, refs }, "deterministic");
+  assert.ok(!renderNotices(vgent).refs.some((r) => r.name.includes("inter")), "vgent has no Web UI");
+});
+
+test("the repository LICENSES/ holds exactly the texts of the repository notice", () => {
+  const { text, refs } = renderNotices(collect("all", { meta }));
+  for (const r of refs) assert.equal(fs.readFileSync(path.join(ROOT, "LICENSES", `${r.name}.txt`), "utf8"), r.text, r.name);
+  const named = new Set(referencedLicenseFiles(text).map((r) => path.basename(r)));
+  for (const f of fs.readdirSync(path.join(ROOT, "LICENSES"))) {
+    if (["AGPL-3.0-only.txt", "Apache-2.0.txt", "CC-BY-3.0.txt"].includes(f)) continue; // VIRCA's own (NOTICE)
+    assert.ok(named.has(f), `LICENSES/${f} is used by a package`);
+  }
 });
 
 /** The listing block of one package in rendered notices. */
@@ -146,10 +174,11 @@ const pinned = [
 ];
 
 test("packages that ship no license file get the upstream text of their exact version", () => {
-  const text = renderNotices(collect("all", { meta }));
+  const { text } = renderNotices(collect("all", { meta }));
   for (const [name, version, copyright] of pinned) {
-    assert.match(listingOf(text, name, version), /\n  License text: T\d{3}$/, `${name} ${version}`);
-    assert.ok(text.includes(`\n${copyright}\n\nPermission is hereby granted`), copyright);
+    const block = listingOf(text, name, version);
+    assert.ok(block.includes(`\n  ${copyright}\n`), `${name}: ${copyright}`);
+    assert.match(block, /\n  License texts: LICENSES\/MIT\.txt$/, `${name} ${version}`);
   }
 });
 
@@ -158,30 +187,28 @@ test("another version, or a package with its own file, never gets the pinned tex
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const astryx = (p) => p.name === "@astryxdesign/core";
   const bumped = vserv.npm.map((p) => (astryx(p) ? { ...p, version: "0.7.23", dir } : p));
-  const text = renderNotices({ ...vserv, npm: bumped });
+  const { text } = renderNotices({ ...vserv, npm: bumped });
   assert.match(listingOf(text, "@astryxdesign/core", "0.7.23"), /ships no license file/);
   assert.ok(!text.includes("Copyright (c) 2026 Meta Platforms, Inc."));
 
   fs.writeFileSync(path.join(dir, "LICENSE"), "Own license\n");
   const own = renderNotices({ ...vserv, npm: vserv.npm.map((p) => (astryx(p) ? { ...p, dir } : p)) });
-  assert.match(own, /\nOwn license\n/);
-  assert.ok(!own.includes("Copyright (c) 2026 Meta Platforms, Inc."));
+  const ref = own.refs.find((r) => r.name === "LicenseRef-astryxdesign-core-0.7.22-LICENSE");
+  assert.equal(ref?.text, "Own license\n", "a non-standard file is kept verbatim");
+  assert.ok(!own.text.includes("Copyright (c) 2026 Meta Platforms, Inc."));
 });
 
-test("a font or icon package without its license text fails the notices", (t) => {
-  for (const name of ["@fontsource-variable/inter", "lucide-react"]) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "virca-featured-"));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const npm = vserv.npm.map((p) => (p.name === name ? { ...p, dir } : p));
-    const noText = new RegExp(`${name} .* has no license text`);
-    assert.throws(() => renderNotices({ ...vserv, npm }), noText, "missing file");
-    fs.writeFileSync(path.join(dir, "LICENSE"), "");
-    assert.throws(() => renderNotices({ ...vserv, npm }), noText, "empty file");
-    fs.writeFileSync(path.join(dir, "LICENSE"), " \n\n");
-    assert.throws(() => renderNotices({ ...vserv, npm }), noText, "blank file");
-    fs.writeFileSync(path.join(dir, "LICENSE"), "Some license\n");
-    assert.match(renderNotices({ ...vserv, npm }), /Some license/);
+test("an empty license file, or none with no standard text, fails the notices", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "virca-blank-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const inter = (p) => p.name === "@fontsource-variable/inter";
+  for (const body of ["", " \n\n"]) {
+    fs.writeFileSync(path.join(dir, "LICENSE"), body);
+    assert.throws(() => renderNotices({ ...vserv, npm: vserv.npm.map((p) => (inter(p) ? { ...p, dir } : p)) }), /has no license text/);
   }
+  fs.rmSync(path.join(dir, "LICENSE"));
+  const odd = vserv.npm.map((p) => (inter(p) ? { ...p, dir, license: "LicenseRef-Unknown" } : p));
+  assert.throws(() => renderNotices({ ...vserv, npm: odd }), /ships no license file and LICENSES\/ has no standard text/);
 });
 
 for (const [target, collected] of [["vserv", vserv], ["vgent", vgent]]) {

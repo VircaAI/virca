@@ -68,7 +68,7 @@ make() {
   install -m 0644 "$ROOT/LICENSE" "$ROOT/COMMERCIAL.md" "$ROOT/NOTICE" "$d/doc/"
   install -m 0644 "$ROOT/LICENSES/Apache-2.0.txt" "$d/doc/LICENSES/"
   "$BIN/$prog" version > "$d/doc/VERSION"
-  release_notices "$prog" "$d/doc/THIRD_PARTY_NOTICES"
+  release_notices "$prog" "$d/doc"
   cat > "$d/README.txt" <<EOF
 $title $VER for macOS ($ARCH)
 

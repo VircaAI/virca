@@ -129,9 +129,10 @@ release_check_version() {
   }
 }
 
-# release_notices <prog> <file>: THIRD_PARTY_NOTICES for vserv (with the Web UI) or vgent.
+# release_notices <prog> <docdir>: <docdir>/THIRD_PARTY_NOTICES for vserv (with the Web UI) or vgent,
+# and <docdir>/LICENSES/ with every license text it names.
 release_notices() {
-  node "$ROOT/scripts/generate-third-party-notices.mjs" --target "$1" --out "$2" >/dev/null
+  node "$ROOT/scripts/generate-third-party-notices.mjs" --target "$1" --out "$2/THIRD_PARTY_NOTICES" --licenses "$2/LICENSES" >/dev/null
 }
 
 # release_sbom <prog> <name> <outdir> <triple>: <outdir>/<name>.spdx.json, an SPDX 2.3 SBOM for the
