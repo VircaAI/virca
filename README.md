@@ -4,7 +4,7 @@
 
 VIRCA is a self-hosted platform for operations automation. Your AI tool (Claude Code, Codex or any MCP client) writes operations code and investigates problems. People review and approve on the web or in Slack, and may assign AI tokens they trust as approvers up to a severity ceiling. The VIRCA Action Agent (VGENT) on each server runs only what was approved, and the VIRCA Action Server (VSERV) records every step.
 
-![An approval waiting for a decision, with the approval line and familiarity](docs/images/approval-detail.png)
+![An approval waiting for a decision: risk rationale, the approval chain and how familiar the target is](docs/images/approval-detail.png)
 
 ## Why VIRCA
 

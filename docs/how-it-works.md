@@ -126,7 +126,7 @@ flowchart LR
 - Incidents live in a separate database file so an alert storm cannot slow approvals or runs.
 - The AI agent works as the processor's token, with that token's role. A change still goes through the approval line.
 
-![An incident with alerts from two monitoring tools and its timeline](images/incident-detail.png)
+![An incident from a monitoring tool: its alert, runs and timeline](images/incident-detail.png)
 
 ## 4. Requests from outside (Ask)
 
