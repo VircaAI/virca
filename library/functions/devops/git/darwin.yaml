@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/devops/git/git.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Git Repository
+# =============================================================================
+# Requires: git
+
+git_is_repo:
+  description: "Check if path is a git repository"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" rev-parse --is-inside-work-tree 2>/dev/null || echo "false"
+  parser: single_value
+  returns: bool
+
+
+git_branch:
+  description: "Current branch name"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" branch --show-current 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+git_status:
+  description: "Working tree status counts"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    staged=$(git -C "{{path}}" diff --cached --numstat 2>/dev/null | wc -l | tr -d ' ')
+    modified=$(git -C "{{path}}" diff --numstat 2>/dev/null | wc -l | tr -d ' ')
+    untracked=$(git -C "{{path}}" ls-files --others --exclude-standard 2>/dev/null | wc -l | tr -d ' ')
+    echo "$staged $modified $untracked"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: staged
+      type: number
+      index: 0
+    - name: modified
+      type: number
+      index: 1
+    - name: untracked
+      type: number
+      index: 2
+
+
+git_is_dirty:
+  description: "Check if working tree has uncommitted changes"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" diff --quiet 2>/dev/null && git -C "{{path}}" diff --cached --quiet 2>/dev/null && echo "false" || echo "true"
+  parser: single_value
+  returns: bool
+
+
+git_last_commit:
+  description: "Last commit hash, author, date, message"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" log -1 --format='%H|%an|%ai|%s' 2>/dev/null
+  parser: delimiter_separated
+  delimiter: "|"
+  returns: struct
+  fields:
+    - name: hash
+      type: string
+      index: 0
+    - name: author
+      type: string
+      index: 1
+    - name: date
+      type: string
+      index: 2
+    - name: message
+      type: string
+      index: 3
+
+
+git_last_commit_age:
+  description: "Hours since last commit"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    ts=$(git -C "{{path}}" log -1 --format='%ct' 2>/dev/null)
+    if [ -z "$ts" ]; then echo "-1"; exit 0; fi
+    now=$(date +%s)
+    echo $(( (now - ts) / 3600 ))
+  parser: single_value
+  returns: number
+
+
+git_log:
+  description: "Recent commit log (last N commits)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+    - name: count
+      type: number
+      required: false
+      default: "10"
+  command: |
+    git -C "{{path}}" log -{{count}} --format='%h %ai %an %s' 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+git_tags:
+  description: "List tags (most recent first)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+    - name: count
+      type: number
+      required: false
+      default: "10"
+  command: |
+    git -C "{{path}}" tag --sort=-creatordate 2>/dev/null | head -{{count}}
+  parser: line_separated
+  returns: array
+
+
+git_remote_url:
+  description: "Remote origin URL"
+  type: shell
+  severity: normal
+  timeout: 5
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" remote get-url origin 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+git_behind_ahead:
+  description: "Commits behind/ahead of remote tracking branch"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    git -C "{{path}}" fetch --quiet 2>/dev/null
+    result=$(git -C "{{path}}" rev-list --left-right --count HEAD...@{upstream} 2>/dev/null)
+    if [ -z "$result" ]; then echo "0 0"; else echo "$result"; fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: ahead
+      type: number
+      index: 0
+    - name: behind
+      type: number
+      index: 1

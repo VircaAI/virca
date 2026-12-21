@@ -1,0 +1,321 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/util/text/text.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Text/Log Monitoring (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Log Waiting (for service startup monitoring)
+# -----------------------------------------------------------------------------
+
+wait_for_text:
+  description: "Wait until specific text appears in file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$end = (Get-Date).AddSeconds({{timeout}}); while ((Get-Date) -lt $end) { if (Select-String -Path '{{file}}' -Pattern '{{pattern}}' -Quiet -ErrorAction SilentlyContinue) { 'true'; exit 0 }; Start-Sleep -Seconds 1 }; 'false'"
+  parser: single_value
+  returns: bool
+
+
+wait_for_text_since:
+  description: "Wait for text starting from specific line"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: start_line
+      type: number
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 60
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$end = (Get-Date).AddSeconds({{timeout}}); while ((Get-Date) -lt $end) { $lines = Get-Content '{{file}}' -ErrorAction SilentlyContinue; if ($lines -and ($lines[{{start_line}}-1..$lines.Count] | Select-String -Pattern '{{pattern}}' -Quiet)) { 'true'; exit 0 }; Start-Sleep -Seconds 1 }; 'false'"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Pattern Counting
+# -----------------------------------------------------------------------------
+
+count_pattern_occurrences:
+  description: "Total pattern occurrences"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Select-String -Path '{{file}}' -Pattern '{{pattern}}' -AllMatches -ErrorAction Stop | ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+count_error_lines:
+  description: "Lines containing ERROR count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Select-String -Path '{{file}}' -Pattern 'error' -ErrorAction Stop | Measure-Object).Count } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+count_warning_lines:
+  description: "Lines containing WARNING/WARN count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "try { (Select-String -Path '{{file}}' -Pattern 'warning|warn' -ErrorAction Stop | Measure-Object).Count } catch { '0' }"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Log Analysis
+# -----------------------------------------------------------------------------
+
+get_errors:
+  description: "Get ERROR lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 20
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern 'error' -ErrorAction SilentlyContinue | Select-Object -Last {{lines}} -ExpandProperty Line"
+  parser: line_separated
+  returns: array
+
+
+get_warnings:
+  description: "Get WARNING lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 20
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern 'warning|warn' -ErrorAction SilentlyContinue | Select-Object -Last {{lines}} -ExpandProperty Line"
+  parser: line_separated
+  returns: array
+
+
+get_exceptions:
+  description: "Get Exception lines"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 10
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern 'exception' -ErrorAction SilentlyContinue | Select-Object -Last {{lines}} -ExpandProperty Line"
+  parser: line_separated
+  returns: array
+
+
+get_recent_errors:
+  description: "Recent errors (with timestamp)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: minutes
+      type: number
+      required: false
+      default: 10
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$allLines = Get-Content '{{file}}' -ErrorAction SilentlyContinue; $checkLines = [math]::Min({{minutes}} * 100, $allLines.Count); $allLines | Select-Object -Last $checkLines | Select-String -Pattern 'error' | Select-Object -ExpandProperty Line"
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Log Rate Monitoring
+# -----------------------------------------------------------------------------
+
+get_log_rate:
+  description: "Log growth rate (lines/second)"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: seconds
+      type: number
+      required: false
+      default: 5
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$before = (Get-Content '{{file}}' -ErrorAction SilentlyContinue | Measure-Object -Line).Lines; Start-Sleep -Seconds {{seconds}}; $after = (Get-Content '{{file}}' -ErrorAction SilentlyContinue | Measure-Object -Line).Lines; [math]::Floor(($after - $before) / {{seconds}})"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Log Context
+# -----------------------------------------------------------------------------
+
+get_context_around:
+  description: "Context around specific pattern"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+    - name: before
+      type: number
+      required: false
+      default: 3
+    - name: after
+      type: number
+      required: false
+      default: 3
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern '{{pattern}}' -Context {{before}},{{after}} -ErrorAction SilentlyContinue | Select-Object -Last 1 | ForEach-Object { $_.Context.PreContext; $_.Line; $_.Context.PostContext }"
+  parser: line_separated
+  returns: array
+
+
+get_stack_trace:
+  description: "Extract last stack trace"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$lines = Get-Content '{{file}}' -ErrorAction SilentlyContinue; $lastIdx = -1; for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match 'Exception|Error') { $lastIdx = $i; break } }; if ($lastIdx -ge 0) { $end = [math]::Min($lastIdx + 30, $lines.Count - 1); $lines[$lastIdx..$end] }"
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Timestamp Extraction
+# -----------------------------------------------------------------------------
+
+get_last_log_time:
+  description: "Extract last log timestamp"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$line = Get-Content '{{file}}' -ErrorAction SilentlyContinue | Select-Object -Last 1; if ($line -match '(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})') { $matches[1] } else { '' }"
+  parser: single_value
+  returns: string
+
+
+get_first_log_time:
+  description: "Extract first log timestamp"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$line = Get-Content '{{file}}' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($line -match '(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})') { $matches[1] } else { '' }"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Unique Patterns
+# -----------------------------------------------------------------------------
+
+get_unique_errors:
+  description: "Unique error messages list"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern 'error' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Line | Group-Object | Sort-Object Count -Descending | Select-Object -First 20 | ForEach-Object { $_.Name }"
+  parser: line_separated
+  returns: array
+
+
+count_unique_patterns:
+  description: "Unique pattern occurrence count"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "Select-String -Path '{{file}}' -Pattern '{{pattern}}' -AllMatches -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches | ForEach-Object { $_.Value } } | Group-Object | Sort-Object Count -Descending | ForEach-Object { '{0} {1}' -f $_.Count, $_.Name }"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: count
+      type: number
+      index: 0
+    - name: pattern
+      type: string
+      index: 1
+      rest: true

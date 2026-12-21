@@ -1,0 +1,619 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/security/scan/trivy.yaml (Apache-2.0).
+# Read-only, but each scan is real load on the host, so its severity grows with what it reads:
+# minor for an SBOM file, warning for one path, image or JAR, major for the whole disk or every image.
+# Prefer the guarded scans in vuln_scan, which limit the scanner and pause it while the host is busy.
+
+
+trivy_os_scan:
+  description: "Scan local OS packages for vulnerabilities"
+  type: shell
+  severity: major
+  timeout: 300
+  args:
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs / --format json --severity "{{severity}}" --skip-dirs /proc --skip-dirs /sys --skip-dirs /dev --quiet 2>/dev/null | \
+      jq -c '[.Results[]? | .Vulnerabilities[]? | {id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion, fixed: (.FixedVersion // "none"), severity: .Severity, title: (.Title // "")}]'
+  parser: single_value
+  returns: string
+
+
+trivy_os_summary:
+  description: "OS vulnerability count by severity"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs / --format json --skip-dirs /proc --skip-dirs /sys --skip-dirs /dev --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length')
+    high=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length')
+    medium=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length')
+    low=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="LOW")] | length')
+    total=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+trivy_os_critical:
+  description: "Critical OS vulnerabilities only"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs / --format json --severity CRITICAL --skip-dirs /proc --skip-dirs /sys --skip-dirs /dev --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Vulnerabilities[]? | "\(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) \(.FixedVersion // "none")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Docker Image Scan
+# -----------------------------------------------------------------------------
+
+trivy_image_scan:
+  description: "Scan Docker image for vulnerabilities"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" image "{{image}}" --format json --severity "{{severity}}" --quiet 2>/dev/null | \
+      jq -c '[.Results[]? | .Vulnerabilities[]? | {id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion, fixed: (.FixedVersion // "none"), severity: .Severity, title: (.Title // "")}]'
+  parser: single_value
+  returns: string
+
+
+trivy_image_summary:
+  description: "Image vulnerability count by severity"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" image "{{image}}" --format json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length')
+    high=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length')
+    medium=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length')
+    low=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="LOW")] | length')
+    total=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+trivy_image_critical:
+  description: "Critical vulnerabilities in Docker image"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" image "{{image}}" --format json --severity CRITICAL --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Vulnerabilities[]? | "\(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) \(.FixedVersion // "none")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+
+
+trivy_image_fixable:
+  description: "Fixable vulnerabilities in Docker image (have fixed version)"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" image "{{image}}" --format json --severity "{{severity}}" --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Vulnerabilities[]? | select(.FixedVersion != null and .FixedVersion != "") | "\(.VulnerabilityID) \(.PkgName) \(.InstalledVersion) \(.FixedVersion) \(.Severity)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+    - name: severity
+      type: string
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# Filesystem / Project Scan
+# -----------------------------------------------------------------------------
+
+trivy_fs_scan:
+  description: "Scan filesystem path for vulnerabilities (dependencies, configs)"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" fs "{{path}}" --format json --severity "{{severity}}" --quiet 2>/dev/null | \
+      jq -c '[.Results[]? | .Vulnerabilities[]? | {id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion, fixed: (.FixedVersion // "none"), severity: .Severity, title: (.Title // "")}]'
+  parser: single_value
+  returns: string
+
+
+trivy_fs_summary:
+  description: "Filesystem vulnerability count by severity"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" fs "{{path}}" --format json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length')
+    high=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length')
+    medium=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length')
+    low=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="LOW")] | length')
+    total=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# JAR / Java Archive Scan
+# -----------------------------------------------------------------------------
+
+trivy_jar_scan:
+  description: "Scan JAR file for vulnerabilities (fat jar / uber jar supported)"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH,MEDIUM"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    tmpdir=$(mktemp -d) && trap "rm -rf $tmpdir" EXIT
+    unzip -q -o "{{path}}" -d "$tmpdir" 2>/dev/null
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs --scanners vuln "$tmpdir" --format json --severity "{{severity}}" --quiet 2>/dev/null | \
+      jq -c '[.Results[]? | .Vulnerabilities[]? | {id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion, fixed: (.FixedVersion // "none"), severity: .Severity}]'
+  parser: single_value
+  returns: string
+
+
+trivy_jar_summary:
+  description: "JAR vulnerability count by severity"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    tmpdir=$(mktemp -d) && trap "rm -rf $tmpdir" EXIT
+    unzip -q -o "{{path}}" -d "$tmpdir" 2>/dev/null
+    result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs --scanners vuln "$tmpdir" --format json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length')
+    high=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length')
+    medium=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="MEDIUM")] | length')
+    low=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="LOW")] | length')
+    total=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+trivy_jar_packages:
+  description: "List packages (SBOM) in JAR file"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    tmpdir=$(mktemp -d) && trap "rm -rf $tmpdir" EXIT
+    unzip -q -o "{{path}}" -d "$tmpdir" 2>/dev/null
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" rootfs --scanners vuln "$tmpdir" --format json --quiet --list-all-pkgs 2>/dev/null | \
+      jq -c '[.Results[]? | .Packages[]? | {name: .Name, version: .Version}] | unique_by(.name)'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Config / IaC scan (Dockerfile, Kubernetes, Terraform, ...)
+# -----------------------------------------------------------------------------
+
+trivy_config_scan:
+  description: "Scan configs for misconfigurations (Dockerfile, K8s, Terraform)"
+  type: shell
+  severity: warning
+  timeout: 120
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" config "{{path}}" --format json --severity "{{severity}}" --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Misconfigurations[]? | "\(.ID) \(.Severity) \(.Type) \(.Title)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: severity
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: title
+      type: string
+      index: 3
+
+
+trivy_config_summary:
+  description: "Config misconfiguration count by severity"
+  type: shell
+  severity: warning
+  timeout: 120
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" config "{{path}}" --format json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="CRITICAL")] | length')
+    high=$(echo "$result" | jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="HIGH")] | length')
+    medium=$(echo "$result" | jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="MEDIUM")] | length')
+    low=$(echo "$result" | jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="LOW")] | length')
+    total=$(echo "$result" | jq '[.Results[]?.Misconfigurations[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# Secret Scan
+# -----------------------------------------------------------------------------
+
+trivy_secret_scan:
+  description: "Scan path for embedded secrets (API keys, passwords, tokens)"
+  type: shell
+  severity: warning
+  timeout: 120
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" fs "{{path}}" --scanners secret --format json --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Secrets[]? | "\(.RuleID) \(.Severity) \(.Category) \(.Title)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: rule_id
+      type: string
+      index: 0
+    - name: severity
+      type: string
+      index: 1
+    - name: category
+      type: string
+      index: 2
+    - name: title
+      type: string
+      index: 3
+
+
+trivy_secret_count:
+  description: "Count of exposed secrets in path"
+  type: shell
+  severity: warning
+  timeout: 120
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" fs "{{path}}" --scanners secret --format json --quiet 2>/dev/null | \
+      jq '[.Results[]?.Secrets[]?] | length'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# SBOM (Software Bill of Materials)
+# -----------------------------------------------------------------------------
+
+trivy_sbom_packages:
+  description: "List packages in image or filesystem (SBOM)"
+  type: shell
+  severity: major
+  timeout: 300
+  args:
+    - name: target
+      type: string
+      required: true
+    - name: scan_type
+      type: identifier
+      required: false
+      default: "image"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    nice -n 19 "$TRIVY_BIN" {{scan_type}} "{{target}}" --format json --list-all-pkgs --quiet 2>/dev/null | \
+      jq -r '.Results[]?.Packages[]? | "\(.Name) \(.Version) \(.Type // "os")"' | sort -u
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+trivy_sbom_count:
+  description: "Package count in image or filesystem"
+  type: shell
+  severity: major
+  timeout: 120
+  args:
+    - name: target
+      type: string
+      required: true
+    - name: scan_type
+      type: identifier
+      required: false
+      default: "image"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    nice -n 19 "$TRIVY_BIN" {{scan_type}} "{{target}}" --format json --list-all-pkgs --quiet 2>/dev/null | \
+      jq '[.Results[]?.Packages[]?] | length'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Batch / Multi-image
+# -----------------------------------------------------------------------------
+
+trivy_scan_all_images:
+  description: "Scan all local Docker images, return summary per image"
+  type: shell
+  severity: major
+  timeout: 600
+  args:
+    - name: severity
+      type: string
+      required: false
+      default: "CRITICAL,HIGH"
+  command: |
+    TRIVY_BIN="$(command -v trivy 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/trivy")"
+    [ -x "$TRIVY_BIN" ] || { echo "trivy is not installed" >&2; exit 1; }
+    docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>' | while read img; do
+      result=$(GOMAXPROCS=1 taskpolicy -b "$TRIVY_BIN" image "$img" --format json --severity "{{severity}}" --quiet 2>/dev/null)
+      count=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]?] | length' 2>/dev/null)
+      crit=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' 2>/dev/null)
+      high=$(echo "$result" | jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length' 2>/dev/null)
+      echo "$img ${count:-0} ${crit:-0} ${high:-0}"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: image
+      type: string
+      index: 0
+    - name: total
+      type: number
+      index: 1
+    - name: critical
+      type: number
+      index: 2
+    - name: high
+      type: number
+      index: 3

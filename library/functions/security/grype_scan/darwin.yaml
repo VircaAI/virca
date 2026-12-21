@@ -1,0 +1,353 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/security/scan/grype.yaml (Apache-2.0).
+# Read-only, but each scan is real load on the host, so its severity grows with what it reads:
+# minor for an SBOM file, warning for one path, image or JAR, major for the whole disk or every image.
+# Prefer the guarded scans in vuln_scan, which limit the scanner and pause it while the host is busy.
+
+
+grype_os_scan:
+  description: "Scan local OS packages for vulnerabilities"
+  type: shell
+  severity: major
+  timeout: 300
+  args:
+    - name: severity
+      type: string
+      required: false
+      default: "critical,high"
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" dir:/ --only-fixed --output json --quiet 2>/dev/null | \
+      jq --arg sev "{{severity}}" -c '[.matches[]? | select(.vulnerability.severity | ascii_downcase | inside($sev | ascii_downcase)) | {id: .vulnerability.id, pkg: .artifact.name, installed: .artifact.version, fixed: .vulnerability.fix.versions[0], severity: .vulnerability.severity}]'
+  parser: single_value
+  returns: string
+
+
+grype_os_summary:
+  description: "OS vulnerability count by severity"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" dir:/ --output json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Critical")] | length')
+    high=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="High")] | length')
+    medium=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Medium")] | length')
+    low=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Low")] | length')
+    total=$(echo "$result" | jq '[.matches[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+grype_os_critical:
+  description: "Critical OS vulnerabilities only"
+  type: shell
+  severity: major
+  timeout: 300
+  args: []
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" dir:/ --output json --quiet 2>/dev/null | \
+      jq -r '.matches[]? | select(.vulnerability.severity=="Critical") | "\(.vulnerability.id) \(.artifact.name) \(.artifact.version) \(.vulnerability.fix.versions[0] // "none")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Docker Image Scan
+# -----------------------------------------------------------------------------
+
+grype_image_scan:
+  description: "Scan Docker image for vulnerabilities"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+    - name: severity
+      type: string
+      required: false
+      default: "critical,high"
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    nice -n 19 "$GRYPE_BIN" "{{image}}" --output json --quiet 2>/dev/null | \
+      jq --arg sev "{{severity}}" -c '[.matches[]? | select(.vulnerability.severity | ascii_downcase | inside($sev | ascii_downcase)) | {id: .vulnerability.id, pkg: .artifact.name, installed: .artifact.version, fixed: .vulnerability.fix.versions[0], severity: .vulnerability.severity}]'
+  parser: single_value
+  returns: string
+
+
+grype_image_summary:
+  description: "Image vulnerability count by severity"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    result=$(nice -n 19 "$GRYPE_BIN" "{{image}}" --output json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Critical")] | length')
+    high=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="High")] | length')
+    medium=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Medium")] | length')
+    low=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Low")] | length')
+    total=$(echo "$result" | jq '[.matches[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+grype_image_critical:
+  description: "Critical vulnerabilities in Docker image"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    nice -n 19 "$GRYPE_BIN" "{{image}}" --output json --quiet 2>/dev/null | \
+      jq -r '.matches[]? | select(.vulnerability.severity=="Critical") | "\(.vulnerability.id) \(.artifact.name) \(.artifact.version) \(.vulnerability.fix.versions[0] // "none")"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+
+
+grype_image_fixable:
+  description: "Fixable vulnerabilities in Docker image (have fixed version)"
+  type: shell
+  severity: warning
+  timeout: 300
+  args:
+    - name: image
+      type: string
+      required: true
+    - name: severity
+      type: string
+      required: false
+      default: "critical,high"
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    nice -n 19 "$GRYPE_BIN" "{{image}}" --only-fixed --output json --quiet 2>/dev/null | \
+      jq --arg sev "{{severity}}" -r '.matches[]? | select(.vulnerability.severity | ascii_downcase | inside($sev | ascii_downcase)) | "\(.vulnerability.id) \(.artifact.name) \(.artifact.version) \(.vulnerability.fix.versions[0]) \(.vulnerability.severity)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: package
+      type: string
+      index: 1
+    - name: installed
+      type: string
+      index: 2
+    - name: fixed
+      type: string
+      index: 3
+    - name: severity
+      type: string
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# Filesystem / Project Scan
+# -----------------------------------------------------------------------------
+
+grype_fs_scan:
+  description: "Scan filesystem path for vulnerabilities"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+    - name: severity
+      type: string
+      required: false
+      default: "critical,high"
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" dir:"{{path}}" --output json --quiet 2>/dev/null | \
+      jq --arg sev "{{severity}}" -c '[.matches[]? | select(.vulnerability.severity | ascii_downcase | inside($sev | ascii_downcase)) | {id: .vulnerability.id, pkg: .artifact.name, installed: .artifact.version, fixed: .vulnerability.fix.versions[0], severity: .vulnerability.severity}]'
+  parser: single_value
+  returns: string
+
+
+grype_fs_summary:
+  description: "Filesystem vulnerability count by severity"
+  type: shell
+  severity: warning
+  timeout: 180
+  args:
+    - name: path
+      type: path
+      required: true
+      default: "."
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" dir:"{{path}}" --output json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Critical")] | length')
+    high=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="High")] | length')
+    medium=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Medium")] | length')
+    low=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Low")] | length')
+    total=$(echo "$result" | jq '[.matches[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# SBOM scan (scan a syft SBOM with grype)
+# -----------------------------------------------------------------------------
+
+grype_sbom_scan:
+  description: "Scan SBOM file (CycloneDX/SPDX) for vulnerabilities"
+  type: shell
+  severity: minor
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" sbom:"{{path}}" --output json --quiet 2>/dev/null | \
+      jq -c '[.matches[]? | {id: .vulnerability.id, pkg: .artifact.name, installed: .artifact.version, fixed: .vulnerability.fix.versions[0], severity: .vulnerability.severity}]'
+  parser: single_value
+  returns: string
+
+
+grype_sbom_summary:
+  description: "SBOM vulnerability count by severity"
+  type: shell
+  severity: minor
+  timeout: 300
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    GRYPE_BIN="$(command -v grype 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/grype")"
+    [ -x "$GRYPE_BIN" ] || { echo "grype is not installed" >&2; exit 1; }
+    result=$(GOMAXPROCS=1 taskpolicy -b "$GRYPE_BIN" sbom:"{{path}}" --output json --quiet 2>/dev/null)
+    critical=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Critical")] | length')
+    high=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="High")] | length')
+    medium=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Medium")] | length')
+    low=$(echo "$result" | jq '[.matches[]? | select(.vulnerability.severity=="Low")] | length')
+    total=$(echo "$result" | jq '[.matches[]?] | length')
+    echo "${critical:-0} ${high:-0} ${medium:-0} ${low:-0} ${total:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: critical
+      type: number
+      index: 0
+    - name: high
+      type: number
+      index: 1
+    - name: medium
+      type: number
+      index: 2
+    - name: low
+      type: number
+      index: 3
+    - name: total
+      type: number
+      index: 4

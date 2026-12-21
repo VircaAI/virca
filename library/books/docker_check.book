@@ -1,0 +1,21 @@
+/**
+ * @name        = docker_check
+ * @description = Docker engine: running or not, version, containers, images. Read-only.
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import docker;
+
+ACTION "Docker check" {
+  STEP "engine" {
+    let up = is_docker_running();
+    if up {
+      report({running: true, version: get_docker_version(), containers: count_containers(),
+              running_containers: count_running_containers(), images: count_images()});
+      report({containers: docker_ps_all()});
+    } else {
+      report({running: false});
+    }
+    ok("engine");
+  }
+}

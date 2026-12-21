@@ -1,0 +1,338 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/web/nginx/nginx.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Nginx
+# =============================================================================
+# Requires: nginx
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+nginx_is_installed:
+  description: "nginx is installed"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    which nginx >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+nginx_is_running:
+  description: "Nginx process is running"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    pgrep -x nginx >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+nginx_pid:
+  description: "Master process PID"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    cat /run/nginx.pid 2>/dev/null || pgrep -ox nginx
+  parser: single_value
+  returns: number
+
+
+nginx_worker_count:
+  description: "Number of worker processes"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    pgrep -c -P $(cat /run/nginx.pid 2>/dev/null || pgrep -ox nginx) 2>/dev/null || pgrep -c "nginx: worker" 2>/dev/null || echo 0
+  parser: single_value
+  returns: number
+
+
+nginx_config_path:
+  description: "Config file path"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    nginx -t 2>&1 | grep "configuration file" | awk '{print $NF}' || nginx -V 2>&1 | grep -oP 'conf-path=\K[^ ]+'
+  parser: single_value
+  returns: string
+
+
+# =============================================================================
+# stub_status (requires stub_status module)
+# =============================================================================
+
+nginx_connections_active:
+  description: "Active connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk '/Active/{print $NF}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_accepted:
+  description: "Total accepted connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk 'NR==3{print $1}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_handled:
+  description: "Total handled connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk 'NR==3{print $2}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_requests:
+  description: "Total requests"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk 'NR==3{print $3}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_reading:
+  description: "Reading connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk '/Reading/{print $2}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_writing:
+  description: "Writing connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk '/Writing/{print $4}'
+  parser: single_value
+  returns: number
+
+
+nginx_connections_waiting:
+  description: "Waiting connections"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    curl -s "{{url}}" | awk '/Waiting/{print $6}'
+  parser: single_value
+  returns: number
+
+
+nginx_stub_status:
+  description: "Full stub_status as struct"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: url
+      type: string
+      required: false
+      default: "http://localhost/nginx_status"
+  command: |
+    data=$(curl -s "{{url}}")
+    active=$(echo "$data" | awk '/Active/{print $NF}')
+    accepted=$(echo "$data" | awk 'NR==3{print $1}')
+    handled=$(echo "$data" | awk 'NR==3{print $2}')
+    requests=$(echo "$data" | awk 'NR==3{print $3}')
+    reading=$(echo "$data" | awk '/Reading/{print $2}')
+    writing=$(echo "$data" | awk '/Writing/{print $4}')
+    waiting=$(echo "$data" | awk '/Waiting/{print $6}')
+    echo "$active $accepted $handled $requests $reading $writing $waiting"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: active
+      type: number
+      index: 0
+    - name: accepted
+      type: number
+      index: 1
+    - name: handled
+      type: number
+      index: 2
+    - name: requests
+      type: number
+      index: 3
+    - name: reading
+      type: number
+      index: 4
+    - name: writing
+      type: number
+      index: 5
+    - name: waiting
+      type: number
+      index: 6
+
+
+# =============================================================================
+# Log Analysis
+# =============================================================================
+
+nginx_error_count:
+  description: "Error count in recent log"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: log_path
+      type: string
+      required: false
+      default: "/var/log/nginx/error.log"
+    - name: minutes
+      type: number
+      required: false
+      default: "60"
+  command: |
+    since=$(date -d "-{{minutes}} minutes" '+%Y/%m/%d %H:%M' 2>/dev/null || date -v-{{minutes}}M '+%Y/%m/%d %H:%M' 2>/dev/null)
+    if [ -f "{{log_path}}" ]; then
+      awk -v since="$since" '$0 >= since' "{{log_path}}" 2>/dev/null | wc -l | tr -d ' '
+    else
+      echo 0
+    fi
+  parser: single_value
+  returns: number
+
+
+nginx_top_status_codes:
+  description: "Top HTTP status codes from access log"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: log_path
+      type: string
+      required: false
+      default: "/var/log/nginx/access.log"
+    - name: lines
+      type: number
+      required: false
+      default: "1000"
+  command: |
+    tail -{{lines}} "{{log_path}}" 2>/dev/null | awk '{print $9}' | sort | uniq -c | sort -rn | awk '{print $2, $1}' | head -10
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: code
+      type: string
+      index: 0
+    - name: count
+      type: number
+      index: 1
+
+
+nginx_top_ips:
+  description: "Top client IPs"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: log_path
+      type: string
+      required: false
+      default: "/var/log/nginx/access.log"
+    - name: lines
+      type: number
+      required: false
+      default: "1000"
+    - name: count
+      type: number
+      required: false
+      default: "10"
+  command: |
+    tail -{{lines}} "{{log_path}}" 2>/dev/null | awk '{print $1}' | sort | uniq -c | sort -rn | awk '{print $2, $1}' | head -{{count}}
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: ip
+      type: string
+      index: 0
+    - name: requests
+      type: number
+      index: 1
+
+
+# =============================================================================
+# Upstream
+# =============================================================================
+
+nginx_upstream_list:
+  description: "List configured upstreams from config"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    grep -r "upstream " /etc/nginx/ 2>/dev/null | grep -oP 'upstream \K\w+' | sort -u
+  parser: line_separated
+  returns: array

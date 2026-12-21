@@ -1,0 +1,26 @@
+/**
+ * @name        = postgres_check
+ * @description = PostgreSQL health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 5432)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import postgres_basic;
+
+ACTION "PostgreSQL check" {
+  STEP "status" {
+    let port = num(param("port", 5432));
+    let procs = postgres_process_count();
+    let listeners = postgres_listening(port);
+    report({version: postgres_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("PostgreSQL is not running");
+    }
+    ok("running");
+  }
+  STEP "answer" {
+    report({ready: postgres_ready()});
+    ok("answer");
+  }
+}

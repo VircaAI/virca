@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+name: minio
+title: "MinIO object storage"
+role: storage
+description: "MinIO: server status, buckets, disk use."
+detect:
+  processes: [minio]
+  packages: [minio]
+tags: [role=storage]
+functions: [minio]
+optional: [minio_change]
+books: [minio_check]

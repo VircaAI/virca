@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/firewall/firewall.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Firewall - WARNING ----------
+
+ufw_enable:
+  description: "Enable UFW firewall"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    ufw --force enable 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_disable:
+  description: "Disable UFW firewall"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    ufw disable 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_allow_port:
+  description: "UFW allow port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "tcp"
+  command: |
+    ufw allow {{port}}/{{protocol}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_deny_port:
+  description: "UFW deny port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "tcp"
+  command: |
+    ufw deny {{port}}/{{protocol}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_delete_rule:
+  description: "UFW delete rule"
+  type: shell
+  severity: warning
+  args:
+    - name: rule_number
+      type: number
+      required: true
+  command: |
+    ufw --force delete {{rule_number}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_allow_from:
+  description: "UFW allow IP"
+  type: shell
+  severity: warning
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    ufw allow from {{ip}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ufw_deny_from:
+  description: "UFW deny IP"
+  type: shell
+  severity: warning
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    ufw deny from {{ip}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+iptables_accept_port:
+  description: "iptables allow port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "tcp"
+  command: |
+    iptables -A INPUT -p {{protocol}} --dport {{port}} -j ACCEPT 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+iptables_drop_port:
+  description: "iptables drop port"
+  type: shell
+  severity: warning
+  args:
+    - name: port
+      type: number
+      required: true
+    - name: protocol
+      type: string
+      required: false
+      default: "tcp"
+  command: |
+    iptables -A INPUT -p {{protocol}} --dport {{port}} -j DROP 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+iptables_block_ip:
+  description: "iptables block IP"
+  type: shell
+  severity: warning
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    iptables -A INPUT -s {{ip}} -j DROP 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+iptables_flush:
+  description: "iptables flush all rules"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    iptables -F 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+iptables_save:
+  description: "iptables save rules"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    iptables-save > /etc/iptables/rules.v4 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

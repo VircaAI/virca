@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/messaging/rabbitmq/rabbitmq.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: RabbitMQ
+# =============================================================================
+# Requires: rabbitmqctl, curl, jq
+
+# =============================================================================
+# Prerequisite
+# =============================================================================
+
+rabbitmq_is_installed:
+  description: "rabbitmqctl is installed"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    which rabbitmqctl >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Status (rabbitmqctl)
+# =============================================================================
+
+rabbitmq_status:
+  description: "Node status (running/stopped)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    rabbitmqctl status >/dev/null 2>&1 && echo "running" || echo "stopped"
+  parser: single_value
+  returns: string
+
+
+rabbitmq_version:
+  description: "RabbitMQ version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    rabbitmqctl version 2>/dev/null | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+rabbitmq_cluster_status:
+  description: "Cluster nodes and status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    rabbitmqctl cluster_status --formatter json 2>/dev/null || rabbitmqctl cluster_status 2>/dev/null
+  parser: raw
+  returns: string
+
+
+rabbitmq_node_health:
+  description: "Node health check"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    rabbitmq-diagnostics check_running >/dev/null 2>&1 || rabbitmqctl node_health_check >/dev/null 2>&1
+    [ $? -eq 0 ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# =============================================================================
+# Queues (HTTP API)
+# =============================================================================
+
+rabbitmq_queues:
+  description: "Queue list with messages and consumers"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/queues" 2>/dev/null | jq -r '.[] | "\(.name) \(.messages) \(.consumers) \(.state)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: messages
+      type: number
+      index: 1
+    - name: consumers
+      type: number
+      index: 2
+    - name: state
+      type: string
+      index: 3
+
+
+rabbitmq_queue_count:
+  description: "Total queue count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/queues" 2>/dev/null | jq 'length'
+  parser: single_value
+  returns: number
+
+
+rabbitmq_queue_messages:
+  description: "Total messages across all queues"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/queues" 2>/dev/null | jq '[.[].messages] | add // 0'
+  parser: single_value
+  returns: number
+
+
+rabbitmq_queue_detail:
+  description: "Specific queue detail"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+    - name: queue
+      type: string
+      required: true
+    - name: vhost
+      type: string
+      required: false
+      default: "%2F"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/queues/{{vhost}}/{{queue}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# =============================================================================
+# Connections
+# =============================================================================
+
+rabbitmq_connections:
+  description: "Connection count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/connections" 2>/dev/null | jq 'length'
+  parser: single_value
+  returns: number
+
+
+rabbitmq_channels:
+  description: "Channel count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/channels" 2>/dev/null | jq 'length'
+  parser: single_value
+  returns: number
+
+
+# =============================================================================
+# Exchanges
+# =============================================================================
+
+rabbitmq_exchanges:
+  description: "Exchange list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/exchanges" 2>/dev/null | jq -r '.[] | "\(.name) \(.type) \(.durable)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: type
+      type: string
+      index: 1
+    - name: durable
+      type: string
+      index: 2
+
+
+# =============================================================================
+# Overview
+# =============================================================================
+
+rabbitmq_overview:
+  description: "Cluster overview stats"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/overview" 2>/dev/null | jq '{messages_total: .queue_totals.messages, messages_ready: .queue_totals.messages_ready, messages_unacked: .queue_totals.messages_unacknowledged, publish_rate: (.message_stats.publish_details.rate // 0), deliver_rate: (.message_stats.deliver_get_details.rate // 0)}'
+  parser: json
+  returns: struct
+  fields:
+    - name: messages_total
+      type: number
+    - name: messages_ready
+      type: number
+    - name: messages_unacked
+      type: number
+    - name: publish_rate
+      type: number
+    - name: deliver_rate
+      type: number
+
+
+# =============================================================================
+# Consumers
+# =============================================================================
+
+rabbitmq_consumers:
+  description: "Consumer list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: host
+      type: string
+      required: false
+      default: "localhost"
+    - name: port
+      type: number
+      required: false
+      default: "15672"
+    - name: user
+      type: string
+      required: false
+      default: "guest"
+    - name: password
+      type: string
+      required: false
+      default: "guest"
+  command: |
+    curl -su "{{user}}:{{password}}" "http://{{host}}:{{port}}/api/consumers" 2>/dev/null | jq -r '.[] | "\(.queue.name) \(.consumer_tag) \(.channel_details.name)"'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: queue
+      type: string
+      index: 0
+    - name: consumer_tag
+      type: string
+      index: 1
+    - name: channel
+      type: string
+      index: 2

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: tomcat
+title: "Tomcat application server"
+role: ap
+description: "Tomcat on a JVM: version, processes, port, JVM details."
+detect:
+  cmdline: [org.apache.catalina.startup.Bootstrap]
+  packages: [tomcat, tomcat9, tomcat10, tomcat11]
+tags: [role=ap]
+functions: [tomcat_basic, tomcat, jvm_basic, jvm, http]
+books: [tomcat_check, jvm_check]

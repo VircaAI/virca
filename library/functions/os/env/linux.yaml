@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/info/env.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Environment (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Environment Variables
+# -----------------------------------------------------------------------------
+
+get_env:
+  description: "Get environment variable value"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    printenv "{{name}}" 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+env_exists:
+  description: "Environment variable exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    [ -n "$(printenv {{name}} 2>/dev/null)" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_all_env:
+  description: "All environment variables"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    printenv | sort
+  parser: line_separated
+  line_parser: equals_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: value
+      type: string
+      index: 1
+      rest: true
+
+
+get_env_names:
+  description: "Environment variable names list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    printenv | cut -d= -f1 | sort
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Path Inspection
+# -----------------------------------------------------------------------------
+
+get_path:
+  description: "PATH environment variable"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$PATH"
+  parser: single_value
+  returns: string
+
+
+get_path_dirs:
+  description: "PATH directories list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$PATH" | tr ':' '\n'
+  parser: line_separated
+  returns: array
+
+
+is_in_path:
+  description: "Check if directory is in PATH"
+  type: shell
+  severity: normal
+  args:
+    - name: dir
+      type: string
+      required: true
+  command: |
+    echo "$PATH" | tr ':' '\n' | grep -qx "{{dir}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+which_command:
+  description: "Find command path"
+  type: shell
+  severity: normal
+  args:
+    - name: command
+      type: string
+      required: true
+  command: |
+    which "{{command}}" 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+command_exists:
+  description: "Command exists"
+  type: shell
+  severity: normal
+  args:
+    - name: command
+      type: string
+      required: true
+  command: |
+    which "{{command}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Common Environment Variables
+# -----------------------------------------------------------------------------
+
+get_home:
+  description: "Home directory"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$HOME"
+  parser: single_value
+  returns: string
+
+
+get_user:
+  description: "Current user"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$USER"
+  parser: single_value
+  returns: string
+
+
+get_shell:
+  description: "Current shell"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "$SHELL"
+  parser: single_value
+  returns: string
+
+
+get_pwd:
+  description: "Current directory"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    pwd
+  parser: single_value
+  returns: string
+
+
+get_lang:
+  description: "System language"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "${LANG:-C}"
+  parser: single_value
+  returns: string
+
+
+get_term:
+  description: "Terminal type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "${TERM:-unknown}"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Java Environment
+# -----------------------------------------------------------------------------
+
+get_java_home:
+  description: "JAVA_HOME"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    echo "${JAVA_HOME:-}"
+  parser: single_value
+  returns: string
+
+
+get_java_version:
+  description: "Java version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    java -version 2>&1 | head -1 | awk -F'"' '{print $2}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Limits
+# -----------------------------------------------------------------------------
+
+get_ulimits:
+  description: "Current ulimit values"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ulimit -a 2>/dev/null | awk -F'[()]' '{print $2, $NF}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: value
+      type: string
+      index: 1
+
+
+get_max_open_files:
+  description: "Maximum open files limit"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ulimit -n
+  parser: single_value
+  returns: number
+
+
+get_max_processes:
+  description: "Maximum processes limit"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    ulimit -u
+  parser: single_value
+  returns: number

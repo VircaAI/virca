@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/container/kubernetes/k8s.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+k8s_rollout_restart:
+  description: "Rolling restart of a deployment, statefulset or daemonset"
+  type: shell
+  severity: warning
+  timeout: 30
+  args:
+    - name: namespace
+      type: identifier
+      required: true
+    - name: kind
+      type: identifier
+      required: true
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    ns='{{namespace}}'; kind='{{kind}}'; name='{{name}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $ns =~ $re && ${#ns} -le 63 ]] || fail "invalid namespace"
+    [[ $kind == deployment || $kind == statefulset || $kind == daemonset ]] || fail "kind must be deployment, statefulset or daemonset"
+    [[ $name =~ $re && ${#name} -le 253 ]] || fail "invalid name"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl rollout restart "$kind/$name" -n "$ns" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_rollout_undo:
+  description: "Roll back a deployment, statefulset or daemonset to its previous revision"
+  type: shell
+  severity: critical
+  timeout: 30
+  args:
+    - name: namespace
+      type: identifier
+      required: true
+    - name: kind
+      type: identifier
+      required: true
+    - name: name
+      type: identifier
+      required: true
+  command: |
+    ns='{{namespace}}'; kind='{{kind}}'; name='{{name}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $ns =~ $re && ${#ns} -le 63 ]] || fail "invalid namespace"
+    [[ $kind == deployment || $kind == statefulset || $kind == daemonset ]] || fail "kind must be deployment, statefulset or daemonset"
+    [[ $name =~ $re && ${#name} -le 253 ]] || fail "invalid name"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl rollout undo "$kind/$name" -n "$ns" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_scale:
+  description: "Set replicas of a deployment or statefulset"
+  type: shell
+  severity: warning
+  timeout: 30
+  args:
+    - name: namespace
+      type: identifier
+      required: true
+    - name: kind
+      type: identifier
+      required: true
+    - name: name
+      type: identifier
+      required: true
+    - name: replicas
+      type: number
+      required: true
+  command: |
+    ns='{{namespace}}'; kind='{{kind}}'; name='{{name}}'; n='{{replicas}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $ns =~ $re && ${#ns} -le 63 ]] || fail "invalid namespace"
+    [[ $kind == deployment || $kind == statefulset ]] || fail "kind must be deployment or statefulset"
+    [[ $name =~ $re && ${#name} -le 253 ]] || fail "invalid name"
+    [[ $n =~ ^[0-9]+$ && $n -le 1000 ]] || fail "replicas must be an integer 0-1000"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl scale "$kind/$name" -n "$ns" --replicas="$n" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_delete_pod:
+  description: "Delete a pod so its controller recreates it"
+  type: shell
+  severity: warning
+  timeout: 60
+  args:
+    - name: namespace
+      type: identifier
+      required: true
+    - name: pod
+      type: identifier
+      required: true
+  command: |
+    ns='{{namespace}}'; pod='{{pod}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $ns =~ $re && ${#ns} -le 63 ]] || fail "invalid namespace"
+    [[ $pod =~ $re && ${#pod} -le 253 ]] || fail "invalid pod"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl delete pod "$pod" -n "$ns" --wait=false 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_cordon:
+  description: "Mark a node unschedulable"
+  type: shell
+  severity: warning
+  timeout: 30
+  args:
+    - name: node
+      type: identifier
+      required: true
+  command: |
+    node='{{node}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $node =~ $re && ${#node} -le 253 ]] || fail "invalid node"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl cordon "$node" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_uncordon:
+  description: "Mark a node schedulable again"
+  type: shell
+  severity: warning
+  timeout: 30
+  args:
+    - name: node
+      type: identifier
+      required: true
+  command: |
+    node='{{node}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $node =~ $re && ${#node} -le 253 ]] || fail "invalid node"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl uncordon "$node" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ')"
+  parser: single_value
+  returns: string
+
+
+k8s_drain:
+  description: "Cordon a node and evict its pods (ignores DaemonSets, deletes emptyDir data)"
+  type: shell
+  severity: critical
+  timeout: 960
+  args:
+    - name: node
+      type: identifier
+      required: true
+    - name: timeout_sec
+      type: number
+      required: false
+      default: "300"
+  command: |
+    node='{{node}}'; t='{{timeout_sec}}'
+    re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+    fail() { echo "error: $*"; exit 0; }
+    [[ $node =~ $re && ${#node} -le 253 ]] || fail "invalid node"
+    [[ $t =~ ^[0-9]+$ && $t -ge 1 && $t -le 900 ]] || fail "timeout_sec must be 1-900"
+    [ "${VIRCA_K8S_LEADER:-}" = "false" ] && fail "not the K8s Worker leader"
+    out=$(kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --timeout="${t}s" 2>&1) && ok=ok || ok=error
+    out=${out#error: }
+    echo "$ok: $(printf '%s' "$out" | tr '\n' ' ' | tail -c 2000)"
+  parser: single_value
+  returns: string

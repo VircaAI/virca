@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/network/http/http.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: HTTP Health Check
+# =============================================================================
+# Requires: curl, jq
+
+http_status:
+  description: "HTTP status code for URL"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+  command: |
+    curl -s -o /dev/null -w '%{http_code}' -L --max-time 20 "{{url}}" 2>/dev/null
+  parser: single_value
+  returns: number
+
+
+http_response_time:
+  description: "HTTP response time in milliseconds"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+  command: |
+    curl -s -o /dev/null -w '%{time_total}' -L --max-time 20 "{{url}}" 2>/dev/null | awk '{printf "%.0f", $1 * 1000}'
+  parser: single_value
+  returns: number
+
+
+http_check:
+  description: "HTTP health check with status, time, size"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+  command: |
+    curl -s -o /dev/null -w '%{http_code} %{time_total} %{size_download} %{time_namelookup} %{time_connect} %{time_starttransfer}' -L --max-time 20 "{{url}}" 2>/dev/null | \
+      awk '{printf "%s %.0f %.0f %.0f %.0f %.0f", $1, $2*1000, $3, $4*1000, $5*1000, $6*1000}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: status
+      type: number
+      index: 0
+    - name: total_ms
+      type: number
+      index: 1
+    - name: size_bytes
+      type: number
+      index: 2
+    - name: dns_ms
+      type: number
+      index: 3
+    - name: connect_ms
+      type: number
+      index: 4
+    - name: ttfb_ms
+      type: number
+      index: 5
+
+
+http_header:
+  description: "Get specific HTTP response header value"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: header
+      type: string
+      required: true
+  command: |
+    curl -s -I -L --max-time 20 "{{url}}" 2>/dev/null | grep -i "^{{header}}:" | tail -1 | sed 's/^[^:]*:[[:space:]]*//' | tr -d '\r'
+  parser: single_value
+  returns: string
+
+
+http_headers:
+  description: "All HTTP response headers"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+  command: |
+    curl -s -I -L --max-time 20 "{{url}}" 2>/dev/null | tr -d '\r' | grep -v '^$'
+  parser: line_separated
+  returns: array
+
+
+http_body_contains:
+  description: "Check if HTTP response body contains text"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: text
+      type: string
+      required: true
+  command: |
+    curl -s -L --max-time 20 "{{url}}" 2>/dev/null | grep -qF "{{text}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+http_json_field:
+  description: "Extract JSON field from HTTP response"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: jq_filter
+      type: string
+      required: true
+  command: |
+    curl -s -L --max-time 20 "{{url}}" 2>/dev/null | jq -r '{{jq_filter}}'
+  parser: single_value
+  returns: string
+
+
+http_check_hosts:
+  description: "Check HTTP status for multiple URLs (comma-separated)"
+  type: shell
+  severity: normal
+  timeout: 120
+  args:
+    - name: urls
+      type: string
+      required: true
+  command: |
+    echo "{{urls}}" | tr ',' '\n' | while read -r url; do
+      url=$(echo "$url" | xargs)
+      [ -z "$url" ] && continue
+      code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 15 "$url" 2>/dev/null)
+      time_ms=$(curl -s -o /dev/null -w '%{time_total}' -L --max-time 15 "$url" 2>/dev/null | awk '{printf "%.0f", $1 * 1000}')
+      echo "$url $code $time_ms"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: url
+      type: string
+      index: 0
+    - name: status
+      type: number
+      index: 1
+    - name: time_ms
+      type: number
+      index: 2

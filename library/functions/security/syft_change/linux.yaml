@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/security/sbom/syft.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+# =============================================================================
+# ActionBook Built-in Functions: Syft SBOM Generator (Linux)
+# =============================================================================
+# Requires: syft (on PATH or ${VGENT_HOME:-.}/lib/bin/syft), jq
+# Install: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b "${VGENT_HOME:-.}/lib/bin"
+
+# -----------------------------------------------------------------------------
+# Syft Status
+# -----------------------------------------------------------------------------
+
+syft_install:
+  description: "Install syft to ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 120
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    if [ -x "$SYFT_BIN" ]; then
+      "$SYFT_BIN" version 2>/dev/null | grep '^Version:' | awk '{print $2}'
+    else
+      BIN_DIR="${VGENT_HOME:-.}/lib/bin"
+      mkdir -p "$BIN_DIR"
+      curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b "$BIN_DIR" >/dev/null 2>&1
+      "$BIN_DIR/syft" version 2>/dev/null | grep '^Version:' | awk '{print $2}'
+    fi
+  parser: single_value
+  returns: string
+
+
+syft_uninstall:
+  description: "Uninstall syft from ${VGENT_HOME:-.}/lib/bin"
+  type: shell
+  severity: warning
+  timeout: 10
+  args: []
+  command: |
+    LOCAL_BIN="${VGENT_HOME:-.}/lib/bin/syft"
+    if [ -x "$LOCAL_BIN" ]; then
+      rm -f "$LOCAL_BIN" && echo "true" || echo "false"
+    else
+      echo "true"
+    fi
+  parser: single_value
+  returns: bool

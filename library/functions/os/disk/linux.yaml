@@ -1,0 +1,369 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/storage/disk.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Disk (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# I/O Stats
+# -----------------------------------------------------------------------------
+
+disk_iostat:
+  description: "Disk I/O statistics"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v iostat >/dev/null 2>&1; then
+      iostat -dx 1 1 2>/dev/null | tail -n +4 | grep -v '^$' | awk '{print $1, $2, $3, $4, $5, $6, $7, $10, $NF}'
+    else
+      awk '{
+        if ($3 ~ /[0-9]+/) {
+          print $3, 0, 0, $4, $8, $6, $10, 0, 0
+        }
+      }' /proc/diskstats 2>/dev/null
+    fi
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: rrqm_s
+      type: number
+      index: 1
+    - name: wrqm_s
+      type: number
+      index: 2
+    - name: r_s
+      type: number
+      index: 3
+    - name: w_s
+      type: number
+      index: 4
+    - name: rkb_s
+      type: number
+      index: 5
+    - name: wkb_s
+      type: number
+      index: 6
+    - name: await
+      type: number
+      index: 7
+    - name: util
+      type: number
+      index: 8
+
+
+disk_io_by_device:
+  description: "I/O stats for specific device"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    if command -v iostat >/dev/null 2>&1; then
+      iostat -dx 1 1 2>/dev/null | tail -n +4 | grep -v '^$' | awk '$1 == "{{device}}" {print $1, $2, $3, $4, $5, $6, $7, $10, $NF}'
+    else
+      awk '$3 == "{{device}}" {print $3, 0, 0, $4, $8, $6, $10, 0, 0}' /proc/diskstats 2>/dev/null
+    fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: rrqm_s
+      type: number
+      index: 1
+    - name: wrqm_s
+      type: number
+      index: 2
+    - name: r_s
+      type: number
+      index: 3
+    - name: w_s
+      type: number
+      index: 4
+    - name: rkb_s
+      type: number
+      index: 5
+    - name: wkb_s
+      type: number
+      index: 6
+    - name: await
+      type: number
+      index: 7
+    - name: util
+      type: number
+      index: 8
+
+
+# -----------------------------------------------------------------------------
+# SMART
+# -----------------------------------------------------------------------------
+
+disk_smart_is_installed:
+  description: "smartctl exists"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    command -v smartctl >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+disk_smart_health:
+  description: "SMART health status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -H {{device}} 2>/dev/null | grep -i "overall-health" | awk -F: '{print $2}' | tr -d ' '
+  parser: single_value
+  returns: string
+
+
+disk_smart_info:
+  description: "SMART info summary"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -i {{device}} 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+disk_smart_errors:
+  description: "SMART error count"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -l error {{device}} 2>/dev/null | grep -c "Error" || echo 0
+  parser: single_value
+  returns: number
+
+
+disk_smart_temperature:
+  description: "Disk temperature"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    smartctl -A {{device}} 2>/dev/null | grep -i "temperature" | head -1 | awk '{print $10}'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Partition / Block
+# -----------------------------------------------------------------------------
+
+disk_partitions:
+  description: "Partition list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    lsblk -nro NAME,SIZE,TYPE,MOUNTPOINT 2>/dev/null | grep -E "part|disk"
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: mountpoint
+      type: string
+      index: 3
+
+
+disk_block_devices:
+  description: "Block device list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    lsblk -dnro NAME,SIZE,TYPE,MODEL 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: model
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Inode
+# -----------------------------------------------------------------------------
+
+disk_inode_usage:
+  description: "Inode usage per filesystem"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    df -i 2>/dev/null | tail -n +2 | awk '{gsub(/%/,"",$5); print $1, $3, $4, $5, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: filesystem
+      type: string
+      index: 0
+    - name: used
+      type: number
+      index: 1
+    - name: free
+      type: number
+      index: 2
+    - name: usage_pct
+      type: number
+      index: 3
+    - name: mountpoint
+      type: string
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# LVM
+# -----------------------------------------------------------------------------
+
+disk_lvm_pvs:
+  description: "Physical volumes"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    pvs --noheadings -o pv_name,vg_name,pv_size,pv_free 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: pv_name
+      type: string
+      index: 0
+    - name: vg_name
+      type: string
+      index: 1
+    - name: pv_size
+      type: string
+      index: 2
+    - name: pv_free
+      type: string
+      index: 3
+
+
+disk_lvm_vgs:
+  description: "Volume groups"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    vgs --noheadings -o vg_name,vg_size,vg_free,lv_count 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: vg_name
+      type: string
+      index: 0
+    - name: vg_size
+      type: string
+      index: 1
+    - name: vg_free
+      type: string
+      index: 2
+    - name: lv_count
+      type: number
+      index: 3
+
+
+disk_lvm_lvs:
+  description: "Logical volumes"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    lvs --noheadings -o lv_name,vg_name,lv_size,lv_attr 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: lv_name
+      type: string
+      index: 0
+    - name: vg_name
+      type: string
+      index: 1
+    - name: lv_size
+      type: string
+      index: 2
+    - name: lv_attr
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# RAID
+# -----------------------------------------------------------------------------
+
+disk_mdraid_status:
+  description: "MD RAID status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    cat /proc/mdstat 2>/dev/null
+  parser: single_value
+  returns: string

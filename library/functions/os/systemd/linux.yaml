@@ -1,0 +1,371 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/service/systemd.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Systemd Monitoring (Linux)
+# =============================================================================
+# All functions are read-only monitoring. No service control functions.
+
+# -----------------------------------------------------------------------------
+# Unit Status
+# -----------------------------------------------------------------------------
+
+systemd_failed_units:
+  description: "List of failed units"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl --failed --no-legend --no-pager 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: unit
+      type: string
+      index: 0
+    - name: load
+      type: string
+      index: 1
+    - name: active
+      type: string
+      index: 2
+    - name: sub
+      type: string
+      index: 3
+
+
+systemd_failed_count:
+  description: "Number of failed units"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl --failed --no-legend --no-pager 2>/dev/null | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+
+systemd_unit_status:
+  description: "Status of specific unit"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    active=$(systemctl show {{unit}} -p ActiveState --value --no-pager 2>/dev/null)
+    sub=$(systemctl show {{unit}} -p SubState --value --no-pager 2>/dev/null)
+    desc=$(systemctl show {{unit}} -p Description --value --no-pager 2>/dev/null)
+    echo "$active $sub $desc"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: active
+      type: string
+      index: 0
+    - name: sub
+      type: string
+      index: 1
+    - name: description
+      type: string
+      index: 2
+      rest: true
+
+
+systemd_is_active:
+  description: "Unit is active"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    systemctl is-active {{unit}} >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+systemd_is_enabled:
+  description: "Unit is enabled"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    systemctl is-enabled {{unit}} >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Unit Listing
+# -----------------------------------------------------------------------------
+
+systemd_list_units:
+  description: "All active units"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl list-units --no-legend --no-pager 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: unit
+      type: string
+      index: 0
+    - name: load
+      type: string
+      index: 1
+    - name: active
+      type: string
+      index: 2
+    - name: sub
+      type: string
+      index: 3
+
+
+systemd_list_services:
+  description: "All service units"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl list-units --type=service --no-legend --no-pager 2>/dev/null | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: unit
+      type: string
+      index: 0
+    - name: load
+      type: string
+      index: 1
+    - name: active
+      type: string
+      index: 2
+    - name: sub
+      type: string
+      index: 3
+
+
+systemd_list_timers:
+  description: "Timer units list"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl list-timers --no-pager --no-legend 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /\.timer$/) print $i}'
+  parser: line_separated
+  returns: array
+
+
+systemd_timer_info:
+  description: "Timer next/last run as two lines: [0] next, [1] last"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: timer
+      type: string
+      required: true
+  command: |
+    next=$(systemctl show {{timer}} -p NextElapseUSecRealtime --value --no-pager 2>/dev/null)
+    last=$(systemctl show {{timer}} -p LastTriggerUSec --value --no-pager 2>/dev/null)
+    echo "$next"
+    echo "$last"
+  # ⚠️ This cannot be a struct. The values contain spaces (`Wed 2026-10-01 09:00:00 KST`), so
+  # space_separated is out, and delimiter_separated is **a parser the agent does not implement** - at
+  # runtime it just returns a string (loader.go switches on single_value/space_separated/line_separated only).
+  # So it returns a two-line array instead: [0] = next, [1] = last.
+  # It used to declare line_separated with returns: struct, which the server validator rejected on import (observed 2026-10-01).
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Journal / Logs
+# -----------------------------------------------------------------------------
+
+systemd_journal_errors:
+  description: "Recent error/critical log entries"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: lines
+      type: number
+      required: false
+      default: 50
+    - name: since
+      type: string
+      required: false
+      default: "1h ago"
+  command: |
+    journalctl --no-pager -p err -n {{lines}} --since "{{since}}" -o short-iso 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+systemd_journal_unit:
+  description: "Journal for specific unit"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 50
+  command: |
+    journalctl --no-pager -u {{unit}} -n {{lines}} -o short-iso 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+systemd_journal_size:
+  description: "Journal disk usage"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    journalctl --disk-usage 2>/dev/null | awk '{print $NF}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Boot
+# -----------------------------------------------------------------------------
+
+systemd_boot_time:
+  description: "Boot time in seconds"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemd-analyze 2>/dev/null | head -1 | grep -oE '[0-9.]+s$' | sed 's/s//'
+  parser: single_value
+  returns: number
+
+
+systemd_blame:
+  description: "Slowest units at boot"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: count
+      type: number
+      required: false
+      default: 10
+  command: |
+    systemd-analyze blame --no-pager 2>/dev/null | head -{{count}} | awk '{print $1, $2}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: time
+      type: string
+      index: 0
+    - name: unit
+      type: string
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Resource Usage
+# -----------------------------------------------------------------------------
+
+systemd_unit_memory:
+  description: "Memory usage of unit (bytes)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    systemctl show {{unit}} -p MemoryCurrent --value --no-pager 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+systemd_unit_cpu:
+  description: "CPU usage of unit (nanoseconds)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    systemctl show {{unit}} -p CPUUsageNSec --value --no-pager 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+systemd_unit_tasks:
+  description: "Task count of unit"
+  type: shell
+  severity: normal
+  timeout: 10
+  args:
+    - name: unit
+      type: string
+      required: true
+  command: |
+    systemctl show {{unit}} -p TasksCurrent --value --no-pager 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Targets
+# -----------------------------------------------------------------------------
+
+systemd_default_target:
+  description: "Default boot target"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl get-default 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+systemd_list_targets:
+  description: "Active targets"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    systemctl list-units --type=target --no-legend --no-pager --state=active 2>/dev/null | awk '{print $1}'
+  parser: line_separated
+  returns: array

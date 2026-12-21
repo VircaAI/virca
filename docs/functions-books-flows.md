@@ -1,0 +1,131 @@
+# Functions, ActionBooks and ActionFlows
+
+VIRCA's operations code comes in three layers. Each layer has its own review gate, so a reviewer always sees one kind of change at a time.
+
+| Layer | Scope | Format | Gate |
+|---|---|---|---|
+| Function | one operation | YAML file per OS | deploy request → approved = deployed to a group |
+| ActionBook | one host | `.book` script | validated on save; each run checked against severity and approval line |
+| ActionFlow | many hosts | `.flow` script with `book_*` calls | content-hash review before it can run; each run checked like a book |
+
+## Functions
+
+A **function file** is a YAML file named after its import name (`nginx`, `mysql`), with one variant per OS (`linux`, `darwin`, `windows`). It holds one or more functions:
+
+```yaml
+nginx_status:
+  description: "Read nginx status"
+  type: shell
+  severity: normal
+  command: |
+    systemctl is-active nginx
+
+nginx_restart:
+  description: "Restart nginx"
+  type: shell
+  severity: major
+  command: |
+    systemctl restart nginx
+```
+
+Every function declares a **severity** (`normal`, `minor`, `warning`, `major`, `critical`). It is where every approval decision starts, so it cannot be omitted.
+
+### Versions and deploy
+
+```
+edit ──▶ draft ──request_deploy──▶ review ──approve──▶ approved + deployed to the group
+                                     │
+                                     ├─reject (reason)──▶ rejected   (AI reads the reason, fixes, new draft)
+                                     └─withdraw─────────▶ draft
+```
+
+- Every edit creates a new version. The deployed version keeps running until a new one is approved.
+- A deploy is a (Action Group, function file) pair. Only files whose OS matches the group's OS can be deployed there.
+- A deploy request carries a **base version**. If someone else deployed a different version in the meantime, the request is rejected as stale instead of silently overwriting their change.
+- Approving the request deploys it: VIRCA Action Server (VSERV) sends the group's hosts a signed manifest, and each VIRCA Action Agent (VGENT) syncs its local library to exactly that list.
+- **Undeploy** removes a file from a group. It warns (and needs force) when deployed ActionBooks still import it. A file that no group has can then be deleted with all its versions.
+
+### When a function is missing
+
+Writing a function and needing one are separate jobs, possibly done by different people or AIs:
+
+1. Someone writing an ActionBook finds a function missing. They file a **function request** (what it does, inputs and outputs, OS, expected severity) or add "I need this too" to an existing one, then stop.
+2. Someone else claims the request, writes the function and requests deployment.
+3. When it is deployed, the request becomes **fulfilled** and the requesters are notified. They start the ActionBook again from scratch, because the environment may have changed.
+
+No half-finished book or queued run is left waiting in between. Approving a function never approves a run that uses it.
+
+![Requests (Decisions Inbox) with a pending deploy request and its diff](images/requests.png)
+
+## ActionBooks
+
+The full language guide is in [ActionBook](actionbook.md).
+
+An ActionBook is a procedure for **one host**. It imports function files and adds steps, logic, parameters and a report:
+
+```js
+/**
+ * @name        = kong_check
+ * @description = Kong gateway through its Admin API. Read-only.
+ * @param       = admin_url: string, optional, "Admin API URL"
+ * @timeout     = 120
+ */
+import kong;
+
+ACTION "Kong check" {
+  STEP "gateway" {
+    let u = param("admin_url", "http://localhost:8001");
+    if kong_is_available(u) {
+      report({version: kong_version(u), services: kong_service_count(u)});
+    } else {
+      report({available: false});
+    }
+    ok("gateway");
+  }
+}
+```
+
+- **Severity** is the highest severity of the functions it calls.
+- Saving validates the book against the catalog of approved functions. A book that imports a file deployed to no group is refused, with a hint to file a function request.
+- Built-ins cover strings, JSON, time, HTTP, read-only host inspection (`inspect`) and optional LLM calls (`ai_ask`, `ai_struct`) that go through VSERV with the admin's API key.
+- Each run produces three things: a **result** (ok or failed with a message), a **log** (step by step) and a **report** (structured data the AI and the Web UI read).
+
+## ActionFlows (Workflows)
+
+An ActionFlow runs ActionBooks across hosts. VSERV executes the flow; each host runs its book.
+
+```js
+/**
+ * @name        = uptime_all
+ * @description = Runs os_check on each host
+ * @param       = hosts: hosts, required, "Hosts"
+ */
+ACTION "Uptime on hosts" {
+  STEP "run" {
+    for h in params.hosts {
+      let r = book_run(h, "os_check");
+    }
+    ok();
+  }
+}
+```
+
+- `book_run` waits for a book; `book_start` / `book_wait` / `book_status` / `book_cancel` run books in parallel.
+- Book names must be string literals, so a flow's dependencies are always fully known.
+- A flow needs a **review** bound to its content hash before it can run. Change one character and it needs a new review.
+- A flow's severity is the highest of the books it calls, and the run goes through the approval line once (flows always use the common rules of the approval lines).
+
+## The library
+
+`library/` (Apache-2.0) ships ready-made content:
+
+| Folder | Contents |
+|---|---|
+| `base.yaml` | what every action group gets when it is created: OS, processes, disks, services, network |
+| `addons/` | add-ons, added to any action group: web (nginx, Apache, Kong), app (Tomcat, JVM), DB (MySQL, PostgreSQL), cache (Redis), queues (Kafka, RabbitMQ, ZooKeeper), storage (MinIO), containers (Docker, Kubernetes node), security (trivy, grype, syft scans) |
+| `functions/` | function files by area (OS, database, messaging, web, cloud, …) per OS |
+| `books/` | read-only check ActionBooks for base and each add-on |
+| `adapters/` | event adapters for WhaTap, Alertmanager, Grafana and generic JSON |
+| `prompts/` | built-in system prompt templates for Ask, interactive threads, incidents and AI schedules |
+
+An action group is OS + business (`order-api-linux`), named by people. The AI uses `match_library` to tell which add-ons a host runs from its processes and packages, then `install_library(addon, group)` to open the deploy requests on the host's group. Functions, books and flows you write yourself are yours.

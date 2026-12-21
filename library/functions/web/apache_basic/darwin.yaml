@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: apache (darwin). Read-only checks.
+env:
+  LANG: C
+
+apache_version:
+  description: "Apache version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    v=$( (httpd -v 2>/dev/null || apache2 -v 2>/dev/null) | sed -n 's/^Server version: //p' | head -n 1); echo "${v:-not found}"
+  parser: single_value
+  returns: string
+
+apache_process_count:
+  description: "Number of running processes whose command matches httpd|apache2"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[h]ttpd|[a]pache2' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+apache_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+apache_config_test:
+  description: "Result of the Apache configuration syntax check"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    if command -v apachectl >/dev/null || command -v httpd >/dev/null; then (apachectl -t 2>&1 || httpd -t 2>&1 || true) | tail -n 1; else echo 'not installed'; fi
+  parser: single_value
+  returns: string

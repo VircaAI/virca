@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/info/system.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Power Management - WARNING ----------
+
+system_reboot:
+  description: "System reboot"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    try { shutdown /r /t 0; Write-Output "true" } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+system_shutdown:
+  description: "System shutdown"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    try { shutdown /s /t 0; Write-Output "true" } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+system_reboot_scheduled:
+  description: "Scheduled reboot"
+  type: shell
+  severity: warning
+  args:
+    - name: minutes
+      type: number
+      required: true
+  command: |
+    $seconds = {{minutes}} * 60
+    try { shutdown /r /t $seconds; Write-Output "true" } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+cancel_shutdown:
+  description: "Cancel scheduled shutdown/reboot"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    try { shutdown /a; Write-Output "true" } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+# ---------- User/Group Management - WARNING ----------
+
+add_user:
+  description: "Add user"
+  type: shell
+  severity: warning
+  args:
+    - name: username
+      type: string
+      required: true
+  command: |
+    try { net user "{{username}}" /add 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+delete_user:
+  description: "Delete user"
+  type: shell
+  severity: critical
+  args:
+    - name: username
+      type: string
+      required: true
+  command: |
+    try { net user "{{username}}" /delete 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+add_user_to_group:
+  description: "Add user to group"
+  type: shell
+  severity: warning
+  args:
+    - name: user
+      type: string
+      required: true
+    - name: group
+      type: string
+      required: true
+  command: |
+    try { net localgroup "{{group}}" "{{user}}" /add 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+remove_user_from_group:
+  description: "Remove user from group"
+  type: shell
+  severity: warning
+  args:
+    - name: user
+      type: string
+      required: true
+    - name: group
+      type: string
+      required: true
+  command: |
+    try { net localgroup "{{group}}" "{{user}}" /delete 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+add_group:
+  description: "Add group"
+  type: shell
+  severity: warning
+  args:
+    - name: group
+      type: string
+      required: true
+  command: |
+    try { net localgroup "{{group}}" /add 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+delete_group:
+  description: "Delete group"
+  type: shell
+  severity: critical
+  args:
+    - name: group
+      type: string
+      required: true
+  command: |
+    try { net localgroup "{{group}}" /delete 2>$null; if ($LASTEXITCODE -eq 0) { Write-Output "true" } else { Write-Output "false" } } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool

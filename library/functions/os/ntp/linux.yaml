@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/time/ntp.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: NTP / Time Sync
+# =============================================================================
+# Requires: timedatectl (systemd) or ntpq/chronyc
+
+ntp_status:
+  description: "Time sync status (synced/not synced)"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v timedatectl >/dev/null 2>&1; then
+      timedatectl 2>/dev/null | grep -qi 'synchronized: yes\|synced: yes' && echo "true" || echo "false"
+    elif command -v chronyc >/dev/null 2>&1; then
+      chronyc tracking 2>/dev/null | grep -q 'Leap status.*Normal' && echo "true" || echo "false"
+    elif command -v ntpstat >/dev/null 2>&1; then
+      ntpstat >/dev/null 2>&1 && echo "true" || echo "false"
+    else
+      echo "false"
+    fi
+  parser: single_value
+  returns: bool
+
+
+ntp_offset_ms:
+  description: "Clock offset from NTP source in milliseconds"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v chronyc >/dev/null 2>&1; then
+      chronyc tracking 2>/dev/null | grep 'Last offset' | awk '{printf "%.3f", $4 * 1000}'
+    elif command -v ntpq >/dev/null 2>&1; then
+      ntpq -p 2>/dev/null | grep '^\*' | awk '{print $9}'
+    elif command -v timedatectl >/dev/null 2>&1; then
+      # systemd-timesyncd
+      timedatectl timesync-status 2>/dev/null | grep 'Offset' | awk '{print $2}' | sed 's/ms//; s/s/*1000/' | bc 2>/dev/null || echo "0"
+    else
+      echo "0"
+    fi
+  parser: single_value
+  returns: number
+
+
+ntp_source:
+  description: "Current NTP time source"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v chronyc >/dev/null 2>&1; then
+      chronyc tracking 2>/dev/null | grep 'Reference ID' | sed 's/.*(\(.*\))/\1/'
+    elif command -v ntpq >/dev/null 2>&1; then
+      ntpq -p 2>/dev/null | grep '^\*' | awk '{print $1}' | sed 's/^\*//'
+    elif command -v timedatectl >/dev/null 2>&1; then
+      timedatectl timesync-status 2>/dev/null | grep 'Server' | awk '{print $2}'
+    else
+      echo ""
+    fi
+  parser: single_value
+  returns: string
+
+
+ntp_peers:
+  description: "NTP peers list with status"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v chronyc >/dev/null 2>&1; then
+      chronyc sources 2>/dev/null | grep '^\^' | awk '{print $3, $4, $7}'
+    elif command -v ntpq >/dev/null 2>&1; then
+      ntpq -p 2>/dev/null | tail -n+3 | awk '{status=substr($1,1,1); name=substr($1,2); print name, status, $9}'
+    else
+      echo ""
+    fi
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: server
+      type: string
+      index: 0
+    - name: status
+      type: string
+      index: 1
+    - name: offset
+      type: string
+      index: 2
+
+
+ntp_detail:
+  description: "Detailed time sync info"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    if command -v chronyc >/dev/null 2>&1; then
+      src=$(chronyc tracking 2>/dev/null | grep 'Reference ID' | sed 's/.*(\(.*\))/\1/')
+      offset=$(chronyc tracking 2>/dev/null | grep 'Last offset' | awk '{printf "%.3f", $4 * 1000}')
+      stratum=$(chronyc tracking 2>/dev/null | grep 'Stratum' | awk '{print $3}')
+      freq=$(chronyc tracking 2>/dev/null | grep 'Frequency' | awk '{print $3}')
+      echo "$src $offset $stratum $freq"
+    elif command -v ntpq >/dev/null 2>&1; then
+      line=$(ntpq -p 2>/dev/null | grep '^\*')
+      src=$(echo "$line" | awk '{print substr($1,2)}')
+      offset=$(echo "$line" | awk '{print $9}')
+      stratum=$(echo "$line" | awk '{print $3}')
+      jitter=$(echo "$line" | awk '{print $10}')
+      echo "$src $offset $stratum $jitter"
+    else
+      echo "unknown 0 0 0"
+    fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: source
+      type: string
+      index: 0
+    - name: offset_ms
+      type: number
+      index: 1
+    - name: stratum
+      type: number
+      index: 2
+    - name: freq_ppm
+      type: number
+      index: 3

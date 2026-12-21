@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned for reproducible builds; packaging/{linux,windows}/build.sh use the matching rust image.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

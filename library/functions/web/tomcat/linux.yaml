@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/web/tomcat/tomcat.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Custom Functions: Tomcat Service Control
+# =============================================================================
+# The env section is injected into every function call.
+# The user field makes these run as the tomcat user.
+# =============================================================================
+
+env:
+  CATALINA_HOME: /usr/local/tomcat
+  JAVA_HOME: /usr/lib/jvm/java-11
+
+
+startTomcat:
+  description: "Start the Tomcat service"
+  type: shell
+  severity: normal
+  user: tomcat
+  args: []
+  command: |
+    $CATALINA_HOME/bin/startup.sh >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+stopTomcat:
+  description: "Stop the Tomcat service"
+  type: shell
+  severity: normal
+  user: tomcat
+  args: []
+  command: |
+    $CATALINA_HOME/bin/shutdown.sh >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+statusTomcat:
+  description: "Tomcat service is running"
+  type: shell
+  severity: normal
+  user: tomcat
+  args: []
+  command: |
+    pgrep -u tomcat -f "catalina" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

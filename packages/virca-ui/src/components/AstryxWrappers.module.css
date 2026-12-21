@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+.button[data-virca-variant="warn"] {
+  background-color: var(--warn-cta-bg, #fffbeb);
+  border: 1px solid var(--warn-cta-line, #f59e0b);
+  color: var(--warn-cta-ink, #92400e);
+}
+
+.button[data-virca-variant="danger"] {
+  background-color: var(--major-surface, #fef2f2);
+  border: 1px solid var(--major-line, #fecaca);
+  color: var(--major-ink, #b91c1c);
+}
+
+.button:is(:disabled, [aria-disabled="true"]) {
+  color: var(--ink-disabled, #737373);
+  opacity: 1;
+  box-shadow: none;
+}
+
+.button:is(:disabled, [aria-disabled="true"]):not([data-virca-variant="secondary"], [data-virca-variant="ghost"]) {
+  background-color: var(--bg-disabled, #e5e5e5);
+  border-color: transparent;
+}
+
+.count {
+  font-size: var(--fs-sm, 12px);
+  font-variant-numeric: tabular-nums;
+}

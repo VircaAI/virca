@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/scheduler/cron.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Cron/Task Scheduler (Windows)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Scheduled Tasks (Read-Only)
+# -----------------------------------------------------------------------------
+
+get_scheduled_tasks:
+  description: "Scheduled task list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-ScheduledTask 2>$null | ForEach-Object {
+      $state = $_.State.ToString()
+      $path  = $_.TaskPath
+      $name  = $_.TaskName
+      Write-Output "$name $state $path"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: path
+      type: string
+      index: 2
+
+
+get_scheduled_task_info:
+  description: "Detailed info for a specific scheduled task"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      $info = Get-ScheduledTaskInfo -TaskName "{{name}}" -ErrorAction Stop 2>$null
+      $task = Get-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null
+      $lastRun  = if ($info.LastRunTime)  { $info.LastRunTime.ToString('yyyy-MM-dd HH:mm:ss')  } else { "never" }
+      $nextRun  = if ($info.NextRunTime)  { $info.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')  } else { "none"  }
+      $lastResult = $info.LastTaskResult
+      $state = $task.State.ToString()
+      Write-Output "{{name}} $state $lastRun $nextRun $lastResult"
+    } catch { Write-Output "{{name}} unknown never none 0" }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: last_run
+      type: string
+      index: 2
+    - name: next_run
+      type: string
+      index: 3
+    - name: last_result
+      type: number
+      index: 4
+
+
+is_task_running:
+  description: "Check if scheduled task is currently running"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      $task = Get-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null
+      if ($task.State -eq 'Running') { Write-Output "true" } else { Write-Output "false" }
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+get_running_tasks:
+  description: "Currently running scheduled tasks"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-ScheduledTask 2>$null | Where-Object { $_.State -eq 'Running' } | ForEach-Object {
+      Write-Output "$($_.TaskName) Running $($_.TaskPath)"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+    - name: path
+      type: string
+      index: 2
+
+
+count_scheduled_tasks:
+  description: "Scheduled task count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-ScheduledTask 2>$null | Measure-Object).Count
+  parser: single_value
+  returns: number
+
+
+get_task_history:
+  description: "Scheduled task execution history"
+  type: shell
+  severity: normal
+  args:
+    - name: lines
+      type: number
+      required: false
+      default: 50
+  command: |
+    try {
+      Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents {{lines}} -ErrorAction Stop 2>$null | ForEach-Object {
+        $ts   = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')
+        $id   = $_.Id
+        $msg  = ($_.Message -split "`n")[0].Trim() -replace '\s+', ' '
+        Write-Output "$ts $id $msg"
+      }
+    } catch { }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: time
+      type: string
+      index: 0
+    - name: event_id
+      type: number
+      index: 1
+    - name: message
+      type: string
+      index: 2
+      rest: true
+
+
+has_scheduled_task:
+  description: "Check if a scheduled task exists by name pattern"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    $found = Get-ScheduledTask 2>$null | Where-Object { $_.TaskName -like "*{{pattern}}*" }
+    if ($found) { Write-Output "true" } else { Write-Output "false" }
+  parser: single_value
+  returns: bool

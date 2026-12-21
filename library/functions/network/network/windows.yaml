@@ -1,0 +1,1026 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/network/core/network.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Network (Windows)
+# =============================================================================
+# Note: Commands are executed via `powershell -NoProfile -NonInteractive -Command`
+
+# -----------------------------------------------------------------------------
+# HTTP
+# -----------------------------------------------------------------------------
+
+check_url:
+  description: "Check URL response"
+  type: shell
+  severity: normal
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 5
+  command: |
+    try {
+      $ms = (Measure-Command {
+        $r = Invoke-WebRequest -Uri "{{url}}" -TimeoutSec {{timeout}} -UseBasicParsing -ErrorAction Stop
+      }).TotalMilliseconds
+      "$($r.StatusCode) $([math]::Round($ms / 1000, 3))"
+    } catch {
+      if ($_.Exception.Response) {
+        $code = [int]$_.Exception.Response.StatusCode
+        "$code 0"
+      } else {
+        "0 0"
+      }
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: status
+      type: number
+      index: 0
+    - name: response_time
+      type: number
+      index: 1
+
+
+is_url_reachable:
+  description: "Check if URL is reachable"
+  type: shell
+  severity: normal
+  args:
+    - name: url
+      type: string
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 5
+  command: |
+    try {
+      $r = Invoke-WebRequest -Uri "{{url}}" -TimeoutSec {{timeout}} -UseBasicParsing -ErrorAction Stop
+      $code = [int]$r.StatusCode
+      if ($code -ge 200 -and $code -lt 400) { "true" } else { "false" }
+    } catch {
+      if ($_.Exception.Response) {
+        $code = [int]$_.Exception.Response.StatusCode
+        if ($code -ge 200 -and $code -lt 400) { "true" } else { "false" }
+      } else {
+        "false"
+      }
+    }
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Ping & Connectivity
+# -----------------------------------------------------------------------------
+
+ping:
+  description: "Ping host"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: count
+      type: number
+      required: false
+      default: 3
+  command: |
+    $results = Test-Connection -ComputerName "{{host}}" -Count {{count}} -ErrorAction SilentlyContinue
+    if ($results) {
+      $avg = [math]::Round(($results | Measure-Object -Property ResponseTime -Average).Average, 2)
+      "true $avg"
+    } else {
+      "false 0"
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: success
+      type: bool
+      index: 0
+    - name: avg_ms
+      type: number
+      index: 1
+
+
+is_host_reachable:
+  description: "Check if host is reachable"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    if (Test-Connection -ComputerName "{{host}}" -Count 1 -Quiet -ErrorAction SilentlyContinue) { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+is_internet_available:
+  description: "Check internet connection"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    if (Test-Connection -ComputerName "8.8.8.8" -Count 1 -Quiet -ErrorAction SilentlyContinue) { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+traceroute:
+  description: "Run traceroute"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: max_hops
+      type: number
+      required: false
+      default: 30
+  command: |
+    $lines = tracert -h {{max_hops}} "{{host}}" 2>$null | Select-Object -Skip 4
+    $hop = 0
+    foreach ($line in $lines) {
+      if ($line -match '^\s*(\d+)') {
+        $hop++
+        $parts = $line.Trim() -split '\s+'
+        $h = if ($parts.Count -ge 8) { $parts[7] } elseif ($parts.Count -ge 5) { $parts[4] } else { "*" }
+        $t = if ($parts[1] -match '^\d') { $parts[1] } else { "0" }
+        "$hop $h $t"
+      }
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: hop
+      type: number
+      index: 0
+    - name: host
+      type: string
+      index: 1
+    - name: time_ms
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Port - Remote
+# -----------------------------------------------------------------------------
+
+is_port_open:
+  description: "Check if remote port is open"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: true
+    - name: timeout
+      type: number
+      required: false
+      default: 3
+  command: |
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+      if ($c.ConnectAsync("{{host}}", {{port}}).Wait({{timeout}} * 1000) -and $c.Connected) { "true" } else { "false" }
+    } catch {
+      "false"
+    } finally {
+      $c.Close()
+    }
+  parser: single_value
+  returns: bool
+
+
+check_port:
+  description: "Port connection test details"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+    - name: port
+      type: number
+      required: true
+  command: |
+    $ms = (Measure-Command {
+      $r = Test-NetConnection -ComputerName "{{host}}" -Port {{port}} -WarningAction SilentlyContinue -ErrorAction SilentlyContinue
+    }).TotalMilliseconds
+    $open = if ($r.TcpTestSucceeded) { "true" } else { "false" }
+    "$open $([math]::Round($ms))"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: open
+      type: bool
+      index: 0
+    - name: latency_ms
+      type: number
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Port - Local Listening
+# -----------------------------------------------------------------------------
+
+is_tcp_listening:
+  description: "Check if TCP port is listening"
+  type: shell
+  severity: normal
+  args:
+    - name: port
+      type: number
+      required: true
+  command: |
+    $r = Get-NetTCPConnection -LocalPort {{port}} -State Listen -ErrorAction SilentlyContinue
+    if ($r) { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+is_udp_listening:
+  description: "Check if UDP port is listening"
+  type: shell
+  severity: normal
+  args:
+    - name: port
+      type: number
+      required: true
+  command: |
+    $r = Get-NetUDPEndpoint -LocalPort {{port}} -ErrorAction SilentlyContinue
+    if ($r) { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+get_tcp_listeners:
+  description: "TCP listening ports list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "$($_.LocalPort) $($_.LocalAddress) $($_.OwningProcess) $proc"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: port
+      type: number
+      index: 0
+    - name: address
+      type: string
+      index: 1
+    - name: pid
+      type: number
+      index: 2
+    - name: process
+      type: string
+      index: 3
+
+
+get_udp_listeners:
+  description: "UDP listening ports list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetUDPEndpoint -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "$($_.LocalPort) $($_.LocalAddress) $($_.OwningProcess) $proc"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: port
+      type: number
+      index: 0
+    - name: address
+      type: string
+      index: 1
+    - name: pid
+      type: number
+      index: 2
+    - name: process
+      type: string
+      index: 3
+
+
+get_all_listeners:
+  description: "All listening ports (TCP+UDP)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "tcp $($_.LocalPort) $($_.LocalAddress) $($_.OwningProcess) $proc"
+    }
+    Get-NetUDPEndpoint -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "udp $($_.LocalPort) $($_.LocalAddress) $($_.OwningProcess) $proc"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: protocol
+      type: string
+      index: 0
+    - name: port
+      type: number
+      index: 1
+    - name: address
+      type: string
+      index: 2
+    - name: pid
+      type: number
+      index: 3
+    - name: process
+      type: string
+      index: 4
+
+
+get_listening_ports:
+  description: "Listening port numbers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $tcp = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort
+    $udp = Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalPort
+    ($tcp + $udp) | Sort-Object -Unique | ForEach-Object { "$_" }
+  parser: line_separated
+  returns: array
+
+
+get_socket_by_pid:
+  description: "Get sockets by PID"
+  type: shell
+  severity: normal
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    Get-NetTCPConnection -OwningProcess {{pid}} -ErrorAction SilentlyContinue | ForEach-Object {
+      "$($_.LocalPort) $($_.RemotePort) $($_.State)"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_port
+      type: number
+      index: 0
+    - name: remote_port
+      type: number
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# TCP Connections
+# -----------------------------------------------------------------------------
+
+get_tcp_connections:
+  description: "TCP connection list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetTCPConnection -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "$($_.LocalAddress) $($_.LocalPort) $($_.RemoteAddress) $($_.RemotePort) $($_.State) $($_.OwningProcess) $proc"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_addr
+      type: string
+      index: 0
+    - name: local_port
+      type: number
+      index: 1
+    - name: remote_addr
+      type: string
+      index: 2
+    - name: remote_port
+      type: number
+      index: 3
+    - name: state
+      type: string
+      index: 4
+    - name: pid
+      type: number
+      index: 5
+    - name: process
+      type: string
+      index: 6
+
+
+get_tcp_connection_count:
+  description: "TCP connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-NetTCPConnection -ErrorAction SilentlyContinue | Measure-Object).Count
+  parser: single_value
+  returns: number
+
+
+get_tcp_state_count:
+  description: "TCP connection count by state"
+  type: shell
+  severity: normal
+  args:
+    - name: state
+      type: string
+      required: true
+  command: |
+    (Get-NetTCPConnection -State "{{state}}" -ErrorAction SilentlyContinue | Measure-Object).Count
+  parser: single_value
+  returns: number
+
+
+get_established_connections:
+  description: "ESTABLISHED connections list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | ForEach-Object {
+      $proc = try { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { "-" }
+      "$($_.LocalAddress) $($_.LocalPort) $($_.RemoteAddress) $($_.RemotePort) $($_.OwningProcess) $proc"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: local_addr
+      type: string
+      index: 0
+    - name: local_port
+      type: number
+      index: 1
+    - name: remote_addr
+      type: string
+      index: 2
+    - name: remote_port
+      type: number
+      index: 3
+    - name: pid
+      type: number
+      index: 4
+    - name: process
+      type: string
+      index: 5
+
+
+get_time_wait_count:
+  description: "TIME_WAIT connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-NetTCPConnection -State TimeWait -ErrorAction SilentlyContinue | Measure-Object).Count
+  parser: single_value
+  returns: number
+
+
+get_close_wait_count:
+  description: "CLOSE_WAIT connection count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-NetTCPConnection -State CloseWait -ErrorAction SilentlyContinue | Measure-Object).Count
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Network Interfaces (NIC)
+# -----------------------------------------------------------------------------
+
+get_network_interfaces:
+  description: "Network interface list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+  parser: line_separated
+  returns: array
+
+
+get_nic_list:
+  description: "NIC details list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
+      $name = $_.Name
+      $mac = $_.MacAddress
+      $status = $_.Status
+      $speed = if ($_.LinkSpeed -gt 0) { [math]::Round($_.LinkSpeed / 1MB) } else { -1 }
+      $mtu = try { (Get-NetAdapterAdvancedProperty -Name $name -DisplayName "MTU" -ErrorAction SilentlyContinue).DisplayValue } catch { 0 }
+      if (-not $mtu) { $mtu = 1500 }
+      $ip = try { (Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress } catch { "-" }
+      if (-not $ip) { $ip = "-" }
+      "$name $mac $ip $status $speed $mtu"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+    - name: speed
+      type: number
+      index: 4
+    - name: mtu
+      type: number
+      index: 5
+
+
+get_interface_info:
+  description: "Interface information"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $a = Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue
+    if ($a) {
+      $mac = $a.MacAddress
+      $status = $a.Status
+      $speed = if ($a.LinkSpeed -gt 0) { [math]::Round($a.LinkSpeed / 1MB) } else { -1 }
+      $mtu = 1500
+      $ip = try { (Get-NetIPAddress -InterfaceAlias "{{interface}}" -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress } catch { "-" }
+      if (-not $ip) { $ip = "-" }
+      "{{interface}} $mac $ip $status $speed $mtu"
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+    - name: speed
+      type: number
+      index: 4
+    - name: mtu
+      type: number
+      index: 5
+
+
+is_nic_up:
+  description: "Check if NIC is up"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $a = Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue
+    if ($a -and $a.Status -eq "Up") { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+get_nic_status:
+  description: "NIC status (up/down)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $a = Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue
+    if ($a) { $a.Status.ToString().ToLower() } else { "unknown" }
+  parser: single_value
+  returns: string
+
+
+get_nic_speed:
+  description: "NIC speed (Mbps)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $a = Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue
+    if ($a -and $a.LinkSpeed -gt 0) { [math]::Round($a.LinkSpeed / 1MB) } else { "-1" }
+  parser: single_value
+  returns: number
+
+
+get_nic_mtu:
+  description: "NIC MTU"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $idx = (Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue).ifIndex
+    if ($idx) {
+      $r = netsh interface ipv4 show subinterface | Where-Object { $_ -match "^\s*\d" } | Select-Object -First 1
+      $mtu = try { (Get-NetIPInterface -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue).NlMtu } catch { 0 }
+      if ($mtu) { "$mtu" } else { "1500" }
+    } else { "0" }
+  parser: single_value
+  returns: number
+
+
+get_nic_stats:
+  description: "NIC statistics (rx/tx)"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    $s = Get-NetAdapterStatistics -Name "{{interface}}" -ErrorAction SilentlyContinue
+    if ($s) {
+      "$($s.ReceivedBytes) $($s.SentBytes) $($s.ReceivedUnicastPackets) $($s.SentUnicastPackets) $($s.ReceivedDiscardedPackets) $($s.OutboundDiscardedPackets) $($s.ReceivedPacketErrors) $($s.OutboundPacketErrors)"
+    } else {
+      "0 0 0 0 0 0 0 0"
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: rx_bytes
+      type: number
+      index: 0
+    - name: tx_bytes
+      type: number
+      index: 1
+    - name: rx_packets
+      type: number
+      index: 2
+    - name: tx_packets
+      type: number
+      index: 3
+    - name: rx_errors
+      type: number
+      index: 4
+    - name: tx_errors
+      type: number
+      index: 5
+    - name: rx_dropped
+      type: number
+      index: 6
+    - name: tx_dropped
+      type: number
+      index: 7
+
+
+get_active_nics:
+  description: "Active NIC list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq "Up" } | ForEach-Object {
+      $name = $_.Name
+      $mac = $_.MacAddress
+      $ip = try { (Get-NetIPAddress -InterfaceAlias $name -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress } catch { "-" }
+      if (-not $ip) { $ip = "-" }
+      "$name $mac $ip"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: ip
+      type: string
+      index: 2
+
+
+get_default_interface:
+  description: "Default interface"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $r = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+    if ($r) { (Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue).Name }
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# IP Address
+# -----------------------------------------------------------------------------
+
+get_ip_address:
+  description: "IP address"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: false
+      default: ""
+  command: |
+    if ("{{interface}}" -ne "") {
+      (Get-NetIPAddress -InterfaceAlias "{{interface}}" -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+    } else {
+      $r = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+      if ($r) {
+        (Get-NetIPAddress -InterfaceIndex $r.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+      }
+    }
+  parser: single_value
+  returns: string
+
+
+get_mac_address:
+  description: "MAC address"
+  type: shell
+  severity: normal
+  args:
+    - name: interface
+      type: string
+      required: false
+      default: ""
+  command: |
+    if ("{{interface}}" -ne "") {
+      (Get-NetAdapter -Name "{{interface}}" -ErrorAction SilentlyContinue).MacAddress
+    } else {
+      $r = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+      if ($r) { (Get-NetAdapter -InterfaceIndex $r.ifIndex -ErrorAction SilentlyContinue).MacAddress }
+    }
+  parser: single_value
+  returns: string
+
+
+get_public_ip:
+  description: "Public IP"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    try {
+      (Invoke-RestMethod -Uri "https://ifconfig.me" -TimeoutSec 5 -ErrorAction Stop).Trim()
+    } catch {
+      try {
+        (Invoke-RestMethod -Uri "https://icanhazip.com" -TimeoutSec 5 -ErrorAction Stop).Trim()
+      } catch {
+        ""
+      }
+    }
+  parser: single_value
+  returns: string
+
+
+get_default_gateway:
+  description: "Default gateway"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $r = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+    if ($r) { $r.NextHop }
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# DNS
+# -----------------------------------------------------------------------------
+
+dns_lookup:
+  description: "DNS lookup (first IP)"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    try {
+      (Resolve-DnsName -Name "{{host}}" -Type A -ErrorAction Stop | Where-Object { $_.IPAddress } | Select-Object -First 1).IPAddress
+    } catch { "" }
+  parser: single_value
+  returns: string
+
+
+dns_lookup_all:
+  description: "DNS lookup (all IPs)"
+  type: shell
+  severity: normal
+  args:
+    - name: host
+      type: string
+      required: true
+  command: |
+    try {
+      Resolve-DnsName -Name "{{host}}" -Type A -ErrorAction Stop | Where-Object { $_.IPAddress } | ForEach-Object { $_.IPAddress }
+    } catch { }
+  parser: line_separated
+  returns: array
+
+
+reverse_dns:
+  description: "Reverse DNS lookup"
+  type: shell
+  severity: normal
+  args:
+    - name: ip
+      type: string
+      required: true
+  command: |
+    try {
+      (Resolve-DnsName -Name "{{ip}}" -Type PTR -ErrorAction Stop | Select-Object -First 1).NameHost
+    } catch { "" }
+  parser: single_value
+  returns: string
+
+
+get_dns_servers:
+  description: "DNS server list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+      Where-Object { $_.ServerAddresses } |
+      ForEach-Object { $_.ServerAddresses } |
+      Sort-Object -Unique
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Routing
+# -----------------------------------------------------------------------------
+
+get_routes:
+  description: "Routing table"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetRoute -ErrorAction SilentlyContinue | ForEach-Object {
+      $gw = if ($_.NextHop -and $_.NextHop -ne "0.0.0.0") { $_.NextHop } else { "-" }
+      $iface = try { (Get-NetAdapter -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue).Name } catch { "-" }
+      if (-not $iface) { $iface = "-" }
+      "$($_.DestinationPrefix) $gw $iface"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: destination
+      type: string
+      index: 0
+    - name: gateway
+      type: string
+      index: 1
+    - name: interface
+      type: string
+      index: 2
+
+
+has_route_to:
+  description: "Check if route to destination exists"
+  type: shell
+  severity: normal
+  args:
+    - name: destination
+      type: string
+      required: true
+  command: |
+    $r = Find-NetRoute -RemoteIPAddress "{{destination}}" -ErrorAction SilentlyContinue
+    if ($r) { "true" } else { "false" }
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# ARP
+# -----------------------------------------------------------------------------
+
+get_arp_table:
+  description: "ARP table"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetNeighbor -ErrorAction SilentlyContinue | Where-Object { $_.State -ne "Unreachable" } | ForEach-Object {
+      "$($_.IPAddress) $($_.LinkLayerAddress) $($_.State)"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: ip
+      type: string
+      index: 0
+    - name: mac
+      type: string
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Network Statistics
+# -----------------------------------------------------------------------------
+
+get_network_stats:
+  description: "Overall network statistics"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-NetAdapterStatistics -ErrorAction SilentlyContinue | ForEach-Object {
+      "$($_.Name) $($_.ReceivedBytes) $($_.SentBytes) $($_.ReceivedUnicastPackets) $($_.SentUnicastPackets) $($_.ReceivedPacketErrors) $($_.OutboundPacketErrors)"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: interface
+      type: string
+      index: 0
+    - name: rx_bytes
+      type: number
+      index: 1
+    - name: tx_bytes
+      type: number
+      index: 2
+    - name: rx_packets
+      type: number
+      index: 3
+    - name: tx_packets
+      type: number
+      index: 4
+    - name: rx_errors
+      type: number
+      index: 5
+    - name: tx_errors
+      type: number
+      index: 6

@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: nginx (darwin). Read-only checks.
+env:
+  LANG: C
+
+nginx_version:
+  description: "nginx version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v nginx >/dev/null && nginx -v 2>&1 | sed 's/^.*version: //' || echo 'not found'
+  parser: single_value
+  returns: string
+
+nginx_process_count:
+  description: "Number of running processes whose command matches nginx: master"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[n]ginx: master' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+nginx_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+nginx_config_test:
+  description: "Result of nginx -t (configuration syntax check)"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v nginx >/dev/null && nginx -t 2>&1 | tail -n 1 || echo 'not installed'
+  parser: single_value
+  returns: string

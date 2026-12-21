@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/storage/mount.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Mount (Linux)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Mount Information
+# -----------------------------------------------------------------------------
+
+get_mount_points:
+  description: "Mount point list (real filesystems only, excludes proc/sys/dev/cgroup)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    findmnt -rno SOURCE,TARGET,FSTYPE,OPTIONS \
+      -t ext2,ext3,ext4,xfs,btrfs,zfs,tmpfs,vfat,ntfs,nfs,nfs4,cifs,fuse,fuse.glusterfs,ocfs2 \
+      2>/dev/null | while read device mount_point fs_type options; do
+      case "$mount_point" in
+        /dev|/dev/shm|/run|/run/lock|/sys/fs/cgroup|/proc) continue ;;
+      esac
+      [ -d "$mount_point" ] || continue
+      if echo ",$options," | grep -qE ',ro,'; then
+        readonly="true"
+      else
+        readonly="false"
+      fi
+      echo "$device $mount_point $fs_type $readonly"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mount_point
+      type: string
+      index: 1
+    - name: fs_type
+      type: string
+      index: 2
+    - name: readonly
+      type: bool
+      index: 3
+
+
+get_mounts:
+  description: "Mount list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    df -PT 2>/dev/null | tail -n +2 | awk '{print $1, $7, $2, $3, $4, $5, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+    - name: total
+      type: number
+      index: 3
+    - name: used
+      type: number
+      index: 4
+    - name: available
+      type: number
+      index: 5
+    - name: usage_percent
+      type: number
+      index: 6
+
+
+get_mount_info:
+  description: "Mount info for path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    df -PT "{{path}}" 2>/dev/null | tail -1 | awk '{gsub(/%/,""); print $1, $7, $2, $3, $4, $5, $6}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+    - name: total
+      type: number
+      index: 3
+    - name: used
+      type: number
+      index: 4
+    - name: available
+      type: number
+      index: 5
+    - name: usage_percent
+      type: number
+      index: 6
+
+
+is_mounted:
+  description: "Is mounted"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    mountpoint -q "{{path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_mount_type:
+  description: "Mount filesystem type"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    df -PT "{{path}}" 2>/dev/null | tail -1 | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+get_mount_device:
+  description: "Device for mount point"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    df "{{path}}" 2>/dev/null | tail -1 | awk '{print $1}'
+  parser: single_value
+  returns: string
+
+
+get_mount_options:
+  description: "Mount options"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    findmnt -n -o OPTIONS "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Mount Filtering
+# -----------------------------------------------------------------------------
+
+get_nfs_mounts:
+  description: "NFS mount list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    df -PT 2>/dev/null | grep -E "nfs|nfs4" | awk '{gsub(/%/,""); print $1, $7, $3, $4, $5}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: total
+      type: number
+      index: 2
+    - name: used
+      type: number
+      index: 3
+    - name: available
+      type: number
+      index: 4
+
+
+get_mount_by_type:
+  description: "Get mounts by type"
+  type: shell
+  severity: normal
+  args:
+    - name: fstype
+      type: string
+      required: true
+  command: |
+    df -PT 2>/dev/null | grep "{{fstype}}" | awk '{print $1, $7, $2}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+
+
+get_mount_by_device:
+  description: "Get mount by device"
+  type: shell
+  severity: normal
+  args:
+    - name: device
+      type: string
+      required: true
+  command: |
+    df -PT 2>/dev/null | grep "^{{device}}" | awk '{gsub(/%/,""); print $1, $7, $2, $3, $4, $5, $6}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+    - name: total
+      type: number
+      index: 3
+    - name: used
+      type: number
+      index: 4
+    - name: available
+      type: number
+      index: 5
+    - name: usage_percent
+      type: number
+      index: 6
+
+
+# -----------------------------------------------------------------------------
+# Mount Details (from /proc/mounts)
+# -----------------------------------------------------------------------------
+
+get_mount_details:
+  description: "Mount details (proc)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    cat /proc/mounts | awk '{print $1, $2, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: fstype
+      type: string
+      index: 2
+    - name: options
+      type: string
+      index: 3
+
+
+is_mount_readonly:
+  description: "Is read-only mount"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: true
+  command: |
+    opts=$(findmnt -n -o OPTIONS "{{path}}" 2>/dev/null)
+    echo "$opts" | grep -q "^ro," -o ",ro," -o ",ro$" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# Disk Space Alerts
+# -----------------------------------------------------------------------------
+
+get_mounts_above_threshold:
+  description: "Mounts above usage threshold"
+  type: shell
+  severity: normal
+  args:
+    - name: threshold
+      type: number
+      required: true
+  command: |
+    df -PT 2>/dev/null | tail -n +2 | awk -v thresh={{threshold}} '{
+      gsub(/%/,"", $6);
+      if ($6+0 >= thresh) print $1, $7, $6
+    }'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: mountpoint
+      type: string
+      index: 1
+    - name: usage_percent
+      type: number
+      index: 2
+
+
+count_mounts:
+  description: "Mount count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    df 2>/dev/null | tail -n +2 | wc -l
+  parser: single_value
+  returns: number

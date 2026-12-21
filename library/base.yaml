@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+name: base
+title: "Every host"
+role: os
+description: "What every host needs: OS, uptime, load, memory, disks, processes, services, network, scheduled jobs. Asked to be deployed to every action group when it is created."
+functions: [os_basic, system, process, disk, mount, service, systemd, package, brew, network, dns, cron, ntp, env, cert]
+optional: [process_change, service_change, system_change, file, file_change, cron_change, mount_change, network_change, package_change, brew_change, firewall, firewall_change, ssh]
+books: [os_check]

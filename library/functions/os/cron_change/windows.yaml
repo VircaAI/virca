@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/scheduler/cron.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Scheduled Task Control - WARNING ----------
+
+create_scheduled_task:
+  description: "Create scheduled task"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: command
+      type: string
+      required: true
+    - name: schedule
+      type: string
+      required: false
+      default: "DAILY"
+    - name: time
+      type: string
+      required: false
+      default: "09:00"
+  command: |
+    try {
+      $action  = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NonInteractive -Command `"{{command}}`""
+      $trigger = New-ScheduledTaskTrigger -{{schedule}} -At "{{time}}"
+      Register-ScheduledTask -TaskName "{{name}}" -Action $action -Trigger $trigger -Force 2>$null | Out-Null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+delete_scheduled_task:
+  description: "Delete scheduled task"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      Unregister-ScheduledTask -TaskName "{{name}}" -Confirm:$false -ErrorAction Stop 2>$null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+enable_scheduled_task:
+  description: "Enable scheduled task"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      Enable-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null | Out-Null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+disable_scheduled_task:
+  description: "Disable scheduled task"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      Disable-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null | Out-Null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+run_scheduled_task:
+  description: "Start scheduled task immediately"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      Start-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool
+
+
+stop_scheduled_task:
+  description: "Stop running scheduled task"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    try {
+      Stop-ScheduledTask -TaskName "{{name}}" -ErrorAction Stop 2>$null
+      Write-Output "true"
+    } catch { Write-Output "false" }
+  parser: single_value
+  returns: bool

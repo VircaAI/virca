@@ -1,0 +1,26 @@
+/target
+/run
+*.db
+*.db-*
+/data
+/logs
+/tmp
+virca.conf
+vserv.conf.local
+.omc/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+packages/*/node_modules/
+packages/*/dist/
+# Secrets and machine-local configuration; repo_policy.rs keeps them untracked.
+.env
+.env.*
+keys/
+*.pem
+*.key
+*.p12
+*.pfx
+vgent.conf
+conf/vserv.conf
+.DS_Store

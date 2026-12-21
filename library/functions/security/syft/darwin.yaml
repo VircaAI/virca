@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/security/sbom/syft.yaml (Apache-2.0).
+# Read-only.
+
+
+is_syft_installed:
+  description: "Check if syft is installed"
+  type: shell
+  severity: normal
+  timeout: 5
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+syft_version:
+  description: "Syft version"
+  type: shell
+  severity: normal
+  timeout: 10
+  args: []
+  command: |
+    SYFT_BIN="$(command -v syft 2>/dev/null || echo "${VGENT_HOME:-.}/lib/bin/syft")"
+    [ -x "$SYFT_BIN" ] || { echo "not installed"; exit 0; }
+    "$SYFT_BIN" version 2>/dev/null | grep '^Version:' | awk '{print $2}'
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# OS / Filesystem SBOM
+# -----------------------------------------------------------------------------

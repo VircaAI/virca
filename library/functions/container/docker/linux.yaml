@@ -1,0 +1,1000 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/container/docker/docker.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Docker (Linux)
+# =============================================================================
+# NOTE: Container control functions (start/stop/restart/rm) are NOT provided
+#       for security reasons. Use custom YAML functions for specific containers.
+
+# -----------------------------------------------------------------------------
+# Docker Status
+# -----------------------------------------------------------------------------
+
+is_docker_running:
+  description: "Docker daemon is running"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker info >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_docker_version:
+  description: "Docker version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker version --format '{{.Server.Version}}' 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+get_docker_info:
+  description: "Docker system information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    containers=$(docker info --format '{{.Containers}}' 2>/dev/null || echo "0")
+    running=$(docker info --format '{{.ContainersRunning}}' 2>/dev/null || echo "0")
+    paused=$(docker info --format '{{.ContainersPaused}}' 2>/dev/null || echo "0")
+    stopped=$(docker info --format '{{.ContainersStopped}}' 2>/dev/null || echo "0")
+    images=$(docker info --format '{{.Images}}' 2>/dev/null || echo "0")
+    echo "$containers $running $paused $stopped $images"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: containers
+      type: number
+      index: 0
+    - name: running
+      type: number
+      index: 1
+    - name: paused
+      type: number
+      index: 2
+    - name: stopped
+      type: number
+      index: 3
+    - name: images
+      type: number
+      index: 4
+
+
+# -----------------------------------------------------------------------------
+# Container Query
+# -----------------------------------------------------------------------------
+
+get_containers:
+  description: "All containers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps -a --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}} {{.State}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: image
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+    - name: state
+      type: string
+      index: 4
+
+
+get_running_containers:
+  description: "Running containers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: image
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+
+
+is_container_running:
+  description: "Container is running"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "{{name}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+container_exists:
+  description: "Container exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "{{name}}" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_container_state:
+  description: "Container status"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{.State.Status}}' "{{name}}" 2>/dev/null || echo "not_found"
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Container Details
+# -----------------------------------------------------------------------------
+
+get_container_info:
+  description: "Container details"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    id=$(docker inspect --format '{{.Id}}' "{{name}}" 2>/dev/null | cut -c1-12)
+    image=$(docker inspect --format '{{.Config.Image}}' "{{name}}" 2>/dev/null)
+    state=$(docker inspect --format '{{.State.Status}}' "{{name}}" 2>/dev/null)
+    pid=$(docker inspect --format '{{.State.Pid}}' "{{name}}" 2>/dev/null)
+    started=$(docker inspect --format '{{.State.StartedAt}}' "{{name}}" 2>/dev/null)
+    echo "$id {{name}} $image $state $pid $started"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: image
+      type: string
+      index: 2
+    - name: state
+      type: string
+      index: 3
+    - name: pid
+      type: number
+      index: 4
+    - name: started
+      type: string
+      index: 5
+
+
+get_container_id:
+  description: "Container ID"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{.Id}}' "{{name}}" 2>/dev/null | cut -c1-12
+  parser: single_value
+  returns: string
+
+
+get_container_pid:
+  description: "Container host PID"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{.State.Pid}}' "{{name}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+get_container_ip:
+  description: "Container IP"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "{{name}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_container_ports:
+  description: "Container port mapping"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker port "{{name}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_container_env:
+  description: "Container environment variables"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "{{name}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_container_mounts:
+  description: "Container mounts"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker inspect --format '{{range .Mounts}}{{.Source}} {{.Destination}} {{.Type}}{{println ""}}{{end}}' "{{name}}" 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: source
+      type: string
+      index: 0
+    - name: destination
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Container Resources
+# -----------------------------------------------------------------------------
+
+get_container_stats:
+  description: "Container resource usage"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}} {{.MemPerc}} {{.NetIO}} {{.BlockIO}}' "{{name}}" 2>/dev/null | head -1 | sed 's/%//g'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cpu_percent
+      type: number
+      index: 0
+    - name: memory_usage
+      type: string
+      index: 1
+    - name: memory_percent
+      type: number
+      index: 2
+    - name: network_io
+      type: string
+      index: 3
+    - name: block_io
+      type: string
+      index: 4
+
+
+get_all_container_stats:
+  description: "All containers resource usage"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemPerc}}' 2>/dev/null | sed 's/%//g'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: cpu_percent
+      type: number
+      index: 1
+    - name: memory_percent
+      type: number
+      index: 2
+
+
+# -----------------------------------------------------------------------------
+# Container Logs
+# -----------------------------------------------------------------------------
+
+get_container_logs:
+  description: "Container logs"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 50
+  command: |
+    docker logs --tail {{lines}} "{{name}}" 2>&1
+  parser: line_separated
+  returns: array
+
+
+get_container_logs_since:
+  description: "Container logs since specific time"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+    - name: since
+      type: string
+      required: true
+  command: |
+    docker logs --since "{{since}}" "{{name}}" 2>&1
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Images
+# -----------------------------------------------------------------------------
+
+get_images:
+  description: "Image list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker images --format '{{.ID}} {{.Repository}} {{.Tag}} {{.Size}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: repository
+      type: string
+      index: 1
+    - name: tag
+      type: string
+      index: 2
+    - name: size
+      type: string
+      index: 3
+
+
+image_exists:
+  description: "Image exists"
+  type: shell
+  severity: normal
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    docker image inspect "{{image}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+get_image_size:
+  description: "Image size"
+  type: shell
+  severity: normal
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    docker image inspect --format '{{.Size}}' "{{image}}" 2>/dev/null || echo "0"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Counts
+# -----------------------------------------------------------------------------
+
+count_containers:
+  description: "Total container count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps -a -q 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+count_running_containers:
+  description: "Running container count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps -q 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+count_images:
+  description: "Image count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker images -q 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Networks & Volumes
+# -----------------------------------------------------------------------------
+
+get_networks:
+  description: "Docker network list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker network ls --format '{{.ID}} {{.Name}} {{.Driver}} {{.Scope}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: driver
+      type: string
+      index: 2
+    - name: scope
+      type: string
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Docker Compose
+# -----------------------------------------------------------------------------
+
+get_compose_services:
+  description: "Compose service list"
+  type: shell
+  severity: normal
+  args:
+    - name: compose_file
+      type: string
+      required: false
+      default: "docker-compose.yml"
+  command: |
+    docker-compose -f "{{compose_file}}" ps --services 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_compose_status:
+  description: "Compose service status"
+  type: shell
+  severity: normal
+  args:
+    - name: compose_file
+      type: string
+      required: false
+      default: "docker-compose.yml"
+  command: |
+    docker-compose -f "{{compose_file}}" ps 2>/dev/null | tail -n +3 | awk '{print $1, $NF}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: state
+      type: string
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# Aliases (macOS compatibility)
+# -----------------------------------------------------------------------------
+
+docker_ps:
+  description: "Running containers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}}' 2>/dev/null | while read id name image status; do
+      echo "$id $name $image running"
+    done
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: image
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+
+
+docker_ps_all:
+  description: "All containers list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker ps -a --format '{{.ID}} {{.Names}} {{.Image}} {{.State}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: image
+      type: string
+      index: 2
+    - name: status
+      type: string
+      index: 3
+
+
+docker_is_running:
+  description: "Container is running"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker inspect -f '{{.State.Running}}' "{{container}}" 2>/dev/null || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_get_status:
+  description: "Container status"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker inspect -f '{{.State.Status}}' "{{container}}" 2>/dev/null || echo "not_found"
+  parser: single_value
+  returns: string
+
+
+docker_get_id:
+  description: "Get container ID by name"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker ps -aq -f "name={{name}}" 2>/dev/null | head -1
+  parser: single_value
+  returns: string
+
+
+docker_exists:
+  description: "Container exists"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker inspect "{{container}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_stats:
+  description: "Container CPU/memory usage"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}} {{.MemPerc}}' "{{container}}" 2>/dev/null | \
+      sed 's/%//g' | awk '{print $1, $2, $4}'
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cpu_percent
+      type: number
+      index: 0
+    - name: memory_usage
+      type: string
+      index: 1
+    - name: memory_percent
+      type: number
+      index: 2
+
+
+docker_get_cpu:
+  description: "Container CPU usage"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker stats --no-stream --format '{{.CPUPerc}}' "{{container}}" 2>/dev/null | sed 's/%//'
+  parser: single_value
+  returns: number
+
+
+docker_top:
+  description: "Processes in container"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker top "{{container}}" 2>/dev/null | tail -n +2 | awk '{print $1, $2, $NF}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: uid
+      type: string
+      index: 0
+    - name: pid
+      type: number
+      index: 1
+    - name: cmd
+      type: string
+      index: 2
+
+
+docker_logs:
+  description: "Last N lines of container logs"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+    - name: lines
+      type: number
+      required: false
+      default: 100
+  command: |
+    docker logs --tail {{lines}} "{{container}}" 2>&1
+  parser: line_separated
+  returns: array
+
+
+docker_get_ip:
+  description: "Container IP"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "{{container}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+docker_get_ports:
+  description: "Container port mapping"
+  type: shell
+  severity: normal
+  args:
+    - name: container
+      type: string
+      required: true
+  command: |
+    docker port "{{container}}" 2>/dev/null | awk -F'[:/> ]+' '{print $1, $3, $4}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: container_port
+      type: number
+      index: 0
+    - name: host_ip
+      type: string
+      index: 1
+    - name: host_port
+      type: number
+      index: 2
+
+
+docker_images:
+  description: "Image list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker images --format '{{.ID}} {{.Repository}} {{.Tag}} {{.Size}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: repository
+      type: string
+      index: 1
+    - name: tag
+      type: string
+      index: 2
+    - name: size
+      type: string
+      index: 3
+
+
+docker_image_exists:
+  description: "Image exists"
+  type: shell
+  severity: normal
+  args:
+    - name: image
+      type: string
+      required: true
+  command: |
+    docker image inspect "{{image}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_dangling_images:
+  description: "Dangling images list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker images -f "dangling=true" -q 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+docker_volumes:
+  description: "Volume list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker volume ls --format '{{.Name}} {{.Driver}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: driver
+      type: string
+      index: 1
+
+
+docker_volume_exists:
+  description: "Volume exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker volume inspect "{{name}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_networks:
+  description: "Network list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker network ls --format '{{.ID}} {{.Name}} {{.Driver}}' 2>/dev/null
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: id
+      type: string
+      index: 0
+    - name: name
+      type: string
+      index: 1
+    - name: driver
+      type: string
+      index: 2
+
+
+docker_network_exists:
+  description: "Network exists"
+  type: shell
+  severity: normal
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    docker network inspect "{{name}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+docker_version:
+  description: "Docker version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker version --format '{{.Server.Version}}' 2>/dev/null || echo "unknown"
+  parser: single_value
+  returns: string
+
+
+docker_disk_usage:
+  description: "Docker disk usage"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    docker system df --format '{{.Type}} {{.Size}} {{.Reclaimable}}' 2>/dev/null | head -3
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: type
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: reclaimable
+      type: string
+      index: 2
+
+
+compose_ps:
+  description: "Compose service list"
+  type: shell
+  severity: normal
+  args:
+    - name: project
+      type: string
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{project}}" ]; then
+      docker-compose -p "{{project}}" ps --format '{{.Name}} {{.Service}} {{.State}}' 2>/dev/null
+    else
+      docker-compose ps --format '{{.Name}} {{.Service}} {{.State}}' 2>/dev/null
+    fi
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: service
+      type: string
+      index: 1
+    - name: state
+      type: string
+      index: 2
+
+
+compose_is_running:
+  description: "Compose service is running"
+  type: shell
+  severity: normal
+  args:
+    - name: service
+      type: string
+      required: true
+    - name: project
+      type: string
+      required: false
+      default: ""
+  command: |
+    if [ -n "{{project}}" ]; then
+      state=$(docker-compose -p "{{project}}" ps --format '{{.State}}' "{{service}}" 2>/dev/null)
+    else
+      state=$(docker-compose ps --format '{{.State}}' "{{service}}" 2>/dev/null)
+    fi
+    [ "$state" = "running" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

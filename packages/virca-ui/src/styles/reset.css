@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+@layer reset, astryx-base, astryx-theme, theme, base, components, utilities;
+
+@import "@astryxdesign/core/reset.css";
+
+@layer base {
+  html {
+    height: 100%;
+    font-size: 16px;
+  }
+
+  body,
+  #root {
+    height: 100%;
+    min-height: 100%;
+    margin: 0;
+    background-color: var(--bg-canvas, #fafafa);
+    color: var(--ink-1, #09090b);
+    font-family: var(--font-sans, "Inter Variable", Inter, "Pretendard", "Apple SD Gothic Neo", system-ui, -apple-system, "Segoe UI", sans-serif);
+    font-size: var(--fs-base, 14px);
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    letter-spacing: -0.003em;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace);
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  button:focus-visible,
+  input:not(:where(.astryx-text-input input)):focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--accent, #7c3aed);
+    outline-offset: 2px;
+  }
+
+  [data-theme-switching] *,
+  [data-theme-switching] *::before,
+  [data-theme-switching] *::after {
+    transition: none !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

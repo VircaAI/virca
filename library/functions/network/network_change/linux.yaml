@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/network/core/network.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Network Configuration - WARNING ----------
+
+set_hostname:
+  description: "Change hostname"
+  type: shell
+  severity: warning
+  args:
+    - name: hostname
+      type: string
+      required: true
+  command: |
+    hostnamectl set-hostname "{{hostname}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+restart_network:
+  description: "Restart network"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    systemctl restart NetworkManager 2>/dev/null || systemctl restart networking 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ip_link_up:
+  description: "Enable network interface"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    ip link set {{interface}} up 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+ip_link_down:
+  description: "Disable network interface"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+  command: |
+    ip link set {{interface}} down 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+add_ip_address:
+  description: "Add IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+    - name: ip_cidr
+      type: string
+      required: true
+  command: |
+    ip addr add {{ip_cidr}} dev {{interface}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+delete_ip_address:
+  description: "Delete IP address"
+  type: shell
+  severity: warning
+  args:
+    - name: interface
+      type: string
+      required: true
+    - name: ip_cidr
+      type: string
+      required: true
+  command: |
+    ip addr del {{ip_cidr}} dev {{interface}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+add_route:
+  description: "Add route"
+  type: shell
+  severity: warning
+  args:
+    - name: destination
+      type: string
+      required: true
+    - name: gateway
+      type: string
+      required: true
+  command: |
+    ip route add {{destination}} via {{gateway}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+delete_route:
+  description: "Delete route"
+  type: shell
+  severity: warning
+  args:
+    - name: destination
+      type: string
+      required: true
+  command: |
+    ip route del {{destination}} 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool

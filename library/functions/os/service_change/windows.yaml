@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/service/service.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Service Control - WARNING ----------
+
+start_service:
+  description: "Start service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Start-Service -Name '{{name}}' -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+stop_service:
+  description: "Stop service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Stop-Service -Name '{{name}}' -Force -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+restart_service:
+  description: "Restart service"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Restart-Service -Name '{{name}}' -Force -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+enable_service:
+  description: "Enable service (set StartupType to Automatic)"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Set-Service -Name '{{name}}' -StartupType Automatic -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool
+
+
+disable_service:
+  description: "Disable service (set StartupType to Disabled)"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    powershell -NoProfile -Command "
+      try {
+        Set-Service -Name '{{name}}' -StartupType Disabled -ErrorAction Stop
+        'true'
+      } catch { 'false' }
+    "
+  parser: single_value
+  returns: bool

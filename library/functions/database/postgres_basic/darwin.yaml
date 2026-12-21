@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: postgresql (darwin). Read-only checks.
+env:
+  LANG: C
+
+postgres_version:
+  description: "PostgreSQL version"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    (postgres --version 2>/dev/null || psql --version 2>/dev/null || echo 'not found') | head -n 1
+  parser: single_value
+  returns: string
+
+postgres_process_count:
+  description: "Number of running processes whose command matches postgres|postmaster"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    pgrep -f -- '[p]ostgres|[p]ostmaster' | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+postgres_listening:
+  description: "Number of TCP listeners on a port"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: port, type: number, required: true}
+  command: |
+    lsof -nP -iTCP:{{port}} -sTCP:LISTEN 2>/dev/null | tail -n +2 | wc -l | tr -d ' '
+  parser: single_value
+  returns: number
+
+postgres_ready:
+  description: "Result of pg_isready on the local server"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    command -v pg_isready >/dev/null && (pg_isready 2>&1 || true) || echo 'pg_isready not installed'
+  parser: single_value
+  returns: string

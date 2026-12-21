@@ -1,0 +1,38 @@
+{%@
+  // SPDX-License-Identifier: Apache-2.0
+  @name        = failures
+  @title       = Failed and timed-out runs
+  @description = ActionBook and ActionFlow runs that failed or timed out, by error code, ActionBook and host.
+  @tags        = runs, failures
+  @param       = range: duration = 24h, "Period"
+%}
+{%
+let r = params.range;
+let bad = ["failed", "timeout"];
+let books = query("book/runs", {range: r, status: bad, sort: "-created", limit: 200});
+let flows = query("flow/runs", {range: r, status: bad, sort: "-started", limit: 100});
+%}
+# Failed and timed-out runs, last {%= r %}
+
+{%= value(len(books), {label: "ActionBook runs", fmt: "num0"}) %}
+{%= value(len(flows), {label: "ActionFlow runs", fmt: "num0"}) %}
+
+{% if len(books) == 0 && len(flows) == 0 { %}
+{%= callout("info", "No run failed or timed out.") %}
+{% } else { %}
+## By error code
+
+{%= table(query("book/runs", {range: r, status: bad, group_by: ["err_code"], agg: {runs: "count", books: "distinct(book)", hosts: "distinct(host)", last: "max(created)"}, sort: "-runs"}), {columns: "err_code=Code, runs:num0=Runs, books:num0=ActionBooks, hosts:num0=Hosts, last:datetime=Last"}) %}
+
+## By ActionBook and host
+
+{%= table(query("book/runs", {range: r, status: bad, group_by: ["book", "host"], agg: {runs: "count"}, sort: "-runs", limit: 50}), {columns: "book=ActionBook, host=Host, runs:num0=Runs"}) %}
+
+## ActionBook runs
+
+{%= table(books, {columns: "created:datetime=Time, book=ActionBook, host=Host, status=Status, err_code=Code, err_msg=Message, br_exid=Run", limit: 100}) %}
+
+## ActionFlow runs
+
+{%= table(flows, {columns: "started:datetime=Started, name=ActionFlow, status=Status, error=Error, fw_exid=Run"}) %}
+{% } %}

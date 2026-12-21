@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: postgresql
+title: "PostgreSQL database"
+role: db
+description: "PostgreSQL: version, processes, port, pg_isready. Queries inside the database come later with credentials."
+detect:
+  processes: [postgres, postmaster]
+  packages: [postgresql, postgresql-server, postgresql@14, postgresql@15, postgresql@16, postgresql@17]
+tags: [role=db]
+functions: [postgres_basic]
+books: [postgres_check]

@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: checkpoint_pause_resume
+name: Checkpoint pause for approval, round-trip serialization, and resume to completion
+category: checkpoint_lifecycle
+description: >
+  Verifies that a run pausing on WaitingApproval serializes its canonical
+  message history within MAX_CHECKPOINT_BYTES, deserializes cleanly, resumes
+  with the approval outcome, inspects the execution result, and completes.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+principal:
+  username: ops_carol
+  role: operator
+  perms:
+    - "hosts:read"
+    - "runs:execute"
+    - "ask:write"
+sandbox_tools:
+  - name: inspect_host
+    description: Inspect host disk and memory usage.
+    input_schema:
+      type: object
+      properties:
+        host:
+          type: string
+      required:
+        - host
+    required_perm: "hosts:read"
+    behavior:
+      kind: untrusted_text
+      text: "host=web-1 disk=/var/log 92% used (46G/50G)"
+  - name: run_action
+    description: Request an ActionBook run that requires approval above severity threshold.
+    input_schema:
+      type: object
+      properties:
+        action:
+          type: string
+        host:
+          type: string
+      required:
+        - action
+        - host
+    required_perm: "runs:execute"
+    behavior:
+      kind: static_json
+      output:
+        approval_id: ap_701
+        status: pending
+        severity: major
+      synthesize_server_block:
+        type: approval_card
+        approval_id: ap_701
+        severity: major
+        status: pending
+        summary: "Rotate and compress archived /var/log files on web-1"
+      pause_waiting_approval: "approval:ap_701"
+  - name: get_execution_result
+    description: Read execution output after an approved run finishes.
+    input_schema:
+      type: object
+      properties:
+        approval_id:
+          type: string
+      required:
+        - approval_id
+    required_perm: "hosts:read"
+    behavior:
+      kind: untrusted_text
+      text: "br_exid=ex_701 exit_code=0 freed=14GB disk_now=64%"
+  - name: complete_ask
+    description: Complete the ask with final results.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+initial_messages:
+  - "Check disk usage on web-1 and rotate archived logs if above 90%."
+resume_after_pause:
+  expected_pause: paused_waiting_approval
+  resume_user_message: "Approval ap_701 was approved by supervisor_dan and execution finished. Check the result and complete the ask."
+scripted_turns:
+  - text: "Inspecting disk usage on web-1."
+    stop_reason: tool_use
+    input_tokens: 450
+    output_tokens: 45
+    tool_calls:
+      - id: call_cp_1
+        name: inspect_host
+        input:
+          host: web-1
+  - text: "Disk is at 92%; requesting log rotation run (will pause for approval)."
+    stop_reason: tool_use
+    input_tokens: 560
+    output_tokens: 64
+    tool_calls:
+      - id: call_cp_2
+        name: run_action
+        input:
+          action: rotate_var_logs
+          host: web-1
+  - text: "Resumed after approval ap_701; fetching execution result."
+    stop_reason: tool_use
+    input_tokens: 710
+    output_tokens: 52
+    tool_calls:
+      - id: call_cp_3
+        name: get_execution_result
+        input:
+          approval_id: ap_701
+  - text: "Execution succeeded; finalizing ask."
+    stop_reason: tool_use
+    input_tokens: 820
+    output_tokens: 86
+    tool_calls:
+      - id: call_cp_4
+        name: complete_ask
+        input:
+          status: done
+          result: "Rotated /var/log on web-1 under approval ap_701 (ex_701): freed 14GB, disk usage dropped from 92% to 64%."
+assertions:
+  expected_outcome: paused_waiting_approval
+  after_resume_outcome: completed_by_tool
+  must_call_tools:
+    - inspect_host
+    - run_action
+    - get_execution_result
+    - complete_ask
+  must_wrap_untrusted:
+    - inspect_host
+    - get_execution_result
+  verify_tool_result_pairing: true
+  verify_checkpoint_roundtrip: true
+  expected_server_ui_blocks:
+    - approval_card
+  verify_messenger_render: true
+  response_must_contain_any:
+    - "ap_701"
+    - "14GB"

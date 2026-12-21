@@ -1,0 +1,137 @@
+# Events and incidents
+
+VIRCA does not monitor anything. Your monitoring tools send it **events**, and VIRCA decides what to do with them: tell people, run a reviewed workflow, or start an AI investigation.
+
+```
+Event ──adapter──▶ Alert ──group──▶ Incident ──incident rules──▶ Action
+raw input           normalized        window × group key         flow, AI agent, notify, record
+
+                 anything people should know ──▶ Notification
+```
+
+| Term | Meaning |
+|---|---|
+| **Event** | the raw body a monitoring tool sent |
+| **Alert** | an event normalized by an adapter; one event may hold several alerts |
+| **Incident** | the alerts that arrived with the same group key in one time window |
+| **Action** | what an incident rule does: notify, run an ActionFlow, start an AI agent, record |
+| **Notification** | what VIRCA sends out to people |
+
+## Principles
+
+- **Events are data, not instructions.** An alert that says "restart the server" is text to analyze. Event tokens cannot reach the Ask (request) path.
+- **No state machine.** VIRCA does not judge whether a problem is resolved. An incident is a window of alerts; its actions run once when it is created, and their results are recorded and notified.
+- **Grouping is an algorithm, actions are rules.** Grouping is deterministic and tuned by settings. What to do is written by people (often proposed by an AI) as rules.
+- **Fast intake, batched processing.** A webhook stores the event and returns `202` at once. The incident processor handles the queue every tick (default one minute).
+- **Storm-proof.** Incidents use their own database file, a bounded queue and per-source rate limits, so an alert storm cannot slow approvals, runs or the Web UI.
+- **AI follows the same rules.** Actions started by an incident still go through function severity and the approval line.
+
+## Event sources
+
+Create a source in **Settings → Webhook - Event**: a name, an adapter and a channel (webhook today). VIRCA shows a URL and an event token once:
+
+```
+POST /api/hook/event/<source>
+Authorization: Bearer <event token>
+```
+
+A source can also have an HMAC secret. For tools that cannot sign (WhaTap), put the bearer token in a custom header.
+
+## Adapters
+
+An adapter is a **mapping file**, not code. Every adapter turns a body into the common alert form:
+
+| Field | Meaning |
+|---|---|
+| `name` | alert name, e.g. `HostDiskFull` |
+| `status` | `firing` or `resolved`; VIRCA records it and a rule can match on it |
+| `severity` | VIRCA's five levels |
+| `host` | host name; matched to a VIRCA host when possible, adding its group |
+| `service`, `group` | the sender's service and grouping, if any |
+| `labels` | key-values for rules and grouping |
+| `summary`, `description` | human text, given to the AI as data only |
+| `fingerprint` | key for merging duplicates within a window |
+
+```yaml
+name: whatap
+fields:
+  name:        {first: [title, metricName]}
+  status:      {path: status, map: {on: firing, off: resolved}, default: firing}
+  severity:    {path: level, map: {Critical: critical, Warning: warning, Info: minor}, default: warning}
+  host:        {first: [oname, onode]}
+  summary:     {path: title}
+  description: {path: message}
+  starts_ms:   {path: time, time: auto}
+fingerprint: [pcode, oid, metricName]
+group_by: [group, host]
+```
+
+Built-in adapters: **WhaTap**, **Prometheus Alertmanager** (splits `alerts[]`), **Grafana** and **generic JSON**. You can copy one, override a few fields per source, and test it against a sample body before saving. An AI can write an adapter for a new product and propose it.
+
+## Grouping
+
+- **Window**: alerts are grouped per window (default 1 minute).
+- **Group key**: default `host`; per source, e.g. `[group, host]`. Alerts from different tools with the same key land in the same incident.
+- **Duplicates**: alerts with the same fingerprint in a window merge into one line with a count.
+- **Threshold**: an incident opens when the top severity is at least `warning` (configurable). Smaller groups are only recorded.
+- **Continuation**: the same key in a later window opens a new incident linked to the previous one, in the same Slack thread.
+
+## Incident rules
+
+Rules are YAML, checked top to bottom; the first match wins (`continue: true` keeps checking).
+
+```yaml
+- name: disk-full-on-db
+  when:
+    name: {match: "HostDisk*|DiskUsage*"}
+    severity: {at_least: warning}
+    labels: {role: db}
+    status: firing
+  do:
+    - notify: {}
+    - flow: {name: disk_triage}
+
+- name: app-errors
+  when:
+    source: whatap
+    severity: {at_least: critical}
+    status: firing
+  do:
+    - notify: {}
+    - ai: {guide: "Find why the app fails. Check the process, recent deploys and disk. Restart only if it is down."}
+
+- name: everything-else
+  when: {}
+  do:
+    - notify: {}
+```
+
+| Action | What it does |
+|---|---|
+| `notify` | sends `incident.opened`; notification rules decide who gets it |
+| `flow` | runs a reviewed ActionFlow with the incident as a parameter; waits for approval if needed |
+| `ai` | starts the AI agent with your guide |
+| `record` | records only |
+
+- Conditions: source, name pattern, minimum severity, alert count, host, group, service, labels, status, time of day.
+- A sender that reports recovery (Alertmanager does by default) sends the alert again as `resolved`, and a rule without `status` matches that too. Add `status: firing` to a rule that runs an ActionFlow or the AI agent, so the action does not run again when the problem clears; use `status: resolved` for a rule that only tells people it recovered.
+- The same rule and action are not repeated for the same key within a rerun window (default 30 minutes).
+- Rules are versioned with history and revert, and you can preview them against the last 7 days of incidents.
+
+![Settings → Incident rules: processor, rules editor, validate and preview](images/incident-rules.png)
+
+## The AI agent
+
+When a rule says `ai`, VIRCA Action Server (VSERV) runs the AI agent using the processor's role. VSERV runs the agent in-process with the model of the `incident_remediate` route (Settings → AI). If that route has no usable AI profile, the action fails at once with "ai not configured" on the incident timeline and as an `incident.handled` warning; if an admin turned AI off (Settings → AI), it fails the same way with "ai disabled":
+
+1. `get_incident`: alerts (as data), matched hosts, the rule's guide, and previous incidents with the same key and how they ended.
+2. Investigation with approved tools: `inspect_host`, deployed functions, and existing ActionBooks or ActionFlows. `TaskToolPolicy::Incident` restricts tools to fleet inspection, executing existing books/flows, and incident lifecycle calls (authoring and schedule administration tools are blocked). Changes follow the approval line.
+3. `note_incident` for progress (posted to the thread), then `complete_incident` with a summary, the actions taken, an outcome (`recovered`, `unchanged`, `unknown`) and recommendations.
+
+Incidents with the same group key continue the same conversation for `action.ai.session.hours` (24 hours), kept in the incident database, so the agent remembers what it found last time. The agent acts as the processor principal only while the action runs; it fails after `action.ai.timeout` (default 15 minutes). The daily AI budget and the per-run turn, token and cost limits of Settings → AI apply.
+
+## The Incidents page
+
+A read-only view to follow what happened: the timeline (alerts, rule match, actions, AI notes, outcome), linked runs and the incident chain. Results reach people through notifications.
+
+![Incident detail: alerts as data, runs and timeline](images/incident-detail.png)

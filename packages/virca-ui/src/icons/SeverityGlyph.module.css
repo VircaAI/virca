@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-xs, 11px);
+  font-weight: 600;
+  letter-spacing: 0;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex: none;
+  border: 1px solid transparent;
+}
+
+.compact {
+  height: 18px;
+  font-size: 10.5px;
+  padding: 0 6px;
+}
+
+.normal {
+  color: var(--ok, #15803d);
+  background: var(--ok-soft, #ecfdf5);
+  border-color: var(--ok-border, #a7f3d0);
+}
+
+.warning {
+  color: var(--warn-ink, #b45309);
+  background: var(--warn-soft, #fffbeb);
+  border-color: var(--warn-border, #fde68a);
+}
+
+.major {
+  color: var(--major-orange, #c2410c);
+  background: var(--major-orange-soft, #fff7ed);
+  border-color: var(--major-orange-border, #fed7aa);
+}
+
+.critical {
+  color: var(--major-cta-ink, #ffffff);
+  background: var(--major-cta-bg, #dc2626);
+  border-color: var(--major-cta-bg, #dc2626);
+}

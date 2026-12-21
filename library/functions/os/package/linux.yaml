@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/linux/os/package/package.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: Package Management (Linux)
+# =============================================================================
+# NOTE: Package installation/removal functions are NOT provided for security.
+#       Use custom YAML functions for specific package operations.
+
+# -----------------------------------------------------------------------------
+# Package Query (APT/Debian)
+# -----------------------------------------------------------------------------
+
+apt_is_installed:
+  description: "APT package is installed"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    dpkg -s "{{package}}" 2>/dev/null | grep -q "Status: install ok installed" && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+apt_get_version:
+  description: "APT package version"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    dpkg -s "{{package}}" 2>/dev/null | grep "^Version:" | cut -d: -f2- | tr -d ' '
+  parser: single_value
+  returns: string
+
+
+apt_list_installed:
+  description: "APT installed packages list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    dpkg --get-selections 2>/dev/null | grep -v "deinstall" | awk '{print $1}'
+  parser: line_separated
+  returns: array
+
+
+apt_search:
+  description: "APT package search"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    apt-cache search "{{pattern}}" 2>/dev/null | head -50 | awk '{print $1, $3}'
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: package
+      type: string
+      index: 0
+    - name: description
+      type: string
+      index: 1
+      rest: true
+
+
+apt_get_info:
+  description: "APT package information"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    name="{{package}}"
+    version=$(dpkg -s "$name" 2>/dev/null | grep "^Version:" | cut -d: -f2- | tr -d ' ')
+    status=$(dpkg -s "$name" 2>/dev/null | grep "^Status:" | grep -q "installed" && echo "installed" || echo "not_installed")
+    size=$(dpkg -s "$name" 2>/dev/null | grep "^Installed-Size:" | awk '{print $2}')
+    echo "$name $version $status ${size:-0}"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: package
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: status
+      type: string
+      index: 2
+    - name: size
+      type: number
+      index: 3
+
+
+apt_count_installed:
+  description: "APT installed packages count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    dpkg --get-selections 2>/dev/null | grep -cv "deinstall"
+  parser: single_value
+  returns: number
+
+
+apt_check_updates:
+  description: "Upgradable packages count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    apt list --upgradable 2>/dev/null | grep -c "upgradable"
+  parser: single_value
+  returns: number
+
+
+apt_list_upgradable:
+  description: "Upgradable packages list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    apt list --upgradable 2>/dev/null | tail -n +2 | cut -d/ -f1
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Package Query (YUM/DNF/RHEL)
+# -----------------------------------------------------------------------------
+
+yum_is_installed:
+  description: "YUM package is installed"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -q "{{package}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+yum_get_version:
+  description: "YUM package version"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -q --qf "%{VERSION}-%{RELEASE}" "{{package}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+yum_list_installed:
+  description: "YUM installed packages list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    rpm -qa --qf "%{NAME}\n" 2>/dev/null | sort
+  parser: line_separated
+  returns: array
+
+
+yum_search:
+  description: "YUM package search"
+  type: shell
+  severity: normal
+  args:
+    - name: pattern
+      type: string
+      required: true
+  command: |
+    yum search "{{pattern}}" 2>/dev/null | grep -E "^[a-z].*:" | head -50 | awk -F: '{print $1}'
+  parser: line_separated
+  returns: array
+
+
+yum_get_info:
+  description: "YUM package information"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    name="{{package}}"
+    if rpm -q "$name" >/dev/null 2>&1; then
+      version=$(rpm -q --qf "%{VERSION}-%{RELEASE}" "$name" 2>/dev/null)
+      size=$(rpm -q --qf "%{SIZE}" "$name" 2>/dev/null)
+      echo "$name $version installed $size"
+    else
+      echo "$name - not_installed 0"
+    fi
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: package
+      type: string
+      index: 0
+    - name: version
+      type: string
+      index: 1
+    - name: status
+      type: string
+      index: 2
+    - name: size
+      type: number
+      index: 3
+
+
+yum_count_installed:
+  description: "YUM installed packages count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    rpm -qa 2>/dev/null | wc -l
+  parser: single_value
+  returns: number
+
+
+yum_check_updates:
+  description: "Upgradable packages count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    yum check-update 2>/dev/null | grep -cE "^[a-zA-Z]" || echo "0"
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# RPM Direct Query
+# -----------------------------------------------------------------------------
+
+rpm_is_installed:
+  description: "RPM package is installed"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -q "{{package}}" >/dev/null 2>&1 && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+rpm_get_info:
+  description: "RPM package details"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -qi "{{package}}" 2>/dev/null | head -15
+  parser: line_separated
+  returns: array
+
+
+rpm_list_files:
+  description: "RPM package files list"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -ql "{{package}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+rpm_verify:
+  description: "RPM package verification"
+  type: shell
+  severity: normal
+  args:
+    - name: package
+      type: string
+      required: true
+  command: |
+    rpm -V "{{package}}" 2>/dev/null || echo "OK"
+  parser: line_separated
+  returns: array
+
+
+rpm_find_owner:
+  description: "Find package owning file"
+  type: shell
+  severity: normal
+  args:
+    - name: file
+      type: string
+      required: true
+  command: |
+    rpm -qf "{{file}}" 2>/dev/null || echo ""
+  parser: single_value
+  returns: string
+
+
+get_package_manager:
+  description: "System package manager check"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    if command -v apt >/dev/null 2>&1; then
+      echo "apt"
+    elif command -v dnf >/dev/null 2>&1; then
+      echo "dnf"
+    elif command -v yum >/dev/null 2>&1; then
+      echo "yum"
+    elif command -v zypper >/dev/null 2>&1; then
+      echo "zypper"
+    elif command -v pacman >/dev/null 2>&1; then
+      echo "pacman"
+    else
+      echo "unknown"
+    fi
+  parser: single_value
+  returns: string
+
+
+get_upgradable_packages:
+  description: "Upgradable packages list (APT/YUM auto-detect)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    if command -v apt >/dev/null 2>&1; then
+      apt list --upgradable 2>/dev/null | tail -n +2 | awk -F'[/ ]' '{print $1, $3, $6}'
+    elif command -v yum >/dev/null 2>&1; then
+      yum check-update 2>/dev/null | grep -E "^[a-zA-Z]" | awk '{print $1, $2, "available"}'
+    else
+      echo ""
+    fi
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: current
+      type: string
+      index: 1
+    - name: latest
+      type: string
+      index: 2

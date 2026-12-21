@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/process/process.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# ---------- Process Control - WARNING ----------
+
+kill_process:
+  description: "Kill process (graceful)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    powershell -NoProfile -NonInteractive -Command "$p=Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if(-not $p -or $p.ProcessName -match '^(System|Idle|csrss|wininit|winlogon|services|lsass|smss|vgent|vserv|vcagent|vcguard)$'){'false'}else{try{Stop-Process -Id {{pid}} -Force:$false -ErrorAction Stop;'true'}catch{'false'}}"
+  parser: single_value
+  returns: bool
+
+
+kill_process_force:
+  description: "Force kill process"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed
+    powershell -NoProfile -NonInteractive -Command "$p=Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if(-not $p -or $p.ProcessName -match '^(System|Idle|csrss|wininit|winlogon|services|lsass|smss|vgent|vserv|vcagent|vcguard)$'){'false'}else{try{Stop-Process -Id {{pid}} -Force -ErrorAction Stop;'true'}catch{'false'}}"
+  parser: single_value
+  returns: bool
+
+
+kill_process_by_name:
+  description: "Kill process by name"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed; blocked by name pattern
+    powershell -NoProfile -NonInteractive -Command "if('{{name}}' -match '^(System|Idle|csrss|wininit|winlogon|services|lsass|smss|vgent|vserv|vcagent|vcguard)$'){'false'}else{try{Stop-Process -Name \"{{name}}\" -Force -ErrorAction Stop;'true'}catch{'false'}}"
+  parser: single_value
+  returns: bool
+
+
+send_signal:
+  description: "Send signal to process (signal 0 checks existence; other signals stop the process on Windows)"
+  type: shell
+  severity: warning
+  args:
+    - name: pid
+      type: number
+      required: true
+    - name: signal
+      type: number
+      required: true
+  command: |
+    powershell -NoProfile -NonInteractive -Command "$p=Get-Process -Id {{pid}} -ErrorAction SilentlyContinue; if(-not $p){'false'}elseif({{signal}} -eq 0){'true'}elseif($p.ProcessName -match '^(System|Idle|csrss|wininit|winlogon|services|lsass|smss|vgent|vserv|vcagent|vcguard)$'){'false'}else{try{Stop-Process -Id {{pid}} -Force -ErrorAction Stop;'true'}catch{'false'}}"
+  parser: single_value
+  returns: bool
+
+
+killall:
+  description: "Kill all processes by name"
+  type: shell
+  severity: warning
+  args:
+    - name: name
+      type: string
+      required: true
+  command: |
+    # Protected-process hard guard (builtin level) - the system and the agent itself cannot be killed; blocked by name pattern
+    powershell -NoProfile -NonInteractive -Command "if('{{name}}' -match '^(System|Idle|csrss|wininit|winlogon|services|lsass|smss|vgent|vserv|vcagent|vcguard)$'){'false'}else{try{Stop-Process -Name \"{{name}}\" -Force -ErrorAction Stop;'true'}catch{'false'}}"
+  parser: single_value
+  returns: bool

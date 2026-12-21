@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+# VIRCA library: os (darwin). Read-only checks.
+env:
+  LANG: C
+
+os_info:
+  description: "Operating system name, kernel and architecture"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    echo "$(sw_vers -productName) $(sw_vers -productVersion) $(uname -r) $(uname -m)"
+  parser: single_value
+  returns: string
+
+uptime_seconds:
+  description: "Seconds since boot"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    echo $(( $(date +%s) - $(sysctl -n kern.boottime | awk -F'[ ,]+' '{print $4}') ))
+  parser: single_value
+  returns: number
+
+load_average:
+  description: "Load average over 1, 5 and 15 minutes"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1, $2, $3}'
+  parser: space_separated
+  fields:
+    - {name: load1, type: number, index: 0}
+    - {name: load5, type: number, index: 1}
+    - {name: load15, type: number, index: 2}
+  returns: struct
+
+memory_info:
+  description: "Total, used and available memory in MB"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    ps_=$(sysctl -n hw.pagesize); t=$(( $(sysctl -n hw.memsize) / 1048576 )); vm_stat | awk -v ps="$ps_" -v t="$t" '/Pages free/ {gsub(/\./,"",$3); f=$3} /Pages inactive/ {gsub(/\./,"",$3); i=$3} /Pages speculative/ {gsub(/\./,"",$3); sp=$3} /Pages purgeable/ {gsub(/\./,"",$3); pu=$3} END {a=int((f+i+sp+pu)*ps/1048576); print t, t-a, a}'
+  parser: space_separated
+  fields:
+    - {name: total_mb, type: number, index: 0}
+    - {name: used_mb, type: number, index: 1}
+    - {name: available_mb, type: number, index: 2}
+  returns: struct
+
+disk_usage:
+  description: "Use % and mount point of every mounted filesystem"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    df -P -k | awk 'NR>1 {print $5+0, $6}'
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 2
+  fields:
+    - {name: used_pct, type: number, index: 0}
+    - {name: mount_point, type: string, index: 1}
+  returns: array
+
+top_processes:
+  description: "Processes using the most CPU"
+  type: shell
+  severity: normal
+  timeout: 30
+  args:
+    - {name: count, type: number, default: "10"}
+  command: |
+    ps -Ao pid,pcpu,rss,comm -r | sed -n "2,$(( {{count}} + 1 ))p"
+  parser: line_separated
+  line_parser: space_separated
+  max_fields: 4
+  fields:
+    - {name: pid, type: number, index: 0}
+    - {name: cpu_pct, type: number, index: 1}
+    - {name: rss_kb, type: number, index: 2}
+    - {name: command, type: string, index: 3}
+  returns: array
+
+listening_ports:
+  description: "TCP ports with a listener"
+  type: shell
+  severity: normal
+  timeout: 30
+  command: |
+    lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}' | sed 's/.*://' | sort -un
+  parser: line_separated
+  returns: array

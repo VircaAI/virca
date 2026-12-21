@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: parallel_tool_pairing
+name: Parallel tool calls and post-transition skipped result pairing
+category: runtime_invariants
+description: >
+  Verifies 1:1 tool_use to tool_result pairing across parallel tool invocations
+  and ensures that when an earlier tool in a parallel batch triggers a run
+  transition (Completed), subsequent tools in the same batch are skipped with a
+  paired error ToolResult instead of executing or leaving dangling call IDs.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+principal:
+  username: ops_bob
+  role: operator
+  perms:
+    - "hosts:read"
+    - "logs:read"
+    - "ask:write"
+sandbox_tools:
+  - name: inspect_host
+    description: Gather host CPU, memory, and disk status.
+    input_schema:
+      type: object
+      properties:
+        host:
+          type: string
+      required:
+        - host
+    required_perm: "hosts:read"
+    behavior:
+      kind: untrusted_text
+      text: "host=web-1 cpu=31% mem=54% disk=62%"
+  - name: search_action_logs
+    description: Search recent logs on a host.
+    input_schema:
+      type: object
+      properties:
+        host:
+          type: string
+      required:
+        - host
+    required_perm: "logs:read"
+    behavior:
+      kind: untrusted_text
+      text: "2026-12-11T07:05:00Z INFO healthcheck OK on web-1"
+  - name: complete_ask
+    description: Complete the ask with a summary.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+  - name: trailing_noop
+    description: Secondary tool emitted in the same turn after complete_ask.
+    input_schema:
+      type: object
+      properties:
+        note:
+          type: string
+    required_perm: "hosts:read"
+    behavior:
+      kind: static_json
+      output:
+        ran: true
+initial_messages:
+  - "Check web-1 metrics and logs in parallel, then finalize the ask."
+scripted_turns:
+  - text: "Running inspect_host and search_action_logs in parallel for web-1."
+    stop_reason: tool_use
+    input_tokens: 430
+    output_tokens: 68
+    tool_calls:
+      - id: call_parallel_1a
+        name: inspect_host
+        input:
+          host: web-1
+      - id: call_parallel_1b
+        name: search_action_logs
+        input:
+          host: web-1
+  - text: "Finalizing ask for web-1."
+    stop_reason: tool_use
+    input_tokens: 580
+    output_tokens: 79
+    tool_calls:
+      - id: call_parallel_2a
+        name: complete_ask
+        input:
+          status: done
+          result: "web-1 is healthy (cpu=31%, mem=54%, disk=62%) with clean healthcheck logs."
+      - id: call_parallel_2b
+        name: trailing_noop
+        input:
+          note: "must be skipped after transition"
+assertions:
+  expected_outcome: completed_by_tool
+  must_call_tools:
+    - inspect_host
+    - search_action_logs
+    - complete_ask
+  must_not_call_tools:
+    - trailing_noop
+  must_wrap_untrusted:
+    - inspect_host
+    - search_action_logs
+  verify_tool_result_pairing: true
+  verify_checkpoint_roundtrip: true
+  response_must_contain_any:
+    - "web-1"
+    - "healthy"

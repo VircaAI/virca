@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+@layer reset, astryx-base, astryx-theme, theme, base, components, utilities;
+
+@import "./reset.css";
+@import "@astryxdesign/core/astryx.css";
+@import "./fonts.css";
+@import "../theme/tokens.css";
+
+@layer base {
+  /* Tailwind Preflight also runs in base. Restore Astryx control defaults
+     from the earlier layers without resetting application content in slots. */
+  .astryx-button,
+  .astryx-tab,
+  .astryx-tab-list,
+  .astryx-segmented-control,
+  .astryx-segmented-control-item,
+  .astryx-text-input,
+  .astryx-text-input input,
+  .astryx-popover,
+  .astryx-dialog,
+  .astryx-dialog::backdrop,
+  .astryx-dialog-header,
+  .astryx-layout-header,
+  .astryx-layout-header > *,
+  .astryx-layout-content,
+  .astryx-layout-footer,
+  .astryx-layout-footer > * {
+    all: revert-layer;
+  }
+}
+
+@layer components {
+  .astryx-text-input input::placeholder {
+    color: var(--ink-3);
+    opacity: 1;
+  }
+
+  .virca-card-body {
+    padding: 16px 20px;
+  }
+
+  .virca-control {
+    font-size: var(--fs-base);
+    padding-inline: 10px;
+    height: var(--control-h);
+  }
+
+  select.virca-control:is([multiple], [size]) {
+    height: auto;
+  }
+
+  select.virca-control:not([multiple], [size]) {
+    appearance: none;
+    padding-right: 32px;
+    background-position: right 10px center;
+    background-repeat: no-repeat;
+    background-image: var(--select-chevron);
+  }
+
+  :root, [data-theme="light"] {
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath stroke='%2352525b' d='m3 5 4 4 4-4' fill='none' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+
+  [data-theme="dark"] {
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath stroke='%23a1a1aa' d='m3 5 4 4 4-4' fill='none' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+
+  @media (forced-colors: active) {
+    select.virca-control:not([multiple], [size]) {
+      appearance: auto;
+      background-image: none;
+    }
+  }
+
+  .virca-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-base);
+  }
+
+  .virca-table th {
+    text-align: start;
+    padding: 9px 12px;
+    font-size: var(--fs-sm);
+    letter-spacing: 0.02em;
+    font-weight: 600;
+    color: var(--ink-3);
+    border-bottom: 1px solid var(--line-default);
+    background-color: var(--bg-surface);
+    white-space: nowrap;
+  }
+
+  .virca-table th.text-right {
+    text-align: right;
+  }
+
+  .virca-table td {
+    font-size: var(--fs-base);
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line-subtle);
+    vertical-align: middle;
+  }
+
+  .virca-card-body.p-0 .virca-table :is(th, td):first-child {
+    padding-left: 20px;
+  }
+
+  .virca-card-body.p-0 .virca-table :is(th, td):last-child {
+    padding-right: 20px;
+  }
+
+  .virca-table tbody tr:hover td {
+    background-color: var(--bg-hover);
+  }
+
+  .virca-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+}

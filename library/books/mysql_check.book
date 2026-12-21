@@ -1,0 +1,26 @@
+/**
+ * @name        = mysql_check
+ * @description = MySQL health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 3306)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import mysql_basic;
+
+ACTION "MySQL check" {
+  STEP "status" {
+    let port = num(param("port", 3306));
+    let procs = mysql_process_count();
+    let listeners = mysql_listening(port);
+    report({version: mysql_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("MySQL is not running");
+    }
+    ok("running");
+  }
+  STEP "answer" {
+    report({ping: mysql_ping()});
+    ok("answer");
+  }
+}

@@ -1,0 +1,26 @@
+/**
+ * @name        = apache_check
+ * @description = Apache health: version, running processes and whether it listens on its port.
+ *   Read-only.
+ * @param       = port: number, optional, "Port to check (default 80)"
+ * @timeout     = 120
+ */
+// SPDX-License-Identifier: Apache-2.0
+import apache_basic;
+
+ACTION "Apache check" {
+  STEP "status" {
+    let port = num(param("port", 80));
+    let procs = apache_process_count();
+    let listeners = apache_listening(port);
+    report({version: apache_version(), processes: procs, port: port, listening: listeners > 0});
+    if procs == 0 {
+      fail("Apache is not running");
+    }
+    ok("running");
+  }
+  STEP "config" {
+    report({config_test: apache_config_test()});
+    ok("config");
+  }
+}

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+name: k8s-node
+title: "Kubernetes node"
+role: container
+description: "Kubernetes through kubectl: nodes, pods, events. Changing workloads is optional (k8s_change)."
+detect:
+  processes: [kubelet, kube-apiserver]
+  packages: [kubelet, kubectl, kubernetes-cli]
+tags: [role=k8s]
+functions: [k8s]
+optional: [k8s_change]
+books: [k8s_check]

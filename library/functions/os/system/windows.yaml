@@ -1,0 +1,638 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/windows/os/info/system.yaml (Apache-2.0).
+# Read-only.
+
+
+get_cpu_usage:
+  description: "CPU usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average | Select-Object -ExpandProperty Average
+  parser: single_value
+  returns: number
+
+
+get_cpu_info:
+  description: "CPU information"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $p = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cores = (Get-CimInstance Win32_Processor | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
+    $mhz = if ($p.MaxClockSpeed) { $p.MaxClockSpeed } else { 0 }
+    $model = if ($p.Name) { $p.Name.Trim() } else { "" }
+    Write-Output "cores=$cores"
+    Write-Output "mhz=$mhz"
+    Write-Output "model=$model"
+  parser: kv_lines
+  kv_separator: "="
+  returns: struct
+  fields:
+    - name: cores
+      type: number
+      index: 0
+    - name: mhz
+      type: number
+      index: 1
+    - name: model
+      type: string
+      index: 2
+
+
+get_cpu_model:
+  description: "CPU model name"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+  parser: single_value
+  returns: string
+
+
+# -----------------------------------------------------------------------------
+# Memory
+# -----------------------------------------------------------------------------
+
+get_memory_total:
+  description: "Total memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize
+  parser: single_value
+  returns: number
+
+
+get_memory_free:
+  description: "Free memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+  parser: single_value
+  returns: number
+
+
+get_memory_available:
+  description: "Available memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+  parser: single_value
+  returns: number
+
+
+get_memory_used:
+  description: "Used memory (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    $os.TotalVisibleMemorySize - $os.FreePhysicalMemory
+  parser: single_value
+  returns: number
+
+
+get_memory_usage:
+  description: "Memory usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize * 100, 1)
+  parser: single_value
+  returns: number
+
+
+get_memory_info:
+  description: "Memory information details"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    $total = $os.TotalVisibleMemorySize
+    $free = $os.FreePhysicalMemory
+    $used = $total - $free
+    Write-Output "$total $used $free $free"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: total
+      type: number
+      index: 0
+    - name: used
+      type: number
+      index: 1
+    - name: free
+      type: number
+      index: 2
+    - name: available
+      type: number
+      index: 3
+
+
+get_swap_total:
+  description: "Total swap/page file (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVirtualMemorySize - (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize)
+  parser: single_value
+  returns: number
+
+
+get_swap_free:
+  description: "Free swap/page file (KB)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    $swapTotal = $os.TotalVirtualMemorySize - $os.TotalVisibleMemorySize
+    $swapUsed = $os.TotalVirtualMemorySize - $os.FreeVirtualMemory - $os.TotalVisibleMemorySize + $os.FreePhysicalMemory
+    if ($swapUsed -lt 0) { $swapUsed = 0 }
+    [math]::Round($swapTotal - $swapUsed)
+  parser: single_value
+  returns: number
+
+
+get_swap_usage:
+  description: "Swap/page file usage (%)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $pf = Get-CimInstance Win32_PageFileUsage 2>$null | Select-Object -First 1
+    if ($pf -and $pf.AllocatedBaseSize -gt 0) {
+      [math]::Round($pf.CurrentUsage / $pf.AllocatedBaseSize * 100, 1)
+    } else {
+      Write-Output 0
+    }
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Disk
+# -----------------------------------------------------------------------------
+
+get_disk_usage:
+  description: "Disk usage (%)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "C:"
+  command: |
+    $drive = "{{path}}" -replace '\\.*$', ''
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" 2>$null
+    if ($d -and $d.Size -gt 0) {
+      [math]::Round(($d.Size - $d.FreeSpace) / $d.Size * 100, 1)
+    } else {
+      Write-Output 0
+    }
+  parser: single_value
+  returns: number
+
+
+get_disk_total:
+  description: "Total disk size (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "C:"
+  command: |
+    $drive = "{{path}}" -replace '\\.*$', ''
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" 2>$null
+    if ($d) { [math]::Round($d.Size / 1024) } else { Write-Output 0 }
+  parser: single_value
+  returns: number
+
+
+get_disk_used:
+  description: "Used disk (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "C:"
+  command: |
+    $drive = "{{path}}" -replace '\\.*$', ''
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" 2>$null
+    if ($d) { [math]::Round(($d.Size - $d.FreeSpace) / 1024) } else { Write-Output 0 }
+  parser: single_value
+  returns: number
+
+
+get_disk_free:
+  description: "Free disk (KB)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "C:"
+  command: |
+    $drive = "{{path}}" -replace '\\.*$', ''
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" 2>$null
+    if ($d) { [math]::Round($d.FreeSpace / 1024) } else { Write-Output 0 }
+  parser: single_value
+  returns: number
+
+
+get_disk_info:
+  description: "Disk information"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: string
+      required: false
+      default: "C:"
+  command: |
+    $drive = "{{path}}" -replace '\\.*$', ''
+    $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$drive'" 2>$null
+    if ($d -and $d.Size -gt 0) {
+      $total = [math]::Round($d.Size / 1024)
+      $free = [math]::Round($d.FreeSpace / 1024)
+      $used = $total - $free
+      $pct = [math]::Round(($d.Size - $d.FreeSpace) / $d.Size * 100, 1)
+      Write-Output "$($d.DeviceID) $total $used $free $pct $($d.DeviceID)"
+    }
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: device
+      type: string
+      index: 0
+    - name: total
+      type: number
+      index: 1
+    - name: used
+      type: number
+      index: 2
+    - name: available
+      type: number
+      index: 3
+    - name: usage_percent
+      type: number
+      index: 4
+    - name: mountpoint
+      type: string
+      index: 5
+
+
+get_disk_list:
+  description: "Disk list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DriveType -eq 3 } | ForEach-Object {
+      if ($_.Size -gt 0) {
+        $total = [math]::Round($_.Size / 1GB, 2)
+        $used = [math]::Round(($_.Size - $_.FreeSpace) / 1GB, 2)
+        $free = [math]::Round($_.FreeSpace / 1GB, 2)
+        $pct = [math]::Round(($_.Size - $_.FreeSpace) / $_.Size * 100, 1)
+        Write-Output "$($_.DeviceID) ${total}G ${used}G ${free}G $pct $($_.DeviceID)"
+      }
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: filesystem
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: used
+      type: string
+      index: 2
+    - name: available
+      type: string
+      index: 3
+    - name: usage
+      type: number
+      index: 4
+    - name: mounted
+      type: string
+      index: 5
+
+
+# -----------------------------------------------------------------------------
+# Load & Uptime
+# -----------------------------------------------------------------------------
+
+get_uptime:
+  description: "System uptime (seconds)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [math]::Round((Get-Date) - (gcim Win32_OperatingSystem).LastBootUpTime | Select-Object -ExpandProperty TotalSeconds)
+  parser: single_value
+  returns: number
+
+
+get_uptime_string:
+  description: "System uptime (string)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $ts = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $d = [math]::Floor($ts.TotalDays)
+    $h = $ts.Hours
+    $m = $ts.Minutes
+    if ($d -gt 0) { "$($d)d $($h)h $($m)m" }
+    elseif ($h -gt 0) { "$($h)h $($m)m" }
+    else { "$($m)m" }
+  parser: single_value
+  returns: string
+
+
+get_boot_time:
+  description: "Boot time (Unix timestamp)"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    [math]::Round(($boot - [datetime]'1970-01-01 00:00:00Z').TotalSeconds)
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# OS & Kernel
+# -----------------------------------------------------------------------------
+
+get_hostname:
+  description: "Hostname"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $env:COMPUTERNAME
+  parser: single_value
+  returns: string
+
+
+get_os_type:
+  description: "OS type"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Write-Output "Windows"
+  parser: single_value
+  returns: string
+
+
+get_os_version:
+  description: "OS version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [System.Environment]::OSVersion.Version.ToString()
+  parser: single_value
+  returns: string
+
+
+get_os_name:
+  description: "OS name"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-CimInstance Win32_OperatingSystem).Caption.Trim()
+  parser: single_value
+  returns: string
+
+
+get_kernel_version:
+  description: "Kernel version"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [System.Environment]::OSVersion.Version.ToString()
+  parser: single_value
+  returns: string
+
+
+get_arch:
+  description: "System architecture"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $env:PROCESSOR_ARCHITECTURE
+  parser: single_value
+  returns: string
+
+
+get_system_info:
+  description: "System information summary"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $os = Get-CimInstance Win32_OperatingSystem
+    $hostname = $env:COMPUTERNAME
+    $kernel = [System.Environment]::OSVersion.Version.ToString()
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    $uptime = [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalSeconds)
+    Write-Output "$hostname $kernel $arch $uptime"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: hostname
+      type: string
+      index: 0
+    - name: kernel
+      type: string
+      index: 1
+    - name: arch
+      type: string
+      index: 2
+    - name: uptime
+      type: number
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Users
+# -----------------------------------------------------------------------------
+
+get_users_logged_in:
+  description: "Logged in users"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    query user 2>$null | Select-Object -Skip 1 | ForEach-Object {
+      $parts = $_ -split '\s+' | Where-Object { $_ -ne '' }
+      if ($parts.Count -ge 4) {
+        Write-Output "$($parts[0]) $($parts[1]) $($parts[2]) $($parts[3])"
+      }
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: tty
+      type: string
+      index: 1
+    - name: date
+      type: string
+      index: 2
+    - name: time
+      type: string
+      index: 3
+
+
+get_user_count:
+  description: "Logged in user count"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $result = query user 2>$null | Select-Object -Skip 1
+    if ($result) { ($result | Measure-Object).Count } else { Write-Output 0 }
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Time & Timezone
+# -----------------------------------------------------------------------------
+
+get_timezone:
+  description: "Timezone"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    (Get-TimeZone).Id
+  parser: single_value
+  returns: string
+
+
+get_date:
+  description: "Current date/time"
+  type: shell
+  severity: normal
+  args:
+    - name: format
+      type: string
+      required: false
+      default: "yyyy-MM-dd HH:mm:ss"
+  command: |
+    Get-Date -Format "{{format}}"
+  parser: single_value
+  returns: string
+
+
+get_timestamp:
+  description: "Current Unix timestamp"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    [math]::Round(([datetime]::UtcNow - [datetime]'1970-01-01 00:00:00Z').TotalSeconds)
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# System Resources Summary
+# -----------------------------------------------------------------------------
+
+get_system_resources:
+  description: "System resource summary"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+    $os = Get-CimInstance Win32_OperatingSystem
+    $mem = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / $os.TotalVisibleMemorySize * 100, 1)
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" 2>$null
+    $diskPct = if ($disk -and $disk.Size -gt 0) { [math]::Round(($disk.Size - $disk.FreeSpace) / $disk.Size * 100, 1) } else { 0 }
+    Write-Output "$cpu $mem 0 $diskPct"
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: cpu_percent
+      type: number
+      index: 0
+    - name: memory_percent
+      type: number
+      index: 1
+    - name: load_1m
+      type: number
+      index: 2
+    - name: disk_percent
+      type: number
+      index: 3
+
+
+# -----------------------------------------------------------------------------
+# Hardware
+# -----------------------------------------------------------------------------
+
+get_block_devices:
+  description: "Block device list"
+  type: shell
+  severity: normal
+  args: []
+  command: |
+    Get-CimInstance Win32_DiskDrive 2>$null | ForEach-Object {
+      $size = if ($_.Size) { [math]::Round($_.Size / 1GB, 1) } else { 0 }
+      $model = ($_.Model -replace '\s+', '_').Trim()
+      Write-Output "$($_.DeviceID -replace '\\\\\.\\', '') ${size}G disk $model"
+    }
+  parser: line_separated
+  line_parser: space_separated
+  returns: array
+  fields:
+    - name: name
+      type: string
+      index: 0
+    - name: size
+      type: string
+      index: 1
+    - name: type
+      type: string
+      index: 2
+    - name: model
+      type: string
+      index: 3
+      rest: true

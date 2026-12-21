@@ -1,0 +1,15 @@
+[package]
+name = "actionbook"
+description = "ActionBook (.book), ActionFlow (.flow) and ActionPage (.page) parser, validator and tree-walking interpreter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde_yaml.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+libc.workspace = true
+chrono.workspace = true

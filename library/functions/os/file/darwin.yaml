@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/storage/file.yaml (Apache-2.0).
+# Read-only.
+
+# =============================================================================
+# ActionBook Built-in Functions: File (macOS/Darwin) v2
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# File Search
+# -----------------------------------------------------------------------------
+
+find_files:
+  description: "Find files"
+  type: shell
+  severity: normal
+  args:
+    - name: dir
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+    - name: pattern
+      type: string
+      required: true
+    - name: days
+      type: number
+      required: false
+      default: 0
+  command: |
+    if [ {{days}} -gt 0 ]; then
+      find "{{dir}}" -name "{{pattern}}" -mtime +{{days}} 2>/dev/null
+    else
+      find "{{dir}}" -name "{{pattern}}" 2>/dev/null
+    fi
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# File Existence & Type
+# -----------------------------------------------------------------------------
+
+file_exists:
+  description: "File exists"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -e "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_file:
+  description: "Check if path is a file"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -f "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_directory:
+  description: "Check if directory"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -d "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_readable:
+  description: "Is readable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -r "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_writable:
+  description: "Is writable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -w "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_executable:
+  description: "Is executable"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -x "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+is_symlink:
+  description: "Is symbolic link"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    [ -L "{{path}}" ] && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+# -----------------------------------------------------------------------------
+# File Information
+# -----------------------------------------------------------------------------
+
+get_file_size:
+  description: "File size (bytes)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -f%z "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: number
+
+
+get_file_info:
+  description: "File information"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -f "%z %m %c %p" "{{path}}" 2>/dev/null
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: size
+      type: number
+      index: 0
+    - name: modified
+      type: number
+      index: 1
+    - name: created
+      type: number
+      index: 2
+    - name: mode
+      type: string
+      index: 3
+
+
+get_file_type:
+  description: "File type"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    file -b "{{path}}" 2>/dev/null
+  parser: single_value
+  returns: string
+
+
+get_file_owner:
+  description: "File owner"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    stat -f "%Su %Sg" "{{path}}" 2>/dev/null
+  parser: space_separated
+  returns: struct
+  fields:
+    - name: user
+      type: string
+      index: 0
+    - name: group
+      type: string
+      index: 1
+
+
+# -----------------------------------------------------------------------------
+# File Reading — split by security level
+# -----------------------------------------------------------------------------
+
+# read_log: freely readable via MCP (normal severity)
+read_log:
+  description: "Read log file content (restricted to /var/log)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: /var/log
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# read_app_file: freely readable via MCP (normal severity)
+read_app_file:
+  description: "Read application file content (restricted to /opt, /Users, /tmp)"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      basedir: "/opt,/Users,/tmp"
+      deny: ".ssh,.gnupg,.aws,.kube,.env,.credentials,private_key,id_rsa,id_ed25519,id_ecdsa,authorized_keys,htpasswd"
+  command: |
+    cat "{{path}}" 2>/dev/null
+  parser: raw
+  returns: string
+
+
+# read_file_lines: with deny protection
+read_file_lines:
+  description: "Read file by lines"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: lines
+      type: number
+      required: false
+      default: 0
+  command: |
+    if [ {{lines}} -gt 0 ]; then
+      head -n {{lines}} "{{path}}" 2>/dev/null
+    else
+      cat "{{path}}" 2>/dev/null
+    fi
+  parser: line_separated
+  returns: array
+
+
+# tail_file: with deny protection
+tail_file:
+  description: "Read file tail"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: "shadow,gshadow,.ssh,.gnupg,.aws,.kube,private_key,id_rsa,id_ed25519,authorized_keys"
+    - name: lines
+      type: number
+      required: false
+      default: 10
+  command: |
+    tail -n {{lines}} "{{path}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+# -----------------------------------------------------------------------------
+# Directory Operations
+# -----------------------------------------------------------------------------
+
+list_dir:
+  description: "Directory content list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    ls -la "{{path}}" 2>/dev/null | tail -n +2
+  parser: line_separated
+  returns: array
+
+
+list_dir_names:
+  description: "Directory filename list"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+      deny: ".ssh,.gnupg,.aws,.kube"
+  command: |
+    ls "{{path}}" 2>/dev/null
+  parser: line_separated
+  returns: array
+
+
+get_disk_usage_dir:
+  description: "Directory disk usage"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    du -sk "{{path}}" 2>/dev/null | awk '{print $1}'
+  parser: single_value
+  returns: number
+
+
+# -----------------------------------------------------------------------------
+# Path Utilities
+# -----------------------------------------------------------------------------
+
+get_realpath:
+  description: "Return absolute path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    realpath "{{path}}" 2>/dev/null || echo "{{path}}"
+  parser: single_value
+  returns: string
+
+
+get_basename:
+  description: "Return filename"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    basename "{{path}}"
+  parser: single_value
+  returns: string
+
+
+get_dirname:
+  description: "Return directory path"
+  type: shell
+  severity: normal
+  args:
+    - name: path
+      type: path
+      required: true
+  command: |
+    dirname "{{path}}"
+  parser: single_value
+  returns: string

@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# Imported from actionbook deploy/functions/darwin/os/info/macos.yaml (Apache-2.0).
+# Changes the host (warning or critical).
+
+
+# -----------------------------------------------------------------------------
+# Firewall (macOS Application Firewall) - WARNING
+# -----------------------------------------------------------------------------
+
+enable_firewall:
+  description: "Enable firewall"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+disable_firewall:
+  description: "Disable firewall"
+  type: shell
+  severity: warning
+  args: []
+  command: |
+    sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+add_firewall_app:
+  description: "Allow app in firewall"
+  type: shell
+  severity: warning
+  args:
+    - name: app_path
+      type: path
+      required: true
+  command: |
+    sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add "{{app_path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
+
+
+block_firewall_app:
+  description: "Block app in firewall"
+  type: shell
+  severity: warning
+  args:
+    - name: app_path
+      type: path
+      required: true
+  command: |
+    sudo /usr/libexec/ApplicationFirewall/socketfilterfw --blockapp "{{app_path}}" 2>/dev/null && echo "true" || echo "false"
+  parser: single_value
+  returns: bool
