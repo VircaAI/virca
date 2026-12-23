@@ -12,19 +12,21 @@ Each archive `<stem>.tar.gz` has an SPDX 2.3 SBOM next to it named `<stem>.spdx.
 
 ## Verify before you run
 
-`SHA256SUMS` lists the 12 archives and SBOMs; `SHA256SUMS.sigstore.json` is its keyless Sigstore signature from this workflow. Download into a new, empty directory (`gh release download @TAG@ -R VircaAI/virca` fetches all 14 files) and check, in this order, the signature, the hashes and the attestations of the archives you will run. Stop if any command fails.
+`SHA256SUMS` lists the 12 archives and SBOMs; `SHA256SUMS.sigstore.json` is its keyless Sigstore signature from this workflow. Download the archives and verification files from [virca.ai/download](https://virca.ai/download) (`https://releases.virca.ai/@TAG@/` via `curl -O --fail`) or GitHub Releases (`gh release download @TAG@ -R VircaAI/virca` fetches all 14 files) into a new, empty directory, and check, in this order, that the archives exist, the signature, the hashes, and the attestations of the archives you will run. Stop if any command fails.
 
 macOS arm64:
 
 ```sh
+test -f virca-vserv-@VERSION@-darwin-arm64.tar.gz &&
+test -f virca-vgent-@VERSION@-darwin-arm64.tar.gz &&
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/VircaAI/virca/.github/workflows/release.yml@refs/tags/@TAG@" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-shasum -a 256 -c SHA256SUMS --ignore-missing
-gh attestation verify virca-vserv-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS &&
+shasum -a 256 -c SHA256SUMS --ignore-missing &&
+gh attestation verify virca-vserv-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca &&
 gh attestation verify virca-vserv-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca \
-  --predicate-type https://spdx.dev/Document/v2.3
-gh attestation verify virca-vgent-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca
+  --predicate-type https://spdx.dev/Document/v2.3 &&
+gh attestation verify virca-vgent-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca &&
 gh attestation verify virca-vgent-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/virca \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
@@ -32,8 +34,10 @@ gh attestation verify virca-vgent-@VERSION@-darwin-arm64.tar.gz --repo VircaAI/v
 Linux amd64 (the same `cosign verify-blob` command first):
 
 ```sh
-sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify virca-vserv-@VERSION@-linux-amd64.tar.gz --repo VircaAI/virca
+test -f virca-vserv-@VERSION@-linux-amd64.tar.gz &&
+test -f virca-vgent-@VERSION@-linux-amd64.tar.gz &&
+sha256sum -c SHA256SUMS --ignore-missing &&
+gh attestation verify virca-vserv-@VERSION@-linux-amd64.tar.gz --repo VircaAI/virca &&
 gh attestation verify virca-vserv-@VERSION@-linux-amd64.tar.gz --repo VircaAI/virca \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
