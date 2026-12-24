@@ -70,10 +70,102 @@ export interface ScheduleRunRecord {
   detail: string;
 }
 
+export interface ObservationFinding {
+  key: string;
+  severity: "notice" | "warning" | "critical";
+  host: string;
+  text: string;
+}
+
+export interface ScheduleObservation {
+  id: number;
+  ask_id: number;
+  at_ms: number;
+  status: "ok" | "notice" | "warning" | "critical";
+  summary: string;
+  findings: ObservationFinding[];
+}
+
 export interface ScheduleDetailResponse {
   schedule: ScheduleRecord;
   upcoming: number[];
   runs: ScheduleRunRecord[];
+  observations?: ScheduleObservation[];
+}
+
+const OBSERVATION_TONE: Record<string, BadgeTone> = { ok: "ok", notice: "neutral", warning: "warn", critical: "danger" };
+
+export function ObservationPill({ status }: { status: string }) {
+  return <Badge tone={OBSERVATION_TONE[status] ?? "neutral"}>{status}</Badge>;
+}
+
+/** What an AI schedule saw: the latest observation with its findings, then earlier ones. */
+export function Observations({ items, me, schedule }: {
+  items: ScheduleObservation[];
+  me: MeResponse;
+  schedule: ScheduleRecord;
+}) {
+  const [latest, ...earlier] = items;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Observations ({items.length})</CardTitle>
+      </CardHeader>
+      {!latest ? (
+        <CardBody>
+          <EmptyState title="No observation yet" description="Each run reports what it saw with report_observation." />
+        </CardBody>
+      ) : (
+        <>
+          <CardBody className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">Now</span>
+              <ObservationPill status={latest.status} />
+              <span className="text-xs text-[var(--text-muted)]">{when(latest.at_ms)}</span>
+              <AskReference me={me} schedule={schedule} value={`ask:${latest.ask_id}`} />
+            </div>
+            <p className="m-0 text-sm text-[var(--text-primary)]">{latest.summary}</p>
+            {latest.findings.length > 0 && (
+              <ul className="m-0 pl-0 list-none space-y-1" aria-label="Findings">
+                {latest.findings.map((f) => (
+                  <li key={f.key} className="flex flex-wrap items-center gap-2 text-sm">
+                    <ObservationPill status={f.severity} />
+                    <span className="font-mono text-xs text-[var(--text-secondary)]">{f.key}</span>
+                    {f.host && <span className="text-xs text-[var(--text-muted)]">on {f.host}</span>}
+                    <span>{f.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardBody>
+          {earlier.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="virca-table">
+                <thead>
+                  <tr>
+                    <th>Reported</th>
+                    <th>Status</th>
+                    <th>Findings</th>
+                    <th>Summary</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {earlier.map((o) => (
+                    <tr key={o.id}>
+                      <td className="text-xs text-[var(--text-muted)] whitespace-nowrap">{when(o.at_ms)}</td>
+                      <td><ObservationPill status={o.status} /></td>
+                      <td className="text-xs">{o.findings.length}</td>
+                      <td className="text-[var(--text-secondary)]">{o.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
 }
 
 export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?: boolean }) {
@@ -143,7 +235,7 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
 }
 
 function policyLabel(mode: string) {
-  return mode === "read_only" ? "Read-only policy" : mode === "propose" ? "Propose changes" : mode;
+  return mode === "read_only" ? "Observe" : mode === "propose" ? "Propose" : mode;
 }
 
 export function AskReference({ value, me, schedule }: {
@@ -481,6 +573,8 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
           </div>
         </CardBody>
       </Card>
+
+      {isAsk && <Observations items={detailQ.data?.observations ?? []} me={me} schedule={x} />}
 
       <Card>
         <CardHeader>

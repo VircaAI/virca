@@ -254,6 +254,8 @@ impl Store {
     pub fn delete_schedule(&self, id: &str) -> anyhow::Result<bool> {
         let db = self.db.lock().unwrap();
         db.execute("DELETE FROM schedule_run WHERE schedule_id=?1", [id])?;
+        db.execute("DELETE FROM schedule_observation WHERE schedule_id=?1", [id])?;
+        db.execute("DELETE FROM schedule_watch WHERE schedule_id=?1", [id])?;
         Ok(db.execute("DELETE FROM schedule WHERE id=?1", [id])? > 0)
     }
 
@@ -701,9 +703,13 @@ pub fn get_one(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     let sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
     let upcoming =
         if sch.enabled { Cron::parse(&sch.cron).map(|c| c.upcoming(now_ms(), 5)).unwrap_or_default() } else { vec![] };
-    Ok(
-        json!({ "schedule": view(s, Some(p), &sch), "upcoming": upcoming, "runs": s.store.schedule_runs(&sch.id, 100)? }),
-    )
+    let observations = if sch.kind == "ask" { crate::watch::recent(s, &sch.id, 50)? } else { vec![] };
+    Ok(json!({
+        "schedule": view(s, Some(p), &sch),
+        "upcoming": upcoming,
+        "runs": s.store.schedule_runs(&sch.id, 100)?,
+        "observations": observations,
+    }))
 }
 
 pub fn preview(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {

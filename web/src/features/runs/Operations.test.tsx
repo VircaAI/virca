@@ -307,7 +307,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
     expect(await screen.findByText(/AI schedule fields are read-only/)).toBeInTheDocument();
-    for (const label of ["Check disk space", "operator", "Read-only policy", "4 turns · 550 tokens · $0.125",
+    for (const label of ["Check disk space", "operator", "Observe", "4 turns · 550 tokens · $0.125",
       "role exceeded", "owner inactive", "approval expired"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
@@ -775,6 +775,24 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     fireEvent.click(screen.getByText("Search"));
     expect(screen.getByText("Type at least 2 characters.")).toBeInTheDocument();
   });
+  it("shows what an AI schedule saw: the latest observation and earlier ones", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      schedule: aiSchedule,
+      runs: [],
+      observations: [
+        { id: 2, ask_id: 21, at_ms: 2000, status: "warning", summary: "/var is filling",
+          findings: [{ key: "disk:/var:web-1", severity: "warning", host: "web-1", text: "/var 92%" }] },
+        { id: 1, ask_id: 20, at_ms: 1000, status: "ok", summary: "all fine", findings: [] },
+      ],
+    }));
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
+    expect(await screen.findByText("Observations (2)")).toBeInTheDocument();
+    expect(screen.getByText("/var is filling")).toBeInTheDocument();
+    expect(screen.getByText("disk:/var:web-1")).toBeInTheDocument();
+    expect(screen.getByText("on web-1")).toBeInTheDocument();
+    expect(screen.getByText("all fine")).toBeInTheDocument();
+  });
+
   it.each(["#schedules", "#schedules/s1"])("restricts foreign Ask links and warns viewers on %s", async (route) => {
     const schedule = { ...aiSchedule, last_status: "started", ai_mode: "propose" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
@@ -787,7 +805,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(screen.getByText("Ask #12 (restricted)")).toBeInTheDocument();
     if (route.includes("s1")) expect(screen.getByText("Ask #8 (restricted)")).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    expect(screen.getAllByText(/Propose changes/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Propose/).length).toBeGreaterThan(0);
   });
 
   it.each(["#schedules", "#schedules/s2"])("warns only for the unconfigured propose route on %s", async (route) => {
