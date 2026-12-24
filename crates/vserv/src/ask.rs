@@ -28,7 +28,6 @@ use crate::api::{err, ApiResult, Auth};
 use crate::api_ops::Principal;
 use crate::registry::State;
 
-pub const TOKEN_PREFIX: &str = "vask_";
 const SOURCE_TOKEN_PREFIX: &str = "vsrc_";
 const MAX_ATTEMPTS: i64 = 3;
 const MAX_TEXT: usize = 8_000;
@@ -62,13 +61,6 @@ CREATE TABLE IF NOT EXISTS ask (
   last_ms     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ask_status ON ask(status, id);
-CREATE TABLE IF NOT EXISTS ask_token (
-  token_hash  TEXT PRIMARY KEY,
-  ask_id    INTEGER NOT NULL,
-  username    TEXT NOT NULL,
-  expires_ms  INTEGER NOT NULL,
-  run_id      INTEGER NOT NULL DEFAULT 0   -- the ask_run this token was issued for
-);
 CREATE TABLE IF NOT EXISTS ask_run (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   ask_id    INTEGER NOT NULL,
@@ -300,7 +292,7 @@ fn add_log(s: &State, id: i64, kind: &str, text: &str) {
 /// may follow, and their run and token must not be touched.
 fn end_runs_and_tokens(db: &rusqlite::Connection, id: i64, now: i64) {
     let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![id, now]);
-    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [id]);
+    crate::run_token::revoke_ask(db, id, None);
 }
 
 fn active_user(s: &State, name: &str) -> Option<crate::store::User> {
@@ -469,8 +461,12 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
                 continue;
             }
         }
-        let token =
-            if runner == BUILTIN_RUNNER { String::new() } else { format!("{TOKEN_PREFIX}{}", crate::auth::token(24)) };
+        // The builtin runner issues its own token with the run's tool policy (see run_builtin).
+        let token = if runner == BUILTIN_RUNNER {
+            String::new()
+        } else {
+            format!("{}{}", crate::run_token::TOKEN_PREFIX, crate::auth::token(24))
+        };
         let db = s.store.db.lock().unwrap();
         let n = db.execute(
             "UPDATE ask SET status='claimed', claimed_ms=?2, attempts=attempts+1, last_ms=?2 WHERE id=?1 AND status='new'",
@@ -483,8 +479,9 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
         let run_id = db.last_insert_rowid();
         if !token.is_empty() {
             db.execute(
-                "INSERT INTO ask_token (token_hash, ask_id, username, expires_ms, run_id) VALUES (?1,?2,?3,?4,?5)",
-                params![crate::auth::token_hash(&token), id, requester, now + claim_ms, run_id],
+                "INSERT INTO run_token (token_hash, kind, ask_id, run_id, username, policy, ttl_ms, expires_ms)
+                 VALUES (?1,'ask',?2,?3,?4,'full',?5,?6)",
+                params![crate::auth::token_hash(&token), id, run_id, requester, claim_ms, now + claim_ms],
             )?;
         }
         drop(db);
@@ -495,31 +492,25 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
     Ok(None)
 }
 
-/// The principal a request token acts as: the requester, with their own roles, in the run the
-/// token was issued for. The token works only while that run still holds the claim, so a token
-/// from a run whose claim timed out never acts in the claim that followed.
-pub fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
-    let now = now_ms();
-    let found: Option<(i64, String, i64, i64)> = {
-        let db = s.store.db.lock().unwrap();
-        db.query_row(
-            "SELECT ask_id, username, expires_ms, run_id FROM ask_token WHERE token_hash=?1",
-            [crate::auth::token_hash(token)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
-    };
-    let (id, username, expires, run_id) = found.ok_or("request token not valid (the request may be finished)")?;
-    if expires <= now {
-        return Err("request token expired".into());
+/// The principal an ask run acts as right now: the requester, with their current roles, in that run.
+/// Refused once the run no longer holds the claim (so a token from a run whose claim timed out
+/// never acts in the claim that followed), when the requester cannot act, and for an AI schedule
+/// when its editor's roles no longer cover `run_as`. Run tokens and the builtin runner both use it.
+pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Principal, String> {
+    if !run_holds(s, ask_id, run_id) {
+        return Err(NOT_CLAIMED.into());
     }
-    if !run_holds(s, id, run_id) {
-        return Err("the request is no longer being handled".into());
+    let i = load(s, ask_id).ok().flatten().ok_or(NOT_CLAIMED)?;
+    let u = active_user(s, &i.requester).ok_or_else(|| format!("{} is not an active VIRCA user", i.requester))?;
+    if i.source.starts_with("schedule:") {
+        let delegated_by = i.payload.get("delegated_by").and_then(Value::as_str).unwrap_or("");
+        if !delegated_by.is_empty() && delegated_by != u.username {
+            let editor = Principal::load(s, delegated_by).map_err(|m| format!("schedule editor: {m}"))?;
+            crate::mcp::roles_within(s, &editor.perms, &u.role).map_err(|m| {
+                format!("role_exceeded: run_as '{}' is beyond its editor {delegated_by}: {m}", u.username)
+            })?;
+        }
     }
-    let i = load(s, id).ok().flatten().ok_or("the request is no longer being handled")?;
-    let u = active_user(s, &username).ok_or_else(|| format!("{username} is not an active VIRCA user"))?;
     let runner: String = s
         .store
         .db
@@ -527,7 +518,7 @@ pub fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
         .unwrap()
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
-    Ok(ask_principal_for_source(s, &u, &i.source, id)
+    Ok(ask_principal_for_source(s, &u, &i.source, ask_id)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
@@ -651,7 +642,7 @@ fn run_holds(s: &State, ask_id: i64, run_id: i64) -> bool {
 fn release_run(s: &State, ask_id: i64, run_id: i64) {
     let db = s.store.db.lock().unwrap();
     let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE id=?1 AND ended_ms=0", params![run_id, now_ms()]);
-    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1 AND run_id=?2", params![ask_id, run_id]);
+    crate::run_token::revoke_ask(&db, ask_id, Some(run_id));
 }
 
 /// What follows a request's end (its runs and tokens already closed with the status change):
@@ -757,7 +748,7 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
                 }
                 // Under the same lock: a claim after the wait ends keeps its own run and token.
                 let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![id, now]);
-                let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [id]);
+                crate::run_token::revoke_ask(&db, id, None);
             }
             let line = waiting_text(&waiting_view(s, &target), &target);
             add_log(s, id, "waiting", &line);
@@ -928,7 +919,7 @@ pub fn sweep(s: &State) {
     }
     let cutoff = now.saturating_sub(CHECKPOINT_RETENTION_MS);
     let db = s.store.db.lock().unwrap();
-    let _ = db.execute("DELETE FROM ask_token WHERE expires_ms<?1", [now]);
+    crate::run_token::sweep(&db, now);
     let _ = db.execute(
         "DELETE FROM ask_checkpoint WHERE updated_ms < ?1 AND ask_id IN (SELECT id FROM ask WHERE status IN ('done', 'failed', 'rejected', 'canceled'))",
         [cutoff],
@@ -968,7 +959,7 @@ fn sweep_one(s: &State, i: &Ask, now: i64, claim_ms: i64, wait_timeout_hours: u6
                 if n > 0 {
                     let _ =
                         db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![i.id, now]);
-                    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [i.id]);
+                    crate::run_token::revoke_ask(&db, i.id, None);
                 }
                 n
             };
@@ -1147,7 +1138,7 @@ fn delete_checkpoint(s: &State, ask_id: i64) {
 }
 
 /// Error text when a runner's write finds the request no longer `claimed`.
-const NOT_CLAIMED: &str = "the request is no longer being handled";
+pub(crate) const NOT_CLAIMED: &str = "the request is no longer being handled";
 
 #[allow(clippy::too_many_arguments)]
 fn commit_wait_checkpoint(
@@ -1199,7 +1190,7 @@ fn commit_wait_checkpoint(
             "UPDATE ask_run SET ended_ms=?2, exit_code=0, output=?3 WHERE id=?1",
             params![run_id, now, run_output],
         )?;
-        db.execute("DELETE FROM ask_token WHERE ask_id=?1 AND run_id=?2", params![ask_id, run_id])?;
+        crate::run_token::revoke_ask(&db, ask_id, Some(run_id));
         Ok(())
     })();
     match res {
@@ -1314,18 +1305,16 @@ fn schedule_limits(payload: &Value, (turns, tokens, cost): (u32, u64, u64)) -> (
     )
 }
 
-/// What a builtin ask run re-checks before every model turn and every tool call: this run still
-/// holds the claim, the requester can still act, and for an AI schedule the editor who delegated
-/// `run_as` still may (their roles cover the requester's). The model can answer long after a turn
-/// began, so the check before the turn alone is not enough.
+/// What a builtin ask run re-checks before every model turn and every tool call, through its run
+/// token: this run still holds the claim, the requester can still act, and for an AI schedule the
+/// editor who delegated `run_as` still may ([`run_principal`]). The model can answer long after a
+/// turn began, so the check before the turn alone is not enough.
 struct AskLive {
     state: Arc<State>,
     ask_id: i64,
     run_id: i64,
-    requester: String,
-    source: String,
-    /// AI schedules: the editor whose permissions bound `run_as` (empty: none to check).
-    delegated_by: String,
+    /// The run token this run acts with (deleted with the run).
+    token: String,
     /// Set when the run stopped because it no longer holds the request (canceled, requeued).
     aborted_unclaimed: std::sync::atomic::AtomicBool,
 }
@@ -1333,21 +1322,11 @@ struct AskLive {
 impl AskLive {
     /// The requester's principal as it stands now, for this run, or why the run may not act.
     fn check(&self) -> Result<Principal, String> {
-        let s = &self.state;
-        let Some(u) = active_user(s, &self.requester) else {
-            return Err(format!("{} is not an active VIRCA user", self.requester));
-        };
-        if !run_holds(s, self.ask_id, self.run_id) {
+        if !run_holds(&self.state, self.ask_id, self.run_id) {
             self.aborted_unclaimed.store(true, Ordering::SeqCst);
             return Err("ask no longer claimed".into());
         }
-        if !self.delegated_by.is_empty() && self.delegated_by != u.username {
-            let editor = Principal::load(s, &self.delegated_by).map_err(|m| format!("schedule editor: {m}"))?;
-            crate::mcp::roles_within(s, &editor.perms, &u.role).map_err(|m| {
-                format!("role_exceeded: run_as '{}' is beyond its editor {}: {m}", u.username, self.delegated_by)
-            })?;
-        }
-        Ok(ask_principal_for_source(s, &u, &self.source, self.ask_id).in_ask_run(self.run_id))
+        crate::run_token::principal(&self.state, &self.token)
     }
 }
 
@@ -1401,17 +1380,36 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     }
 
     let is_schedule = ask.source.starts_with("schedule:");
+    let sched_mode =
+        if is_schedule { ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only") } else { "" };
+    let (prompt_id, task_route, policy, consumer) = if is_schedule {
+        if sched_mode == "propose" {
+            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Full, "schedule")
+        } else {
+            ("schedule_readonly", "schedule_readonly", crate::mcp::TaskToolPolicy::ReadOnlyAsk, "schedule")
+        }
+    } else {
+        ("work_ask", "ask_ticket", crate::mcp::TaskToolPolicy::Full, "ask")
+    };
+    let token = match crate::run_token::issue(
+        &s,
+        crate::run_token::RunRef::Ask { ask_id: c.id, run_id: c.run_id, requester: &ask.requester },
+        policy,
+        crate::run_token::TTL_MS,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            let reason = format!("could not issue a run token: {e:#}");
+            end_run(&s, &c, Some(1), &reason, "failed", &reason);
+            release_run(&s, c.id, c.run_id);
+            return;
+        }
+    };
     let live = Arc::new(AskLive {
         state: s.clone(),
         ask_id: c.id,
         run_id: c.run_id,
-        requester: ask.requester.clone(),
-        source: ask.source.clone(),
-        delegated_by: if is_schedule {
-            ask.payload.get("delegated_by").and_then(Value::as_str).unwrap_or("").to_string()
-        } else {
-            String::new()
-        },
+        token,
         aborted_unclaimed: std::sync::atomic::AtomicBool::new(false),
     });
     let initial_p = match live.check() {
@@ -1423,18 +1421,6 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
             release_run(&s, c.id, c.run_id);
             return;
         }
-    };
-
-    let sched_mode =
-        if is_schedule { ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only") } else { "" };
-    let (prompt_id, task_route, policy, consumer) = if is_schedule {
-        if sched_mode == "propose" {
-            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Full, "schedule")
-        } else {
-            ("schedule_readonly", "schedule_readonly", crate::mcp::TaskToolPolicy::ReadOnlyAsk, "schedule")
-        }
-    } else {
-        ("work_ask", "ask_ticket", crate::mcp::TaskToolPolicy::Full, "ask")
     };
 
     let ckpt = load_checkpoint(&s, c.id).ok().flatten();
@@ -2114,6 +2100,7 @@ pub fn routes() -> Router<Arc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_llm::{configure_provider, provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
 
     #[test]
     fn runner_readiness_is_the_ask_ticket_route() {
@@ -2314,72 +2301,6 @@ mod tests {
 
     // ---- mock HTTP LLM server helpers for builtin loop integration tests ----
 
-    fn read_http_req(c: &mut std::net::TcpStream) -> (String, Value) {
-        use std::io::Read;
-        let mut buf = vec![0u8; 65536];
-        let mut req = Vec::new();
-        let mut header_end = None;
-        let mut content_len = 0usize;
-        loop {
-            let n = c.read(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            req.extend_from_slice(&buf[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
-                    let hdrs = String::from_utf8_lossy(&req[..pos]);
-                    content_len = hdrs
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                }
-            }
-            if let Some(he) = header_end {
-                if req.len() >= he + content_len {
-                    break;
-                }
-            }
-        }
-        let he = header_end.unwrap_or(req.len());
-        let head = String::from_utf8_lossy(&req[..he]).into_owned();
-        let body_bytes = &req[he..req.len().min(he + content_len)];
-        let body: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
-        (head, body)
-    }
-
-    fn spawn_mock_llm<F>(max_requests: usize, handler: F) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>)
-    where
-        F: FnMut(usize, &str, &Value) -> (u16, Value) + Send + 'static,
-    {
-        use std::io::Write;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        let mut handler = handler;
-        let h = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for idx in 0..max_requests {
-                let (mut c, _) = l.accept().unwrap();
-                let (head, body) = read_http_req(&mut c);
-                let (status, resp_json) = handler(idx, &head, &body);
-                seen.push((head, body));
-                let resp_str = resp_json.to_string();
-                let resp = format!(
-                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{resp_str}",
-                    resp_str.len()
-                );
-                c.write_all(resp.as_bytes()).unwrap();
-            }
-            seen
-        });
-        (addr, h)
-    }
-
     fn setup_builtin_state(prov: crate::llm::Provider, base_url: &str) -> Arc<State> {
         crate::secrets::init_for_test();
         let s = Arc::new(State::for_test());
@@ -2405,86 +2326,6 @@ mod tests {
         crate::content::save_function_file(&s, "ops", "linux", fn_v1, "v1", "admin").unwrap();
         configure_provider(&s, prov, base_url);
         s
-    }
-
-    fn configure_provider(s: &State, prov: crate::llm::Provider, base_url: &str) {
-        s.store.set_setting("llm.provider", prov.as_str(), "admin", 1).unwrap();
-        s.store.set_setting("llm.model", prov.default_model(), "admin", 1).unwrap();
-        s.store.set_setting("llm.base_url", base_url, "admin", 1).unwrap();
-        s.store
-            .set_setting("llm.api_key", &crate::secrets::seal("sk-test-0000000000001234").unwrap(), "admin", 1)
-            .unwrap();
-    }
-
-    fn provider_tool_calls_resp(
-        prov: crate::llm::Provider,
-        calls: &[(&str, &str, Value)],
-        in_tok: u64,
-        out_tok: u64,
-    ) -> Value {
-        match prov {
-            crate::llm::Provider::Anthropic => {
-                let content: Vec<Value> = calls
-                    .iter()
-                    .map(|(id, name, input)| json!({"type": "tool_use", "id": id, "name": name, "input": input}))
-                    .collect();
-                json!({
-                    "model": prov.default_model(),
-                    "stop_reason": "tool_use",
-                    "content": content,
-                    "usage": {"input_tokens": in_tok, "output_tokens": out_tok}
-                })
-            }
-            crate::llm::Provider::OpenAi => {
-                let tool_calls: Vec<Value> = calls
-                    .iter()
-                    .map(|(id, name, input)| {
-                        json!({
-                            "id": id,
-                            "type": "function",
-                            "function": {"name": name, "arguments": input.to_string()}
-                        })
-                    })
-                    .collect();
-                json!({
-                    "model": prov.default_model(),
-                    "choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": null, "tool_calls": tool_calls}}],
-                    "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok}
-                })
-            }
-            crate::llm::Provider::Gemini => {
-                let parts: Vec<Value> = calls
-                    .iter()
-                    .map(|(_, name, input)| json!({"functionCall": {"name": name, "args": input}}))
-                    .collect();
-                json!({
-                    "modelVersion": prov.default_model(),
-                    "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": parts}}],
-                    "usageMetadata": {"promptTokenCount": in_tok, "candidatesTokenCount": out_tok}
-                })
-            }
-        }
-    }
-
-    fn provider_text_resp(prov: crate::llm::Provider, text: &str, in_tok: u64, out_tok: u64) -> Value {
-        match prov {
-            crate::llm::Provider::Anthropic => json!({
-                "model": prov.default_model(),
-                "stop_reason": "end_turn",
-                "content": [{"type": "text", "text": text}],
-                "usage": {"input_tokens": in_tok, "output_tokens": out_tok}
-            }),
-            crate::llm::Provider::OpenAi => json!({
-                "model": prov.default_model(),
-                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok}
-            }),
-            crate::llm::Provider::Gemini => json!({
-                "modelVersion": prov.default_model(),
-                "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [{"text": text}]}}],
-                "usageMetadata": {"promptTokenCount": in_tok, "candidatesTokenCount": out_tok}
-            }),
-        }
     }
 
     fn extract_deploy_id_from_wire(prov: crate::llm::Provider, body: &Value) -> String {
@@ -3017,9 +2858,9 @@ mod tests {
         let cl = claim(&s, "test-runner", None).unwrap().unwrap();
         assert_eq!(cl.id, id_new);
 
-        // Expire the request token and verify token_principal rejects it.
-        s.store.db.lock().unwrap().execute("UPDATE ask_token SET expires_ms=1 WHERE ask_id=?1", [cl.id]).unwrap();
-        assert!(token_principal(&s, &cl.token).err().unwrap_or_default().contains("expired"));
+        // Expire the request token and verify it is refused.
+        s.store.db.lock().unwrap().execute("UPDATE run_token SET expires_ms=1 WHERE ask_id=?1", [cl.id]).unwrap();
+        assert!(crate::run_token::principal(&s, &cl.token).err().unwrap_or_default().contains("expired"));
 
         // Timeout requeues claimed ask when attempts < MAX_ATTEMPTS, and fails at MAX_ATTEMPTS.
         s.store.db.lock().unwrap().execute("UPDATE ask SET claimed_ms=1, attempts=1 WHERE id=?1", [cl.id]).unwrap();
@@ -3539,9 +3380,7 @@ mod tests {
             state: s.clone(),
             ask_id: id,
             run_id: run1.run_id,
-            requester: "alice".into(),
-            source: "web".into(),
-            delegated_by: String::new(),
+            token: String::new(),
             aborted_unclaimed: std::sync::atomic::AtomicBool::new(false),
         };
         assert!(live1.check().is_err() && live1.aborted_unclaimed.load(Ordering::SeqCst), "run 1 may not call tools");
@@ -3550,7 +3389,7 @@ mod tests {
         // Run 2 still holds the request, with its token.
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!((i.status.as_str(), i.waiting_on.as_str()), ("claimed", ""));
-        assert!(token_principal(&s, &run2.token).is_ok(), "run 1 did not drop run 2's token");
+        assert!(crate::run_token::principal(&s, &run2.token).is_ok(), "run 1 did not drop run 2's token");
         assert!(run_holds(&s, id, run2.run_id));
         assert!(finish_claimed(&s, id, Some(run2.run_id), "done", "run 2 answer"));
         assert_eq!(load(&s, id).unwrap().unwrap().result, "run 2 answer");
@@ -3676,20 +3515,20 @@ mod tests {
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let id = web_ask(&s, "alice", "x");
         let run1 = claim(&s, "external:t", None).unwrap().unwrap();
-        let p1 = token_principal(&s, &run1.token).unwrap();
+        let p1 = crate::run_token::principal(&s, &run1.token).unwrap();
         assert_eq!(p1.ask_run(), Some(run1.run_id), "the token acts in its own run");
 
         // Run 1's claim times out and is requeued; another runner claims it again.
         s.store.db.lock().unwrap().execute("UPDATE ask SET claimed_ms=1 WHERE id=?1", [id]).unwrap();
         let stale = load(&s, id).unwrap().unwrap();
         sweep(&s);
-        assert!(token_principal(&s, &run1.token).is_err(), "the requeue dropped run 1's token");
+        assert!(crate::run_token::principal(&s, &run1.token).is_err(), "the requeue dropped run 1's token");
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
 
         // A sweep that read the request before the new claim leaves the new claim alone.
         sweep_one(&s, &stale, now_ms(), CLAIM_MS, 0);
         assert!(run_holds(&s, id, run2.run_id), "run 2 is still open");
-        let p2 = token_principal(&s, &run2.token).unwrap();
+        let p2 = crate::run_token::principal(&s, &run2.token).unwrap();
         assert_eq!(p2.ask_run(), Some(run2.run_id));
 
         // Even if run 1's token were still stored, it is bound to run 1: it does not act in run 2.
@@ -3698,15 +3537,15 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO ask_token (token_hash, ask_id, username, expires_ms, run_id) VALUES (?1, ?2, 'alice', ?3, ?4)",
+                "INSERT INTO run_token (token_hash, kind, ask_id, username, policy, ttl_ms, expires_ms, run_id) VALUES (?1, 'ask', ?2, 'alice', 'full', 60000, ?3, ?4)",
                 params![crate::auth::token_hash(&run1.token), id, now_ms() + 60_000, run1.run_id],
             )
             .unwrap();
-        assert!(token_principal(&s, &run1.token).is_err(), "run 1's token does not act in run 2");
+        assert!(crate::run_token::principal(&s, &run1.token).is_err(), "run 1's token does not act in run 2");
         assert_eq!(mcp_call(&s, &p1, "complete_ask", &json!({"result": "late"})).unwrap_err().0, StatusCode::CONFLICT);
         // Run 1 ending drops only its own token.
         release_run(&s, id, run1.run_id);
-        assert!(token_principal(&s, &run2.token).is_ok(), "run 2's token is kept");
+        assert!(crate::run_token::principal(&s, &run2.token).is_ok(), "run 2's token is kept");
         assert_eq!(mcp_call(&s, &p2, "complete_ask", &json!({"result": "run 2 answer"})).unwrap()["status"], "done");
         assert_eq!(load(&s, id).unwrap().unwrap().result, "run 2 answer");
     }
@@ -3731,22 +3570,22 @@ mod tests {
         let run1 = claim(&s, "external:t", None).unwrap().unwrap();
         cancel(&s, &boss, id, "stop").unwrap();
         assert_eq!(open_runs(&s), 0);
-        assert!(token_principal(&s, &run1.token).is_err());
+        assert!(crate::run_token::principal(&s, &run1.token).is_err());
         reopen(&s, &boss, id).unwrap();
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
-        assert!(run_holds(&s, id, run2.run_id) && token_principal(&s, &run2.token).is_ok());
+        assert!(run_holds(&s, id, run2.run_id) && crate::run_token::principal(&s, &run2.token).is_ok());
 
         // Finish: the same, and the rest of the ending (log, reply, card) runs after the lock is
         // released without touching the claim that follows a reopen.
         assert!(finish_claimed(&s, id, Some(run2.run_id), "done", "ok"));
         assert_eq!(open_runs(&s), 0);
-        assert!(token_principal(&s, &run2.token).is_err());
+        assert!(crate::run_token::principal(&s, &run2.token).is_err());
         reopen(&s, &boss, id).unwrap();
         let run3 = claim(&s, "external:t", None).unwrap().unwrap();
         finished(&s, id, "done", "ok");
         assert_eq!(open_runs(&s), 1);
         assert!(run_holds(&s, id, run3.run_id), "run 3 is still open");
-        let p3 = token_principal(&s, &run3.token).expect("run 3's token is intact");
+        let p3 = crate::run_token::principal(&s, &run3.token).expect("run 3's token is intact");
         assert_eq!(p3.ask_run(), Some(run3.run_id));
     }
 }

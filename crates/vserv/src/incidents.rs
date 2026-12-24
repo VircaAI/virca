@@ -28,7 +28,7 @@ use virca_incident::incident::{bundle, OpenRule};
 use virca_incident::{rules, Alert, Severity};
 use virca_proto::now_ms;
 
-mod actions;
+pub(crate) mod actions;
 mod intake;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
@@ -2007,6 +2007,65 @@ mod tests {
         );
         assert_eq!(action_rows()[0].1, "done");
         assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none(), "nothing left to claim");
+    }
+
+    #[test]
+    fn the_builtin_agent_handles_an_incident_end_to_end() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_tool_calls_resp, spawn_mock_llm};
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) =
+            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\"}\n");
+        let (base, mock) = spawn_mock_llm(2, |turn, _head, _body| match turn {
+            0 => (
+                200,
+                provider_tool_calls_resp(
+                    Provider::OpenAi,
+                    &[("t1", "get_incident", json!({})), ("t2", "note_incident", json!({"text": "looking at top"}))],
+                    100,
+                    20,
+                ),
+            ),
+            _ => (
+                200,
+                provider_tool_calls_resp(
+                    Provider::OpenAi,
+                    &[(
+                        "t3",
+                        "complete_incident",
+                        json!({"summary": "CPU back to normal", "outcome": "recovered", "actions": [{"what": "looked"}]}),
+                    )],
+                    120,
+                    30,
+                ),
+            ),
+        });
+        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
+        incident_at(&s, t0, "Critical");
+        let job = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("an AI action to claim");
+        let iid = job.incident_id;
+        tokio::runtime::Runtime::new().unwrap().block_on(actions::run_ai(&s, job));
+
+        let wire = mock.join().unwrap();
+        assert_eq!(wire.len(), 2, "two model calls");
+        let rows = action_rows();
+        assert_eq!(rows[0].1, "done", "{rows:?}");
+        assert!(rows[0].2.contains("recovered"), "{rows:?}");
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert!(rec["timeline"].to_string().contains("looking at top"), "the note is on the timeline");
+        // Every tool call and model call is audited as the incident processor acting for this incident.
+        let actor = format!("boss (incident #{iid}, ai agent)");
+        let audit = s.store.audit_recent(200).unwrap();
+        for tool in ["note_incident", "complete_incident"] {
+            assert!(
+                audit.iter().any(|e| e.action == "mcp.call" && e.target == tool && e.actor == actor),
+                "{tool} audited as {actor}: {:?}",
+                audit.iter().map(|e| (&e.actor, &e.action, &e.target)).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(audit.iter().filter(|e| e.action == "ai.call" && e.actor == actor).count(), 2);
     }
 
     #[test]

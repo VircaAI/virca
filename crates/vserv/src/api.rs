@@ -1436,6 +1436,40 @@ mod tests {
         (!r["isError"].as_bool().unwrap_or(true), parsed)
     }
 
+    #[tokio::test]
+    async fn a_run_token_calls_tools_over_mcp_only_within_its_policy_and_stops_with_its_run() {
+        let state = Arc::new(State::for_test());
+        state.store.create_user("alice", "h", "admin", 1).unwrap();
+        let ro = crate::run_token::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_ro", owner: "alice" },
+            crate::mcp::TaskToolPolicy::ReadOnlyAsk,
+            60_000,
+        )
+        .unwrap();
+        let listed = rpc(&state, &ro, "tools/list", json!({})).await;
+        let names: Vec<&str> =
+            listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"list_hosts"), "{names:?}");
+        assert!(!names.contains(&"create_action_group"), "a read-only token does not list write tools");
+        let (ok, v) = mcp(&state, &ro, "create_action_group", json!({"name": "g1", "os": "linux"})).await;
+        assert!(!ok && v.to_string().contains("tool_not_allowed"), "{v}");
+        assert!(state.store.groups().unwrap().is_empty());
+
+        let full = crate::run_token::Held::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_full", owner: "alice" },
+            crate::mcp::TaskToolPolicy::Full,
+        )
+        .unwrap();
+        let (ok, v) = mcp(&state, &full.token, "create_action_group", json!({"name": "g2", "os": "linux"})).await;
+        assert!(ok, "{v}");
+        let token = full.token.clone();
+        drop(full);
+        let gone = rpc(&state, &token, "tools/list", json!({})).await;
+        assert!(gone.to_string().contains("run token not valid"), "{gone}");
+    }
+
     async fn rpc(state: &Arc<State>, token: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let mut req = Request::builder()
@@ -2606,7 +2640,7 @@ mod tests {
         assert_eq!(claimed.id, ask_id);
 
         // The token principal for a webhook source must have all decision permissions stripped.
-        let principal = crate::ask::token_principal(&state, &claimed.token).unwrap();
+        let principal = crate::run_token::principal(&state, &claimed.token).unwrap();
         for perm in ["run.approve", "deploy.decide", "flow.review", "approval.trust"] {
             assert!(!principal.has(perm), "webhook ask must not hold {perm}");
         }

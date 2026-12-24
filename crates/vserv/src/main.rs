@@ -46,6 +46,7 @@ mod repo;
 mod requests;
 mod retention;
 mod review;
+mod run_token;
 mod runlog;
 mod schedules;
 mod secrets;
@@ -55,6 +56,8 @@ mod setup_cli;
 mod smtp;
 mod store;
 mod templates;
+#[cfg(test)]
+mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;

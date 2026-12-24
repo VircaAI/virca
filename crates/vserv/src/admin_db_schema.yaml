@@ -122,17 +122,22 @@ main:
       claimed_ms: {"kind": "timestamp_ms", "label": "Claimed ms"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
-  ask_token:
-    description: "Short-lived tokens for ask runners"
+  run_token:
+    description: "Short-lived tokens an AI run acts with (ask request, incident handling, Web AI chat run)"
     group: "Ask"
     screens: ["#settings/ask", "#ask"]
-    protected: "ask runner tokens"
+    protected: "AI run tokens"
     columns:
       token_hash: {"kind": "secret", "label": "Token hash"}
+      kind: {"kind": "enum", "label": "Kind", "values": ["ask", "incident", "thread"]}
       ask_id: {"kind": "integer", "label": "Ask id"}
-      username: {"kind": "text", "label": "Username"}
-      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
       run_id: {"kind": "integer", "label": "Run id", "description": "the ask_run this token was issued for"}
+      ref: {"kind": "text", "label": "Ref", "description": "incident_action id or ai_run id"}
+      subject: {"kind": "integer", "label": "Incident id"}
+      username: {"kind": "text", "label": "Username"}
+      policy: {"kind": "enum", "label": "Tool policy", "values": ["full", "read_only", "incident"]}
+      ttl_ms: {"kind": "duration_ms", "label": "Idle lifetime"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
   ask_run:
     description: "Attempts at answering an ask request"
     group: "Ask"

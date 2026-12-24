@@ -82,6 +82,25 @@ pub enum TaskToolPolicy {
 }
 
 impl TaskToolPolicy {
+    /// The stored name of a policy a run token can carry (`Categories` is not stored).
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            TaskToolPolicy::Full => Some("full"),
+            TaskToolPolicy::ReadOnlyAsk => Some("read_only"),
+            TaskToolPolicy::Incident => Some("incident"),
+            TaskToolPolicy::Categories(_) => None,
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "full" => Some(TaskToolPolicy::Full),
+            "read_only" => Some(TaskToolPolicy::ReadOnlyAsk),
+            "incident" => Some(TaskToolPolicy::Incident),
+            _ => None,
+        }
+    }
+
     pub fn allows(&self, meta: &ToolMeta) -> bool {
         match self {
             TaskToolPolicy::Full => true,
@@ -96,6 +115,7 @@ impl TaskToolPolicy {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolScope {
     /// Normal external MCP or interactive/propose Ask.
@@ -105,6 +125,7 @@ pub enum ToolScope {
     ReadOnlyAsk,
 }
 
+#[cfg(test)]
 impl ToolScope {
     pub fn into_policy(self) -> TaskToolPolicy {
         match self {
@@ -297,6 +318,7 @@ pub fn tools_for_policy(s: &State, p: &Principal, policy: TaskToolPolicy) -> Vec
         .collect()
 }
 
+#[cfg(test)]
 pub fn tools_for(s: &State, p: &Principal, scope: ToolScope) -> Vec<Value> {
     tools_for_policy(s, p, scope.into_policy())
 }
@@ -905,8 +927,8 @@ pub(crate) fn principal(s: &State, headers: &HeaderMap) -> Result<Principal, Str
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .ok_or("MCP token required")?;
-    if token.starts_with(crate::ask::TOKEN_PREFIX) {
-        return crate::ask::token_principal(s, token);
+    if token.starts_with(crate::run_token::TOKEN_PREFIX) {
+        return crate::run_token::principal(s, token);
     }
     let t = s.store.mcp_token_by_hash(&crate::auth::token_hash(token)).ok().flatten().ok_or("MCP token required")?;
     let now = now_ms();
@@ -948,7 +970,8 @@ pub fn check_tool_policy(p: &Principal, policy: TaskToolPolicy, name: &str) -> A
     Ok(())
 }
 
-/// Calls a tool with the full tool set (external MCP).
+/// Calls a tool with the full tool set.
+#[cfg(test)]
 pub async fn dispatch(s: &Arc<State>, p: &Principal, name: &str, args: &Value) -> ApiResult<Value> {
     dispatch_with_policy(s, p, TaskToolPolicy::Full, name, args).await
 }
@@ -1052,12 +1075,12 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
                 rpc_err(&id, -32602, &format!("unknown prompt: {name}"))
             }
         }
-        "tools/list" => rpc_ok(&id, json!({"tools": tools_for(&s, &p, ToolScope::Full)})),
+        "tools/list" => rpc_ok(&id, json!({"tools": tools_for_policy(&s, &p, p.policy)})),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_default();
             let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match dispatch(&s, &p, &name, &args).await {
+            let (text, is_error) = match dispatch_with_policy(&s, &p, p.policy, &name, &args).await {
                 Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
                 Err(e) => (e.1, true),
             };

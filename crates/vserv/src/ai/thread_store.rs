@@ -347,14 +347,15 @@ fn append_message(
 struct ThreadRunHooks {
     state: Arc<State>,
     run_id: String,
-    owner: String,
+    /// The run token this run acts with (deleted when the run ends).
+    token: String,
     principal: Arc<RwLock<Principal>>,
     trace_meta: crate::ai::trace_store::TraceRunMeta,
 }
 
 /// Whether a thread run may still act, checked before every model turn and every tool call: not
 /// canceled, and its owner can still act. Returns the owner's principal as it stands now.
-fn thread_run_principal(s: &State, run_id: &str, owner: &str) -> Result<Principal, String> {
+pub(crate) fn thread_run_principal(s: &State, run_id: &str, owner: &str) -> Result<Principal, String> {
     let stored_canceled = {
         let db = s.store.db.lock().unwrap();
         db.query_row("SELECT status FROM ai_run WHERE id=?1", [run_id], |r| r.get::<_, String>(0))
@@ -381,7 +382,7 @@ fn thread_run_principal(s: &State, run_id: &str, owner: &str) -> Result<Principa
 impl RunHooks for ThreadRunHooks {
     fn before_turn<'a>(&'a self, _turn: u32) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            *self.principal.write().unwrap() = thread_run_principal(&self.state, &self.run_id, &self.owner)?;
+            *self.principal.write().unwrap() = crate::run_token::principal(&self.state, &self.token)?;
             Ok(())
         })
     }
@@ -496,6 +497,20 @@ fn spawn_thread_run(
             profile,
             cancel: Some(cancel_rx),
         };
+        let held = match crate::run_token::Held::issue(
+            &s,
+            crate::run_token::RunRef::Thread { run_id: &run_id, owner: &owner },
+            crate::mcp::TaskToolPolicy::Full,
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = s.store.db.lock().unwrap().execute(
+                    "UPDATE ai_run SET status='failed', error=?2, ended_ms=?3 WHERE id=?1",
+                    params![run_id, format!("could not issue a run token: {e:#}"), now_ms()],
+                );
+                return;
+            }
+        };
         let executor = VservToolExecutor {
             state: s.clone(),
             principal: shared_p.clone(),
@@ -504,14 +519,14 @@ fn spawn_thread_run(
             interactive_tools: true,
             interceptor: None,
             guard: Some({
-                let (s, run_id, owner) = (s.clone(), run_id.clone(), owner.clone());
-                Arc::new(move || thread_run_principal(&s, &run_id, &owner))
+                let (s, token) = (s.clone(), held.token.clone());
+                Arc::new(move || crate::run_token::principal(&s, &token))
             }),
         };
         let hooks = ThreadRunHooks {
             state: s.clone(),
             run_id: run_id.clone(),
-            owner: owner.clone(),
+            token: held.token.clone(),
             principal: shared_p,
             trace_meta: crate::ai::trace_store::TraceRunMeta {
                 run_id: run_id.clone(),
@@ -1622,10 +1637,17 @@ mod tests {
         let s = Arc::new(State::for_test());
         s.store.create_user("alice", "h", "admin", 0).unwrap();
         let shared = Arc::new(RwLock::new(Principal::for_test(&s, "alice", "admin", false)));
+        let token = crate::run_token::issue(
+            &s,
+            crate::run_token::RunRef::Thread { run_id: "run_p08", owner: "alice" },
+            crate::mcp::TaskToolPolicy::Full,
+            60_000,
+        )
+        .unwrap();
         let hooks = ThreadRunHooks {
             state: s.clone(),
             run_id: "run_p08".into(),
-            owner: "alice".into(),
+            token,
             principal: shared.clone(),
             trace_meta: crate::ai::trace_store::TraceRunMeta {
                 run_id: "run_p08".into(),

@@ -1286,6 +1286,29 @@ mod durable_tests {
     "#;
 
     #[test]
+    fn a_live_flow_ai_ask_calls_the_model_and_is_audited_once() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_text_resp, spawn_mock_llm};
+        crate::secrets::init_for_test();
+        let (base, mock) =
+            spawn_mock_llm(1, |_, _, _| (200, provider_text_resp(Provider::OpenAi, "disk is fine", 7, 3)));
+        let s = Arc::new(State::for_test());
+        s.store.set_setting("llm.provider", "openai", "t", 1).unwrap();
+        s.store.set_setting("llm.base_url", &base, "t", 1).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ext =
+            LiveExt { state: s.clone(), rt: rt.handle().clone(), fw_exid: "fw-ai-1".into(), requester: "alice".into() };
+        let v = ext.ai("ask", "is the disk ok?", &serde_json::json!({})).unwrap();
+        assert_eq!(v, serde_json::json!("disk is fine"));
+        let wire = mock.join().unwrap();
+        assert!(wire[0].1.to_string().contains("is the disk ok?"), "the prompt reaches the model");
+        let audit = s.store.audit_recent(50).unwrap();
+        let calls: Vec<_> = audit.iter().filter(|e| e.action == "ai.call").collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].target, "fw-ai-1");
+    }
+
+    #[test]
     fn replay_returns_recorded_results_without_calling_the_live_host() {
         let f = Files::new();
         let sc = script(FLOW);

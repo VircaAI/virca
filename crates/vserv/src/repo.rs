@@ -189,6 +189,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::chat::SCHEMA)?;
     db.execute_batch(crate::notify::SCHEMA)?;
     db.execute_batch(crate::ask::SCHEMA)?;
+    db.execute_batch(crate::run_token::SCHEMA)?;
     db.execute_batch(crate::pages::SCHEMA)?;
     db.execute_batch(crate::llm::SCHEMA)?;
     db.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
@@ -228,7 +229,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE flow_run ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE flow_run ADD COLUMN pins TEXT NOT NULL DEFAULT 'null'",
         "ALTER TABLE flow_run ADD COLUMN resumed_ms INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE ask_token ADD COLUMN run_id INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE schedule ADD COLUMN delegated_by TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE ai_run ADD COLUMN requested_profile TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN bundle TEXT NOT NULL DEFAULT ''",

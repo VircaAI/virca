@@ -560,7 +560,7 @@ fn still_running(st: &Store, aid: i64) -> bool {
 /// The principal the built-in agent acts as right now: refused once the action stopped running,
 /// the processor was turned off, or the processor's principal can no longer act. Checked before
 /// each turn and again right before each tool call (the model may answer long after the turn began).
-pub(super) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id: i64) -> Result<Principal, String> {
+pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id: i64) -> Result<Principal, String> {
     let st = STORE.get().ok_or("incident store not initialized")?;
     if !still_running(st, aid) {
         return Err("incident action is no longer running".into());
@@ -577,9 +577,8 @@ pub(super) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
 
 struct IncidentRunHooks {
     state: Arc<State>,
-    who: String,
-    incident_id: i64,
-    aid: i64,
+    /// The run token this handling acts with (deleted when it ends).
+    token: String,
     group_key: String,
     principal: Arc<std::sync::RwLock<Principal>>,
     trace_meta: crate::ai::trace_store::TraceRunMeta,
@@ -588,7 +587,7 @@ struct IncidentRunHooks {
 impl virca_ai::RunHooks for IncidentRunHooks {
     fn before_turn<'a>(&'a self, _turn: u32) -> virca_ai::BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let p = incident_run_principal(&self.state, self.aid, &self.who, self.incident_id)?;
+            let p = crate::run_token::principal(&self.state, &self.token)?;
             *self.principal.write().unwrap() = p;
             Ok(())
         })
@@ -682,6 +681,17 @@ async fn run_builtin_ai(
         ui_blocks: Vec::new(),
     };
 
+    let held = match crate::run_token::Held::issue(
+        s,
+        crate::run_token::RunRef::Incident { action_id: aid, incident_id, who },
+        crate::mcp::TaskToolPolicy::Incident,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
+            return;
+        }
+    };
     let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
     let cfg = RuntimeConfig {
         run_id: trace_run_id.clone(),
@@ -710,15 +720,13 @@ async fn run_builtin_ai(
         interactive_tools: false,
         interceptor: None,
         guard: Some({
-            let (s, who) = (s.clone(), who.to_string());
-            Arc::new(move || incident_run_principal(&s, aid, &who, incident_id))
+            let (s, token) = (s.clone(), held.token.clone());
+            Arc::new(move || crate::run_token::principal(&s, &token))
         }),
     };
     let hooks = IncidentRunHooks {
         state: s.clone(),
-        who: who.to_string(),
-        incident_id,
-        aid,
+        token: held.token.clone(),
         group_key: group_key.to_string(),
         principal: shared_p,
         trace_meta: crate::ai::trace_store::TraceRunMeta {

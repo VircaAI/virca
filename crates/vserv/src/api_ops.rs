@@ -52,6 +52,9 @@ pub struct Principal {
     model: bool,
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
+    /// Tools this principal may call: `Full` for people and MCP tokens; a run token carries the
+    /// policy of the run it was issued for (read-only AI schedule, incident agent).
+    pub policy: crate::mcp::TaskToolPolicy,
 }
 
 impl Principal {
@@ -96,6 +99,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            policy: crate::mcp::TaskToolPolicy::Full,
         }
     }
 
@@ -110,6 +114,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            policy: crate::mcp::TaskToolPolicy::Full,
         }
     }
 
@@ -129,6 +134,7 @@ impl Principal {
             incident: None,
             model: true,
             external_runner: false,
+            policy: crate::mcp::TaskToolPolicy::Full,
         }
     }
 
@@ -146,6 +152,11 @@ impl Principal {
     }
 
     /// The same principal, marked as acting for an external runner rather than the built-in AI agent.
+    pub fn with_policy(mut self, policy: crate::mcp::TaskToolPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn by_external_runner(mut self, external: bool) -> Self {
         self.external_runner = external;
         self
@@ -180,6 +191,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            policy: crate::mcp::TaskToolPolicy::Full,
         }
     }
 
