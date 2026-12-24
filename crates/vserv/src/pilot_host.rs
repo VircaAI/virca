@@ -492,13 +492,16 @@ mod tests {
     use serde_json::json;
 
     /// A VPILOT pilot API server on a free loopback port, in this process.
-    async fn start_vpilot(secret: &str) -> (String, String, tokio::sync::oneshot::Sender<()>) {
+    async fn start_vpilot(secret: &str) -> (String, String, tokio::sync::oneshot::Sender<()>, std::path::PathBuf) {
         let keys = std::env::temp_dir().join(format!("vpilot-keys-{}", uuid::Uuid::new_v4()));
         let cert = vpilot::tls::load_or_create(&keys).unwrap();
         let fp = cert.fingerprint.clone();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let inner = Arc::new(vpilot::app::App::new(Arc::new(vpilot::state::State::for_test()), 4));
+        let logs = keys.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        inner.set_log_files(Some((logs.clone(), "vpilot".into())));
         let app = Arc::new(vpilot::app::Pilot(inner.clone()));
         let console = vpilot::console::router(inner, secret);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -510,13 +513,13 @@ mod tests {
             .await
             .unwrap();
         });
-        (addr, fp, tx)
+        (addr, fp, tx, logs)
     }
 
     #[tokio::test]
     async fn vserv_reaches_vpilot_with_the_secret_pins_its_certificate_and_skips_a_dead_one() {
         let secret = "0123456789abcdef0123";
-        let (addr, fp, _stop) = start_vpilot(secret).await;
+        let (addr, fp, _stop, _) = start_vpilot(secret).await;
         let dir = std::env::temp_dir().join(format!("vserv-pilot-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("conf")).unwrap();
         let conf_path = dir.join("conf/vserv.conf");
@@ -558,9 +561,9 @@ mod tests {
     }
 
     /// VSERV with a pool of a dead VPILOT and a live one over the network, and its router.
-    async fn console_setup(secret: &str) -> (Arc<State>, axum::Router, String) {
+    async fn console_setup(secret: &str) -> (Arc<State>, axum::Router, String, std::path::PathBuf) {
         crate::secrets::init_for_test();
-        let (addr, _fp, stop) = start_vpilot(secret).await;
+        let (addr, _fp, stop, logs) = start_vpilot(secret).await;
         std::mem::forget(stop);
         let dir = std::env::temp_dir().join(format!("vserv-console-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("conf")).unwrap();
@@ -572,7 +575,7 @@ mod tests {
         let _ = st.pilot.set(Arc::new(pool_from_conf(&conf, &dir, &conf_path).unwrap()));
         let s = Arc::new(st);
         let app = crate::api::router(s.clone());
-        (s, app, addr)
+        (s, app, addr, logs)
     }
 
     /// A session for a new user with `role`: (cookie, CSRF token).
@@ -617,7 +620,7 @@ mod tests {
     #[tokio::test]
     async fn the_vpilot_console_is_forwarded_only_for_pilot_permissions_with_csrf_and_audited_by_key_name() {
         let secret = "0123456789abcdef0123";
-        let (s, app, addr) = console_setup(secret).await;
+        let (s, app, addr, _) = console_setup(secret).await;
         let (admin, csrf) = login(&app, &s, "ada", "admin").await;
         let (viewer, _) = login(&app, &s, "vee", "viewer").await;
         let (setup, setup_csrf) = login(&app, &s, "sam", "ai-setup").await;
@@ -674,6 +677,58 @@ mod tests {
         assert!(line.target.contains("api_key") && line.target.contains("ask_wait_timeout_hours"), "{line:?}");
         assert!(!format!("{audit:?}").contains("sk-test-never"), "no value in VSERV's audit");
         assert!(s.store.setting("llm.api_key").unwrap().is_none(), "VSERV keeps no LLM key");
+    }
+
+    #[tokio::test]
+    async fn vpilot_logs_and_database_reach_admins_through_the_console_and_follow_streams() {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let secret = "0123456789abcdef0123";
+        let (s, app, _addr, logs) = console_setup(secret).await;
+        let day = logs.join("vpilot.log.2026-12-24");
+        std::fs::write(&day, "2026-12-24T00:00:00Z  INFO boot: started\n").unwrap();
+        let (admin, _) = login(&app, &s, "ada", "admin").await;
+        let (setup, _) = login(&app, &s, "sam", "ai-setup").await;
+        for uri in ["/pilot/1/api/logs", "/pilot/1/api/admin/db", "/pilot/1/api/logs/follow"] {
+            assert_eq!(
+                send(&app, "GET", uri, Some(&setup), &[], None).await.0,
+                axum::http::StatusCode::FORBIDDEN,
+                "{uri}"
+            );
+        }
+        let (st, _, v) = send(&app, "GET", "/pilot/1/api/logs", Some(&admin), &[], None).await;
+        assert_eq!((st, v["lines"][0]["text"].clone()), (axum::http::StatusCode::OK, json!("started")));
+        let (st, _, v) = send(&app, "GET", "/pilot/1/api/admin/db", Some(&admin), &[], None).await;
+        assert_eq!((st, v["databases"][0]["name"].clone()), (axum::http::StatusCode::OK, json!("pilot")));
+
+        // Follow: the forwarder streams each event as VPILOT writes it.
+        let req = axum::http::Request::get("/pilot/1/api/logs/follow")
+            .header("cookie", &admin)
+            .header("accept", "text/event-stream")
+            .extension(axum::extract::ConnectInfo("127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap()))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/event-stream"));
+        let mut body = res.into_body();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&day)
+            .unwrap()
+            .write_all(b"2026-12-24T00:00:05Z  WARN pilot: followed line\n")
+            .unwrap();
+        let mut seen = String::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !seen.contains("followed line") {
+            let frame = tokio::time::timeout_at(deadline, body.frame()).await.expect("event in time").unwrap().unwrap();
+            if let Ok(d) = frame.into_data() {
+                seen.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+        assert!(seen.contains("data:"), "{seen}");
     }
 
     #[tokio::test]

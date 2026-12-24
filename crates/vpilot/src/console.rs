@@ -56,6 +56,10 @@ pub fn router(app: Arc<App>, secret: &str) -> Router {
         .route("/pilot/api/routes", put(routes_update))
         .route("/pilot/api/traces", get(traces_list))
         .route("/pilot/api/traces/:id", get(trace_get))
+        .route("/pilot/api/admin/db", get(db_list))
+        .route("/pilot/api/admin/db/:db/:table/rows", get(db_rows))
+        .route("/pilot/api/logs", get(logs_page))
+        .route("/pilot/api/logs/follow", get(logs_follow))
         .route("/pilot/api/*rest", axum::routing::any(|| async { not_found() }))
         .route("/pilot", get(|| async { redirect_to_app() }))
         .route("/pilot/", get(index))
@@ -231,6 +235,69 @@ async fn traces_list(
 
 async fn trace_get(AxState(ctx): AxState<Ctx>, h: HeaderMap, Path(id): Path<String>) -> Response {
     call(&ctx, &h, method::TRACE_GET, &id, Value::Null, None).await
+}
+
+fn api_result(r: crate::api::ApiResult<Value>) -> Response {
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (e.0, Json(json!({"error": e.1}))).into_response(),
+    }
+}
+
+async fn db_list(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
+    api_result(crate::dbview::list(&ctx.app.state, &caller(&h)))
+}
+
+async fn db_rows(
+    AxState(ctx): AxState<Ctx>,
+    h: HeaderMap,
+    Path((db, table)): Path<(String, String)>,
+    Query(q): Query<crate::dbview::RowsQuery>,
+) -> Response {
+    if db != crate::dbview::DB {
+        return not_found();
+    }
+    api_result(crate::dbview::rows(&ctx.app.state, &caller(&h), &table, &q))
+}
+
+async fn logs_page(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<virca_log::reader::LogQuery>) -> Response {
+    api_result(crate::logview::page(&caller(&h), ctx.app.log_files(), &q))
+}
+
+/// Server-Sent Events of new log lines (`data:` one JSON line each), ending after
+/// [`crate::logview::FOLLOW_MAX`] or when the browser goes away.
+async fn logs_follow(
+    AxState(ctx): AxState<Ctx>,
+    h: HeaderMap,
+    Query(q): Query<virca_log::reader::LogQuery>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let mut follow = match crate::logview::Follow::start(&caller(&h), ctx.app.log_files(), q) {
+        Ok(f) => f,
+        Err(e) => return (e.0, Json(json!({"error": e.1}))).into_response(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        while !follow.expired() && !tx.is_closed() {
+            tick.tick().await;
+            let (f, lines) = tokio::task::spawn_blocking(move || {
+                let lines = follow.poll();
+                (follow, lines)
+            })
+            .await
+            .expect("log poll");
+            follow = f;
+            for l in lines {
+                let ev = Event::default().data(serde_json::to_string(&l).unwrap_or_default());
+                if tx.send(Ok(ev)).await.is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(Ok(Event::default().event("end").data("{}"))).await;
+    });
+    Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx)).keep_alive(KeepAlive::default()).into_response()
 }
 
 // ---- web app ---------------------------------------------------------------------------------

@@ -24,15 +24,31 @@ pub struct App {
     running: AtomicU32,
     /// How VPILOT reaches VSERV's MCP (HTTP to `vserv.mcp.url`; in-process in VSERV's tests).
     mcp: std::sync::Mutex<Option<Arc<dyn crate::mcp::McpTransport>>>,
+    /// Folder and stem of VPILOT's daily log files, for the console's log viewer (None: no file log).
+    log_files: std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
 }
 
 impl App {
     pub fn new(state: Arc<State>, max_running: u32) -> Self {
-        App { state, max_running: max_running.max(1), running: AtomicU32::new(0), mcp: Default::default() }
+        App {
+            state,
+            max_running: max_running.max(1),
+            running: AtomicU32::new(0),
+            mcp: Default::default(),
+            log_files: Default::default(),
+        }
     }
 
     pub fn set_mcp(&self, t: Arc<dyn crate::mcp::McpTransport>) {
         *self.mcp.lock().unwrap() = Some(t);
+    }
+
+    pub fn set_log_files(&self, files: Option<(std::path::PathBuf, String)>) {
+        *self.log_files.lock().unwrap() = files;
+    }
+
+    pub fn log_files(&self) -> Option<(std::path::PathBuf, String)> {
+        self.log_files.lock().unwrap().clone()
     }
 
     pub fn has_mcp(&self) -> bool {
