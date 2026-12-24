@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! VSERV's side of the VPILOT boundary (M0: same process).
 //!
-//! - [`Pool`]: the VPILOTs VSERV sends AI work to over the pilot API (`pilot.addrs`, or the VPILOT in
-//!   this home: `conf/vpilot.conf`), round robin, the next one when one is down or busy.
+//! - [`Pool`]: the AI runners (VPILOTs) VSERV sends AI work to over the pilot API, the enabled rows
+//!   of the `ai_runner` table ([`crate::ai_runners`]), round robin, the next one when one is down or
+//!   busy. Reloaded when the table changes, without a restart.
 //! - [`InProcessMcp`]: the MCP transport VPILOT code uses inside vserv. It answers through the same
 //!   function as `POST /mcp` ([`crate::mcp::rpc`]), so tokens, tool policies and audit are exactly
 //!   those an external MCP client gets.
@@ -16,12 +17,16 @@ use vpilot::mcp::{McpError, McpTransport};
 use crate::registry::State;
 
 pub struct Pool {
-    nodes: Vec<Node>,
+    nodes: std::sync::RwLock<Vec<Arc<Node>>>,
     next: std::sync::atomic::AtomicUsize,
+    /// Calls that would reach a runner (not counting the AI summary and health), for tests that
+    /// prove a path refused before contacting one.
+    #[cfg(test)]
+    pub work_calls: std::sync::atomic::AtomicUsize,
 }
 
 /// One VPILOT: over the pilot API, or in this process (tests; no network, same handler).
-enum Node {
+pub(crate) enum Node {
     Remote(Box<vpilot::client::Client>),
     #[cfg_attr(not(test), allow(dead_code))]
     Local(Arc<vpilot::app::App>),
@@ -46,94 +51,58 @@ fn status_error(s: tonic::Status) -> vpilot::client::CallError {
     }
 }
 
-/// Where VSERV finds its VPILOTs: `pilot.addrs` / `pilot.secret` / `pilot.tls.fingerprint` (one
-/// fingerprint per address, same order) in vserv.conf, or, when `pilot.addrs` is empty, the VPILOT
-/// of this home (`conf/vpilot.conf`: `listen`, `pilot.secret`). None: no VPILOT, AI is unavailable.
-pub fn pool_from_conf(conf: &virca_conf::Conf, home: &std::path::Path, conf_path: &std::path::Path) -> Option<Pool> {
-    let mut addrs: Vec<String> =
-        conf.get_list("pilot.addrs").iter().map(|a| vpilot::tls::bare_addr(a).to_string()).collect();
-    let mut secret = conf.get_or("pilot.secret", "").trim().to_string();
-    if addrs.is_empty() {
-        let local = virca_conf::Conf::load(home.join("conf").join("vpilot.conf")).ok()?;
-        addrs = vec![local.get_or("listen", "127.0.0.1:7802").trim().to_string()];
-        if secret.is_empty() {
-            secret = local.get_or("pilot.secret", "").trim().to_string();
-        }
-    }
-    if addrs.is_empty() || secret.is_empty() {
-        return None;
-    }
-    let pins = conf.get_list("pilot.tls.fingerprint");
-    // A CA (pilot.tls.ca) instead of pinned fingerprints, for VPILOTs with their own certificates.
-    let ca = conf.get_or("pilot.tls.ca", "").trim().to_string();
-    let trust = if ca.is_empty() {
-        vpilot::tls::Trust::Pin
-    } else {
-        let path = if std::path::Path::new(&ca).is_absolute() { ca.clone().into() } else { home.join(&ca) };
-        match vpilot::tls::load_ca(&path) {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!(target: "pilot", error = %format!("{e:#}"), "pilot.tls.ca cannot be read: no VPILOT is used");
-                return None;
-            }
-        }
-    };
-    let n = addrs.len();
-    let nodes = addrs
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let path = conf_path.to_path_buf();
-            let all = addrs.clone();
-            Node::Remote(Box::new(
-                vpilot::client::Client::new(
-                    a,
-                    &secret,
-                    pins.get(i).cloned(),
-                    Box::new(move |addr, fp| save_pin(&path, &all, n, addr, fp)),
-                )
-                .with_trust(trust.clone()),
-            ))
-        })
-        .collect();
-    Some(Pool { nodes, next: Default::default() })
-}
-
-/// Pins the fingerprint a VPILOT presented on first contact in vserv.conf (`pilot.tls.fingerprint`,
-/// one per address), keeping the file's comments.
-fn save_pin(conf_path: &std::path::Path, addrs: &[String], n: usize, addr: &str, fp: &str) {
-    let text = std::fs::read_to_string(conf_path).unwrap_or_default();
-    let cur =
-        virca_conf::Conf::parse(&text, "vserv.conf").map(|c| c.get_list("pilot.tls.fingerprint")).unwrap_or_default();
-    let mut pins: Vec<String> = (0..n).map(|i| cur.get(i).cloned().unwrap_or_default()).collect();
-    if let Some(i) = addrs.iter().position(|a| a == addr) {
-        pins[i] = fp.to_string();
-    }
-    let out = crate::setup_cli::set_key(&text, "pilot.tls.fingerprint", &pins.join(","));
-    match std::fs::write(conf_path, out) {
-        Ok(()) => {
-            tracing::info!(target: "pilot", %addr, fingerprint = %fp, "pinned the VPILOT certificate (pilot.tls.fingerprint)")
-        }
-        Err(e) => tracing::warn!(target: "pilot", %addr, error = %e, "could not save pilot.tls.fingerprint"),
-    }
+/// A runner node over the pilot API. `on_pin` is told the fingerprint a runner presented on first
+/// contact when nothing was pinned.
+pub(crate) fn remote_node(
+    addr: &str,
+    secret: &str,
+    pinned: Option<String>,
+    trust: vpilot::tls::Trust,
+    on_pin: vpilot::client::OnPin,
+) -> Node {
+    Node::Remote(Box::new(
+        vpilot::client::Client::new(vpilot::tls::bare_addr(addr), secret, pinned, on_pin).with_trust(trust),
+    ))
 }
 
 impl Pool {
     /// A pool of one VPILOT in this process (tests).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn local(app: Arc<vpilot::app::App>) -> Pool {
-        Pool { nodes: vec![Node::Local(app)], next: Default::default() }
+        Pool::of(vec![Node::Local(app)])
+    }
+
+    pub(crate) fn of(nodes: Vec<Node>) -> Pool {
+        Pool {
+            nodes: std::sync::RwLock::new(nodes.into_iter().map(Arc::new).collect()),
+            next: Default::default(),
+            #[cfg(test)]
+            work_calls: Default::default(),
+        }
+    }
+
+    /// Replaces the runners (after the `ai_runner` table changed); calls already running finish.
+    pub(crate) fn replace(&self, nodes: Vec<Node>) {
+        *self.nodes.write().unwrap() = nodes.into_iter().map(Arc::new).collect();
+    }
+
+    fn snapshot(&self) -> Vec<Arc<Node>> {
+        self.nodes.read().unwrap().clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.read().unwrap().is_empty()
     }
 
     pub fn addrs(&self) -> Vec<String> {
-        self.nodes.iter().map(Node::addr).collect()
+        self.snapshot().iter().map(|n| n.addr()).collect()
     }
 
     /// Gives a VPILOT in this process the way back into this VSERV's MCP (a remote VPILOT has its
     /// own `vserv.mcp.url`). Weak, so the state and its pool do not keep each other alive.
     pub fn ensure_local_mcp(&self, s: &Arc<State>) {
-        for n in &self.nodes {
-            if let Node::Local(app) = n {
+        for n in self.snapshot() {
+            if let Node::Local(app) = n.as_ref() {
                 if !app.has_mcp() {
                     app.set_mcp(Arc::new(WeakMcp(Arc::downgrade(s))));
                 }
@@ -143,9 +112,17 @@ impl Pool {
 
     /// The AI summary now, when the VPILOT is in this process (no cache needed).
     pub fn local_info(&self) -> Option<vpilot::wire::AiInfo> {
-        match self.nodes.first() {
+        match self.snapshot().first().map(|n| n.as_ref()) {
             Some(Node::Local(app)) => Some(app.ai_info()),
             _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    fn count(&self, method: &str) {
+        use virca_proto::pilot::method as m;
+        if method != m::AI_INFO && method != m::HEALTH {
+            self.work_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -167,11 +144,14 @@ impl Pool {
         use tokio_stream::StreamExt;
         use vpilot::client::CallError;
         use vpilot::server::Handler;
-        let n = self.nodes.len();
+        #[cfg(test)]
+        self.count(method);
+        let nodes = self.snapshot();
+        let n = nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut last = CallError::Unavailable("no VPILOT configured".into());
+        let mut last = CallError::Unavailable("no AI runner is enabled".into());
         for k in 0..n {
-            let r: Result<BodyStream, CallError> = match &self.nodes[(start + k) % n] {
+            let r: Result<BodyStream, CallError> = match nodes[(start + k) % n].as_ref() {
                 Node::Remote(c) => c
                     .stream(method, body.clone())
                     .await
@@ -198,11 +178,14 @@ impl Pool {
         timeout: Option<std::time::Duration>,
     ) -> Result<String, vpilot::client::CallError> {
         use vpilot::client::CallError;
-        let n = self.nodes.len();
+        #[cfg(test)]
+        self.count(method);
+        let nodes = self.snapshot();
+        let n = nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut last = CallError::Unavailable("no VPILOT configured".into());
+        let mut last = CallError::Unavailable("no AI runner is enabled".into());
         for k in 0..n {
-            let node = &self.nodes[(start + k) % n];
+            let node = nodes[(start + k) % n].as_ref();
             match Self::call_node(node, method, body.clone(), timeout).await {
                 Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => {
                     tracing::debug!(target: "pilot", addr = %node.addr(), error = %e, "trying the next VPILOT");
@@ -217,9 +200,9 @@ impl Pool {
     /// Health of every VPILOT, for the status screen.
     pub async fn health(&self) -> Vec<(String, Result<virca_proto::pilot::HealthResp, String>)> {
         let mut out = Vec::new();
-        for node in &self.nodes {
+        for node in self.snapshot() {
             let r = Self::call_node(
-                node,
+                &node,
                 virca_proto::pilot::method::HEALTH,
                 "{}".into(),
                 Some(std::time::Duration::from_secs(3)),
@@ -233,11 +216,20 @@ impl Pool {
     }
 }
 
-/// The VPILOT pool, or why AI work cannot be sent anywhere.
+/// The runner pool, or why AI work cannot be sent anywhere.
 pub fn pool(s: &State) -> Result<&Arc<Pool>, String> {
     s.pilot
         .get()
-        .ok_or_else(|| "ai_unavailable: no VPILOT is configured (pilot.addrs, or conf/vpilot.conf in this home)".into())
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "ai_unavailable: no AI runner is enabled (Settings -> AI runners)".into())
+}
+
+/// Health of one node (the runners page's Test button).
+pub(crate) async fn node_health(node: &Node) -> Result<virca_proto::pilot::HealthResp, String> {
+    Pool::call_node(node, virca_proto::pilot::method::HEALTH, "{}".into(), Some(std::time::Duration::from_secs(3)))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_str(&b).map_err(|e| e.to_string()))
 }
 
 /// `GET /api/pilot/status`: each VPILOT and whether it answers (version, runs, limit).
@@ -363,10 +355,11 @@ async fn console(
     let Ok(pool) = pool(&s) else {
         return console_error(StatusCode::SERVICE_UNAVAILABLE, "no VPILOT is configured");
     };
-    let Some(node) = pool.nodes.get(index) else {
+    let nodes = pool.snapshot();
+    let Some(node) = nodes.get(index).cloned() else {
         return console_error(
             StatusCode::NOT_FOUND,
-            format!("no VPILOT #{index} (pilot.addrs has {})", pool.nodes.len()),
+            format!("no AI runner #{index} (Settings -> AI runners has {} enabled)", nodes.len()),
         );
     };
     let mut perms: Vec<String> = vec!["view".into(), "trace.all".into()];
@@ -395,14 +388,14 @@ async fn console(
         headers.insert(NODE_HEADER, v);
     }
 
-    let res: axum::response::Response = match node {
+    let res: axum::response::Response = match node.as_ref() {
         Node::Remote(c) => {
             let (http, base) = match c.http().await {
                 Ok(h) => h,
                 Err(e) => return console_error(StatusCode::BAD_GATEWAY, e.to_string()),
             };
             let Ok(secret) = HeaderValue::from_str(c.secret()) else {
-                return console_error(StatusCode::INTERNAL_SERVER_ERROR, "pilot.secret is not a header value");
+                return console_error(StatusCode::INTERNAL_SERVER_ERROR, "the runner's secret is not a header value");
             };
             headers.insert(SECRET_HEADER, secret);
             let sent =
@@ -518,24 +511,34 @@ mod tests {
 
     #[tokio::test]
     async fn vserv_reaches_vpilot_with_the_secret_pins_its_certificate_and_skips_a_dead_one() {
+        crate::secrets::init_for_test();
         let secret = "0123456789abcdef0123";
         let (addr, fp, _stop, _) = start_vpilot(secret).await;
-        let dir = std::env::temp_dir().join(format!("vserv-pilot-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("conf")).unwrap();
-        let conf_path = dir.join("conf/vserv.conf");
-        // A dead VPILOT first, then the live one.
-        let text = format!("# keep me\npilot.addrs=127.0.0.1:1,{addr}\npilot.secret={secret}\n");
-        std::fs::write(&conf_path, &text).unwrap();
-        let conf = virca_conf::Conf::load(&conf_path).unwrap();
-        let pool = pool_from_conf(&conf, &dir, &conf_path).unwrap();
+        // Two runners from the table: a dead one first, then the live one.
+        let s = Arc::new(State::for_test());
+        let _ = s.store.create_user("boss", "x", "admin", 0);
+        let admin = crate::api_ops::Principal::for_test(&s, "boss", "admin", false);
+        let body = |a: &str| crate::ai_runners::RunnerBody {
+            addr: a.into(),
+            secret: Some(secret.into()),
+            ..Default::default()
+        };
+        crate::ai_runners::put_runner(&s, &admin, "dead", &body("127.0.0.1:1")).unwrap();
+        crate::ai_runners::put_runner(&s, &admin, "live", &body(&addr)).unwrap();
+        let pool = s.pilot.get().unwrap().clone();
         for _ in 0..2 {
             let r = pool.call(virca_proto::pilot::method::HEALTH, "{}".into(), None).await.unwrap();
             let h: virca_proto::pilot::HealthResp = serde_json::from_str(&r).unwrap();
             assert_eq!((h.api_version, h.max_running), (virca_proto::pilot::API_VERSION, 4));
         }
-        let saved = std::fs::read_to_string(&conf_path).unwrap();
-        assert!(saved.starts_with("# keep me"), "comments kept: {saved}");
-        assert!(saved.contains(&format!("pilot.tls.fingerprint=,{fp}")), "pinned on first contact: {saved}");
+        let pinned: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT fingerprint FROM ai_runner WHERE name='live'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pinned, fp, "pinned on first contact, in the runner table");
         let health = pool.health().await;
         assert!(health[0].1.is_err() && health[1].1.is_ok(), "{health:?}");
 
@@ -547,7 +550,6 @@ mod tests {
         let other = vpilot::client::Client::new(&addr, secret, Some("00".repeat(32)), Box::new(|_, _| {}));
         let e = other.call(virca_proto::pilot::method::HEALTH, "{}".into(), None).await.unwrap_err();
         assert!(matches!(e, vpilot::client::CallError::Unavailable(ref m) if m.contains("pinned")), "{e:?}");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -565,15 +567,13 @@ mod tests {
         crate::secrets::init_for_test();
         let (addr, _fp, stop, logs) = start_vpilot(secret).await;
         std::mem::forget(stop);
-        let dir = std::env::temp_dir().join(format!("vserv-console-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("conf")).unwrap();
-        let conf_path = dir.join("conf/vserv.conf");
-        std::fs::write(&conf_path, format!("pilot.addrs=127.0.0.1:1,https://{addr}\npilot.secret={secret}\n")).unwrap();
-        let conf = virca_conf::Conf::load(&conf_path).unwrap();
-        let mut st = State::for_test();
-        st.pilot.take();
-        let _ = st.pilot.set(Arc::new(pool_from_conf(&conf, &dir, &conf_path).unwrap()));
-        let s = Arc::new(st);
+        let s = Arc::new(State::for_test());
+        let _ = s.store.create_user("root", "x", "admin", 0);
+        let admin = crate::api_ops::Principal::for_test(&s, "root", "admin", false);
+        for (name, a) in [("dead", "127.0.0.1:1".to_string()), ("live", format!("https://{addr}"))] {
+            let b = crate::ai_runners::RunnerBody { addr: a, secret: Some(secret.into()), ..Default::default() };
+            crate::ai_runners::put_runner(&s, &admin, name, &b).unwrap();
+        }
         let app = crate::api::router(s.clone());
         (s, app, addr, logs)
     }
@@ -751,21 +751,6 @@ mod tests {
         drop(held);
         let gone = vpilot::mcp::McpClient::new(http, token);
         assert!(matches!(gone.tools_list().await, Err(McpError::Unauthorized(m)) if m.contains("has ended")));
-    }
-
-    #[test]
-    fn the_vpilot_of_this_home_is_found_without_settings_in_vserv_conf() {
-        let dir = std::env::temp_dir().join(format!("vserv-pilot-home-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(dir.join("conf")).unwrap();
-        std::fs::write(dir.join("conf/vpilot.conf"), "listen=127.0.0.1:7999\npilot.secret=abcdefabcdefabcdef\n")
-            .unwrap();
-        std::fs::write(dir.join("conf/vserv.conf"), "http.port=7801\n").unwrap();
-        let conf = virca_conf::Conf::load(dir.join("conf/vserv.conf")).unwrap();
-        let pool = pool_from_conf(&conf, &dir, &dir.join("conf/vserv.conf")).unwrap();
-        assert_eq!(pool.addrs(), ["127.0.0.1:7999"]);
-        std::fs::remove_file(dir.join("conf/vpilot.conf")).unwrap();
-        assert!(pool_from_conf(&conf, &dir, &dir.join("conf/vserv.conf")).is_none(), "no VPILOT: AI unavailable");
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]

@@ -111,7 +111,7 @@ describe("Governance & Settings (PR7)", () => {
     expect(screen.queryByRole("button", { name: "AI" })).not.toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Settings navigation" });
     expect(screen.getByText("Connections")).toBeInTheDocument();
-    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(5);
+    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(6);
     expect(screen.getByRole("button", { name: "Roles and permissions" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Action log limits" })).toBeInTheDocument();

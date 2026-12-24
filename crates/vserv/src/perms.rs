@@ -99,7 +99,14 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     (
         "pilot.manage",
         "AI",
-        "Change AI settings in the VPILOT console: LLM keys, profiles, routes, budgets, the AI switch",
+        "Change AI settings in the VPILOT console: LLM keys, profiles, routes, budgets",
+        false,
+        true,
+    ),
+    (
+        "ai.runners.manage",
+        "AI",
+        "Register and change the AI runners VIRCA sends AI work to (addresses, trust, secrets) and turn all AI on or off",
         false,
         true,
     ),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! AI settings as VSERV sees them. VPILOT owns them all, the admin switch (`ai.enabled`) included,
-//! and people change them in the VPILOT console (`/pilot/`). VSERV keeps a summary of them
+//! AI settings as VSERV sees them. The one AI switch (`ai.enabled`) is VSERV's own setting
+//! (Settings -> AI runners); everything else is VPILOT's, changed in the VPILOT console (`/pilot/`).
+//! VSERV keeps a summary of VPILOT's settings
 //! (`ai.info`): the switch, limits, which task routes can run, the shared provider and model, the
 //! profiles.
 //!
@@ -19,14 +20,28 @@ use crate::registry::State;
 
 /// The one "no key" reason, everywhere AI is refused for it.
 pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in VPILOT console -> AI settings";
-/// The one "an admin turned AI off" reason, checked before profiles and budgets everywhere.
-pub const AI_DISABLED: &str = "ai disabled: an admin turned AI off in VPILOT console -> AI settings";
+/// The one "an admin turned AI off" reason, checked before anything contacts an AI runner.
+pub const AI_DISABLED: &str = "ai disabled: AI is turned off in VIRCA (Settings -> AI runners)";
+/// VSERV's setting for the one AI switch (default on).
+pub const AI_ENABLED_KEY: &str = "ai.enabled";
 /// VSERV cannot reach a VPILOT, so no AI work can run.
 pub const AI_UNAVAILABLE: &str = "ai unavailable: VPILOT is not reachable (bin/virca.sh status vpilot)";
-/// Whether an admin left AI on (VPILOT console). Read from VPILOT's summary, refreshed every few
-/// seconds; while VPILOT has not answered, on (the next check, [`ai_gate`], says unavailable).
+/// Whether AI is on in VIRCA. Every path that would call a model checks it first and refuses
+/// without contacting a runner.
 pub fn ai_enabled(s: &State) -> bool {
-    info(s).is_none_or(|i| i.ai_enabled)
+    s.store.setting(AI_ENABLED_KEY).ok().flatten().as_deref() != Some("false")
+}
+
+/// Turns all AI on or off (`ai.runners.manage`), audited as `ai.enabled`.
+pub fn set_ai_enabled(s: &State, p: &crate::api_ops::Principal, on: bool) -> crate::api::ApiResult<serde_json::Value> {
+    p.need("ai.runners.manage")?;
+    let now = virca_proto::now_ms();
+    s.store.set_setting(AI_ENABLED_KEY, if on { "true" } else { "false" }, &p.who(), now)?;
+    s.store.audit(&p.who(), "ai.enabled", "", if on { "on" } else { "off" }, now);
+    if on {
+        crate::ask::wake();
+    }
+    Ok(serde_json::json!({"ai_enabled": on}))
 }
 
 /// VPILOT's AI summary now: fresh from a VPILOT in this process, else the last one fetched (None:

@@ -142,6 +142,13 @@ export function OverviewPage({ me }: RoutePageProps) {
 
   return (
     <PageLayout archetype="dashboard" className="space-y-5" data-testid="overview-page">
+      {d.ai_enabled === false && (
+        <div role="alert" className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn-ink)]">
+          <strong>AI is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
+          ActionBooks and ActionFlows are refused until an admin turns it on
+          {me.permissions.includes("ai.runners.manage") ? <> in <a className="font-medium underline" href="#settings/airunners">Settings → AI runners</a></> : ""}.
+        </div>
+      )}
       {/* Typographic 4-KPI Strip (Prototype A + DS1-DS5) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <KpiCard href={canOpenInbox ? "#decisions" : undefined}>

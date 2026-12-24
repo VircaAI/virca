@@ -175,7 +175,7 @@ export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?:
   const tone: BadgeTone =
     status === "started"
       ? "ok"
-      : ["failed", "approval_expired", "role_exceeded", "owner_inactive"].includes(status)
+      : ["failed", "approval_expired", "role_exceeded", "owner_inactive", "ai_disabled"].includes(status)
         ? "danger"
         : "warn";
   return <Badge tone={tone}>{status.replace(/_/g, " ")}</Badge>;

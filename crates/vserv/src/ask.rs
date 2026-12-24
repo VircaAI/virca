@@ -2099,7 +2099,7 @@ mod tests {
             },
         )
         .unwrap();
-        s.store.set_pilot_setting("ai.enabled", "false", "t", 1).unwrap();
+        s.store.set_setting("ai.enabled", "false", "t", 1).unwrap();
         let e = require_ai(&s).unwrap_err();
         assert_eq!((e.0, e.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, crate::ai::profiles::AI_DISABLED));
         assert!(!runner_available(&s));

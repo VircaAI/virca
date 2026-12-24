@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS schedule_run (
   schedule_id TEXT NOT NULL,
   planned_ms  INTEGER NOT NULL,
   fired_ms    INTEGER NOT NULL,
-  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | failed
+  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed
   ref         TEXT NOT NULL DEFAULT '',
   detail      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (schedule_id, planned_ms)
@@ -1127,6 +1127,10 @@ async fn run_decided(
 async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, String, String) {
     let pinned = sch.approval_state == "approved";
     if sch.kind == "ask" {
+        // AI turned off in VIRCA: skipped with its own status, before anything contacts a runner.
+        if !crate::ai::profiles::ai_enabled(s) {
+            return ("ai_disabled".into(), String::new(), crate::ai::profiles::AI_DISABLED.into());
+        }
         if let Err(why) = crate::ai::profiles::ai_gate(s, "ask_ticket") {
             return ("failed".into(), String::new(), why.into());
         }
@@ -1900,12 +1904,12 @@ mod tests {
 
         crate::ask::enable_builtin_for_test(&s);
         // Turned off by an admin: refused with the off reason before anything else.
-        s.store.set_pilot_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
+        s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         fire(&s, cur, now_ms() + 1).await;
         let cur = s.store.schedule("as_tok").unwrap().unwrap();
-        assert_eq!(cur.last_status, "failed");
+        assert_eq!(cur.last_status, "ai_disabled");
         assert!(cur.last_detail.contains("ai disabled"), "{}", cur.last_detail);
-        s.store.set_pilot_setting("ai.enabled", "true", "boss", now_ms()).unwrap();
+        s.store.set_setting("ai.enabled", "true", "boss", now_ms()).unwrap();
 
         // The Ask is requested by the token; its runner acts as the token, within its role's run ceiling.
         fire(&s, cur, now_ms() + 2).await;

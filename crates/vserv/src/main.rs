@@ -4,6 +4,7 @@ mod action_logs;
 mod admin;
 mod admin_db_schema;
 mod ai;
+mod ai_runners;
 mod api;
 mod api_ops;
 mod approval;
@@ -240,14 +241,14 @@ fn main() -> anyhow::Result<()> {
                 crate::chat::purge_seen_events(&purge, now - 24 * 3_600_000);
             }
         });
-        match crate::pilot_host::pool_from_conf(&conf, &home, &conf_path) {
-            Some(p) => {
-                tracing::info!(target: "boot", vpilot = ?p.addrs(), "AI work goes to VPILOT");
-                let _ = state.pilot.set(Arc::new(p));
-                crate::ai::profiles::spawn_refresh(state.clone());
-            }
-            None => tracing::info!(target: "boot", "no VPILOT configured: AI features are unavailable"),
+        // AI runners: the table (seeded once from this home's conf/vpilot.conf) makes the pool.
+        crate::ai_runners::seed_local(&state, &home);
+        crate::ai_runners::reload(&state);
+        match crate::pilot_host::pool(&state) {
+            Ok(p) => tracing::info!(target: "boot", runners = ?p.addrs(), "AI work goes to the enabled AI runners"),
+            Err(_) => tracing::info!(target: "boot", "no AI runner is enabled: AI features are unavailable (Settings -> AI runners)"),
         }
+        crate::ai::profiles::spawn_refresh(state.clone());
         crate::schedules::spawn(state.clone());
         crate::chat::spawn(state.clone());
         crate::chat_socket::spawn(state.clone());

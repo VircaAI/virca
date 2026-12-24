@@ -28,7 +28,6 @@ const ACTION_LABEL: Record<string, string> = {
   "llm.key_removed": "API key removed",
   "llm.test": "Connection tested",
   "llm.models": "Models listed",
-  "ai.enabled": "AI turned on or off",
   "ai.profile.upsert": "Profile saved",
   "ai.profile.delete": "Profile deleted",
   "ai.routes.update": "Routing changed",

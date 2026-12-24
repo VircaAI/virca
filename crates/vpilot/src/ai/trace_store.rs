@@ -308,11 +308,10 @@ pub fn audit_ai_call(
     s.store.audit(actor, "ai.call", target, &detail, now_ms());
 }
 
-/// Whether a turn record stands for a model API call: limit and budget stops, and AI switched off
-/// or not configured, are refused before any call.
+/// Whether a turn record stands for a model API call: limit and budget stops, and AI not
+/// configured, are refused before any call.
 pub fn turn_made_a_call(tr: &virca_ai::TurnTrace) -> bool {
     !matches!(tr.stop_reason.as_str(), "limit_exceeded" | "budget_exceeded")
-        && !tr.error.contains(crate::ai::profiles::AI_DISABLED)
         && !tr.error.contains(crate::ai::profiles::AI_NOT_CONFIGURED)
 }
 

@@ -1,0 +1,483 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! AI runners: where VSERV sends AI work (VPILOTs today; the wording stays agent-agnostic), and the
+//! one AI switch. Settings -> AI runners (`ai.runners.manage`, admin only).
+//!
+//! The `ai_runner` table is the only source: name, address, TLS trust (a pinned certificate
+//! fingerprint, captured on first contact when empty, or a CA file), the shared secret (sealed
+//! with VSERV's key, never returned) and enabled. The enabled runners make the [`Pool`] VSERV
+//! calls round robin; any change reloads it without a restart. On first start the table is seeded
+//! with one runner, `local`, from this home's `conf/vpilot.conf` (listen address and secret).
+
+use std::sync::{Arc, Weak};
+
+use axum::extract::{Path, State as AxState};
+use axum::http::StatusCode;
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use virca_proto::now_ms;
+
+use crate::api::{err, ApiResult, Auth};
+use crate::api_ops::Principal;
+use crate::pilot_host::{remote_node, Node};
+use crate::registry::State;
+
+pub const PERM: &str = "ai.runners.manage";
+const SEEDED: &str = "ai.runners.seeded";
+
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS ai_runner (
+  name          TEXT PRIMARY KEY,
+  addr          TEXT NOT NULL,
+  fingerprint   TEXT NOT NULL DEFAULT '',
+  ca_path       TEXT NOT NULL DEFAULT '',
+  secret_sealed TEXT NOT NULL DEFAULT '',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  created_ms    INTEGER NOT NULL DEFAULT 0,
+  updated_by    TEXT NOT NULL DEFAULT '',
+  updated_ms    INTEGER NOT NULL DEFAULT 0
+);
+";
+
+#[derive(Debug, Clone)]
+struct Row {
+    name: String,
+    addr: String,
+    fingerprint: String,
+    ca_path: String,
+    secret_sealed: String,
+    enabled: bool,
+}
+
+fn rows(s: &State) -> Vec<Row> {
+    let db = s.store.db.lock().unwrap();
+    let Ok(mut q) = db.prepare(
+        "SELECT name, addr, fingerprint, ca_path, secret_sealed, enabled FROM ai_runner ORDER BY created_ms, name",
+    ) else {
+        return vec![];
+    };
+    q.query_map([], |r| {
+        Ok(Row {
+            name: r.get(0)?,
+            addr: r.get(1)?,
+            fingerprint: r.get(2)?,
+            ca_path: r.get(3)?,
+            secret_sealed: r.get(4)?,
+            enabled: r.get::<_, i64>(5)? != 0,
+        })
+    })
+    .map(|it| it.flatten().collect())
+    .unwrap_or_default()
+}
+
+/// The pool node of one row, or why it cannot be one.
+fn node_of(s: &Arc<State>, r: &Row) -> Result<Node, String> {
+    let secret = crate::secrets::open(&r.secret_sealed).map_err(|_| "no secret set".to_string())?;
+    let trust = if r.ca_path.is_empty() {
+        vpilot::tls::Trust::Pin
+    } else {
+        vpilot::tls::load_ca(std::path::Path::new(&r.ca_path)).map_err(|e| format!("CA file: {e:#}"))?
+    };
+    let weak: Weak<State> = Arc::downgrade(s);
+    let name = r.name.clone();
+    let on_pin: vpilot::client::OnPin = Box::new(move |addr, fp| {
+        if let Some(s) = weak.upgrade() {
+            let n = s
+                .store
+                .db
+                .lock()
+                .unwrap()
+                .execute("UPDATE ai_runner SET fingerprint=?2 WHERE name=?1 AND fingerprint=''", params![name, fp]);
+            if n.is_ok() {
+                tracing::info!(target: "pilot", runner = %name, %addr, fingerprint = %fp, "pinned the AI runner certificate");
+            }
+        }
+    });
+    Ok(remote_node(&r.addr, &secret, Some(r.fingerprint.clone()), trust, on_pin))
+}
+
+/// Builds the pool from the enabled runners (at start and after every change).
+pub fn reload(s: &Arc<State>) {
+    let nodes: Vec<Node> = rows(s)
+        .iter()
+        .filter(|r| r.enabled)
+        .filter_map(|r| match node_of(s, r) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                tracing::warn!(target: "pilot", runner = %r.name, error = %e, "AI runner left out");
+                None
+            }
+        })
+        .collect();
+    match s.pilot.get() {
+        Some(p) => p.replace(nodes),
+        None => {
+            let _ = s.pilot.set(Arc::new(crate::pilot_host::Pool::of(nodes)));
+        }
+    }
+}
+
+/// Seeds the table once with this home's runner (`conf/vpilot.conf`), when there is one.
+pub fn seed_local(s: &State, home: &std::path::Path) {
+    if s.store.setting(SEEDED).ok().flatten().is_some() {
+        return;
+    }
+    let Ok(local) = virca_conf::Conf::load(home.join("conf").join("vpilot.conf")) else { return };
+    let addr = local.get_or("listen", "127.0.0.1:7802").trim().to_string();
+    let secret = local.get_or("pilot.secret", "").trim().to_string();
+    let sealed = if secret.is_empty() { String::new() } else { crate::secrets::seal(&secret).unwrap_or_default() };
+    let now = now_ms();
+    let _ = s.store.db.lock().unwrap().execute(
+        "INSERT OR IGNORE INTO ai_runner (name, addr, secret_sealed, enabled, created_ms, updated_by, updated_ms) VALUES ('local', ?1, ?2, 1, ?3, 'setup', ?3)",
+        params![addr, sealed, now],
+    );
+    let _ = s.store.set_setting(SEEDED, "1", "setup", now);
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunnerBody {
+    pub addr: String,
+    pub fingerprint: Option<String>,
+    pub ca_path: Option<String>,
+    /// New shared secret; omitted or empty keeps the current one.
+    pub secret: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+fn ok_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn ok_fingerprint(f: &str) -> bool {
+    f.is_empty() || (f.len() == 64 && f.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn view(s: &State, health: &[(String, Value)]) -> Value {
+    let list: Vec<Value> = rows(s)
+        .iter()
+        .map(|r| {
+            let status = health.iter().find(|(n, _)| *n == r.name).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
+            json!({"name": r.name, "addr": r.addr, "fingerprint": r.fingerprint, "ca_path": r.ca_path,
+                   "secret_set": !r.secret_sealed.is_empty(), "enabled": r.enabled, "status": status})
+        })
+        .collect();
+    json!({"ai_enabled": crate::ai::profiles::ai_enabled(s), "runners": list})
+}
+
+async fn health_of(s: &Arc<State>, r: &Row) -> Value {
+    match node_of(s, r) {
+        Err(e) => json!({"ok": false, "error": e}),
+        Ok(node) => match crate::pilot_host::node_health(&node).await {
+            Ok(h) => json!({"ok": true, "version": h.version, "running": h.running, "max_running": h.max_running,
+                            "ai_configured": h.ai_configured}),
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+    }
+}
+
+/// `GET /api/ai/runners`: the runners with their live status, and the AI switch.
+pub async fn list(s: &Arc<State>, p: &Principal) -> ApiResult<Value> {
+    p.need(PERM)?;
+    let mut health = Vec::new();
+    for r in rows(s).iter().filter(|r| r.enabled) {
+        health.push((r.name.clone(), health_of(s, r).await));
+    }
+    Ok(view(s, &health))
+}
+
+/// `PUT /api/ai/runners/:name`: adds or changes a runner; the pool reloads.
+pub fn put_runner(s: &Arc<State>, p: &Principal, name: &str, b: &RunnerBody) -> ApiResult<Value> {
+    p.need(PERM)?;
+    if !ok_name(name) {
+        return Err(err(StatusCode::BAD_REQUEST, "name: a-z 0-9 - _ only, up to 40 characters"));
+    }
+    let addr = b.addr.trim();
+    let bare = vpilot::tls::bare_addr(addr);
+    if bare.is_empty() || !bare.contains(':') || addr.len() > 200 || addr.contains(char::is_whitespace) {
+        return Err(err(StatusCode::BAD_REQUEST, "address: host:port or https://host:port"));
+    }
+    let fp = b.fingerprint.as_deref().map(|f| f.trim().to_ascii_lowercase().replace(':', ""));
+    if fp.as_deref().is_some_and(|f| !ok_fingerprint(f)) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "fingerprint: 64 hex characters (SHA-256), or empty to pin on first contact",
+        ));
+    }
+    let ca = b.ca_path.as_deref().map(str::trim);
+    if let Some(c) = ca.filter(|c| !c.is_empty()) {
+        if !std::path::Path::new(c).is_absolute() {
+            return Err(err(StatusCode::BAD_REQUEST, "CA file: an absolute path on the VSERV host"));
+        }
+        vpilot::tls::load_ca(std::path::Path::new(c))
+            .map_err(|e| err(StatusCode::BAD_REQUEST, format!("CA file: {e:#}")))?;
+    }
+    let existing = rows(s).into_iter().find(|r| r.name == name);
+    let secret = b.secret.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    if secret.is_some_and(|v| v.len() < 16 || v.len() > 256) {
+        return Err(err(StatusCode::BAD_REQUEST, "secret: 16 to 256 characters (the runner's pilot.secret)"));
+    }
+    let sealed = match secret {
+        Some(v) => crate::secrets::seal(v).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        None => existing.as_ref().map(|r| r.secret_sealed.clone()).unwrap_or_default(),
+    };
+    if sealed.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "secret: set the runner's shared secret (its pilot.secret)"));
+    }
+    // A new address forgets the pinned certificate unless one is given.
+    let same_addr = existing.as_ref().is_some_and(|r| r.addr == addr);
+    let fingerprint = match fp {
+        Some(f) => f,
+        None if same_addr => existing.as_ref().map(|r| r.fingerprint.clone()).unwrap_or_default(),
+        None => String::new(),
+    };
+    let ca_path =
+        ca.map(str::to_string).unwrap_or_else(|| existing.as_ref().map(|r| r.ca_path.clone()).unwrap_or_default());
+    let enabled = b.enabled.unwrap_or_else(|| existing.as_ref().is_none_or(|r| r.enabled));
+    let now = now_ms();
+    s.store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO ai_runner (name, addr, fingerprint, ca_path, secret_sealed, enabled, created_ms, updated_by, updated_ms)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7)
+             ON CONFLICT(name) DO UPDATE SET addr=?2, fingerprint=?3, ca_path=?4, secret_sealed=?5, enabled=?6, updated_by=?8, updated_ms=?7",
+            params![name, addr, fingerprint, ca_path, sealed, enabled as i64, now, p.who()],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let what = format!(
+        "{addr}{}{}{}",
+        if enabled { "" } else { " (disabled)" },
+        if secret.is_some() { ", secret changed" } else { "" },
+        if ca_path.is_empty() { "" } else { ", CA file" }
+    );
+    s.store.audit(&p.who(), if existing.is_some() { "ai.runner.update" } else { "ai.runner.add" }, name, &what, now);
+    reload(s);
+    Ok(view(s, &[]))
+}
+
+/// `DELETE /api/ai/runners/:name`.
+pub fn delete_runner(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Value> {
+    p.need(PERM)?;
+    let n = s
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM ai_runner WHERE name=?1", [name])
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if n == 0 {
+        return Err(err(StatusCode::NOT_FOUND, format!("no AI runner {name}")));
+    }
+    s.store.audit(&p.who(), "ai.runner.delete", name, "", now_ms());
+    reload(s);
+    Ok(view(s, &[]))
+}
+
+/// `POST /api/ai/runners/:name/test`: is it reachable now (also for a disabled one).
+pub async fn test_runner(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Value> {
+    p.need(PERM)?;
+    let r = rows(s)
+        .into_iter()
+        .find(|r| r.name == name)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no AI runner {name}")))?;
+    Ok(health_of(s, &r).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwitchBody {
+    enabled: bool,
+}
+
+type S = AxState<Arc<State>>;
+
+pub fn routes() -> Router<Arc<State>> {
+    Router::new()
+        .route("/api/ai/runners", get(|AxState(s): S, a: Auth| async move { list(&s, &(&a).into()).await.map(Json) }))
+        .route(
+            "/api/ai/runners/:name",
+            put(|AxState(s): S, a: Auth, Path(n): Path<String>, Json(b): Json<RunnerBody>| async move {
+                put_runner(&s, &(&a).into(), &n, &b).map(Json)
+            })
+            .delete(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
+                delete_runner(&s, &(&a).into(), &n).map(Json)
+            }),
+        )
+        .route(
+            "/api/ai/runners/:name/test",
+            post(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
+                test_runner(&s, &(&a).into(), &n).await.map(Json)
+            }),
+        )
+        .route(
+            "/api/ai/enabled",
+            put(|AxState(s): S, a: Auth, Json(b): Json<SwitchBody>| async move {
+                crate::ai::profiles::set_ai_enabled(&s, &(&a).into(), b.enabled).map(Json)
+            }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn admin(s: &State) -> Principal {
+        let _ = s.store.create_user("boss", "x", "admin", 0);
+        Principal::for_test(s, "boss", "admin", false)
+    }
+
+    fn body(addr: &str, secret: Option<&str>) -> RunnerBody {
+        RunnerBody { addr: addr.into(), secret: secret.map(Into::into), ..Default::default() }
+    }
+
+    #[test]
+    fn the_local_runner_is_seeded_once_from_this_home() {
+        crate::secrets::init_for_test();
+        let s = State::for_test();
+        let home = std::env::temp_dir().join(format!("vserv-runners-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(home.join("conf")).unwrap();
+        std::fs::write(home.join("conf/vpilot.conf"), "listen=127.0.0.1:7999\npilot.secret=abcdefabcdefabcdef\n")
+            .unwrap();
+        seed_local(&s, &home);
+        let r = rows(&s);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].name.as_str(), r[0].addr.as_str(), r[0].enabled), ("local", "127.0.0.1:7999", true));
+        assert_eq!(crate::secrets::open(&r[0].secret_sealed).unwrap(), "abcdefabcdefabcdef", "sealed");
+        // Removed by an admin: not seeded again.
+        s.store.db.lock().unwrap().execute("DELETE FROM ai_runner", []).unwrap();
+        seed_local(&s, &home);
+        assert!(rows(&s).is_empty());
+    }
+
+    #[test]
+    fn runners_are_added_changed_disabled_and_removed_and_the_pool_follows() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let a = admin(&s);
+        let v = put_runner(&s, &a, "one", &body("127.0.0.1:7901", Some("secret-one-1234567890"))).unwrap();
+        assert_eq!(v["runners"][0]["secret_set"], json!(true));
+        assert!(!v.to_string().contains("secret-one"), "the secret never comes back: {v}");
+        put_runner(&s, &a, "two", &body("https://127.0.0.1:7902", Some("secret-two-1234567890"))).unwrap();
+        let pool = s.pilot.get().unwrap();
+        assert_eq!(pool.addrs(), vec!["127.0.0.1:7901".to_string(), "127.0.0.1:7902".to_string()]);
+        // Disabled: left out of the pool; the secret is kept when not sent again.
+        put_runner(
+            &s,
+            &a,
+            "two",
+            &RunnerBody { addr: "https://127.0.0.1:7902".into(), enabled: Some(false), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(pool.addrs(), vec!["127.0.0.1:7901".to_string()]);
+        assert!(rows(&s).iter().all(|r| !r.secret_sealed.is_empty()));
+        delete_runner(&s, &a, "one").unwrap();
+        assert!(pool.is_empty());
+        assert!(crate::pilot_host::pool(&s).err().unwrap().contains("no AI runner is enabled"));
+        assert_eq!(delete_runner(&s, &a, "one").unwrap_err().0, StatusCode::NOT_FOUND);
+        let audits: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action LIKE 'ai.runner.%' AND detail NOT LIKE '%secret-%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audits, 4);
+    }
+
+    #[test]
+    fn bad_runners_and_people_without_the_permission_are_refused() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let a = admin(&s);
+        let bad = |n: &str, b: RunnerBody| put_runner(&s, &a, n, &b).unwrap_err().0;
+        assert_eq!(bad("Bad Name", body("127.0.0.1:1", Some("x".repeat(20).as_str()))), StatusCode::BAD_REQUEST);
+        assert_eq!(bad("r", body("nohost", Some("x".repeat(20).as_str()))), StatusCode::BAD_REQUEST);
+        assert_eq!(bad("r", body("127.0.0.1:1", None)), StatusCode::BAD_REQUEST, "a new runner needs a secret");
+        assert_eq!(bad("r", body("127.0.0.1:1", Some("short"))), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            bad(
+                "r",
+                RunnerBody { fingerprint: Some("zz".into()), ..body("127.0.0.1:1", Some("x".repeat(20).as_str())) }
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            bad(
+                "r",
+                RunnerBody { ca_path: Some("rel/ca.pem".into()), ..body("127.0.0.1:1", Some("x".repeat(20).as_str())) }
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        let op = Principal::for_test(&s, "kim", "operator", false);
+        assert_eq!(
+            put_runner(&s, &op, "r", &body("127.0.0.1:1", Some(&"x".repeat(20)))).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(crate::ai::profiles::set_ai_enabled(&s, &op, false).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(crate::perms::known(PERM));
+        assert!(s.store.perms_of("admin").has(PERM) && !s.store.perms_of("supervisor").has(PERM));
+    }
+
+    /// With AI off, every path that would call a model refuses before contacting a runner; on
+    /// again, work reaches the runner.
+    #[tokio::test]
+    async fn with_ai_off_no_path_contacts_a_runner() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        crate::ask::enable_builtin_for_test(&s);
+        let a = admin(&s);
+        crate::ai::profiles::set_ai_enabled(&s, &a, false).unwrap();
+        let pool = s.pilot.get().unwrap().clone();
+        let calls = || pool.work_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let before = calls();
+        let off = crate::ai::profiles::AI_DISABLED;
+        // Ask: refused at intake and queued ones fail with the reason.
+        assert_eq!(crate::ask::require_ai(&s).unwrap_err().1, off);
+        // Book and flow ai_ask / ai_struct (COMPLETE).
+        // (book_ai::answer checks the open run, then this same switch: its own test.)
+        assert_eq!(crate::ai::complete(&s, "ask", "x", &Value::Null, "flow", "f", "system").await.unwrap_err(), off);
+        // Web AI chat.
+        assert_eq!(crate::ai::threads::post_message(&s, &a, "thr_x", json!({"text": "hi"})).await.unwrap_err().1, off);
+        // Editor assistants.
+        let hb = crate::ai::assist::AssistBody {
+            scope: "site_policy".into(),
+            mode: "review".into(),
+            draft: "Be brief.".into(),
+            ..Default::default()
+        };
+        assert_eq!(crate::ai::assist::assist(&s, &a, &hb).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+        let pb = crate::page_assist::AssistBody {
+            mode: "draft".into(),
+            instruction: "a report".into(),
+            ..Default::default()
+        };
+        assert_eq!(crate::page_assist::assist(&s, &a, &pb).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+        // AI schedules and incident AI actions check the same switch first (their own tests).
+        assert_eq!(crate::ai::profiles::ai_gate(&s, "ask_ticket"), Err(off));
+        assert_eq!(calls(), before, "no runner was contacted");
+        let audited: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT detail FROM audit_log WHERE action='ai.enabled' ORDER BY id DESC LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(audited, "off");
+        // On again: work goes to the runner.
+        crate::ai::profiles::set_ai_enabled(&s, &a, true).unwrap();
+        let _ = crate::ai::complete(&s, "ask", "x", &Value::Null, "flow", "f", "system").await;
+        assert_eq!(calls(), before + 1);
+    }
+}

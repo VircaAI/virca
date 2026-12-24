@@ -111,7 +111,7 @@ describe("Runs", () => {
 describe("Health", () => {
   const health = (cert: object) => ({
     version: "0.1.0", build: "vpilot 0.1.0 (macos/aarch64)", started_ms: Date.now() - 3_600_000, uptime_ms: 3_600_000,
-    listen: "127.0.0.1:7802", data_dir: "/x/pilot-data", db_bytes: 2 << 20, running: 0, max_running: 8, ai_enabled: true,
+    listen: "127.0.0.1:7802", data_dir: "/x/pilot-data", db_bytes: 2 << 20, running: 0, max_running: 8,
     vserv: { mcp_url: "http://127.0.0.1:7801/mcp", health: { checked: true, ok: false, error: "connection refused" }, last_contact: { ok_ms: 0, error_ms: 0, error: "" } },
     cert, cert_warn_days: 30,
   });

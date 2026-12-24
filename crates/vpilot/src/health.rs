@@ -160,7 +160,6 @@ pub async fn report(app: &App, p: &Principal) -> ApiResult<Value> {
         "db_bytes": db,
         "running": app.running(),
         "max_running": app.max_running,
-        "ai_enabled": crate::ai::profiles::ai_enabled(&app.state),
         "vserv": {
             "mcp_url": meta.mcp_url,
             "health": vserv,

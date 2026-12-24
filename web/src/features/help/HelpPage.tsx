@@ -665,12 +665,21 @@ function AskHelpView() {
           VIRCA validates its proposal before you see it (valid ✓ or the errors). Apply only fills the editor; you still
           validate, run and save. It needs page.write and counts against the daily AI budget (Usage: page).
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">AI runners and the AI switch</h3>
+        <p className="m-0">
+          Settings → AI runners (admins, <code className="font-mono">ai.runners.manage</code>) lists where VIRCA sends AI work:
+          each runner's address, its certificate trust (pinned on first contact, or a CA file), whether its shared secret is
+          set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
+          more capacity or as a spare. The first runner, <code className="font-mono">local</code>, comes from this home's
+          VPILOT. The AI switch at the top of the same page turns all AI off at once: Asks, AI schedules, incident AI actions,
+          AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the editors are refused without
+          contacting any runner until it is turned on again.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">
           AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}
           <code className="font-mono">/pilot/</code> under this address (the "VPILOT console" link in the sidebar,
-          for people with <code className="font-mono">pilot.view</code>), in its own tab; Close shuts it. AI settings: the AI
-          switch, the provider, model and API key (encrypted in <code className="font-mono">pilot-data/pilot.db</code>,
+          for people with <code className="font-mono">pilot.view</code>), in its own tab; Close shuts it. AI settings: the provider, model and API key (encrypted in <code className="font-mono">pilot-data/pilot.db</code>,
           shown only as its last four characters), profiles and routes, budgets and limits with today's usage, the
           Ask wait timeout and how long traces are kept. Traces: every AI run with its turns, tool calls, tokens and
           cost; an Ask's "View trace" link opens its runs there. It also shows Health (the first screen: version, VSERV reachability, certificate expiry, provider tests),

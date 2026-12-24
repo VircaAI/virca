@@ -38,7 +38,6 @@ type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
   key_hint: string;
   provider: Provider;
   provider_defaults: ProviderDefaults;
-  ai_enabled: boolean;
   ask_configured: boolean;
   incident_configured: boolean;
   today_usage: { tokens: number; cost_usd: number; calls: number; schedule_cost_usd: number };
@@ -64,7 +63,7 @@ export function AiPage({ me }: { me: MeResponse }) {
   // Only a successful save resets the draft. Usage and key hints can refresh independently.
   return (
     <div className="virca-sections">
-      <AiSwitch settings={data} affected={affected} />
+      <AiOffNotice affected={affected} />
       <AiForm key={revision} settings={data} affected={affected} onSaved={() => setRevision((n) => n + 1)} />
       <AiProfilesSection shared={data} />
     </div>
@@ -73,53 +72,19 @@ export function AiPage({ me }: { me: MeResponse }) {
 
 const offFails = "Ask requests (Web, Slack, Webhook), AI schedules, incident AI actions, AI threads, and ai_ask / ai_struct in ActionBooks and ActionFlows";
 
-function AiSwitch({ settings, affected }: { settings: LlmSettings; affected: string[] }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const [confirmOff, setConfirmOff] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const on = settings.ai_enabled;
-
-  async function set(enabled: boolean) {
-    setBusy(true);
-    setError("");
-    try {
-      const saved = await api.put<LlmSettings>(endpoint, { ai_enabled: enabled });
-      qc.setQueryData(settingsKey, saved);
-      for (const queryKey of [["overview"], ["ask"]]) void qc.invalidateQueries({ queryKey });
-      toast.push(enabled ? "AI turned on." : "AI turned off.", "ok");
-      setConfirmOff(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
+/** The one AI switch is VIRCA's (Settings → AI runners); the console only says when it is off. */
+function AiOffNotice({ affected }: { affected: string[] }) {
+  const status = useQuery({
+    queryKey: ["vserv", "ai-status"],
+    queryFn: () => vservGet<{ ai_enabled: boolean }>("/api/ai/status"),
+  });
+  if (status.data?.ai_enabled !== false) return null;
   return (
-    <Card>
-      <CardBody className="flex flex-wrap items-center gap-3">
-        <strong className="text-sm">AI</strong>
-        <Badge tone={on ? "ok" : "danger"}>{on ? "AI on" : "AI off"}</Badge>
-        {settings.can_edit && (
-          <Button variant={on ? "danger" : "primary"} disabled={busy}
-            onClick={() => (on ? setConfirmOff(true) : void set(true))}>
-            {on ? "Turn AI off" : "Turn AI on"}
-          </Button>
-        )}
-        {!on && (
-          <div role="alert" className="basis-full rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] p-2 text-xs text-[var(--warn-ink)] [overflow-wrap:anywhere]">
-            <strong>AI is off (disabled by admin).</strong> These fail at once with "ai disabled": {offFails}.
-            {affected.length > 0 && ` ${affected.length} enabled AI ${affected.length === 1 ? "schedule" : "schedules"} will fail.`}
-          </div>
-        )}
-        {error && <FieldError message={error} />}
-      </CardBody>
-      <ConfirmDialog open={confirmOff} onOpenChange={setConfirmOff} title="Turn AI off?"
-        description={`Every AI entry point will fail at once until AI is turned on again: ${offFails}. A model call already running finishes; nothing runs after it.`}
-        confirmLabel="Turn AI off" confirmVariant="danger" busy={busy} onConfirm={() => void set(false)} />
-    </Card>
+    <div role="alert" className="rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] p-2 text-xs text-[var(--warn-ink)] [overflow-wrap:anywhere]">
+      <strong>AI is off in VIRCA.</strong> An admin turns it on in VIRCA under Settings → AI runners. Until then these fail
+      at once with "ai disabled": {offFails}.
+      {affected.length > 0 && ` ${affected.length} enabled AI ${affected.length === 1 ? "schedule" : "schedules"} will be skipped.`}
+    </div>
   );
 }
 
@@ -272,9 +237,7 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
             <ConnectionFeedback result={test} />
             <div className="border-t border-[var(--border-default)] pt-3">
               <h3 className="section-title">Ask requests and incident AI</h3>
-              {!settings.ai_enabled ? (
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">AI is off (disabled by admin). Turn it on above.</p>
-              ) : settings.ask_configured && settings.incident_configured ? (
+              {settings.ask_configured && settings.incident_configured ? (
                 <p className="mt-1 text-xs text-[var(--text-secondary)]">VSERV handles Ask requests, AI schedules and incident AI actions with the AI API.</p>
               ) : (
                 <div role="alert" className="mt-2 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] p-2 text-xs text-[var(--warn-ink)] [overflow-wrap:anywhere]">

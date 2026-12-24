@@ -23,7 +23,7 @@ const limits = {
 };
 const settings = {
   ...limits, ...provider_defaults.openai, provider_defaults, provider: "openai",
-  configured: true, can_edit: true, key_hint: "", ai_enabled: true, ask_configured: true, incident_configured: true,
+  configured: true, can_edit: true, key_hint: "", ask_configured: true, incident_configured: true,
   today_usage: { calls: 3, tokens: 125, cost_usd: 0.12, schedule_cost_usd: 0.03 },
   daily_schedule_share_pct: 10, price_input_per_1m: 1, price_output_per_1m: 2,
   max_tool_output_bytes: 4096,
@@ -31,6 +31,8 @@ const settings = {
 const change = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+let aiOn = true;
 
 async function mount(overrides: Partial<typeof settings> & { shared_configured?: boolean } = {}, schedules: unknown[] = []) {
   let data = { ...settings, ...overrides };
@@ -48,6 +50,7 @@ async function mount(overrides: Partial<typeof settings> & { shared_configured?:
     }
     if (url === "/api/profiles") return Response.json({ profiles: [], routes: {}, can_edit: true });
     if (url === "/api/schedules") return Response.json({ schedules });
+    if (url === "/api/ai/status") return Response.json({ ai_enabled: aiOn });
     if (url === "/api/settings/test" && init?.method === "POST") {
       tests.push(JSON.parse(String(init.body)));
       return tests.length === 1
@@ -200,26 +203,12 @@ describe("AI settings", () => {
     expect(warning).toHaveTextContent("a, b, c and 1 more");
   });
 
-  it("turns AI off only after a confirm and back on, listing what fails while off", async () => {
-    const { puts } = await mount();
-    expect(screen.getByText("AI on")).toBeInTheDocument();
-    click("Turn AI off");
-    const dialog = await screen.findByRole("dialog");
-    expect(puts).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Turn AI off" }));
-    await screen.findByText("AI turned off.");
-    expect(puts).toEqual([{ ai_enabled: false }]);
-    expect(screen.getByText("AI off")).toBeInTheDocument();
-    expect(screen.getAllByRole("alert")[0]).toHaveTextContent("AI is off (disabled by admin)");
-    expect(screen.getAllByRole("alert")[0]).toHaveTextContent("incident AI actions");
-    click("Turn AI on");
-    await screen.findByText("AI turned on.");
-    expect(puts[1]).toEqual({ ai_enabled: true });
-  });
-
-  it("hides the AI switch from people who cannot edit settings", async () => {
-    await mount({ can_edit: false });
-    expect(screen.queryByRole("button", { name: "Turn AI off" })).not.toBeInTheDocument();
+  it("says AI is off in VIRCA, read-only, when VIRCA turned it off", async () => {
+    aiOn = false;
+    await mount();
+    expect(await screen.findByText("AI is off in VIRCA.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Turn AI/ })).not.toBeInTheDocument();
+    aiOn = true;
   });
 
   it("shows no AI warning when the API is configured", async () => {

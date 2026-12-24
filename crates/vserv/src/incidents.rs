@@ -2690,7 +2690,7 @@ mod tests {
         let s = setup();
         let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         builtin_on(&s);
-        s.store.set_pilot_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
+        s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
         assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
         let rows = action_rows();

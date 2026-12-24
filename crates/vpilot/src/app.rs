@@ -107,7 +107,6 @@ impl App {
             })
             .collect();
         AiInfo {
-            ai_enabled: profiles::ai_enabled(s),
             configured: ai::configured(s),
             shared_configured: profiles::shared_configured(s),
             routes,

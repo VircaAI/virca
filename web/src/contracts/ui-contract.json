@@ -104,7 +104,13 @@
       "group": "System",
       "items": [
         { "key": "general", "label": "General", "permissions": ["settings.manage"] },
-        { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] },
+        { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] }
+      ]
+    },
+    {
+      "group": "AI",
+      "items": [
+        { "key": "airunners", "label": "AI runners", "permissions": ["ai.runners.manage"], "reads": ["/api/ai/runners"] },
         {
           "key": "aiharness",
           "label": "AI harness",

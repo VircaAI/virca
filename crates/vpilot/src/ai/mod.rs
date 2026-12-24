@@ -76,9 +76,6 @@ impl ChatRequest {
 /// Sends one canonical chat request against the configured LLM provider (or routed `ai_profile`)
 /// with atomic SQLite budget reservation and settlement. Blocking: run inside `spawn_blocking`.
 pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
-    if !profiles::ai_enabled(s) {
-        return Err(LlmError::NotConfigured(profiles::AI_DISABLED.into()));
-    }
     let resolved =
         profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
     let prov = resolved.provider;
@@ -148,9 +145,6 @@ pub async fn chat_stream(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatResponse, LlmError> {
-    if !profiles::ai_enabled(s) {
-        return Err(LlmError::NotConfigured(profiles::AI_DISABLED.into()));
-    }
     let resolved =
         profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
     let prov = resolved.provider;
@@ -383,48 +377,6 @@ mod tests {
         let req = h.join().unwrap();
         let body: Value = serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["output_config"]["format"], json!({"type": "json_schema", "schema": {"type": "object"}}));
-    }
-
-    #[test]
-    fn the_ai_switch_is_admin_only_audited_and_stops_ai_calls_before_the_profile() {
-        let s = state_with("http://127.0.0.1:9");
-        let admin = Principal::for_test(&s, "admin", "admin", false);
-        let op = Principal::for_test(&s, "kim", "operator", false);
-        assert_eq!(view(&s, &admin).unwrap()["ai_enabled"], true, "on by default");
-        let e = update(&s, &op, &Update { ai_enabled: Some(false), ..Default::default() }).unwrap_err();
-        assert_eq!(e.0, StatusCode::FORBIDDEN, "settings.manage only");
-        assert!(profiles::ai_enabled(&s));
-        let v = update(&s, &admin, &Update { ai_enabled: Some(false), ..Default::default() }).unwrap();
-        assert_eq!(v["ai_enabled"], false);
-        let detail: String = s
-            .store
-            .db
-            .lock()
-            .unwrap()
-            .query_row("SELECT detail FROM pilot_audit WHERE action='ai.enabled' ORDER BY id DESC LIMIT 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(detail, "off");
-        // A configured key does not matter: the switch is checked first, with its own reason.
-        assert_eq!(call(&s, "ask", "x", &Value::Null).unwrap_err(), profiles::AI_DISABLED);
-        assert_eq!(profiles::ai_gate(&s, "ask_ticket"), Err(profiles::AI_DISABLED));
-        let req = ChatRequest {
-            system: String::new(),
-            messages: vec![],
-            tools: vec![],
-            max_tokens: 10,
-            json_schema: None,
-            consumer: "t".into(),
-            ref_id: "t".into(),
-            requester: "t".into(),
-            task: None,
-            profile: None,
-            tier: None,
-        };
-        assert_eq!(chat(&s, &req).unwrap_err().to_string(), profiles::AI_DISABLED);
-        update(&s, &admin, &Update { ai_enabled: Some(true), ..Default::default() }).unwrap();
-        assert!(profiles::ai_enabled(&s));
     }
 
     #[test]

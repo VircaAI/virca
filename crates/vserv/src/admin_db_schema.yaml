@@ -303,7 +303,7 @@ main:
       schedule_id: {"kind": "text", "label": "Schedule id"}
       planned_ms: {"kind": "timestamp_ms", "label": "Planned ms"}
       fired_ms: {"kind": "timestamp_ms", "label": "Fired ms"}
-      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "failed"]}
+      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "ai_disabled", "failed"]}
       ref: {"kind": "text", "label": "Ref"}
       detail: {"kind": "multiline", "label": "Detail"}
   schedule_observation:
@@ -790,6 +790,21 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
+  ai_runner:
+    description: "AI runners (VPILOTs) VSERV sends AI work to; the enabled ones make the round-robin pool"
+    group: "AI"
+    screens: ["#settings/airunners"]
+    protected: "AI runners: use Settings > AI runners (secrets are sealed)"
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      addr: {"kind": "text", "label": "Address", "description": "host:port or https://host:port"}
+      fingerprint: {"kind": "readonly", "label": "Pinned certificate", "description": "SHA-256, captured on first contact when empty"}
+      ca_path: {"kind": "text", "label": "CA file", "description": "instead of a pinned fingerprint"}
+      secret_sealed: {"kind": "secret", "label": "Shared secret", "description": "the runner's pilot.secret, sealed"}
+      enabled: {"kind": "bool", "label": "Enabled"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
   ai_prompt_hash:
     description: "Hashes of composed AI system prompts and the prompt and overlay versions behind each"
     group: "AI"

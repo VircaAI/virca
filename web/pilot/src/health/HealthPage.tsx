@@ -21,7 +21,6 @@ export interface Health {
   db_bytes: number;
   running: number;
   max_running: number;
-  ai_enabled: boolean;
   vserv: {
     mcp_url: string;
     health: { checked: boolean; ok?: boolean; latency_ms?: number; error?: string };
@@ -175,7 +174,6 @@ export function HealthPage({ canManage }: { canManage: boolean }) {
               <Row label="Up since">{when(h.started_ms)} ({elapsed(h.uptime_ms)})</Row>
               <Row label="Pilot API">{h.listen || "-"}</Row>
               <Row label="Runs">{h.running} / {h.max_running}</Row>
-              <Row label="AI">{h.ai_enabled ? <Badge tone="ok">on</Badge> : <Badge tone="danger">off</Badge>}</Row>
               <Row label="Data folder">{h.data_dir}</Row>
               <Row label="pilot.db">{mb(h.db_bytes)}</Row>
             </dl>

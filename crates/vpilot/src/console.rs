@@ -485,18 +485,21 @@ mod tests {
         let admin = who("ada", &["view", "trace.all", "settings.manage"]);
         let (st, _, v) = send(&r, "GET", "/pilot/api/settings", Some(SECRET), Some(viewer.clone()), None).await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!((v["can_edit"].clone(), v["ai_enabled"].clone()), (json!(false), json!(true)));
+        assert_eq!(v["can_edit"], json!(false));
+        assert!(v.get("ai_enabled").is_none(), "the AI switch is VIRCA's, not VPILOT's");
         assert_eq!(send(&r, "GET", "/pilot/api/settings", Some(SECRET), None, None).await.0, StatusCode::FORBIDDEN);
 
-        let change = json!({"ai_enabled": false, "api_key": "sk-test-secret-value-1234"});
+        let change = json!({"daily_max_tokens": 5000, "api_key": "sk-test-secret-value-1234"});
         let (st, _, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(viewer), Some(change.clone())).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
         let (st, h, v) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(change)).await;
         assert_eq!(st, StatusCode::OK, "{v}");
-        assert_eq!(v["ai_enabled"], false);
         assert_eq!(v["key_hint"], "1234");
         let audit = h.get(AUDIT_HEADER).unwrap().to_str().unwrap();
-        assert!(audit.contains("ai_enabled") && audit.contains("api_key") && !audit.contains("sk-test"), "{audit}");
+        assert!(
+            audit.contains("daily_max_tokens") && audit.contains("api_key") && !audit.contains("sk-test"),
+            "{audit}"
+        );
         let (_, _, info) = send(&r, "GET", "/pilot/api/info", Some(SECRET), Some(admin), None).await;
         assert_eq!((info["name"].clone(), info["can_manage"].clone()), (json!("ada"), json!(true)));
     }
@@ -507,7 +510,7 @@ mod tests {
     async fn console_bodies_are_typed_and_bounded() {
         let r = app();
         let admin = who("ada", &["view", "settings.manage"]);
-        let wrong = json!({"ai_enabled": "yes"});
+        let wrong = json!({"daily_max_tokens": "lots"});
         let (st, _, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(wrong)).await;
         assert!(st.is_client_error(), "{st}");
         let big = json!({"model": "x".repeat(BODY_MAX)});

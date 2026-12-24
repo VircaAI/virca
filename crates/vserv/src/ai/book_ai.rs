@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(r.error, crate::ai::profiles::AI_NOT_CONFIGURED, "the same reason as Ask and the incident AI");
         // With AI turned off the switch answers first, even once a profile exists.
         crate::ask::enable_builtin_for_test(&s);
-        s.store.set_pilot_setting("ai.enabled", "false", "t", 1).unwrap();
+        s.store.set_setting("ai.enabled", "false", "t", 1).unwrap();
         let req = virca_proto::msg::AiRequest {
             br_exid: "br-ai-1".into(),
             kind: "struct".into(),

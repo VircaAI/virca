@@ -246,7 +246,7 @@ mod tests {
         let b = body("site_policy", "review", "", "Be brief.");
         assert_eq!(assist(&s, &op, &b).await.unwrap_err().0, StatusCode::FORBIDDEN);
         let admin = Principal::for_test(&s, "boss", "admin", false);
-        s.store.set_pilot_setting("ai.enabled", "false", "boss", 0).unwrap();
+        s.store.set_setting("ai.enabled", "false", "boss", 0).unwrap();
         let e = assist(&s, &admin, &b).await.unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{}", e.1);
         assert!(e.1.starts_with("ai disabled"), "{}", e.1);

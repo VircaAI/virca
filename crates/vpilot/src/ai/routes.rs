@@ -55,7 +55,6 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         "model": model(s),
         "base_url": base_url(s),
         "max_calls_per_run": max_calls_per_run(s),
-        "ai_enabled": crate::ai::profiles::ai_enabled(s),
         "ask_configured": route_ready("ask_ticket"),
         "incident_configured": route_ready("incident_remediate"),
         "daily_max_tokens": daily_max_tokens(s),
@@ -104,9 +103,6 @@ pub struct Update {
     pub base_url: Option<String>,
     #[serde(default)]
     pub max_calls_per_run: Option<i64>,
-    /// Admin switch for every AI entry point (`ai.enabled`).
-    #[serde(default)]
-    pub ai_enabled: Option<bool>,
     /// true removes the stored key (ai_* stop working unless loopback OpenAI).
     #[serde(default)]
     pub remove_key: bool,
@@ -280,10 +276,6 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
                 }
             };
             put(MAX_CALLS, b.max_calls_per_run.map(|n| n.to_string()));
-            if let Some(on) = b.ai_enabled {
-                put(crate::ai::profiles::AI_ENABLED, Some(on.to_string()));
-                audits.push(("ai.enabled", if on { "on".into() } else { "off".into() }));
-            }
             put(DAILY_MAX_TOKENS, b.daily_max_tokens.map(|n| n.to_string()));
             put(DAILY_MAX_COST_USD, b.daily_max_cost_usd.map(|v| v.to_string()));
             put(DAILY_SCHEDULE_SHARE_PCT, b.daily_schedule_share_pct.map(|n| n.to_string()));
@@ -339,7 +331,6 @@ impl Update {
             model,
             base_url,
             max_calls_per_run,
-            ai_enabled,
             daily_max_tokens,
             daily_max_cost_usd,
             daily_schedule_share_pct,

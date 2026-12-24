@@ -246,7 +246,7 @@ mod tests {
         let b = body("draft", "a report", "", "");
         assert_eq!(assist(&s, &viewer, &b).await.unwrap_err().0, StatusCode::FORBIDDEN);
         let op = Principal::for_test(&s, "kim", "operator", false);
-        s.store.set_pilot_setting("ai.enabled", "false", "boss", 0).unwrap();
+        s.store.set_setting("ai.enabled", "false", "boss", 0).unwrap();
         let e = assist(&s, &op, &b).await.unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "{}", e.1);
         let audited: i64 = s

@@ -21,7 +21,6 @@ const ACTIONS: &[&str] = &[
     "llm.key_removed",
     "llm.test",
     "llm.models",
-    "ai.enabled",
     "ai.profile.upsert",
     "ai.profile.delete",
     "ai.routes.update",

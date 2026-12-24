@@ -23,9 +23,6 @@ pub fn call_for(
     ref_id: &str,
     requester: &str,
 ) -> Result<(Value, Value), String> {
-    if !crate::ai::profiles::ai_enabled(s) {
-        return Err(crate::ai::profiles::AI_DISABLED.into());
-    }
     if !configured(s) {
         return Err(crate::ai::profiles::AI_NOT_CONFIGURED.into());
     }
