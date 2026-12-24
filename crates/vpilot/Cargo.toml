@@ -37,6 +37,8 @@ sha2.workspace = true
 hyper-util.workspace = true
 tower.workspace = true
 reqwest.workspace = true
+chacha20poly1305.workspace = true
+chrono.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

@@ -191,7 +191,10 @@ mod tests {
         let fp = cert.fingerprint.clone();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let app = Arc::new(vpilot::app::App::new(vpilot::store::Store::in_memory().unwrap(), 4));
+        let app = Arc::new(vpilot::app::Pilot(Arc::new(vpilot::app::App::new(
+            Arc::new(vpilot::state::State::for_test()),
+            4,
+        ))));
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let secret = secret.to_string();
         tokio::spawn(async move {

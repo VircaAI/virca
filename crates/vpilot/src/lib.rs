@@ -8,14 +8,20 @@
 //! - **No VSERV dependency.** This crate does not depend on `vserv`; it keeps its own database
 //!   (`pilot.db`) and never opens VSERV's.
 
+pub mod ai;
+pub mod api;
 pub mod app;
+pub mod caller;
 pub mod client;
 pub mod executor;
 pub mod home;
 pub mod mcp;
 pub mod mcp_http;
 pub mod run;
+pub mod secrets;
 pub mod server;
+pub mod state;
 pub mod store;
 pub mod tls;
 pub mod ui_tools;
+pub mod wire;

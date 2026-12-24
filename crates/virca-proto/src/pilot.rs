@@ -17,6 +17,25 @@ pub const SECRET_HEADER: &str = "x-pilot-secret";
 
 pub mod method {
     pub const HEALTH: &str = "health";
+    /// AI settings summary VSERV caches (limits, routes, provider and model).
+    pub const AI_INFO: &str = "ai.info";
+    /// One model call; `chat_stream` is the streaming form (Stream).
+    pub const CHAT: &str = "chat";
+    pub const CHAT_STREAM: &str = "chat_stream";
+    /// book / flow ai_ask and ai_struct.
+    pub const COMPLETE: &str = "complete";
+    /// Settings screens (forwarded with the person and their permissions).
+    pub const SETTINGS_VIEW: &str = "settings.view";
+    pub const SETTINGS_UPDATE: &str = "settings.update";
+    pub const SETTINGS_TEST: &str = "settings.test";
+    pub const SETTINGS_MODELS: &str = "settings.models";
+    pub const PROFILES_LIST: &str = "profiles.list";
+    pub const PROFILES_UPSERT: &str = "profiles.upsert";
+    pub const PROFILES_DELETE: &str = "profiles.delete";
+    pub const ROUTES_UPDATE: &str = "routes.update";
+    /// Usage of one request (Ask details) and today's budget.
+    pub const USAGE_REF: &str = "usage.ref";
+    pub const BUDGET_DAILY: &str = "budget.daily";
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

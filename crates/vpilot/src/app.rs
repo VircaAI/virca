@@ -2,23 +2,30 @@
 //! VPILOT's answers to the pilot API, by method.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
+use serde_json::Value;
 use tonic::Status;
 use virca_ai::BoxFuture;
 use virca_proto::pilot::{method, HealthResp, API_VERSION};
 
-use crate::server::Handler;
-use crate::store::Store;
+use crate::ai::{self, profiles, ChatRequest};
+use crate::api::ApiResult;
+use crate::server::{EventStream, Handler};
+use crate::state::State;
+use crate::wire::{
+    provider_name, AiInfo, Answer, Caller, ChatEvent, ChatReq, ChatResult, CompleteReq, CompleteResult, RouteInfo,
+};
 
 pub struct App {
-    pub store: Store,
+    pub state: Arc<State>,
     pub max_running: u32,
     running: AtomicU32,
 }
 
 impl App {
-    pub fn new(store: Store, max_running: u32) -> Self {
-        App { store, max_running: max_running.max(1), running: AtomicU32::new(0) }
+    pub fn new(state: Arc<State>, max_running: u32) -> Self {
+        App { state, max_running: max_running.max(1), running: AtomicU32::new(0) }
     }
 
     pub fn running(&self) -> u32 {
@@ -31,9 +38,97 @@ impl App {
             version: env!("CARGO_PKG_VERSION").to_string(),
             running: self.running(),
             max_running: self.max_running,
-            ai_configured: false,
+            ai_configured: profiles::shared_configured(&self.state),
         }
     }
+
+    pub fn ai_info(&self) -> AiInfo {
+        let s = &self.state;
+        let routes = profiles::KNOWN_TASKS
+            .iter()
+            .map(|t| {
+                let (p, m, ready) = profiles::route_status(s, t);
+                (t.to_string(), RouteInfo { provider: provider_name(p), model: m, ready })
+            })
+            .collect();
+        AiInfo {
+            shared_configured: profiles::shared_configured(s),
+            routes,
+            provider: provider_name(ai::provider(s)),
+            model: ai::model(s),
+            ask_max_turns: ai::ask_max_turns(s),
+            ask_max_tokens: ai::ask_max_tokens(s),
+            ask_max_cost_micros: ai::ask_max_cost_micros(s),
+            max_tool_output_bytes: ai::max_tool_output_bytes(s) as u64,
+            max_calls_per_run: ai::max_calls_per_run(s),
+            ask_wait_timeout_hours: ai::ask_wait_timeout_hours(s),
+        }
+    }
+
+    /// A model call takes a run slot; past the limit VSERV is told busy and tries another VPILOT.
+    #[allow(clippy::result_large_err)]
+    fn slot(&self) -> Result<Slot<'_>, Status> {
+        let n = self.running.fetch_add(1, Ordering::SeqCst);
+        if n >= self.max_running {
+            self.running.fetch_sub(1, Ordering::SeqCst);
+            return Err(Status::resource_exhausted("VPILOT is at run.max.concurrent"));
+        }
+        Ok(Slot(&self.running))
+    }
+
+    async fn settings(&self, m: &str, c: Caller) -> Answer {
+        let s = self.state.clone();
+        let p = c.caller;
+        let r: ApiResult<Value> = match m {
+            method::SETTINGS_VIEW => ai::view(&s, &p),
+            method::SETTINGS_UPDATE => match serde_json::from_value(c.body) {
+                Ok(b) => ai::update(&s, &p, &b),
+                Err(e) => return bad(e),
+            },
+            method::SETTINGS_TEST => match serde_json::from_value(c.body) {
+                Ok(b) => ai::test_connection(s.clone(), p, b).await,
+                Err(e) => return bad(e),
+            },
+            method::SETTINGS_MODELS => match serde_json::from_value(c.body) {
+                Ok(b) => ai::list_models(s.clone(), p, b).await,
+                Err(e) => return bad(e),
+            },
+            method::PROFILES_LIST => profiles::list_profiles(&s, &p),
+            method::PROFILES_UPSERT => match serde_json::from_value(c.body) {
+                Ok(b) => profiles::upsert_profile(&s, &p, &c.name, &b)
+                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
+                Err(e) => return bad(e),
+            },
+            method::PROFILES_DELETE => profiles::delete_profile(&s, &p, &c.name),
+            method::ROUTES_UPDATE => match serde_json::from_value(c.body) {
+                Ok(b) => profiles::update_routes(&s, &p, &b),
+                Err(e) => return bad(e),
+            },
+            _ => return Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") },
+        };
+        match r {
+            Ok(body) => Answer { status: 200, body, error: String::new() },
+            Err(e) => Answer { status: e.0.as_u16(), body: Value::Null, error: e.1 },
+        }
+    }
+}
+
+struct Slot<'a>(&'a AtomicU32);
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct OwnedSlot(Arc<App>);
+impl Drop for OwnedSlot {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn bad(e: serde_json::Error) -> Answer {
+    Answer { status: 400, body: Value::Null, error: format!("bad request body: {e}") }
 }
 
 #[allow(clippy::result_large_err)] // tonic::Status is what the gRPC handlers answer
@@ -41,13 +136,148 @@ fn json<T: serde::Serialize>(v: &T) -> Result<String, Status> {
     serde_json::to_string(v).map_err(|e| Status::internal(e.to_string()))
 }
 
-impl Handler for App {
-    fn call<'a>(&'a self, m: &'a str, _body: &'a str) -> BoxFuture<'a, Result<String, Status>> {
+#[allow(clippy::result_large_err)]
+fn parse<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Status> {
+    serde_json::from_str(if body.is_empty() { "{}" } else { body })
+        .map_err(|e| Status::invalid_argument(format!("bad request body: {e}")))
+}
+
+fn chat_request(r: ChatReq) -> ChatRequest {
+    ChatRequest {
+        system: r.system,
+        messages: r.messages,
+        tools: r.tools,
+        max_tokens: r.max_tokens,
+        json_schema: r.json_schema,
+        consumer: r.consumer,
+        ref_id: r.ref_id,
+        requester: r.requester,
+        task: r.task,
+        profile: r.profile,
+        tier: r.tier,
+    }
+}
+
+/// The pilot API handler: `App` behind an `Arc`, so streaming work can outlive the call.
+pub struct Pilot(pub Arc<App>);
+
+impl Handler for Pilot {
+    fn call<'a>(&'a self, m: &'a str, body: &'a str) -> BoxFuture<'a, Result<String, Status>> {
+        let app = &self.0;
         Box::pin(async move {
             match m {
-                method::HEALTH => json(&self.health()),
+                method::HEALTH => json(&app.health()),
+                method::AI_INFO => json(&app.ai_info()),
+                method::CHAT => {
+                    let req = chat_request(parse::<ChatReq>(body)?);
+                    let _slot = app.slot()?;
+                    let s = app.state.clone();
+                    let r = tokio::task::spawn_blocking(move || ai::chat(&s, &req))
+                        .await
+                        .map_err(|e| Status::internal(e.to_string()))?;
+                    json(&match r {
+                        Ok(v) => ChatResult::Ok(v),
+                        Err(e) => ChatResult::Err(e),
+                    })
+                }
+                method::COMPLETE => {
+                    let r: CompleteReq = parse(body)?;
+                    let _slot = app.slot()?;
+                    let s = app.state.clone();
+                    let out = tokio::task::spawn_blocking(move || {
+                        ai::call_for(&s, &r.kind, &r.prompt, &r.opts, &r.consumer, &r.ref_id, &r.requester)
+                    })
+                    .await
+                    .map_err(|e| Status::internal(e.to_string()))?;
+                    json(&match out {
+                        Ok((value, usage)) => CompleteResult::Ok { value, usage },
+                        Err(e) => CompleteResult::Err(e),
+                    })
+                }
+                method::USAGE_REF => {
+                    let c: Caller = parse(body)?;
+                    let consumer = c.body["consumer"].as_str().unwrap_or("").to_string();
+                    json(&ai::usage_for_ref(&app.state, &consumer, &c.name))
+                }
+                method::BUDGET_DAILY => json(&ai::daily_budget_status(&app.state)),
+                m if m.starts_with("settings.") || m.starts_with("profiles.") || m.starts_with("routes.") => {
+                    let c: Caller = parse(body)?;
+                    json(&app.settings(m, c).await)
+                }
                 other => Err(Status::unimplemented(format!("unknown pilot method {other}"))),
             }
         })
+    }
+
+    fn stream<'a>(&'a self, m: &'a str, body: &'a str) -> BoxFuture<'a, Result<EventStream, Status>> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            if m != method::CHAT_STREAM {
+                return Err(Status::unimplemented(format!("no streaming method {m}")));
+            }
+            let req = chat_request(parse::<ChatReq>(body)?);
+            // Take the slot before answering, so a busy VPILOT says so instead of starting.
+            if app.running.fetch_add(1, Ordering::SeqCst) >= app.max_running {
+                app.running.fetch_sub(1, Ordering::SeqCst);
+                return Err(Status::resource_exhausted("VPILOT is at run.max.concurrent"));
+            }
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<virca_proto::pilot::pb::PilotMsg, Status>>(256);
+            tokio::spawn(async move {
+                let slot = OwnedSlot(app.clone());
+                let msg = |ev: &ChatEvent| virca_proto::pilot::pb::PilotMsg {
+                    method: method::CHAT_STREAM.into(),
+                    body: serde_json::to_string(ev).unwrap_or_default(),
+                };
+                // VSERV dropping the stream (the person canceled) cancels the model call.
+                let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+                let delta_tx = tx.clone();
+                let on_delta = move |t: &str| {
+                    if delta_tx.try_send(Ok(msg(&ChatEvent::Delta(t.to_string())))).is_err() && delta_tx.is_closed() {
+                        let _ = cancel_tx.send(true);
+                    }
+                };
+                let r = ai::chat_stream(&slot.0.state, &req, &mut cancel_rx, &on_delta).await;
+                let done = ChatEvent::Done(match r {
+                    Ok(v) => ChatResult::Ok(v),
+                    Err(e) => ChatResult::Err(e),
+                });
+                let _ = tx.send(Ok(msg(&done))).await;
+            });
+            Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)) as EventStream)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn settings_change_through_the_pilot_api_for_a_permitted_caller_and_show_in_ai_info() {
+        crate::secrets::init_for_test();
+        let pilot = Pilot(Arc::new(App::new(Arc::new(State::for_test()), 2)));
+        let info: AiInfo = serde_json::from_str(&pilot.call(method::AI_INFO, "").await.unwrap()).unwrap();
+        assert!(!info.routes["ask_ticket"].ready, "nothing configured yet");
+
+        let call = |who: &str, role: &str| {
+            let caller = crate::caller::Principal::for_test(&(), who, role, false);
+            serde_json::to_string(&Caller {
+                caller,
+                name: String::new(),
+                body: json!({"provider": "openai", "model": "llama3", "base_url": "http://127.0.0.1:11434"}),
+            })
+            .unwrap()
+        };
+        let a: Answer =
+            serde_json::from_str(&pilot.call(method::SETTINGS_UPDATE, &call("vee", "viewer")).await.unwrap()).unwrap();
+        assert_eq!(a.status, 403, "{a:?}");
+        let a: Answer =
+            serde_json::from_str(&pilot.call(method::SETTINGS_UPDATE, &call("admin", "admin")).await.unwrap()).unwrap();
+        assert_eq!(a.status, 200, "{a:?}");
+        let info: AiInfo = serde_json::from_str(&pilot.call(method::AI_INFO, "").await.unwrap()).unwrap();
+        assert!(info.routes["ask_ticket"].ready && info.model == "llama3", "{info:?}");
+        let audit = pilot.0.state.store.audit_recent(10).unwrap();
+        assert!(audit.iter().any(|e| e.actor == "admin"), "VPILOT records who changed it");
     }
 }
