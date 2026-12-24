@@ -49,15 +49,22 @@ fn main() -> anyhow::Result<()> {
     );
     let _log = virca_log::init(&conf, &home, "vpilot")?;
     tracing::info!(target: "boot", version = VERSION, conf = %conf_path.display(), "vpilot starting");
-    let _key = home::data_key(&home::dir(&conf, &home, "keys.dir", "./keys"))?;
-    let _store = vpilot::store::Store::open(&home::dir(&conf, &home, "data.dir", "./data"))?;
+    let keys = home::dir(&conf, &home, "keys.dir", "./keys");
+    let _key = home::data_key(&keys)?;
+    let cert = vpilot::tls::load_or_create(&keys)?;
+    let store = vpilot::store::Store::open(&home::dir(&conf, &home, "data.dir", "./pilot-data"))?;
+    let secret = conf.get_or("pilot.secret", "").trim().to_string();
+    anyhow::ensure!(secret.len() >= 16, "pilot.secret in {} must be at least 16 characters", conf_path.display());
+    let max = conf.get_u64("run.max.concurrent", 8)?.clamp(1, 512) as u32;
+    let app = std::sync::Arc::new(vpilot::app::App::new(store, max));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
-        tracing::info!(target: "boot", %listen, "vpilot ready");
-        wait_for_stop().await;
-        tracing::info!(target: "boot", "vpilot stopping");
-    });
-    Ok(())
+        let listener = tokio::net::TcpListener::bind(&listen).await?;
+        tracing::info!(target: "boot", %listen, fingerprint = %cert.fingerprint, "pilot API ready (VSERV pins this certificate)");
+        vpilot::server::serve(listener, &cert, &secret, app, wait_for_stop()).await?;
+        tracing::info!(target: "boot", "vpilot stopped");
+        anyhow::Ok(())
+    })
 }
 
 async fn wait_for_stop() {

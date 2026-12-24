@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Builds Linux release binaries for amd64 and arm64 in Docker (cargo-zigbuild, glibc 2.17 so they
-# run on old distributions too). Output: target/linux/<arch>/{vserv,vgent}.
+# run on old distributions too). Output: target/linux/<arch>/{vserv,vgent,vpilot}.
 #
 # The image, toolchain (rust-toolchain.toml), zig and cargo-zigbuild versions are pinned so a rebuild of
 # the same commit uses the same tools. VSERV_SOURCE_URL / VSERV_SOURCE_REV / VSERV_OFFICIAL_RELEASE and
@@ -44,8 +44,8 @@ for a in $ARCHES; do
     -v virca-cargo-registry:/usr/local/cargo/registry \
     -e CARGO_TARGET_DIR=/src/target/linux-build \
     -e VSERV_REQUIRE_WEB=1 -e VSERV_SOURCE_URL -e VSERV_SOURCE_REV -e VSERV_OFFICIAL_RELEASE -e SOURCE_DATE_EPOCH \
-    "$IMAGE" cargo zigbuild --release --locked --target "$T.$GLIBC" -p vserv -p vgent
-  cp "$ROOT/target/linux-build/$T/release/vserv" "$ROOT/target/linux-build/$T/release/vgent" "$ROOT/target/linux/$a/"
+    "$IMAGE" cargo zigbuild --release --locked --target "$T.$GLIBC" -p vserv -p vgent -p vpilot
+  cp "$ROOT/target/linux-build/$T/release/vserv" "$ROOT/target/linux-build/$T/release/vgent" "$ROOT/target/linux-build/$T/release/vpilot" "$ROOT/target/linux/$a/"
   node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$ROOT/target/linux/$a/vserv" "$VER"
   echo "$ROOT/target/linux/$a"
 done

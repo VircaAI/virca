@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! VPILOT's home: `conf/vpilot.conf` (written with defaults and a fresh `pilot.secret` on first start),
-//! `keys/` (the key that encrypts stored API keys), `data/pilot.db`, `logs/`.
+//! `keys/pilot-*` (the key that encrypts stored API keys, the pilot API certificate), `pilot-data/pilot.db`
+//! (its own SQLite folder, never VSERV's `data/`),
+//! `logs/vpilot.*`. The vserv package carries vpilot, so this home is usually VSERV's: every file
+//! name is VPILOT's own and never one of vserv's.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,15 +27,16 @@ listen=127.0.0.1:7802
 # VSERV's MCP endpoint (its Web UI address + /mcp).
 vserv.mcp.url=http://127.0.0.1:7801/mcp
 
-# Shared secret VSERV sends with every pilot API call. Generated on first start; put the same value
-# in VSERV's vserv.conf as pilot.secret.
+# Shared secret VSERV sends with every pilot API call. Generated on first start. A VSERV in the same
+# home reads it from here; a VSERV elsewhere needs the same value as pilot.secret in its vserv.conf.
 pilot.secret=__SECRET__
 
 # Most AI runs handled at once; one more is answered busy and VSERV tries another VPILOT.
 run.max.concurrent=8
 
-# Folders, relative to this VPILOT's home (~/ and absolute paths work).
-data.dir=./data
+# Folders, relative to this VPILOT's home (~/ and absolute paths work). pilot-data holds VPILOT's
+# SQLite database (pilot.db), apart from VSERV's data/ in the same home: back it up with keys/.
+data.dir=./pilot-data
 keys.dir=./keys
 log.dir=./logs
 log.level=INFO
@@ -71,10 +75,10 @@ pub fn dir(conf: &Conf, home: &Path, key: &str, default: &str) -> PathBuf {
     }
 }
 
-/// The 32-byte key that encrypts stored API keys (`keys/data.key`), made on first start.
+/// The 32-byte key that encrypts stored API keys (`keys/pilot-data.key`), made on first start.
 pub fn data_key(keys_dir: &Path) -> anyhow::Result<[u8; 32]> {
     std::fs::create_dir_all(keys_dir)?;
-    let path = keys_dir.join("data.key");
+    let path = keys_dir.join("pilot-data.key");
     if !path.exists() {
         let mut k = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut k);
@@ -113,10 +117,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(d.join("keys/data.key")).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(d.join("keys/pilot-data.key")).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        assert_eq!(dir(&conf, &d, "data.dir", "./data"), d.join("./data"));
+        assert_eq!(dir(&conf, &d, "data.dir", "./pilot-data"), d.join("./pilot-data"));
         std::fs::remove_dir_all(d).ok();
     }
 }

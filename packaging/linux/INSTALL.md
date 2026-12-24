@@ -81,7 +81,7 @@ mkdir -p ~/virca && mkdir ~/virca/vserv ~/virca/vgent && cd ~/virca &&
 
 ```
 vserv/                        VSERV_HOME (where you unpacked it, e.g. ~/virca/vserv)
-  bin/vserv, bin/virca.sh
+  bin/vserv, bin/vpilot, bin/virca.sh   vpilot: VPILOT, the AI runner (started and stopped with vserv)
   README.txt
   doc/                        INSTALL.md, LICENSE, COMMERCIAL.md, NOTICE, LICENSES/, VERSION
   conf/vserv.conf             created with defaults on first start (main settings, with comments)
@@ -89,8 +89,11 @@ vserv/                        VSERV_HOME (where you unpacked it, e.g. ~/virca/vs
   data/runlog.db              run logs while fresh (one row per line)
   data/actions/               archive/: older run logs (Parquet); flow/: flow journals; page/: page bodies
   keys/                       server signing and encryption keys - back up with data/
-  logs/                       vserv.log.<date>, vserv.out
-  var/vserv.pid
+                              (pilot-*: VPILOT's API key encryption key and pilot API certificate)
+  conf/vpilot.conf            VPILOT settings, created on first start (pilot API address, secret)
+  pilot-data/pilot.db         VPILOT's own SQLite database (AI settings and keys, usage, traces), apart from data/
+  logs/                       vserv.log.<date>, vserv.out, vpilot.log.<date>, vpilot.out
+  var/vserv.pid, var/vpilot.pid
 vgent/                        VGENT_HOME
   bin/vgent, bin/virca.sh
   README.txt
@@ -103,7 +106,7 @@ vgent/                        VGENT_HOME
 
 The package contains only `bin/` and `doc/`. Everything else is written by the program, so unpacking a new package over the directory never touches settings or data.
 
-To back up the server, stop it and copy `vserv/data` and `vserv/keys` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`.
+To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data` and `vserv/keys` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`.
 
 ## Ports
 
@@ -111,7 +114,9 @@ To back up the server, stop it and copy `vserv/data` and `vserv/keys` together. 
 |---|---|---|---|
 | 7801 | `127.0.0.1` | Web UI, REST API, MCP (`/mcp`) | `http.host`, `http.port` |
 | 7800 | `0.0.0.0` | VGENTs connect here (gRPC over TLS) | `server.host`, `server.port` |
+| 7802 | `127.0.0.1` | VPILOT pilot API: VSERV sends AI work (gRPC over TLS, shared secret) | `listen` in `conf/vpilot.conf` |
 
+- VPILOT ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts and stops it with vserv. VSERV finds it through `conf/vpilot.conf` in the same home (address and `pilot.secret`) and pins its certificate in `pilot.tls.fingerprint` on first contact; nothing to copy. Admins see it at `GET /api/pilot/status`. A VPILOT on another host: set `pilot.addrs` and `pilot.secret` in vserv.conf.
 - The Web UI is reachable from the server only. To open it to others, put a TLS reverse proxy (nginx, Caddy) in front of `127.0.0.1:7801` and set `http.secure_cookie=true` so the login cookie is marked Secure. vserv does not serve TLS itself.
 - The VGENT link (7800) is TLS by default; a VGENT set to `server.tls=false` uses plaintext on the same port (vserv logs each such connection). vserv makes its own certificate and each VGENT pins its fingerprint on first contact (`server.tls.fingerprint`), so traffic is encrypted and a host cannot be talked into another server. Run requests and function files are also signed with vserv's key (`server.sign.key`).
 - Port 7800 listens on all interfaces so VGENTs on other machines can connect; allow it in the firewall only from your hosts (`firewall-cmd`, `ufw`, security groups). vserv accepts plaintext on this port from any VGENT set to `server.tls=false`, so keep `server.tls=false` to loopback or a private network. If every VGENT is on this server, set `server.host=127.0.0.1`.

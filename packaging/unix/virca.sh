@@ -22,7 +22,10 @@
 set -eu
 
 HOME_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -x "$HOME_DIR/bin/vserv" ]; then PROG=vserv; ROLE=VSERV
+# VIRCA_PROG picks one program of a home that has several (the vserv package also carries vpilot).
+if [ -n "${VIRCA_PROG:-}" ] && [ -x "$HOME_DIR/bin/$VIRCA_PROG" ]; then
+  PROG="$VIRCA_PROG"; ROLE="$(echo "$PROG" | tr '[:lower:]' '[:upper:]')"
+elif [ -x "$HOME_DIR/bin/vserv" ]; then PROG=vserv; ROLE=VSERV
 elif [ -x "$HOME_DIR/bin/vgent" ]; then PROG=vgent; ROLE=VGENT
 elif [ -x "$HOME_DIR/bin/vpilot" ]; then PROG=vpilot; ROLE=VPILOT
 else echo "no vserv, vgent or vpilot next to this script in bin/" >&2; exit 1; fi
@@ -274,9 +277,13 @@ do_start() {
     echo "  Admin     the first one needs the setup code (the last one is current): $(setup_code_hint)"
     echo "  VGENT     hosts connect to port $(conf_get server.port 7800)"
   elif [ "$PROG" = vpilot ]; then
-    echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV: pilot.addrs in vserv.conf)"
+    echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV sends AI work here)"
     echo "  VSERV MCP $(conf_get vserv.mcp.url http://127.0.0.1:7801/mcp)"
-    echo "  Secret    pilot.secret in $CONF_FILE; put the same value in vserv.conf (pilot.secret)"
+    if [ -x "$HOME_DIR/bin/vserv" ]; then
+      echo "  Secret    VSERV in this home reads pilot.secret from $CONF_FILE"
+    else
+      echo "  Secret    pilot.secret in $CONF_FILE; a VSERV elsewhere needs it (and pilot.addrs) in vserv.conf"
+    fi
   else
     addr="$VSERV_ADDR"
     [ -n "$addr" ] || addr="$(conf_get server.address 127.0.0.1:7800)"
@@ -334,11 +341,21 @@ do_setup() {
   VSERV_HOME="$HOME_DIR" "$EXE" -c "$CONF_FILE" setup "$@"
 }
 
+# The vserv package also carries VPILOT (bin/vpilot, conf/vpilot.conf in the same home): start,
+# stop, restart and status handle it too, each with its own PID and output. VPILOT starts first,
+# because VSERV reads its address and secret from conf/vpilot.conf (written on its first start);
+# it stops after VSERV.
+with_pilot() {
+  [ "$PROG" = vserv ] && [ -z "${VIRCA_PROG:-}" ] && [ -x "$HOME_DIR/bin/vpilot" ] || return 0
+  VIRCA_PROG=vpilot "$HOME_DIR/bin/virca.sh" "$1" || true
+  echo ""
+}
+
 case "$CMD" in
   setup) do_setup "$@" ;;
-  start) do_start ;;
-  stop) do_stop ;;
-  restart) do_stop; do_start ;;
-  status) do_status ;;
+  start) with_pilot start; do_start ;;
+  stop) do_stop; with_pilot stop ;;
+  restart) do_stop; with_pilot stop; with_pilot start; do_start ;;
+  status) with_pilot status; do_status ;;
   *) usage ;;
 esac

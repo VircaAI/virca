@@ -57,6 +57,7 @@ pub mod kind {
 pub mod about;
 pub mod limits;
 pub mod msg;
+pub mod pilot;
 pub mod sign;
 mod source;
 

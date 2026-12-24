@@ -245,6 +245,13 @@ fn main() -> anyhow::Result<()> {
                 crate::chat::purge_seen_events(&purge, now - 24 * 3_600_000);
             }
         });
+        match crate::pilot_host::pool_from_conf(&conf, &home, &conf_path) {
+            Some(p) => {
+                tracing::info!(target: "boot", vpilot = ?p.addrs(), "AI work goes to VPILOT");
+                let _ = state.pilot.set(Arc::new(p));
+            }
+            None => tracing::info!(target: "boot", "no VPILOT configured: AI features are unavailable"),
+        }
         crate::schedules::spawn(state.clone());
         crate::chat::spawn(state.clone());
         crate::chat_socket::spawn(state.clone());

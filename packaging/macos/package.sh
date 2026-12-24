@@ -3,9 +3,8 @@
 #
 # Builds the two macOS packages from release binaries, after checking that vserv embeds the Web UI
 # of the current sources and that both carry the workspace version and source line (needs Node.js):
-#   virca-vserv-<ver>-darwin-arm64.tar.gz   VSERV (server)
+#   virca-vserv-<ver>-darwin-arm64.tar.gz   VSERV (server, with VPILOT: bin/vpilot)
 #   virca-vgent-<ver>-darwin-arm64.tar.gz   VGENT (runs functions on a host)
-#   virca-vpilot-<ver>-darwin-arm64.tar.gz  VPILOT (AI runner)
 # plus an SPDX 2.3 SBOM (<package>.spdx.json) per package and SHA256SUMS in the output directory
 # (not with --no-sha256sums: a release writes one SHA256SUMS over every platform's files).
 # Set the same VSERV_SOURCE_URL / VSERV_SOURCE_REV / VSERV_OFFICIAL_RELEASE as for the build, if any.
@@ -64,6 +63,8 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   install -m 0755 "$BIN/$prog" "$d/bin/$prog"
+  # VPILOT (the AI runner) ships in the vserv package and runs from the same home.
+  [ "$prog" != vserv ] || install -m 0755 "$BIN/vpilot" "$d/bin/vpilot"
   install -m 0755 "$ROOT/packaging/unix/virca.sh" "$d/bin/"
   install -m 0644 "$ROOT/packaging/macos/INSTALL.md" "$d/doc/"
   install -m 0644 "$ROOT/LICENSE" "$ROOT/COMMERCIAL.md" "$ROOT/NOTICE" "$d/doc/"
@@ -107,10 +108,5 @@ make vgent "VIRCA VGENT" "connects to VSERV and runs approved functions on this 
 "  (server elsewhere: vgent/bin/virca.sh start --vserv HOST:7800)
 New hosts are accepted automatically on connect by default (vgent.auto.register=true)
 and appear in the Web UI under Hosts.
-"
-make vpilot "VIRCA VPILOT" "AI runner: VSERV sends it AI work (pilot API port 7802)" \
-"  First start writes conf/vpilot.conf with a new pilot.secret. Put the same value in
-VSERV's conf/vserv.conf as pilot.secret, add pilot.addrs=127.0.0.1:7802, and restart VSERV.
-Then set the AI provider and key in the Web UI (Settings -> AI).
 "
 [ -z "$SUMS" ] || release_sha256sums "$OUT"

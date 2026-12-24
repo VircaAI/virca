@@ -7,6 +7,7 @@ mod source {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_build::compile_protos("proto/virca.proto")?;
+    tonic_build::compile_protos("proto/pilot.proto")?;
 
     // AGPL-3.0 section 13: a fork or modified build points users at its own Corresponding Source.
     // An official release (VSERV_OFFICIAL_RELEASE=1) must name its exact source; see resolve_source.
