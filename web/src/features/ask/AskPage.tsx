@@ -16,7 +16,7 @@ import type { RoutePageProps } from "../../router/routes";
 import { AskDetailPage, AskWaitingIndicator, type AskItem } from "./AskDetailPage";
 
 import { DailyBudget, type DailyBudgetStatus } from "./DailyBudget";
-import { canOpenPilot, pilotHref } from "../../lib/pilot";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 export interface AskRunnerStatus {
   budget?: DailyBudgetStatus;
@@ -52,7 +52,7 @@ export function AskPage({ me, route }: RoutePageProps) {
 function AskListView({ me }: Pick<RoutePageProps, "me">) {
   const canConfigure = canOpenPilot(me.permissions);
   const settings = canConfigure
-    ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")} target="_blank" rel="noopener noreferrer">VPILOT console → AI settings</a>
+    ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>VPILOT console → AI settings</a>
     : "VPILOT console → AI settings";
   const qc = useQueryClient();
   const toast = useToast();

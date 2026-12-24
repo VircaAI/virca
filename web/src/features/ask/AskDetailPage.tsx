@@ -16,7 +16,7 @@ import { FieldError, Input, Label } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import { canOpenPilot, pilotHref } from "../../lib/pilot";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 export interface AskWaitingInfo {
   kind: "approval" | "deploy" | string;
@@ -279,7 +279,7 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
               </Button>
             )}
             {canOpenPilot(me.permissions) && (
-              <a className="text-xs text-[var(--accent)] hover:underline" href={pilotHref(`#traces?ref=ask:${item.id}`)} target="_blank" rel="noopener noreferrer">
+              <a className="text-xs text-[var(--accent)] hover:underline" href={pilotHref(`#traces?ref=ask:${item.id}`)} target={PILOT_WINDOW}>
                 View trace
               </a>
             )}

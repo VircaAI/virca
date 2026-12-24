@@ -14,7 +14,7 @@ import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../
 import { ago } from "../../lib/format";
 import { isRouteAllowed, navigate, parseHash } from "../../router/hashRouter";
 import type { RoutePageProps } from "../../router/routes";
-import { canOpenPilot, pilotHref } from "../../lib/pilot";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 function formatCpuPct(cpuSec: number, cores: number): string {
   if (!cores) return "—";
@@ -399,7 +399,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               <button
                 key={item.label}
                 type="button"
-                onClick={() => (item.target.startsWith("#") ? navigate(item.target) : window.open(item.target, "_blank", "noopener,noreferrer"))}
+                onClick={() => (item.target.startsWith("#") ? navigate(item.target) : window.open(item.target, PILOT_WINDOW))}
                 className="w-full flex items-center justify-between gap-3 py-2.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <span className="flex items-center gap-2.5 min-w-0">

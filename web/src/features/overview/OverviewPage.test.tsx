@@ -182,7 +182,7 @@ describe("Overview", () => {
     const setup = within(screen.getByRole("region", { name: "Getting Started" }));
     expect(setup.getAllByRole("button", { name: /Completed|To do/ })).toHaveLength(6);
     fireEvent.click(setup.getByRole("button", { name: /Let ActionBooks ask AI/ }));
-    expect(open).toHaveBeenCalledWith("/pilot/#settings", "_blank", "noopener,noreferrer");
+    expect(open).toHaveBeenCalledWith("/pilot/#settings", "vpilot");
     fireEvent.click(setup.getByRole("button", { name: "Guide" }));
     expect(window.location.hash).toBe("#help/start");
   });

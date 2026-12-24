@@ -14,7 +14,7 @@ import { FieldError } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import { canOpenPilot, pilotHref } from "../../lib/pilot";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 export interface ScheduleStage {
   step: string;
@@ -228,7 +228,7 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   return (
     <div className="my-1 w-fit max-w-xs whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
       {reason} {canOpenPilot(me.permissions)
-        ? <a className="font-medium underline" href={pilotHref("#settings")} target="_blank" rel="noopener noreferrer">AI settings</a>
+        ? <a className="font-medium underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>AI settings</a>
         : "Contact an administrator."}
     </div>
   );

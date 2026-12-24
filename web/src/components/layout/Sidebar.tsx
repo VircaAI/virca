@@ -33,7 +33,7 @@ import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
 import { cn } from "../../lib/format";
-import { canOpenPilot, pilotHref } from "../../lib/pilot";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 import { navigate } from "../../router/hashRouter";
 
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -273,7 +273,7 @@ export function Sidebar({
       {canOpenPilot(me.permissions) && (
         <div className="shrink-0 px-3 pb-1">
           <a
-            href={pilotHref("#settings")} target="_blank" rel="noopener noreferrer"
+            href={pilotHref("#settings")} target={PILOT_WINDOW}
             data-testid="pilot-link"
             className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
           >
