@@ -21,8 +21,15 @@ keywords = ["vmcp_", "vask_", "vsrc_", "vevt_", "vinc_"]
 description = "Redaction test fixture: a made-up JWT"
 targetRules = ["jwt"]
 condition = "AND"
-paths = ['''^crates/vserv/src/ai/trace_store\.rs$''']
+paths = ['''^crates/(vserv|vpilot)/src/ai/trace_store\.rs$''']
 regexes = ['''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.signature123456$''']
+
+[[allowlists]]
+description = "Pilot API test fixture: a made-up shared secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^crates/vserv/src/pilot_host\.rs$''']
+regexes = ['''^0123456789abcdef0123$''']
 
 [[allowlists]]
 description = "Auth policy test fixture (history): an invite password"
