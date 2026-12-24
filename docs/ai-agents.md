@@ -88,6 +88,9 @@ VPILOT serves its own screens at **`<VSERV address>/pilot/`**; the Web UI links 
 - **Several VPILOTs.** Each keeps its own `pilot.db`. `/pilot/` is the first address in `pilot.addrs`, `/pilot/<n>/` the n-th (from 0); the console header names the VPILOT it shows and switches between them.
 - **AI settings** (`#settings`): the AI switch, the shared provider with a connection test, profiles and routing, budgets and limits with today's usage, the Ask wait timeout and trace retention.
 - **Traces** (`#traces`): runs newest first (start, kind: ask, schedule, incident, chat; source reference, model, turns, tokens, cost, result, duration), filtered by period, kind, model, result and reference (`ask:12`). A run shows each turn's input, answer, tool calls and results as they were recorded (masked when written). The Ask page in the Web UI links to its traces ("View trace" opens `/pilot/#traces?ref=ask:<id>`), and a trace's reference links back.
+- **DB Explorer** (`#database`, `pilot.manage`): VPILOT's own `pilot.db`, read-only, paged, sortable and filterable per column, described by `crates/vpilot/src/pilot_db_schema.yaml` (a test keeps every table and column described). Sealed values (`v1:…`, such as `llm.api_key`), `secret` columns (`ai_profile.api_key_sealed`) and values under credential-like keys are masked by VPILOT before they leave it.
+- **VPILOT Log** (`#logs`, `pilot.manage`): VPILOT's own `vpilot.log.<date>` files in its `log.dir`, newest first, with level and text filters, a day picker and Follow (new lines as Server-Sent Events, streamed through VSERV's forwarding; one poll a second, at most 256 KiB per poll, 30 minutes per stream). Reads are bounded by bytes, lines and time; lines are masked when written and again when read.
+- **Its own tab.** The Web UI opens the console in a new tab (sidebar link, AI hints, an Ask's "View trace"); the console's Close shuts that tab, or goes to VIRCA when the browser keeps it open.
 - **Audit.** Every change is recorded in VPILOT's `pilot_audit` with the person's name, and in VSERV's audit log as `pilot.setting` with the names of the changed keys only (never values).
 - **TLS between VSERV and VPILOT.** Port 7802 always speaks TLS, for the pilot API (gRPC) and the console alike. By default VPILOT makes a self-signed certificate (`keys/pilot-grpc.*`) and VSERV pins its fingerprint on first contact (`pilot.tls.fingerprint`, one per address). To use your own certificate, set `tls.cert` and `tls.key` in vpilot.conf and `pilot.tls.ca` (a PEM CA file) in vserv.conf; addresses in `pilot.addrs` may then be written `https://host:7802` and must match the certificate's name. For the way back (VPILOT to VSERV's MCP), `vserv.mcp.url` may be an `https://` address of a proxy in front of VSERV; `vserv.tls.ca` in vpilot.conf names a private CA to trust for it.
 
@@ -107,7 +110,7 @@ VSERV exposes authenticated endpoints for AI runtime inspection:
 - `/api/ai/prompts`, `/api/pilot/status`, `/api/pilot/nodes`
 - `/api/ai/threads`, `/api/ai/runs/:id/{stream,cancel,trace,export-eval}`
 
-AI settings have no VSERV endpoint: the VPILOT console's own API (`/pilot/api/settings`, `/pilot/api/settings/{test,models}`, `/pilot/api/profiles[/:name]`, `/pilot/api/routes`, `/pilot/api/traces[/:id]`, `/pilot/healthz`) is reached through VSERV's `/pilot/` forwarding with the checks above.
+AI settings have no VSERV endpoint: the VPILOT console's own API (`/pilot/api/settings`, `/pilot/api/settings/{test,models}`, `/pilot/api/profiles[/:name]`, `/pilot/api/routes`, `/pilot/api/traces[/:id]`, `/pilot/api/admin/db[/pilot/:table/rows]`, `/pilot/api/logs[/follow]`, `/pilot/healthz`) is reached through VSERV's `/pilot/` forwarding with the checks above.
 
 ### Cost and accounts
 
