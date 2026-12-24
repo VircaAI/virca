@@ -420,7 +420,6 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
 
           {isAsk && (
             <div className="space-y-2 text-sm">
-              <p className="font-medium">AI schedule fields are read-only because this editor only supports books and flows.</p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
                 <dt>Prompt</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">{x.prompt}</dd>
@@ -547,7 +546,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 Approve schedule
               </Button>
             )}
-            {canManage && !isAsk && (
+            {canManage && (
               <Button
                 variant="secondary"
                 size="sm"

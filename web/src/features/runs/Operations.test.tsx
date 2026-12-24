@@ -284,7 +284,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(toggle).toBeChecked();
   });
 
-  it.each([true, false])("allows management but not editing of pending AI schedules (enabled=%s)", async (enabled) => {
+  it.each([true, false])("allows management and editing of pending AI schedules (enabled=%s)", async (enabled) => {
     const schedule = {
       ...aiSchedule, enabled, ai_mode: "propose", approval_state: "pending", approval_valid: false,
       reviewed: true, can_decide: true, assignees: ["kim"],
@@ -294,10 +294,10 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(await screen.findByRole("button", { name: "Approve schedule" })).toBeEnabled();
     expect(screen.getByRole("button", { name: enabled ? "Turn off" : "Turn on" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
   });
 
-  it("keeps AI settings read-only and links Ask results in the summary and history", async () => {
+  it("shows AI settings and links Ask results in the summary and history", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
       schedule: aiSchedule,
       runs: [
@@ -307,7 +307,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
       ],
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
-    expect(await screen.findByText(/AI schedule fields are read-only/)).toBeInTheDocument();
+    expect(await screen.findByText("Check disk space")).toBeInTheDocument();
     for (const label of ["Check disk space", "operator", "Observe", "4 turns · 550 tokens · $0.125",
       "role exceeded", "owner inactive", "approval expired"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
@@ -315,22 +315,44 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     for (const id of [11, 12]) {
       expect(screen.getByRole("link", { name: `Ask #${id}` })).toHaveAttribute("href", `#ask/${id}`);
     }
-    expect(screen.queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
   });
 
-  it.each(["s1", "daily"])("blocks AI edits by ID or name (%s) before previewing or saving", async (id) => {
-    vi.useFakeTimers();
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedule: aiSchedule }));
-    const { container } = renderWithProviders(
-      <SchedulesPage me={ADMIN_ME} route={parseHash(`#schedules/${id}/edit`)} />,
-    );
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-    expect(screen.getByRole("link", { name: "Back to daily" })).toHaveAttribute("href", `#schedules/${id}`);
-    expect(screen.getByText(/AI schedules are read-only/)).toBeInTheDocument();
-    expect(container.querySelector("form")).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith(`/api/schedules/${id}`, expect.objectContaining({ method: "GET" }));
+  it("edits an AI prompt schedule: prompt, run as and mode are sent, book fields are not", async () => {
+    const calls: Array<[string, string, string]> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push([String(url), init?.method ?? "GET", String(init?.body ?? "")]);
+      if (init?.method === "PUT") return jsonResponse({ schedule: { ...aiSchedule } });
+      return jsonResponse(String(url).startsWith("/api/schedules/preview") ? { upcoming: [1] } : { schedule: aiSchedule, items: [], groups: [] });
+    });
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/s1/edit")} />);
+    const promptBox = await screen.findByLabelText("Prompt");
+    expect(promptBox).toHaveValue("Check disk space");
+    expect(screen.queryByLabelText(/Params/)).not.toBeInTheDocument();
+    fireEvent.change(promptBox, { target: { value: "Check memory" } });
+    fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "propose" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some(([, m]) => m === "PUT")).toBe(true));
+    const body = JSON.parse(calls.find(([, m]) => m === "PUT")![2]);
+    expect(body).toMatchObject({ kind: "ask", prompt: "Check memory", run_as: "operator", ai_mode: "propose", params: {} });
+    expect(body.group).toBeUndefined();
+  });
+
+  it("creates an AI prompt schedule from the Runs choice", async () => {
+    const calls: Array<[string, string, string]> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push([String(url), init?.method ?? "GET", String(init?.body ?? "")]);
+      if (init?.method === "POST" && String(url) === "/api/schedules") return jsonResponse({ schedule: { ...aiSchedule, id: "n1" } });
+      return jsonResponse(String(url).startsWith("/api/schedules/preview") ? { upcoming: [1] } : { items: [], groups: [] });
+    });
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/new")} />);
+    fireEvent.change(await screen.findByLabelText("Runs"), { target: { value: "ask" } });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "mem_watch" } });
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Watch memory" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(calls.some(([u, m]) => u === "/api/schedules" && m === "POST")).toBe(true));
+    const body = JSON.parse(calls.find(([u, m]) => u === "/api/schedules" && m === "POST")![2]);
+    expect(body).toMatchObject({ name: "mem_watch", kind: "ask", prompt: "Watch memory", run_as: "", ai_mode: "read_only" });
   });
 
   it.each([
