@@ -145,7 +145,10 @@ open_outfile() {
   exec 3>>"$OUTFILE"
   fd="$(ls -lnL /dev/fd/3 2>/dev/null || true)"
   [ -n "$fd" ] || return 0
-  if [ "$(echo "$fd" | cut -c1-10)" != "-rw-------" ] || [ "$(echo "$fd" | awk '{print $3}')" != "$(id -u)" ]; then
+  # Type and group/other bits only: some macOS versions show the descriptor's open mode (--w-------)
+  # instead of the file's owner bits.
+  if [ "$(echo "$fd" | cut -c1)" != "-" ] || [ "$(echo "$fd" | cut -c5-10)" != "------" ] ||
+    [ "$(echo "$fd" | awk '{print $3}')" != "$(id -u)" ]; then
     exec 3>&-
     echo "$OUTFILE changed while it was opened; not starting" >&2
     return 1
