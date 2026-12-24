@@ -82,7 +82,7 @@ Configure server-side AI under **VPILOT console → AI settings**:
 
 ### The VPILOT console
 
-VPILOT (VIRCA Pilot) serves its own screens, titled "VIRCA PILOT", at **`<VSERV address>/pilot/`**; the Web UI links to it ("VPILOT console" in the sidebar) for people with `pilot.view`. The browser only ever talks to VSERV:
+VPILOT (VIRCA Pilot) serves its own screens, headed "VIRCA PILOT" (browser tab title "VPILOT"), at **`<VSERV address>/pilot/`**; the Web UI links to it ("VPILOT console" in the sidebar) for people with `pilot.view`. The browser only ever talks to VSERV:
 
 - **Who may open it.** `pilot.view` (built in for admin and ai-setup) opens the console, shows the AI settings (keys only as their last four characters) and every run's trace. `pilot.manage` (admin) changes settings: keys, profiles, routes, budgets, the AI switch. VPILOT has no accounts: VSERV checks the session, the permission and, for changes, the CSRF token, then forwards the request to VPILOT's port (7802) with `pilot.secret` and the person's name and permissions (as VPILOT's `view` / `trace.all` / `settings.manage`). VPILOT checks them again and refuses any request, its static files included, without the secret. VSERV removes the browser's cookies, `Authorization` and any `x-pilot-*` headers before forwarding, and streams answers back without buffering.
 - **Several VPILOTs.** Each keeps its own `pilot.db`. `/pilot/` is the first address in `pilot.addrs`, `/pilot/<n>/` the n-th (from 0); the console header names the VPILOT it shows and switches between them.

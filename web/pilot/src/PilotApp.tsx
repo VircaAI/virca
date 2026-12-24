@@ -112,10 +112,6 @@ export function PilotApp() {
     return () => setUnauthorizedHandler(null);
   }, [me.data]);
 
-  useEffect(() => {
-    document.title = `${TITLES[route.view]} · VIRCA PILOT`;
-  }, [route.view]);
-
   if (me.error) {
     return (
       <div className="flex h-screen items-center justify-center bg-[var(--bg-canvas)] p-6">
