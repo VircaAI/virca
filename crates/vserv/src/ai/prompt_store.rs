@@ -31,9 +31,13 @@ pub(crate) fn embedded_files_for_test() -> &'static [(&'static str, &'static str
 
 pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
 
-/// The editor assistant's prompt: a built-in harness of its own. Layer 0 only: no overlay scope,
-/// and the site policy is never added (a bad site policy must not steer the tool used to fix it).
+/// The overlay editor assistant's prompt.
 pub const ASSIST: &str = "harness_assist";
+/// The ActionPage editor assistant's prompt.
+pub const PAGE_ASSIST: &str = "page_assist";
+/// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
+/// policy is never added (a bad site policy must not steer the tools used to write and fix things).
+pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST];
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS ai_prompt_overlay (
@@ -100,7 +104,7 @@ pub fn validate_scope(scope: &str) -> ApiResult<()> {
         return Ok(());
     }
     if let Some(task_id) = s.strip_prefix("task:") {
-        if task_id != "base" && task_id != ASSIST && catalog().contains(task_id) {
+        if task_id != "base" && !ASSISTANTS.contains(&task_id) && catalog().contains(task_id) {
             return Ok(());
         }
     }
@@ -140,7 +144,7 @@ pub fn latest_overlay(s: &State, scope: &str) -> Option<OverlayVersion> {
 /// The full system prompt of a task prompt in the catalog (base, task, language rule, site and task
 /// overlays), or None for an unknown name or the base itself.
 pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
-    if prompt_id == "base" || prompt_id == ASSIST || catalog().get(prompt_id).is_none() {
+    if prompt_id == "base" || ASSISTANTS.contains(&prompt_id) || catalog().get(prompt_id).is_none() {
         return None;
     }
     Some(compose_for_task(s, prompt_id))
@@ -208,7 +212,7 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 
     let mut scopes = vec!["site_policy".to_string()];
     for d in cat.list() {
-        if d.id != "base" && d.id != ASSIST {
+        if d.id != "base" && !ASSISTANTS.contains(&d.id.as_str()) {
             scopes.push(format!("task:{}", d.id));
         }
     }
@@ -342,7 +346,7 @@ mod tests {
     #[test]
     fn embedded_catalog_has_all_core_prompts() {
         let cat = catalog();
-        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_work", ASSIST] {
+        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_work", ASSIST, PAGE_ASSIST] {
             let doc = cat.get(id).unwrap_or_else(|| panic!("missing prompt {id}"));
             assert!(doc.version >= 1);
             assert!(!doc.body.is_empty());
@@ -355,6 +359,7 @@ mod tests {
         let want: &[(&str, &str)] = &[
             ("base", "base"),
             ("harness_assist", "harness_assist"),
+            ("page_assist", "page_assist"),
             ("schedule_work", "schedule_work"),
             ("work_ask", "ask"),
             ("work_incident", "incident"),

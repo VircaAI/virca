@@ -154,13 +154,25 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
     p.need(VIEW)?;
     let prompts = crate::ai::prompt_store::list_prompts(s, p)?;
     let all: Vec<Value> = prompts["layer0"].as_array().cloned().unwrap_or_default();
-    let assistant = all.iter().find(|d| d["id"] == crate::ai::prompt_store::ASSIST).cloned().map(|mut d| {
-        d["body"] = json!(crate::ai::assist::system_prompt());
-        d
-    });
+    let is_assistant = |d: &Value| crate::ai::prompt_store::ASSISTANTS.iter().any(|a| d["id"] == *a);
+    let assistants: Vec<Value> = all
+        .iter()
+        .filter(|d| is_assistant(d))
+        .cloned()
+        .map(|mut d| {
+            let id = d["id"].as_str().unwrap_or("").to_string();
+            d["body"] = json!(crate::ai::prompt_store::prompt_body(&id).unwrap_or(""));
+            d["used_by"] = json!(if id == crate::ai::prompt_store::ASSIST {
+                "Ask AI in the overlay editor"
+            } else {
+                "Ask AI in the ActionPage editor"
+            });
+            d
+        })
+        .collect();
     let layer0: Vec<Value> = all
         .into_iter()
-        .filter(|d| d["id"] != crate::ai::prompt_store::ASSIST)
+        .filter(|d| !is_assistant(d))
         .map(|mut d| {
             let id = d["id"].as_str().unwrap_or("").to_string();
             let used: Vec<&str> = if id == "base" {
@@ -182,8 +194,8 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
         .collect();
     Ok(json!({
         "layer0": layer0,
-        // The overlay editor's assistant: built-in only (no overlay, no site policy), not a run kind.
-        "assistant": assistant,
+        // Editor assistants: built-in only (no overlay, no site policy), not run kinds.
+        "assistants": assistants,
         "overlays": prompts["layer1_overlays"],
         "run_kinds": kinds,
         "tools": "An AI run is offered the MCP tools its acting principal's role allows, like any MCP client; nothing else filters them.",

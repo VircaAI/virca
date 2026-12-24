@@ -15,6 +15,7 @@ import { useToast } from "../../components/ui/Toast";
 import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { pageErrorsFrom, pageKeys, pagesApi, splitRunError, type PageError, type PageParam } from "./api";
+import { PageAssistPanel } from "./PageAssistPanel";
 import { RunPageDialog } from "./RunPageDialog";
 
 const NAME = /^[a-z0-9_][a-z0-9_/-]*$/;
@@ -232,15 +233,22 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
                 placeholder="a-z 0-9 _"
               />
             </div>
-            <div>
-              <Label>Template (ActionPage)</Label>
-              <LazyCodeEditor
-                value={content}
-                onChange={setContent}
-                language="page"
-                diagnostics={diagnostics}
-                minHeight="420px"
-                ariaLabel="ActionPage template editor"
+            <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
+              <div>
+                <Label>Template (ActionPage)</Label>
+                <LazyCodeEditor
+                  value={content}
+                  onChange={setContent}
+                  language="page"
+                  diagnostics={diagnostics}
+                  minHeight="420px"
+                  ariaLabel="ActionPage template editor"
+                />
+              </div>
+              <PageAssistPanel
+                source={content}
+                lastError={(errors ?? []).map((e) => `line ${e.line}:${e.col}: ${e.message}`).join("\n")}
+                onApply={setContent}
               />
             </div>
             {errors && errors.length > 0 && <ErrorList errors={errors} />}

@@ -659,6 +659,12 @@ function AskHelpView() {
           It needs settings.manage, counts against the daily AI budget (Usage: harness), and uses its own built-in prompt,
           which no overlay or site policy changes.
         </p>
+        <p className="m-0">
+          In the report template (ActionPage) editor, Ask AI drafts or revises a page from what you ask, explains what it
+          does or why it fails, or fixes the last validation error. It only uses the query sources you may read, and
+          VIRCA validates its proposal before you see it (valid ✓ or the errors). Apply only fills the editor; you still
+          validate, run and save. It needs page.write and counts against the daily AI budget (Usage: page).
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">
           AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}

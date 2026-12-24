@@ -18,7 +18,10 @@ const harness = (canEdit: boolean): Harness => ({
     { id: "base", version: 3, task: "", sha256: "a".repeat(64), used_by: ["ask"], body: "You are VIRCA's agent." },
     { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask." },
   ],
-  assistant: { id: "harness_assist", version: 1, task: "harness_assist", sha256: "c".repeat(64), used_by: [], body: "You help a VIRCA admin write a prompt overlay." },
+  assistants: [
+    { id: "harness_assist", version: 1, task: "harness_assist", sha256: "c".repeat(64), used_by: "Ask AI in the overlay editor", body: "You help a VIRCA admin write a prompt overlay." },
+    { id: "page_assist", version: 1, task: "page_assist", sha256: "d".repeat(64), used_by: "Ask AI in the ActionPage editor", body: "You help a VIRCA user write an ActionPage." },
+  ],
   overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
   run_kinds: [
     { kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", acts_as: "The requester.", cap: "None.", decisions: "Kept for a person's own request." },
@@ -76,7 +79,8 @@ describe("AI harness", () => {
     expect(screen.getByText("The Run-as role's run ceiling.")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Tool policies" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Prompts" }));
-    expect(screen.getByTestId("assistant-meta")).toHaveTextContent("harness_assist · v1");
+    expect(screen.getByTestId("assistant-harness_assist")).toHaveTextContent("harness_assist · v1");
+    expect(screen.getByTestId("assistant-page_assist")).toHaveTextContent("Ask AI in the ActionPage editor");
     fireEvent.click(screen.getByRole("tab", { name: "Tools by role" }));
     expect(screen.getByLabelText("Role")).toHaveValue("ai-operator");
     expect(screen.getByTestId("tools-FleetRead")).toHaveTextContent("list_hosts");

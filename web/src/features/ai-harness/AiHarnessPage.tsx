@@ -45,8 +45,8 @@ interface RunKind {
 
 export interface Harness {
   layer0: Prompt[];
-  /** The overlay editor's assistant prompt: built-in only, never an overlay, never the site policy. */
-  assistant?: Prompt | null;
+  /** Editor assistant prompts (overlay editor, ActionPage editor): built-in only, never an overlay, never the site policy. */
+  assistants?: (Omit<Prompt, "used_by"> & { used_by: string })[];
   overlays: { scope: string; active: OverlayVersion | null }[];
   run_kinds: RunKind[];
   tools: string;
@@ -191,23 +191,28 @@ function PromptsTab({ h }: { h: Harness }) {
           )}
         </CardBody>
       </Card>
-      {h.assistant && (
+      {(h.assistants ?? []).length > 0 && (
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Editor assistant</CardTitle>
+              <CardTitle>Editor assistants</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                The prompt behind Ask AI in the overlay editor: built-in only. It has no overlay and the site policy is never
-                added to it, so a bad overlay cannot steer the tool used to fix it. One completion with no tools; not a run.
+                The prompts behind Ask AI in the editors: built-in only. They have no overlay and the site policy is never
+                added to them, so a bad overlay cannot steer the tools used to write and fix things. One completion with no
+                tools each; not runs.
               </p>
             </div>
           </CardHeader>
-          <CardBody className="space-y-2">
-            <p className="m-0 text-xs" data-testid="assistant-meta">
-              <span className="font-mono">{h.assistant.id}</span> · v{h.assistant.version} ·{" "}
-              <span className="font-mono" title={h.assistant.sha256}>{short(h.assistant.sha256)}</span>
-            </p>
-            <pre className="m-0 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-surface-2)] p-3 text-xs">{h.assistant.body}</pre>
+          <CardBody className="space-y-3">
+            {(h.assistants ?? []).map((a) => (
+              <div key={a.id} className="space-y-1">
+                <p className="m-0 text-xs" data-testid={`assistant-${a.id}`}>
+                  <span className="font-mono">{a.id}</span> · v{a.version} ·{" "}
+                  <span className="font-mono" title={a.sha256}>{short(a.sha256)}</span> · {a.used_by}
+                </p>
+                <pre className="m-0 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-surface-2)] p-3 text-xs">{a.body}</pre>
+              </div>
+            ))}
           </CardBody>
         </Card>
       )}

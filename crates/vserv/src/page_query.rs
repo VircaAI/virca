@@ -101,6 +101,11 @@ pub const SOURCES: &[Source] = &[
     },
 ];
 
+/// Whether `perms` may read `src`'s rows (incidents need incident.view, the rest view).
+pub fn readable(perms: &crate::perms::Perms, src: &Source) -> bool {
+    perms.has(if src.name == "incidents" { "incident.view" } else { "view" })
+}
+
 pub fn source(name: &str) -> Option<&'static Source> {
     SOURCES.iter().find(|s| s.name == name)
 }

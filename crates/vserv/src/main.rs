@@ -36,6 +36,7 @@ mod llm;
 mod mcp;
 mod notify;
 mod overview;
+mod page_assist;
 mod page_query;
 mod pages;
 mod perms;

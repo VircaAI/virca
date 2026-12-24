@@ -104,7 +104,7 @@ pub fn build_request(s: &State, b: &AssistBody) -> ApiResult<String> {
     ))
 }
 
-/// How a failed call reads to the person, with the status that fits it.
+/// How a failed call reads to the person, with the status that fits it (shared by the editor assistants).
 pub fn call_error(e: &str) -> (StatusCode, String) {
     if e.starts_with("ai disabled") || e.starts_with("ai unavailable") || e.starts_with("ai not configured") {
         (StatusCode::SERVICE_UNAVAILABLE, e.to_string())

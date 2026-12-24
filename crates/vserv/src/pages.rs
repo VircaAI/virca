@@ -664,6 +664,12 @@ pub fn routes() -> Router<Arc<State>> {
             }),
         )
         .route(
+            "/api/pages/assist",
+            post(|AxState(s): S, a: Auth, Json(b): Json<crate::page_assist::AssistBody>| async move {
+                crate::page_assist::assist(&s, &(&a).into(), &b).await.map(Json)
+            }),
+        )
+        .route(
             "/api/pages/:name",
             get(|AxState(s): S, a: Auth, Path(name): Path<String>| async move { get_one(&s, &(&a).into(), &name).map(Json) })
                 .put(|AxState(s): S, a: Auth, Path(name): Path<String>, Json(b): Json<ContentBody>| async move {
