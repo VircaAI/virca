@@ -191,28 +191,57 @@ pub struct PilotLlm {
     pub ref_id: String,
     pub requester: String,
     pub task: Option<String>,
+    /// A profile the caller picked (Web AI chat); wins over the task route.
+    pub profile: Option<String>,
+    /// Set for runs that stream their answer and can be canceled (Web AI chat).
+    pub cancel: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl PilotLlm {
+    fn request(&self, req: ProviderRequest) -> ChatRequest {
+        ChatRequest {
+            system: req.system,
+            messages: req.messages,
+            tools: req.tools,
+            max_tokens: req.max_tokens,
+            json_schema: req.json_schema,
+            consumer: self.consumer.clone(),
+            ref_id: self.ref_id.clone(),
+            requester: self.requester.clone(),
+            task: self.task.clone(),
+            profile: self.profile.clone(),
+            tier: None,
+        }
+    }
 }
 
 impl LlmClient for PilotLlm {
     fn complete<'a>(&'a self, req: ProviderRequest) -> BoxFuture<'a, Result<ChatResponse, LlmError>> {
         Box::pin(async move {
             let st = self.state.clone();
-            let chat_req = ChatRequest {
-                system: req.system,
-                messages: req.messages,
-                tools: req.tools,
-                max_tokens: req.max_tokens,
-                json_schema: req.json_schema,
-                consumer: self.consumer.clone(),
-                ref_id: self.ref_id.clone(),
-                requester: self.requester.clone(),
-                task: self.task.clone(),
-                profile: None,
-                tier: None,
-            };
+            let chat_req = self.request(req);
             tokio::task::spawn_blocking(move || chat(&st, &chat_req))
                 .await
                 .map_err(|e| LlmError::Protocol(format!("LLM task failed: {e}")))?
+        })
+    }
+
+    fn complete_stream<'a>(
+        &'a self,
+        req: ProviderRequest,
+        on_delta: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> BoxFuture<'a, Result<ChatResponse, LlmError>> {
+        Box::pin(async move {
+            let Some(rx) = &self.cancel else {
+                let resp = self.complete(req).await?;
+                if !resp.text.is_empty() {
+                    on_delta(&resp.text);
+                }
+                return Ok(resp);
+            };
+            let mut cancel = rx.clone();
+            let chat_req = self.request(req);
+            crate::ai::chat_stream(&self.state, &chat_req, &mut cancel, on_delta.as_ref()).await
         })
     }
 }
@@ -322,6 +351,8 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
         ref_id: key.clone(),
         requester: r.requester.clone(),
         task: Some(r.task_route.clone()),
+        profile: None,
+        cancel: None,
     };
     let hooks = TurnHooks {
         state: state.clone(),
@@ -453,6 +484,8 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
         ref_id: format!("incident:{}", r.incident_id),
         requester: r.who.clone(),
         task: Some("incident_remediate".into()),
+        profile: None,
+        cancel: None,
     };
     let hooks = TurnHooks {
         state: state.clone(),

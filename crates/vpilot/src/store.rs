@@ -62,6 +62,7 @@ impl Store {
         c.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
         c.execute_batch(crate::ai::trace_store::SCHEMA)?;
         c.execute_batch(crate::runs::CHECKPOINT_SCHEMA)?;
+        c.execute_batch(crate::threads::SCHEMA)?;
         Ok(Store { db: Mutex::new(c) })
     }
 

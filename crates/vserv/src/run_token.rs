@@ -136,7 +136,18 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
             let aid: i64 = row.rf.parse().map_err(|_| "run token names no incident action")?;
             crate::incidents::actions::incident_run_principal(s, aid, &row.username, row.subject)?
         }
-        "thread" => crate::ai::thread_store::thread_run_principal(s, &row.rf, &row.username)?,
+        // A chat run: its owner while they can act (a cancel ends the token).
+        "thread" => {
+            let u = s
+                .store
+                .user(&row.username)
+                .ok()
+                .flatten()
+                .filter(|u| u.can_act(now))
+                .ok_or_else(|| format!("{} is not an active VIRCA user", row.username))?;
+            let perms = s.store.perms_of(&u.role);
+            Principal::user(u.username, u.role, perms).for_model()
+        }
         other => return Err(format!("unknown run token kind {other}")),
     };
     let _ = s
@@ -167,6 +178,16 @@ pub fn revoke(s: &State, token: &str) {
         .lock()
         .unwrap()
         .execute("UPDATE run_token SET expires_ms=0 WHERE token_hash=?1", [crate::auth::token_hash(token)]);
+}
+
+/// Ends the tokens of a Web AI chat run (canceled).
+pub fn revoke_thread(s: &State, run_id: &str) {
+    let _ = s
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute("UPDATE run_token SET expires_ms=0 WHERE kind='thread' AND ref=?1", [run_id]);
 }
 
 /// Deletes ended tokens and tokens idle past their lifetime (on `db`; callers hold the store lock).

@@ -4,13 +4,9 @@
 //! cooperative `tokio::sync::watch` cancellation handles (`L4`).
 
 use std::collections::{HashMap, VecDeque};
-use std::convert::Infallible;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
-use axum::response::sse::{Event, KeepAlive, Sse};
 use tokio::sync::{broadcast, watch};
-use tokio_stream::wrappers::UnboundedReceiverStream;
 use virca_ai::{RunEvent, SequencedRunEvent};
 
 const MAX_RING_EVENTS: usize = 512;
@@ -109,31 +105,25 @@ pub fn hub() -> &'static RunHub {
     HUB.get_or_init(RunHub::new)
 }
 
-fn to_sse_event(ev: &SequencedRunEvent) -> Event {
-    let data = serde_json::to_string(&ev.data).unwrap_or_else(|_| "{}".into());
-    Event::default().id(ev.seq.to_string()).event(ev.data.event_name()).data(data)
-}
-
 fn is_terminal(ev: &RunEvent) -> bool {
     matches!(ev, RunEvent::RunDone { .. } | RunEvent::RunPaused { .. } | RunEvent::RunError { .. })
 }
 
-/// Builds an `axum` SSE stream for `run_id`, replaying any events with `seq > last_event_id`
-/// from the ring buffer before forwarding live events until completion/pause/error.
-pub fn sse_for_run(
+/// A run's events after `last_event_id` (replayed from the ring, then live), ending with its terminal
+/// event; for a run the hub no longer tracks, `fallback_terminal` alone. VSERV turns them into SSE.
+pub fn events_for_run(
     run_id: String,
     last_event_id: u64,
     fallback_terminal: Option<RunEvent>,
-) -> Sse<UnboundedReceiverStream<Result<Event, Infallible>>> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Event, Infallible>>();
-
+) -> tokio::sync::mpsc::UnboundedReceiver<SequencedRunEvent> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SequencedRunEvent>();
     tokio::spawn(async move {
         if let Some((replay, mut brx, already_done)) = hub().subscribe(&run_id, last_event_id) {
             let mut last_sent = last_event_id;
             for ev in replay {
                 let term = is_terminal(&ev.data);
                 last_sent = ev.seq;
-                if tx.send(Ok(to_sse_event(&ev))).is_err() || term {
+                if tx.send(ev).is_err() || term {
                     return;
                 }
             }
@@ -148,7 +138,7 @@ pub fn sse_for_run(
                         }
                         let term = is_terminal(&ev.data);
                         last_sent = ev.seq;
-                        if tx.send(Ok(to_sse_event(&ev))).is_err() || term {
+                        if tx.send(ev).is_err() || term {
                             break;
                         }
                     }
@@ -157,11 +147,8 @@ pub fn sse_for_run(
                 }
             }
         } else if let Some(ev) = fallback_terminal {
-            let wrapped = SequencedRunEvent { seq: last_event_id.saturating_add(1), data: ev };
-            let _ = tx.send(Ok(to_sse_event(&wrapped)));
+            let _ = tx.send(SequencedRunEvent { seq: last_event_id.saturating_add(1), data: ev });
         }
     });
-
-    Sse::new(UnboundedReceiverStream::new(rx))
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+    rx
 }

@@ -65,6 +65,7 @@ fn main() -> anyhow::Result<()> {
     rt.block_on(async move {
         // Budget reservations of calls that died with a previous run of VPILOT, then the stale ones.
         vpilot::ai::abandon_stale_reservations(&state);
+        vpilot::threads::abandon_open_runs(&state);
         let housekeeping = state.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));

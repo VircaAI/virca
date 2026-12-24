@@ -10,7 +10,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use virca_ai::{LlmError, Provider};
+use virca_ai::Provider;
 use virca_proto::pilot::method;
 use vpilot::wire::AiInfo;
 
@@ -107,14 +107,6 @@ pub fn configured(s: &State) -> bool {
     info(s).is_some_and(|i| i.configured)
 }
 
-pub fn provider(s: &State) -> Provider {
-    with_info(s, |i| Provider::parse(&i.provider).unwrap_or(Provider::Anthropic))
-}
-
-pub fn model(s: &State) -> String {
-    with_info(s, |i| i.model.clone())
-}
-
 pub fn max_calls_per_run(s: &State) -> i64 {
     with_info(s, |i| i.max_calls_per_run)
 }
@@ -137,44 +129,6 @@ pub fn ask_max_cost_micros(s: &State) -> u64 {
 
 pub fn ask_wait_timeout_hours(s: &State) -> u64 {
     with_info(s, |i| i.ask_wait_timeout_hours)
-}
-
-/// The profile a run starts on (name, provider, model): `profile` when given (it must be usable),
-/// else the task's route.
-pub struct ResolvedProfile {
-    pub name: String,
-    pub provider: Provider,
-    pub model: String,
-}
-
-pub fn resolve_profile_override(
-    s: &State,
-    task: Option<&str>,
-    profile: Option<&str>,
-    _tier: Option<&str>,
-) -> Result<ResolvedProfile, LlmError> {
-    let Some(i) = info(s) else {
-        return Err(LlmError::NotConfigured(AI_UNAVAILABLE.into()));
-    };
-    if let Some(name) = profile.map(str::trim).filter(|p| !p.is_empty()) {
-        return match i.profiles.iter().find(|p| p.name == name) {
-            Some(p) if p.usable => Ok(ResolvedProfile {
-                name: p.name.clone(),
-                provider: Provider::parse(&p.provider).unwrap_or(Provider::Anthropic),
-                model: p.model.clone(),
-            }),
-            Some(_) => Err(LlmError::NotConfigured(format!("ai profile '{name}' has no usable key"))),
-            None => Err(LlmError::NotConfigured(format!("no ai profile named '{name}'"))),
-        };
-    }
-    match task.and_then(|t| i.routes.get(t)) {
-        Some(r) if r.ready => Ok(ResolvedProfile {
-            name: "default".into(),
-            provider: Provider::parse(&r.provider).unwrap_or(Provider::Anthropic),
-            model: r.model.clone(),
-        }),
-        _ => Err(LlmError::NotConfigured(AI_NOT_CONFIGURED.into())),
-    }
 }
 
 /// Tests: profiles are VPILOT's; these write them into the VPILOT in this process.

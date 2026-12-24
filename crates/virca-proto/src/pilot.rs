@@ -43,6 +43,19 @@ pub mod method {
     /// A run's trace and its anonymized eval export (forwarded with the person).
     pub const TRACE_GET: &str = "trace.get";
     pub const TRACE_EXPORT: &str = "trace.export";
+    /// Web AI chat (forwarded with the person; runs carry the run id and token VSERV issued).
+    pub const THREAD_LIST: &str = "thread.list";
+    pub const THREAD_CREATE: &str = "thread.create";
+    pub const THREAD_GET: &str = "thread.get";
+    pub const THREAD_POST: &str = "thread.post";
+    pub const THREAD_REPLY: &str = "thread.reply";
+    pub const THREAD_CANCEL: &str = "thread.cancel";
+    /// Runs waiting on an approval or deploy request (VSERV decides when they resume).
+    pub const THREAD_WAITING: &str = "thread.waiting";
+    pub const THREAD_FAIL_WAITING: &str = "thread.fail_waiting";
+    pub const THREAD_RESUME: &str = "thread.resume";
+    /// A run's events (Stream), replayed after `last_id`.
+    pub const THREAD_EVENTS: &str = "thread.events";
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -4,7 +4,8 @@
 //! - **Settings** (`/api/settings/llm*`, `/api/ai/profiles*`, `/api/ai/routes`): VPILOT keeps them.
 //!   VSERV authenticates the person, passes their name and permissions to VPILOT (which checks them
 //!   again) and records the change in its audit log. Only the admin switch `ai_enabled` is VSERV's.
-//! - Prompts, Web AI chat threads and run traces are still served here.
+//! - Prompts are VSERV's. Web AI chat ([`crate::ai::threads`]) and run traces are VPILOT's, served
+//!   through VSERV.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,21 +26,10 @@ use crate::registry::State;
 /// Permissions VPILOT checks for settings calls.
 const SETTINGS_PERMS: &[&str] = &["view", "settings.manage"];
 
-/// A run's trace (or eval export): VSERV's own (Incident and Web AI chat runs) or, when it has none,
-/// VPILOT's (ask and AI schedule runs).
+/// A run's trace (or eval export): traces are VPILOT's.
 async fn trace(s: &State, p: &Principal, id: &str, export: bool) -> ApiResult<Value> {
-    let local = if export {
-        crate::ai::trace_store::export_run_eval(s, p, id)
-    } else {
-        crate::ai::trace_store::get_run_trace(s, p, id)
-    };
-    match local {
-        Err(e) if e.0 == StatusCode::NOT_FOUND => {
-            let m = if export { method::TRACE_EXPORT } else { method::TRACE_GET };
-            forward(s, p, m, id, Value::Null).await
-        }
-        r => r,
-    }
+    let m = if export { method::TRACE_EXPORT } else { method::TRACE_GET };
+    forward(s, p, m, id, Value::Null).await
 }
 
 /// Sends a settings call to VPILOT for `p`; VPILOT's HTTP status becomes the answer's.
@@ -180,30 +170,29 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/ai/threads",
             get(|AxState(s): S, a: Auth| async move {
-                crate::ai::thread_store::list_threads(&s, &(&a).into()).map(Json)
+                crate::ai::threads::forward(&s, &(&a).into(), method::THREAD_LIST, "", Value::Null).await.map(Json)
             })
-            .post(|AxState(s): S, a: Auth, b: Option<Json<crate::ai::thread_store::CreateThreadReq>>| async move {
-                crate::ai::thread_store::create_thread(&s, &(&a).into(), &b.map(|j| j.0).unwrap_or_default()).map(Json)
+            .post(|AxState(s): S, a: Auth, b: Option<Json<Value>>| async move {
+                let body = b.map(|j| j.0).unwrap_or_else(|| json!({}));
+                crate::ai::threads::forward(&s, &(&a).into(), method::THREAD_CREATE, "", body).await.map(Json)
             }),
         )
         .route(
             "/api/ai/threads/:id",
             get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
-                crate::ai::thread_store::get_thread(&s, &(&a).into(), &id).map(Json)
+                crate::ai::threads::forward(&s, &(&a).into(), method::THREAD_GET, &id, Value::Null).await.map(Json)
             }),
         )
         .route(
             "/api/ai/threads/:id/messages",
-            post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<crate::ai::thread_store::PostMessageReq>| async move {
-                crate::ai::thread_store::post_message(s, &(&a).into(), &id, &b)
-                    .map(|v| (StatusCode::ACCEPTED, Json(v)))
+            post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<Value>| async move {
+                crate::ai::threads::post_message(&s, &(&a).into(), &id, b).await.map(|v| (StatusCode::ACCEPTED, Json(v)))
             }),
         )
         .route(
             "/api/ai/threads/:id/interrupt-reply",
-            post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<crate::ai::thread_store::InterruptReplyReq>| async move {
-                crate::ai::thread_store::reply_interrupt(s, &(&a).into(), &id, &b)
-                    .map(|v| (StatusCode::ACCEPTED, Json(v)))
+            post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<Value>| async move {
+                crate::ai::threads::reply_interrupt(&s, &(&a).into(), &id, b).await.map(|v| (StatusCode::ACCEPTED, Json(v)))
             }),
         )
         .route(
@@ -214,13 +203,13 @@ pub fn routes() -> Router<Arc<State>> {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse().ok())
                     .unwrap_or(0);
-                crate::ai::thread_store::stream_run(&s, &(&a).into(), &id, last_id)
+                crate::ai::threads::stream_run(&s, &(&a).into(), &id, last_id).await
             }),
         )
         .route(
             "/api/ai/runs/:id/cancel",
             post(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
-                crate::ai::thread_store::cancel_run(&s, &(&a).into(), &id).map(Json)
+                crate::ai::threads::cancel_run(&s, &(&a).into(), &id).await.map(Json)
             }),
         )
         .route(

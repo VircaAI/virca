@@ -1227,6 +1227,57 @@ mod tests {
         }
     }
 
+    /// Web AI chat over HTTP: VSERV starts the run with its token, VPILOT keeps and runs the thread
+    /// (a tool call over MCP, the answer saved), and the trace is read back through VSERV.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_web_ai_chat_runs_in_vpilot_with_a_vserv_token_and_answers() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
+        crate::secrets::init_for_test();
+        let (base, mock) = spawn_mock_llm(2, |turn, _, _| match turn {
+            0 => (200, provider_tool_calls_resp(Provider::OpenAi, &[("t1", "list_hosts", json!({}))], 10, 5)),
+            _ => (200, provider_text_resp(Provider::OpenAi, "you have no hosts yet", 12, 6)),
+        });
+        let state = Arc::new(State::for_test());
+        state.store.set_setting("llm.provider", "openai", "t", 1).unwrap();
+        state.store.set_setting("llm.base_url", &base, "t", 1).unwrap();
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
+        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+        assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
+
+        let (st, t) = admin.call("POST", "/api/ai/threads", Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{t}");
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        let (st, m) = admin
+            .call("POST", &format!("/api/ai/threads/{tid}/messages"), Some(json!({"text": "list my hosts"})))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+        let run_id = m["run_id"].as_str().unwrap().to_string();
+
+        let mut thread = Value::Null;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            thread = admin.call("GET", &format!("/api/ai/threads/{tid}"), None).await.1;
+            if thread["latest_run"]["status"] == "completed" || thread["latest_run"]["status"] == "failed" {
+                break;
+            }
+        }
+        assert_eq!(thread["latest_run"]["status"], "completed", "{thread}");
+        let answer = thread["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(answer["text"], "you have no hosts yet");
+        assert_eq!(mock.join().unwrap().len(), 2);
+        // The tool call went through VSERV's MCP with the run's token (actor: the owner).
+        let audit = state.store.audit_recent(50).unwrap();
+        assert!(audit.iter().any(|e| e.action == "ai.call" && e.target == run_id && e.actor == "admin"), "{audit:?}");
+        // The trace is VPILOT's, read through VSERV.
+        let (st, tr) = admin.call("GET", &format!("/api/ai/runs/{run_id}/trace"), None).await;
+        assert_eq!(st, StatusCode::OK, "{tr}");
+        assert_eq!(tr["summary"]["turns"], 2);
+        // A cancel after the run ended still answers, and ends the run's token.
+        let (st, _) = admin.call("POST", &format!("/api/ai/runs/{run_id}/cancel"), None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
     /// The approver dialog reads the stored assignment over this route, so it must be served.
     #[tokio::test]
     async fn the_stored_upper_approver_is_read_over_http() {

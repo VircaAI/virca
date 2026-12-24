@@ -208,11 +208,6 @@ fn main() -> anyhow::Result<()> {
     }
     // AI cleanup runs before durable flows resume: stale budget reservations are expired here, so a
     // resumed flow's fresh AI reservation must not be swept by it.
-    let abandoned_ai = ai::thread_store::abandon_open_runs(&state);
-    if abandoned_ai > 0 {
-        tracing::warn!(target: "boot", count = abandoned_ai, "marked orphaned ai_run rows as failed");
-    }
-    let _ = ai::trace_store::purge_expired_traces(&state);
     // Durable flow runs (@durable) replay their journal and go on where they stopped; they need the runtime.
     let resumed = {
         let _rt = rt.enter();
@@ -240,7 +235,6 @@ fn main() -> anyhow::Result<()> {
                 t.tick().await;
                 let now = virca_proto::now_ms();
                 let _ = purge.store.purge_sessions(now - purge.auth.session_idle_ms, now - purge.auth.session_max_ms);
-                let _ = ai::trace_store::purge_expired_traces(&purge);
                 crate::chat::purge_seen_events(&purge, now - 24 * 3_600_000);
             }
         });

@@ -1582,7 +1582,7 @@ pub fn spawn(s: Arc<State>) {
             }
             let st = s.clone();
             let _ = tokio::task::spawn_blocking(move || sweep(&st)).await;
-            crate::ai::thread_store::sweep_waiting_runs(s.clone());
+            crate::ai::threads::sweep_waiting(s.clone()).await;
             if let Err(why) = crate::ai::profiles::ai_gate(&s, "ask_ticket") {
                 let st = s.clone();
                 let _ = tokio::task::spawn_blocking(move || fail_queued_without_ai(&st, why)).await;

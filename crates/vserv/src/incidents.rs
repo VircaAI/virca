@@ -2068,12 +2068,11 @@ mod tests {
             );
         }
         assert_eq!(audit.iter().filter(|e| e.action == "ai.call" && e.actor == actor).count(), 2);
-        // VPILOT ran it: the trace and the group key's conversation are VPILOT's, none here.
+        // VPILOT ran it: the trace and the group key's conversation are VPILOT's (VSERV keeps no trace).
         let pilot = s.store.test_pilot.store.db.lock().unwrap();
         let count = |db: &rusqlite::Connection, sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM ai_turn WHERE consumer='incident'"), 2);
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM run_checkpoint WHERE key LIKE 'inc:%'"), 1);
-        assert_eq!(count(&s.store.db.lock().unwrap(), "SELECT COUNT(*) FROM ai_turn"), 0);
     }
 
     #[test]

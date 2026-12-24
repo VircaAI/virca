@@ -23,6 +23,8 @@ pub mod secrets;
 pub mod server;
 pub mod state;
 pub mod store;
+pub mod stream;
+pub mod threads;
 pub mod tls;
 pub mod ui_tools;
 pub mod wire;

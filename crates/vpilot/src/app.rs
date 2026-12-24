@@ -129,6 +129,33 @@ impl App {
                 Ok(b) => profiles::update_routes(&s, &p, &b),
                 Err(e) => return bad(e),
             },
+            method::THREAD_LIST => crate::threads::list_threads(&s, &p),
+            method::THREAD_CREATE => match serde_json::from_value(c.body) {
+                Ok(b) => crate::threads::create_thread(&s, &p, &b),
+                Err(e) => return bad(e),
+            },
+            method::THREAD_GET => crate::threads::get_thread(&s, &p, &c.name),
+            method::THREAD_CANCEL => crate::threads::cancel_run(&s, &p, &c.name),
+            method::THREAD_POST | method::THREAD_REPLY => {
+                let Some(mcp) = self.mcp.lock().unwrap().clone() else {
+                    return Answer { status: 503, body: Value::Null, error: "no VSERV MCP address".into() };
+                };
+                let start: crate::threads::RunStart = match serde_json::from_value(c.body.clone()) {
+                    Ok(v) => v,
+                    Err(e) => return bad(e),
+                };
+                if m == method::THREAD_POST {
+                    match serde_json::from_value(c.body) {
+                        Ok(b) => crate::threads::post_message(&s, mcp, &p, &c.name, &b, start),
+                        Err(e) => return bad(e),
+                    }
+                } else {
+                    match serde_json::from_value(c.body) {
+                        Ok(b) => crate::threads::reply_interrupt(&s, mcp, &p, &c.name, &b, start),
+                        Err(e) => return bad(e),
+                    }
+                }
+            }
             method::TRACE_GET => ai::trace_store::get_run_trace(&s, &p, &c.name),
             method::TRACE_EXPORT => ai::trace_store::export_run_eval(&s, &p, &c.name),
             _ => return Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") },
@@ -233,6 +260,29 @@ impl Handler for Pilot {
                     let _slot = app.slot()?;
                     json(&crate::runs::run_ask(app.state.clone(), mcp, r).await)
                 }
+                method::THREAD_WAITING => json(&crate::threads::waiting_runs(&app.state)),
+                method::THREAD_FAIL_WAITING => {
+                    let c: Caller = parse(body)?;
+                    crate::threads::fail_waiting(&app.state, &c.name, c.body["reason"].as_str().unwrap_or("failed"));
+                    json(&Value::Null)
+                }
+                method::THREAD_RESUME => {
+                    let c: Caller = parse(body)?;
+                    let start: crate::threads::RunStart =
+                        serde_json::from_value(c.body.clone()).map_err(|e| Status::invalid_argument(e.to_string()))?;
+                    let mcp = app
+                        .mcp
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .ok_or_else(|| Status::failed_precondition("no VSERV MCP address"))?;
+                    let outcome = c.body["outcome"].as_str().unwrap_or("").to_string();
+                    let r = crate::threads::resume_waiting(&app.state, mcp, &c.name, &outcome, start);
+                    json(&match r {
+                        Ok(body) => Answer { status: 200, body, error: String::new() },
+                        Err(e) => Answer { status: e.0.as_u16(), body: Value::Null, error: e.1 },
+                    })
+                }
                 method::RUN_INCIDENT => {
                     let r: crate::runs::RunIncidentReq = parse(body)?;
                     let mcp = app.mcp_for(&r.token)?;
@@ -242,7 +292,16 @@ impl Handler for Pilot {
                 m if m.starts_with("settings.")
                     || m.starts_with("profiles.")
                     || m.starts_with("routes.")
-                    || m.starts_with("trace.") =>
+                    || m.starts_with("trace.")
+                    || matches!(
+                        m,
+                        "thread.list"
+                            | "thread.create"
+                            | "thread.get"
+                            | "thread.cancel"
+                            | "thread.post"
+                            | "thread.reply"
+                    ) =>
                 {
                     let c: Caller = parse(body)?;
                     json(&app.settings(m, c).await)
@@ -255,6 +314,29 @@ impl Handler for Pilot {
     fn stream<'a>(&'a self, m: &'a str, body: &'a str) -> BoxFuture<'a, Result<EventStream, Status>> {
         let app = self.0.clone();
         Box::pin(async move {
+            if m == method::THREAD_EVENTS {
+                let c: Caller = parse(body)?;
+                let last = c.body["last_id"].as_u64().unwrap_or(0);
+                let mut rx = crate::threads::run_events(&app.state, &c.caller, &c.name, last).map_err(|e| {
+                    Status::new(
+                        if e.0.as_u16() == 404 { tonic::Code::NotFound } else { tonic::Code::PermissionDenied },
+                        e.1,
+                    )
+                })?;
+                let (tx, out) = tokio::sync::mpsc::channel::<Result<virca_proto::pilot::pb::PilotMsg, Status>>(256);
+                tokio::spawn(async move {
+                    while let Some(ev) = rx.recv().await {
+                        let msg = virca_proto::pilot::pb::PilotMsg {
+                            method: method::THREAD_EVENTS.into(),
+                            body: serde_json::to_string(&ev).unwrap_or_default(),
+                        };
+                        if tx.send(Ok(msg)).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                return Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(out)) as EventStream);
+            }
             if m != method::CHAT_STREAM {
                 return Err(Status::unimplemented(format!("no streaming method {m}")));
             }

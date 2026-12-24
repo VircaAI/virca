@@ -263,6 +263,12 @@ impl McpTransport for WeakMcp {
     }
 }
 
+/// An MCP client for a run token, over the in-process transport.
+#[cfg(test)]
+pub fn mcp_client(state: &Arc<State>, token: &str) -> vpilot::mcp::McpClient {
+    vpilot::mcp::McpClient::new(Arc::new(InProcessMcp { state: state.clone() }), token)
+}
+
 pub struct InProcessMcp {
     pub state: Arc<State>,
 }
@@ -279,11 +285,6 @@ impl McpTransport for InProcessMcp {
                 .ok_or_else(|| McpError::Transport("a notification has no answer".into()))
         })
     }
-}
-
-/// An MCP client for a run token, over the in-process transport.
-pub fn mcp_client(state: &Arc<State>, token: &str) -> vpilot::mcp::McpClient {
-    vpilot::mcp::McpClient::new(Arc::new(InProcessMcp { state: state.clone() }), token)
 }
 
 #[cfg(test)]

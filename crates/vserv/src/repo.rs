@@ -192,8 +192,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::run_token::SCHEMA)?;
     db.execute_batch(crate::pages::SCHEMA)?;
     db.execute_batch(crate::ai::prompt_store::SCHEMA)?;
-    db.execute_batch(crate::ai::thread_store::SCHEMA)?;
-    db.execute_batch(crate::ai::trace_store::SCHEMA)?;
     crate::perms::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
     for sql in [
@@ -228,7 +226,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE flow_run ADD COLUMN pins TEXT NOT NULL DEFAULT 'null'",
         "ALTER TABLE flow_run ADD COLUMN resumed_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE schedule ADD COLUMN delegated_by TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE ai_run ADD COLUMN requested_profile TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN bundle TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN file_sha256 TEXT NOT NULL DEFAULT ''",
     ] {
