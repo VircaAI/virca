@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS ai_turn (
 );
 CREATE INDEX IF NOT EXISTS ai_turn_run ON ai_turn(run_id, turn_no);
 CREATE INDEX IF NOT EXISTS ai_turn_created ON ai_turn(created_ms);
+-- The trace list groups turns by run and pages on each run's first turn time.
+CREATE INDEX IF NOT EXISTS ai_turn_run_created ON ai_turn(run_id, created_ms);
 
 CREATE TABLE IF NOT EXISTS ai_tool_span (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -548,8 +550,30 @@ pub struct TraceQuery {
     /// A source reference: `ask:12`, `schedule:3`, `incident:7`, or a run id.
     #[serde(rename = "ref", default)]
     pub reference: String,
+    /// Runs per page: default [`PAGE_DEFAULT`], at most [`PAGE_MAX`].
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Keyset cursor (`next` of the previous page, `<started_ms>:<run_id>`): runs older than it.
+    #[serde(default)]
+    pub before: String,
+}
+
+pub const PAGE_DEFAULT: u32 = 50;
+pub const PAGE_MAX: u32 = 200;
+
+/// The SQL test of a run kind on `run_id` (the prefixes [`run_kind`] reads).
+fn kind_sql(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "ask" => "run_id LIKE 'ask\\_%' ESCAPE '\\'",
+        "schedule" => "run_id LIKE 'sched\\_%' ESCAPE '\\'",
+        "incident" => "run_id LIKE 'inc\\_%' ESCAPE '\\'",
+        "chat" => "(run_id LIKE 'run\\_%' ESCAPE '\\' OR run_id LIKE 'thr\\_%' ESCAPE '\\')",
+        "other" => {
+            "NOT (run_id LIKE 'ask\\_%' ESCAPE '\\' OR run_id LIKE 'sched\\_%' ESCAPE '\\' OR run_id LIKE 'inc\\_%' ESCAPE '\\' \
+             OR run_id LIKE 'run\\_%' ESCAPE '\\' OR run_id LIKE 'thr\\_%' ESCAPE '\\')"
+        }
+        _ => return None,
+    })
 }
 
 /// What started a run and its source reference, from the run id VSERV gave it:
@@ -586,13 +610,22 @@ fn ref_prefix(reference: &str) -> Option<String> {
     Some(format!("{p}_{n}_"))
 }
 
-/// Recorded runs, newest first, for the VPILOT console: one row per run with its turns summed.
+/// Recorded runs, newest first, for the VPILOT console: one row per run with its turns summed,
+/// one page at a time. Pages are keyset pages on (start, run id), so runs with the same start time
+/// are neither repeated nor skipped; `next` is the cursor of the following page (null on the last).
 /// Everyone with `trace.all` (console viewers) or `settings.manage` sees every run; others only
 /// their own.
 pub fn list_runs(s: &State, p: &Principal, q: &TraceQuery) -> ApiResult<Value> {
     p.need("view")?;
     let all = p.has("trace.all") || p.has("settings.manage");
-    let limit = q.limit.unwrap_or(200).clamp(1, 1000) as i64;
+    let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
+    let before = match q.before.trim() {
+        "" => None,
+        c => {
+            let (ms, id) = c.split_once(':').ok_or_else(|| err(StatusCode::BAD_REQUEST, "bad cursor"))?;
+            Some((ms.parse::<i64>().map_err(|_| err(StatusCode::BAD_REQUEST, "bad cursor"))?, id.to_string()))
+        }
+    };
     let keep_days = retention_days(s);
     let mut sql = String::from(
         "SELECT run_id, MIN(created_ms), MAX(created_ms), MIN(consumer), MIN(owner),
@@ -620,6 +653,12 @@ pub fn list_runs(s: &State, p: &Principal, q: &TraceQuery) -> ApiResult<Value> {
             None => arg(&mut sql, " AND run_id=?", q.reference.clone().into()),
         }
     }
+    if !q.kind.is_empty() {
+        let k = kind_sql(&q.kind)
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "kind: ask, schedule, incident, chat or other"))?;
+        sql.push_str(" AND ");
+        sql.push_str(k);
+    }
     sql.push_str(" GROUP BY run_id");
     let mut having = Vec::new();
     if let Some(v) = q.since_ms {
@@ -633,11 +672,17 @@ pub fn list_runs(s: &State, p: &Principal, q: &TraceQuery) -> ApiResult<Value> {
         "error" => having.push("MAX(error != '') = 1".into()),
         _ => {}
     }
+    if let Some((ms, id)) = &before {
+        args.push((*ms).into());
+        let m = args.len();
+        args.push(id.clone().into());
+        having.push(format!("(MIN(created_ms) < ?{m} OR (MIN(created_ms) = ?{m} AND run_id < ?{}))", m + 1));
+    }
     if !having.is_empty() {
         sql.push_str(" HAVING ");
         sql.push_str(&having.join(" AND "));
     }
-    sql.push_str(" ORDER BY MIN(created_ms) DESC");
+    sql.push_str(&format!(" ORDER BY MIN(created_ms) DESC, run_id DESC LIMIT {}", limit + 1));
     let db = s.store.db.lock().unwrap();
     let mut st = db.prepare(&sql).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rows = st
@@ -670,10 +715,14 @@ pub fn list_runs(s: &State, p: &Principal, q: &TraceQuery) -> ApiResult<Value> {
         })
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .flatten()
-        .filter(|v| q.kind.is_empty() || v["kind"] == q.kind.as_str())
-        .take(limit as usize)
         .collect::<Vec<_>>();
-    Ok(json!({"runs": rows, "retention_days": keep_days}))
+    let mut rows = rows;
+    let next = (rows.len() > limit).then(|| {
+        rows.truncate(limit);
+        let last = &rows[limit - 1];
+        format!("{}:{}", last["started_ms"], last["run_id"].as_str().unwrap_or(""))
+    });
+    Ok(json!({"runs": rows, "next": next, "limit": limit, "retention_days": keep_days}))
 }
 
 /// Purges trace rows (`created_ms < cutoff_ms`) and JSONL files whose mtime is older than

@@ -229,6 +229,7 @@ async fn traces_list(
         "result": text("result"),
         "ref": text("ref"),
         "limit": num("limit"),
+        "before": text("before"),
     });
     call(&ctx, &h, method::TRACE_LIST, "", body, None).await
 }
@@ -422,6 +423,73 @@ mod tests {
         assert!(audit.contains("ai_enabled") && audit.contains("api_key") && !audit.contains("sk-test"), "{audit}");
         let (_, _, info) = send(&r, "GET", "/pilot/api/info", Some(SECRET), Some(admin), None).await;
         assert_eq!((info["name"].clone(), info["can_manage"].clone()), (json!("ada"), json!(true)));
+    }
+
+    #[tokio::test]
+    async fn trace_pages_have_no_duplicates_or_gaps_with_equal_start_times_and_keep_filters() {
+        crate::secrets::init_for_test();
+        let state = Arc::new(crate::state::State::for_test());
+        {
+            let db = state.store.db.lock().unwrap();
+            // 12 asks (5 share one start time) and 4 schedule runs mixed in.
+            for i in 0..12 {
+                let at = if i < 5 { 5000 } else { 1000 + i * 10 };
+                let err = if i % 3 == 0 { "boom" } else { "" };
+                db.execute(
+                    "INSERT INTO ai_turn (run_id, turn_no, consumer, owner, provider, model, error, created_ms)
+                     VALUES (?1, 1, 'ask', 'kim', 'openai', 'm', ?2, ?3)",
+                    rusqlite::params![format!("ask_{i}_1"), err, at],
+                )
+                .unwrap();
+            }
+            for i in 0..4 {
+                db.execute(
+                    "INSERT INTO ai_turn (run_id, turn_no, consumer, owner, provider, model, created_ms)
+                     VALUES (?1, 1, 'schedule', 'kim', 'openai', 'm', 5000)",
+                    [format!("sched_{i}_1")],
+                )
+                .unwrap();
+            }
+        }
+        let r = router(Arc::new(App::new(state, 2)), SECRET);
+        let viewer = who("vee", &["view", "trace.all"]);
+        let walk = |filters: &'static str| {
+            let (r, viewer) = (r.clone(), viewer.clone());
+            async move {
+                let mut seen: Vec<String> = Vec::new();
+                let mut before = String::new();
+                let mut pages = 0;
+                loop {
+                    let uri = format!("/pilot/api/traces?limit=3{filters}&before={before}");
+                    let (st, _, v) = send(&r, "GET", &uri, Some(SECRET), Some(viewer.clone()), None).await;
+                    assert_eq!(st, StatusCode::OK, "{v}");
+                    pages += 1;
+                    let runs = v["runs"].as_array().unwrap();
+                    assert!(runs.len() <= 3);
+                    seen.extend(runs.iter().map(|r| r["run_id"].as_str().unwrap().to_string()));
+                    match v["next"].as_str() {
+                        Some(n) => before = n.replace(':', "%3A"),
+                        None => break,
+                    }
+                }
+                (seen, pages)
+            }
+        };
+        let (all, pages) = walk("").await;
+        assert_eq!((all.len(), pages), (16, 6), "{all:?}");
+        let mut uniq = all.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 16, "no duplicates: {all:?}");
+        let (asks, _) = walk("&kind=ask").await;
+        assert_eq!(asks.len(), 12);
+        assert!(asks.iter().all(|r| r.starts_with("ask_")));
+        let (failed, _) = walk("&kind=ask&result=error").await;
+        assert_eq!(failed.len(), 4, "{failed:?}");
+        let (window, _) = walk("&since_ms=1000&until_ms=5000").await;
+        assert_eq!(window.len(), 7, "a custom period: {window:?}");
+        let (st, _, _) = send(&r, "GET", "/pilot/api/traces?before=nope", Some(SECRET), Some(viewer), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
