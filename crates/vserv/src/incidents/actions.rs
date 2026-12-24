@@ -619,8 +619,8 @@ async fn run_builtin_ai(
     who: &str,
     continuing: bool,
 ) {
-    use crate::ai::bridge::{VservLlmClient, VservToolExecutor};
-    use virca_ai::{AgentRuntime, CanonicalMsg, RunOutcome, RuntimeConfig, RuntimeState};
+    use crate::ai::bridge::VservLlmClient;
+    use virca_ai::{CanonicalMsg, RunOutcome, RuntimeConfig, RuntimeState};
 
     let Some(inc) = load(&st.db.lock().unwrap(), incident_id) else { return };
     let initial_p = match acting(s, who) {
@@ -631,26 +631,28 @@ async fn run_builtin_ai(
         }
     };
 
-    let rendered = crate::ai::prompt_store::compose_for_task(s, "work_incident");
-    let system = rendered.system;
-    let trace_run_id = format!("inc_{incident_id}_{aid}");
-    let (rule, guide) = current_action(st, incident_id)
-        .map(|(_, r, spec)| {
-            (
-                r,
-                serde_json::from_str::<Value>(&spec)
-                    .ok()
-                    .and_then(|v| v["guide"].as_str().map(str::to_string))
-                    .unwrap_or_default(),
-            )
-        })
-        .unwrap_or_default();
-    let inc_hosts = hosts_of(&inc);
-    let card = crate::ai::context::build_turn0_context_card(
+    let held = match crate::run_token::Held::issue(
         s,
-        &initial_p,
-        crate::ai::context::ContextFocus::Incident { hosts: &inc_hosts, rule: &rule, guide: &guide },
-    );
+        crate::run_token::RunRef::Incident { action_id: aid, incident_id, who },
+        crate::mcp::TaskToolPolicy::Incident,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
+            return;
+        }
+    };
+    let mcp = crate::pilot_host::mcp_client(s, &held.token);
+    let begin = match vpilot::run::start(&mcp, "work_incident").await {
+        Ok(b) => b,
+        Err(e) => {
+            fail(s, st, aid, &inc, &e.to_string(), now_ms());
+            return;
+        }
+    };
+    let system = begin.prompt.text.clone();
+    let card = begin.card.clone();
+    let trace_run_id = format!("inc_{incident_id}_{aid}");
     let inc_data = serde_json::to_string_pretty(&incident_value(&inc)).unwrap_or_default();
     let user_msg = format!(
         "{card}\n\n{}\n\n{}",
@@ -681,17 +683,6 @@ async fn run_builtin_ai(
         ui_blocks: Vec::new(),
     };
 
-    let held = match crate::run_token::Held::issue(
-        s,
-        crate::run_token::RunRef::Incident { action_id: aid, incident_id, who },
-        crate::mcp::TaskToolPolicy::Incident,
-    ) {
-        Ok(h) => h,
-        Err(e) => {
-            fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
-            return;
-        }
-    };
     let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
     let cfg = RuntimeConfig {
         run_id: trace_run_id.clone(),
@@ -712,18 +703,6 @@ async fn run_builtin_ai(
         profile: None,
         cancel: None,
     };
-    let executor = VservToolExecutor {
-        state: s.clone(),
-        principal: shared_p.clone(),
-        policy: crate::mcp::TaskToolPolicy::Incident,
-        completion_tools: &["complete_incident"],
-        interactive_tools: false,
-        interceptor: None,
-        guard: Some({
-            let (s, token) = (s.clone(), held.token.clone());
-            Arc::new(move || crate::run_token::principal(&s, &token))
-        }),
-    };
     let hooks = IncidentRunHooks {
         state: s.clone(),
         token: held.token.clone(),
@@ -733,12 +712,14 @@ async fn run_builtin_ai(
             run_id: trace_run_id,
             consumer: "incident".into(),
             owner: who.to_string(),
-            prompt_id: rendered.prompt_id,
-            prompt_hash: rendered.prompt_sha256,
+            prompt_id: begin.prompt.prompt_id.clone(),
+            prompt_hash: begin.prompt.prompt_sha256.clone(),
         },
     };
 
-    match AgentRuntime::run(&system, init_state, &cfg, &llm, &executor, &hooks).await {
+    let setup =
+        vpilot::executor::ToolSetup { completion_tools: vec!["complete_incident".into()], ..Default::default() };
+    match vpilot::run::run(mcp, &system, init_state, &cfg, setup, &llm, &hooks).await {
         RunOutcome::CompletedByTool { state } => {
             let json = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
             state_set(&st.db.lock().unwrap(), &builtin_msgs_key(group_key), &json);

@@ -731,6 +731,13 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
         "wait_ask" => {
             let on = arg("request_id");
             let target = validate_wait_target(s, &on)?;
+            if a.get("validate_only").and_then(Value::as_bool) == Some(true) {
+                // A runner that drives its own loop pauses on this answer; VSERV commits the wait
+                // together with the run's checkpoint when the run hands it back.
+                return Ok(
+                    json!({"status": "waiting", "on": target, "next": "Stop now. You are started again when it is decided and done."}),
+                );
+            }
             let now = now_ms();
             {
                 let db = s.store.db.lock().unwrap();
@@ -1016,14 +1023,9 @@ pub(crate) fn serialize_checkpoint_messages(messages: &[crate::llm::CanonicalMsg
     virca_ai::serialize_checkpoint_messages(messages, MAX_CHECKPOINT_BYTES)
 }
 
-fn format_initial_user_msg(s: &State, p: &Principal, ask: &Ask) -> String {
-    let focus = if let Some(sched_name) = ask.source.strip_prefix("schedule:") {
-        let mode = ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only");
-        crate::ai::context::ContextFocus::Schedule { name: sched_name, ai_mode: mode }
-    } else {
-        crate::ai::context::ContextFocus::Ask { source: &ask.source }
-    };
-    let card = crate::ai::context::build_turn0_context_card(s, p, focus);
+/// The first user message of an ask run: the context card VSERV made for it, then the request as
+/// untrusted data.
+fn format_initial_user_msg(card: &str, ask: &Ask) -> String {
     let mut raw = format!(
         "Ask Request #{}\nSource: {}\nRequester: {}\nRepeated: {}\n\nRequest:\n{}",
         ask.id, ask.source, ask.requester, ask.count, ask.text
@@ -1366,9 +1368,9 @@ impl virca_ai::RunHooks for AskRunHooks {
 }
 
 pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
-    use crate::ai::bridge::{VservLlmClient, VservToolExecutor};
+    use crate::ai::bridge::VservLlmClient;
     use crate::llm::CanonicalMsg;
-    use virca_ai::{AgentRuntime, RunOutcome, RunTransition, RuntimeConfig, RuntimeState, ToolExecOutcome};
+    use virca_ai::{RunOutcome, RuntimeConfig, RuntimeState};
 
     let Some(ask) = load(&s, c.id).ok().flatten() else {
         release_run(&s, c.id, c.run_id);
@@ -1423,15 +1425,27 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
         }
     };
 
+    // The system prompt and context card come over MCP, as for any runner.
+    let mcp = crate::pilot_host::mcp_client(&s, &live.token);
+    let begin = match vpilot::run::start(&mcp, prompt_id).await {
+        Ok(b) => b,
+        Err(e) => {
+            if !live.aborted_unclaimed.load(Ordering::SeqCst) && run_holds(&s, c.id, c.run_id) {
+                let reason = e.to_string();
+                end_run(&s, &c, Some(1), &reason, "rejected", &reason);
+            }
+            release_run(&s, c.id, c.run_id);
+            return;
+        }
+    };
     let ckpt = load_checkpoint(&s, c.id).ok().flatten();
-    let rendered = crate::ai::prompt_store::compose_for_task(&s, prompt_id);
-    let system = rendered.system;
+    let system = begin.prompt.text.clone();
     let trace_run_id =
         if is_schedule { format!("sched_{}_{}", c.id, c.run_id) } else { format!("ask_{}_{}", c.id, c.run_id) };
 
     let init_state = match ckpt {
         None => RuntimeState {
-            messages: vec![CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) }],
+            messages: vec![CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) }],
             turns: 0,
             input_tokens: 0,
             output_tokens: 0,
@@ -1442,9 +1456,9 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
         },
         Some(ck) => {
             let mut msgs: Vec<CanonicalMsg> = serde_json::from_str(&ck.messages_json)
-                .unwrap_or_else(|_| vec![CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) }]);
+                .unwrap_or_else(|_| vec![CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) }]);
             if msgs.is_empty() {
-                msgs.push(CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) });
+                msgs.push(CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) });
             }
             if now_ms().saturating_sub(ck.updated_ms) > RESUME_COMPACT_AFTER_MS {
                 compact_old_tool_results(&mut msgs, 3, 256);
@@ -1497,46 +1511,6 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
         cancel: None,
     };
 
-    let wait_interceptor = Arc::new(|st: &State, p: &Principal, tc: &virca_ai::ToolCall| {
-        if tc.name != "wait_ask" {
-            return None;
-        }
-        let req_id = tc.input.get("request_id").and_then(Value::as_str).unwrap_or("").trim();
-        match validate_wait_target(st, req_id) {
-            Ok(target) => {
-                let content = json!({
-                    "status": "waiting",
-                    "on": target,
-                    "next": "Stop now. You are started again when it is decided and done.",
-                })
-                .to_string();
-                st.store.audit(&p.mcp_audit_actor(), "mcp.call", "wait_ask", "ok", now_ms());
-                Some(ToolExecOutcome::simple(
-                    content,
-                    false,
-                    Some(RunTransition::Pause(virca_ai::PauseReason::WaitingApproval { target })),
-                ))
-            }
-            Err(e) => {
-                st.store.audit(&p.mcp_audit_actor(), "mcp.call", "wait_ask", "error", now_ms());
-                Some(ToolExecOutcome::simple(e.1, true, None))
-            }
-        }
-    });
-
-    let executor = VservToolExecutor {
-        state: s.clone(),
-        principal: shared_p.clone(),
-        policy,
-        completion_tools: &["complete_ask"],
-        interactive_tools: false,
-        interceptor: Some(wait_interceptor),
-        guard: Some({
-            let live = live.clone();
-            Arc::new(move || live.check())
-        }),
-    };
-
     let hooks = AskRunHooks {
         state: s.clone(),
         live: live.clone(),
@@ -1545,12 +1519,18 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
             run_id: trace_run_id,
             consumer: consumer.into(),
             owner: ask.requester.clone(),
-            prompt_id: rendered.prompt_id,
-            prompt_hash: rendered.prompt_sha256,
+            prompt_id: begin.prompt.prompt_id.clone(),
+            prompt_hash: begin.prompt.prompt_sha256.clone(),
         },
     };
 
-    match AgentRuntime::run(&system, init_state, &cfg, &llm, &executor, &hooks).await {
+    // Tool calls go to VSERV over MCP with this run's token, as an external runner's would.
+    let setup = vpilot::executor::ToolSetup {
+        completion_tools: vec!["complete_ask".into()],
+        wait_tool: Some("wait_ask".into()),
+        ..Default::default()
+    };
+    match vpilot::run::run(mcp, &system, init_state, &cfg, setup, &llm, &hooks).await {
         RunOutcome::Paused { reason, state } => {
             let target = match reason {
                 virca_ai::PauseReason::WaitingApproval { target } => target,

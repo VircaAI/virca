@@ -1004,6 +1004,11 @@ pub(crate) fn principal(s: &State, headers: &HeaderMap) -> Result<Principal, Str
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .ok_or("MCP token required")?;
+    token_principal(s, token)
+}
+
+/// The principal an MCP token (personal, AI or run token) acts as, or why it may not.
+pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
     if token.starts_with(crate::run_token::TOKEN_PREFIX) {
         return crate::run_token::principal(s, token);
     }
@@ -1064,7 +1069,11 @@ pub async fn dispatch_with_policy(
 ) -> ApiResult<Value> {
     let res = match check_tool_policy(p, policy, name) {
         Ok(()) => call(s, p, name, args).await,
-        Err(e) => Err(e),
+        Err(e) => {
+            // The model may name any tool, listed or not: a refused attempt is always audited.
+            s.store.audit(&p.mcp_audit_actor(), "mcp.call", name, "refused", now_ms());
+            return Err(e);
+        }
     };
     if let Ok(v) = &res {
         // Runs the AI agent starts for an incident go to that incident's timeline.
@@ -1083,12 +1092,37 @@ pub async fn dispatch_with_policy(
 async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     let p = match principal(&s, &headers) {
         Ok(p) => p,
-        Err(why) => return (StatusCode::UNAUTHORIZED, Json(json!({"error": why}))).into_response(),
+        Err(why) => {
+            if let Some(t) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                audit_refused_call(&s, t.trim_start_matches("Bearer ").trim(), &req);
+            }
+            return (StatusCode::UNAUTHORIZED, Json(json!({"error": why}))).into_response();
+        }
     };
-    if req.get("id").is_none() {
+    match rpc(&s, &p, &req).await {
+        Some(body) => Json(body).into_response(),
         // Notifications (e.g. notifications/initialized) get no body.
-        return StatusCode::ACCEPTED.into_response();
+        None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// Audits a tool call refused because its run token no longer acts (its run ended, was canceled, or
+/// its principal can no longer act), as that run's actor.
+pub(crate) fn audit_refused_call(s: &State, token: &str, req: &Value) {
+    if req.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return;
+    }
+    if let Some(actor) = crate::run_token::actor_label(s, token) {
+        let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+        s.store.audit(&actor, "mcp.call", name, "refused", now_ms());
+    }
+}
+
+/// Answers one MCP JSON-RPC request for `p`: the one path for the HTTP endpoint and for an in-process
+/// runner, so both get the same tools, policy checks and audit. None for a notification.
+pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Value> {
+    let (s, p) = (s.clone(), p.clone());
+    req.get("id")?;
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let body = match method {
@@ -1176,7 +1210,7 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
         }
         _ => rpc_err(&id, -32601, &format!("method not found: {method}")),
     };
-    Json(body).into_response()
+    Some(body)
 }
 
 // ---- token management (Web UI, admin) --------------------------------------------
@@ -1863,13 +1897,13 @@ mod tests {
             check_tool_policy(&admin_ask, TaskToolPolicy::Full, "no_such_tool").unwrap_err().0,
             StatusCode::NOT_FOUND
         );
-        // A refused write is audited as an mcp.call error.
+        // A refused write is audited as a refused mcp.call.
         let _ = dispatch_with_policy(&s, &admin_ask, TaskToolPolicy::ReadOnlyAsk, "execute", &json!({})).await;
         assert!(s
             .store
             .audit_recent(20)
             .unwrap()
             .iter()
-            .any(|a| a.action == "mcp.call" && a.target == "execute" && a.detail == "error"));
+            .any(|a| a.action == "mcp.call" && a.target == "execute" && a.detail == "refused"));
     }
 }

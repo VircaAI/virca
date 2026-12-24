@@ -11,12 +11,12 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use virca_ai::{
-    AgentRuntime, BoxFuture, CanonicalMsg, PauseReason, RunEvent, RunHooks, RunOutcome, RuntimeConfig, RuntimeState,
-    TurnSnapshot, UiBlockEnvelope,
+    BoxFuture, CanonicalMsg, PauseReason, RunEvent, RunHooks, RunOutcome, RuntimeConfig, RuntimeState, TurnSnapshot,
+    UiBlockEnvelope,
 };
 use virca_proto::now_ms;
 
-use crate::ai::bridge::{VservLlmClient, VservToolExecutor};
+use crate::ai::bridge::VservLlmClient;
 use crate::ai::context::{build_turn0_context_card, ContextFocus};
 use crate::ai::stream;
 use crate::api::{err, ApiResult};
@@ -511,18 +511,6 @@ fn spawn_thread_run(
                 return;
             }
         };
-        let executor = VservToolExecutor {
-            state: s.clone(),
-            principal: shared_p.clone(),
-            policy: crate::mcp::TaskToolPolicy::Full,
-            completion_tools: &[],
-            interactive_tools: true,
-            interceptor: None,
-            guard: Some({
-                let (s, token) = (s.clone(), held.token.clone());
-                Arc::new(move || crate::run_token::principal(&s, &token))
-            }),
-        };
         let hooks = ThreadRunHooks {
             state: s.clone(),
             run_id: run_id.clone(),
@@ -537,7 +525,9 @@ fn spawn_thread_run(
             },
         };
 
-        let outcome = AgentRuntime::run(&rendered.system, init_state, &cfg, &llm, &executor, &hooks).await;
+        let setup = vpilot::executor::ToolSetup { interactive_tools: true, ..Default::default() };
+        let mcp = crate::pilot_host::mcp_client(&s, &held.token);
+        let outcome = vpilot::run::run(mcp, &rendered.system, init_state, &cfg, setup, &llm, &hooks).await;
         let now = now_ms();
         match outcome {
             RunOutcome::CompletedText { text, state } => {
@@ -1581,19 +1571,18 @@ mod tests {
         s.store.create_user("alice", "h", "admin", 0).unwrap();
         let run_id = "run_guard_1";
         let _rx = stream::hub().register_run(run_id);
-        let shared = Arc::new(RwLock::new(Principal::for_test(&s, "alice", "admin", false).for_model()));
-        let exec = VservToolExecutor {
-            state: s.clone(),
-            principal: shared,
-            policy: crate::mcp::TaskToolPolicy::Full,
-            completion_tools: &[],
-            interactive_tools: true,
-            interceptor: None,
-            guard: Some({
-                let s = s.clone();
-                Arc::new(move || thread_run_principal(&s, run_id, "alice"))
-            }),
-        };
+        let held = crate::run_token::Held::issue(
+            &s,
+            crate::run_token::RunRef::Thread { run_id, owner: "alice" },
+            crate::mcp::TaskToolPolicy::Full,
+        )
+        .unwrap();
+        let exec = vpilot::executor::McpToolExecutor::start(
+            crate::pilot_host::mcp_client(&s, &held.token),
+            vpilot::executor::ToolSetup { interactive_tools: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
         let call = |name: &str| virca_ai::ToolCall {
             id: "t".into(),
             name: "create_action_group".into(),

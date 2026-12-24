@@ -16,6 +16,7 @@ virca-log.workspace = true
 virca-proto.workspace = true
 virca-incident.workspace = true
 virca-ai.workspace = true
+vpilot.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tokio-tungstenite.workspace = true

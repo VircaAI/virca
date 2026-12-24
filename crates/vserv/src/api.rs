@@ -1467,7 +1467,7 @@ mod tests {
         let token = full.token.clone();
         drop(full);
         let gone = rpc(&state, &token, "tools/list", json!({})).await;
-        assert!(gone.to_string().contains("run token not valid"), "{gone}");
+        assert!(gone.to_string().contains("has ended"), "{gone}");
     }
 
     #[tokio::test]

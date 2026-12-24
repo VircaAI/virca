@@ -2972,6 +2972,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpilot"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "virca-ai",
+]
+
+[[package]]
 name = "vserv"
 version = "0.1.0"
 dependencies = [
@@ -3015,6 +3026,7 @@ dependencies = [
  "virca-incident",
  "virca-log",
  "virca-proto",
+ "vpilot",
  "webpki-roots 0.26.11",
 ]
 

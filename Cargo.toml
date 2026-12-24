@@ -58,6 +58,7 @@ virca-log = { path = "crates/virca-log" }
 virca-proto = { path = "crates/virca-proto" }
 virca-incident = { path = "crates/virca-incident" }
 virca-ai = { path = "crates/virca-ai" }
+vpilot = { path = "crates/vpilot" }
 
 [profile.release]
 lto = true

@@ -8,7 +8,8 @@
 //!   editor bounds), so a demotion or a canceled run takes effect on the next call.
 //! - **What:** the token carries the tool policy of its run (`full`, `read_only`, `incident`), and the
 //!   MCP handler calls tools only within it.
-//! - **How long:** a token lives `ttl_ms` past its last use and is deleted when its run ends.
+//! - **How long:** a token lives `ttl_ms` past its last use and ends with its run (kept as ended until
+//!   the sweep, so a late call is still refused and audited as the run's actor).
 //!
 //! Tokens are stored hashed in `run_token`.
 
@@ -119,8 +120,14 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
         .flatten();
     let row = row.ok_or("run token not valid (the run may be finished)")?;
     let now = now_ms();
+    if row.expires_ms == 0 {
+        return Err("the run this token was issued for has ended".into());
+    }
     if row.expires_ms <= now {
         return Err("run token expired".into());
+    }
+    if !crate::ai::profiles::ai_enabled(s) {
+        return Err(crate::ai::profiles::AI_DISABLED.into());
     }
     let policy = TaskToolPolicy::parse(&row.policy).ok_or("run token has an unknown tool policy")?;
     let p = match row.kind.as_str() {
@@ -141,27 +148,54 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
     Ok(p.with_policy(policy))
 }
 
-/// Deletes the tokens of an ask (all its runs, or one run) on `db` (callers hold the store lock).
+/// Ends the tokens of an ask (all its runs, or one run) on `db` (callers hold the store lock).
 pub fn revoke_ask(db: &rusqlite::Connection, ask_id: i64, run_id: Option<i64>) {
     let _ = match run_id {
-        Some(r) => db.execute("DELETE FROM run_token WHERE kind='ask' AND ask_id=?1 AND run_id=?2", params![ask_id, r]),
-        None => db.execute("DELETE FROM run_token WHERE kind='ask' AND ask_id=?1", [ask_id]),
+        Some(r) => db.execute(
+            "UPDATE run_token SET expires_ms=0 WHERE kind='ask' AND ask_id=?1 AND run_id=?2",
+            params![ask_id, r],
+        ),
+        None => db.execute("UPDATE run_token SET expires_ms=0 WHERE kind='ask' AND ask_id=?1", [ask_id]),
     };
 }
 
-/// Deletes the token of an incident handling or chat run.
+/// Ends the token of an incident handling or chat run.
 pub fn revoke(s: &State, token: &str) {
     let _ = s
         .store
         .db
         .lock()
         .unwrap()
-        .execute("DELETE FROM run_token WHERE token_hash=?1", [crate::auth::token_hash(token)]);
+        .execute("UPDATE run_token SET expires_ms=0 WHERE token_hash=?1", [crate::auth::token_hash(token)]);
 }
 
-/// Deletes expired tokens (on `db`; callers hold the store lock).
+/// Deletes ended tokens and tokens idle past their lifetime (on `db`; callers hold the store lock).
 pub fn sweep(db: &rusqlite::Connection, now: i64) {
     let _ = db.execute("DELETE FROM run_token WHERE expires_ms<?1", [now]);
+}
+
+/// The audit actor of a run token's run, also once the run ended, for refusing a late call.
+pub fn actor_label(s: &State, token: &str) -> Option<String> {
+    let db = s.store.db.lock().unwrap();
+    let (kind, ask_id, run_id, subject, username): (String, i64, i64, i64, String) = db
+        .query_row(
+            "SELECT kind, ask_id, run_id, subject, username FROM run_token WHERE token_hash=?1",
+            [crate::auth::token_hash(token)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    Some(match kind.as_str() {
+        "ask" => {
+            let runner: String =
+                db.query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0)).unwrap_or_default();
+            let who = if runner.starts_with("external:") { "external agent" } else { "ai agent" };
+            format!("{username} (ask #{ask_id}, {who})")
+        }
+        "incident" => format!("{username} (incident #{subject}, ai agent)"),
+        _ => username,
+    })
 }
 
 /// Deletes the token when dropped: a run VSERV drives itself holds one for as long as it runs.
@@ -214,7 +248,8 @@ mod tests {
 
         let token = held.token.clone();
         drop(held);
-        assert!(principal(&s, &token).err().unwrap().contains("not valid"), "dropped with its run");
+        assert!(principal(&s, &token).err().unwrap().contains("has ended"), "ended with its run");
+        assert_eq!(actor_label(&s, &token).as_deref(), Some("alice"), "still known for the refusal audit");
     }
 
     #[test]

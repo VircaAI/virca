@@ -39,6 +39,7 @@ mod overview;
 mod page_query;
 mod pages;
 mod perms;
+mod pilot_host;
 mod proposals;
 mod reference;
 mod registry;
