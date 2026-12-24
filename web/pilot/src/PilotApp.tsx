@@ -113,7 +113,7 @@ export function PilotApp() {
   }, [me.data]);
 
   useEffect(() => {
-    document.title = `${TITLES[route.view]} · VPILOT`;
+    document.title = `${TITLES[route.view]} · VIRCA PILOT`;
   }, [route.view]);
 
   if (me.error) {
@@ -146,7 +146,7 @@ export function PilotApp() {
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-1)]">
       <aside className="w-[var(--rail-w,236px)] shrink-0 border-r border-[var(--line-default)] bg-[var(--shell-chrome-bg)] flex flex-col h-full select-none">
         <div className="shrink-0 px-3.5 pt-3.5 pb-2.5">
-          <VircaBrand wordmark="VPILOT" version={info.data ? `v${info.data.version}` : undefined} size="md" className="w-full" />
+          <VircaBrand wordmark="VIRCA PILOT" version={info.data ? `v${info.data.version}` : undefined} size="md" className="w-full" />
         </div>
         <nav aria-label="VPILOT" className="flex-1 min-h-0 overflow-y-auto px-3 py-1 space-y-3.5">
           {NAV.map((g) => {

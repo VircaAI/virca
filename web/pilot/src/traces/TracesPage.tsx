@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight, ChevronsLeft } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api } from "../../../src/api/client";
 import { Badge } from "../../../src/components/ui/Badge";
@@ -71,6 +72,15 @@ interface TraceDetail {
 }
 
 const KINDS = ["ask", "schedule", "incident", "chat", "other"] as const;
+/** Runs per page. */
+const PAGE = 50;
+
+/** Local midnight of a `YYYY-MM-DD` date input, or null. */
+export function dayStartMs(day: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
+}
+
 const PERIODS = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, all: 0 } as const;
 
 /** A source reference as a link into VSERV's Web UI: `ask:12` opens Ask #12. */
@@ -99,28 +109,62 @@ function hashFor(filters: Record<string, string>) {
 function TraceList({ query }: { query: URLSearchParams }) {
   const filters = {
     period: query.get("period") ?? "24h",
+    from: query.get("from") ?? "",
+    to: query.get("to") ?? "",
     kind: query.get("kind") ?? "",
     model: query.get("model") ?? "",
     result: query.get("result") ?? "",
     ref: query.get("ref") ?? "",
   };
+  const before = query.get("before") ?? "";
   // A reference (from VSERV's "trace" link) looks across the whole retention.
-  const period = filters.ref ? "all" : filters.period;
+  const period = filters.ref && !query.get("period") ? "all" : filters.period;
   const [draft, setDraft] = useState(filters);
   const params = new URLSearchParams();
-  const span = PERIODS[period as keyof typeof PERIODS] ?? PERIODS["24h"];
-  if (span) params.set("since_ms", String(Date.now() - span - (Date.now() % 60_000)));
+  if (period === "custom") {
+    const since = dayStartMs(filters.from);
+    const until = dayStartMs(filters.to);
+    if (since !== null) params.set("since_ms", String(since));
+    if (until !== null) params.set("until_ms", String(until + 86_400_000));
+  } else {
+    const span = PERIODS[period as keyof typeof PERIODS] ?? PERIODS["24h"];
+    if (span) params.set("since_ms", String(Date.now() - span - (Date.now() % 60_000)));
+  }
   for (const k of ["kind", "model", "result", "ref"] as const) if (filters[k]) params.set(k, filters[k]);
+  params.set("limit", String(PAGE));
+  if (before) params.set("before", before);
   const list = useQuery({
+    // The rolling window's start moves every minute; the key names the period, not the time.
     queryKey: ["pilot", "traces", params.toString().replace(/since_ms=\d+/, period)],
-    queryFn: () => api.get<{ runs: TraceRun[]; retention_days: number }>(`/api/traces?${params}`),
-    refetchInterval: 30_000,
+    queryFn: () => api.get<{ runs: TraceRun[]; next: string | null; retention_days: number }>(`/api/traces?${params}`),
+    refetchInterval: before ? false : 30_000,
   });
+  const pageNo = Number(query.get("page") ?? "1") || 1;
 
   function apply(e: FormEvent) {
     e.preventDefault();
     window.location.hash = hashFor(draft);
   }
+
+  const pager = list.data && (before || list.data.next) && (
+    <div className="flex items-center gap-1 whitespace-nowrap text-xs">
+      <Button size="sm" variant="ghost" disabled={!before} onClick={() => { window.location.hash = hashFor(filters); }}>
+        <ChevronsLeft className="h-3.5 w-3.5" /> Newest
+      </Button>
+      <Button size="sm" variant="ghost" disabled={!before} onClick={() => window.history.back()}>
+        <ChevronLeft className="h-3.5 w-3.5" /> Newer
+      </Button>
+      <span>Page {pageNo}</span>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={!list.data.next}
+        onClick={() => { window.location.hash = hashFor({ ...filters, before: list.data!.next!, page: String(pageNo + 1) }); }}
+      >
+        Older <ChevronRight className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  );
 
   return (
     <div className="virca-sections">
@@ -143,8 +187,21 @@ function TraceList({ query }: { query: URLSearchParams }) {
                 <option value="24h">Last 24 hours</option>
                 <option value="7d">Last 7 days</option>
                 <option value="all">All kept</option>
+                <option value="custom">From – to</option>
               </Select>
             </div>
+            {draft.period === "custom" && (
+              <>
+                <div>
+                  <Label htmlFor="tr-from">From</Label>
+                  <Input id="tr-from" type="date" value={draft.from} onChange={(e) => setDraft({ ...draft, from: e.target.value })} />
+                </div>
+                <div>
+                  <Label htmlFor="tr-to">To</Label>
+                  <Input id="tr-to" type="date" value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
+                </div>
+              </>
+            )}
             <div>
               <Label htmlFor="tr-kind">Kind</Label>
               <Select id="tr-kind" value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })}>
@@ -176,10 +233,17 @@ function TraceList({ query }: { query: URLSearchParams }) {
         <ErrorNotice onRetry={() => void list.refetch()}>{list.error.message}</ErrorNotice>
       ) : !list.data ? (
         <Skeleton className="h-40 w-full" />
-      ) : list.data.runs.length === 0 ? (
+      ) : list.data.runs.length === 0 && !before ? (
         <EmptyState title="No traces" description={`Run traces are kept ${list.data.retention_days} days.`} />
       ) : (
         <Card>
+          <CardHeader>
+            <span className="text-xs text-[var(--ink-2)]" role="status">
+              {list.data.runs.length} {list.data.runs.length === 1 ? "run" : "runs"} on this page
+              {list.data.next ? " · more available" : before ? " · oldest page" : ""} · traces are kept {list.data.retention_days} days
+            </span>
+            {pager}
+          </CardHeader>
           <CardBody className="p-0"><div className="overflow-x-auto">
             <table className="virca-table">
               <thead>
@@ -209,6 +273,7 @@ function TraceList({ query }: { query: URLSearchParams }) {
                 ))}
               </tbody>
             </table>
+            {pager && <div className="flex justify-end border-t border-[var(--border-default)] px-3 py-2">{pager}</div>}
           </div></CardBody>
         </Card>
       )}

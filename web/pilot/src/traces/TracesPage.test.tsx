@@ -39,6 +39,33 @@ describe("Traces", () => {
     expect(window.location.hash).toBe("#traces?period=24h&result=error&ref=ask%3A12");
   });
 
+  it("pages with a keyset cursor kept in the hash, with the filters", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ runs: [run], next: "1700000000000:ask_12_1", retention_days: 14 }));
+    mount("#traces?kind=ask");
+    expect(await screen.findByText(/1 run on this page · more available/)).toBeInTheDocument();
+    expect(String(fetch.mock.calls[0][0])).toContain("limit=50");
+    fireEvent.click(screen.getAllByRole("button", { name: /Older/ })[0]);
+    expect(window.location.hash).toBe("#traces?period=24h&kind=ask&before=1700000000000%3Aask_12_1&page=2");
+    cleanup();
+    fetch.mockResolvedValue(Response.json({ runs: [run], next: null, retention_days: 14 }));
+    mount(window.location.hash);
+    expect(await screen.findByText(/oldest page/)).toBeInTheDocument();
+    const url = String(fetch.mock.calls.at(-1)![0]);
+    expect(url).toContain("kind=ask");
+    expect(url).toContain("before=1700000000000%3Aask_12_1");
+    expect(screen.getAllByText("Page 2")).toHaveLength(2);
+  });
+
+  it("reaches an old range directly with a custom period", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ runs: [], next: null, retention_days: 14 }));
+    mount("#traces?period=custom&from=2026-12-01&to=2026-12-02");
+    await screen.findByText("No traces");
+    const url = new URL(String(fetch.mock.calls[0][0]), "http://x");
+    expect(Number(url.searchParams.get("since_ms"))).toBe(new Date(2026, 11, 1).getTime());
+    expect(Number(url.searchParams.get("until_ms"))).toBe(new Date(2026, 11, 3).getTime());
+    expect(screen.getByLabelText("From")).toHaveValue("2026-12-01");
+  });
+
   it("shows a run's turns and tool calls", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
       run_id: "ask_12_1", consumer: "ask", owner: "kim",
