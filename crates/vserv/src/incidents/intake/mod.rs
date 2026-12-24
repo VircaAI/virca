@@ -14,6 +14,7 @@
 //! [`describe_channel`] for the source API. Adapters, grouping, rules and actions do not change.
 
 pub mod book;
+pub mod watcher;
 pub mod webhook;
 
 use std::collections::HashMap;
@@ -186,6 +187,7 @@ pub(super) fn describe_channel(db: &Connection, channel: &str, source: &str) -> 
     match channel {
         "webhook" => webhook::describe(db, source),
         book::SOURCE => serde_json::json!({"built_in": "info(), warn() and fatal() in ActionBooks running on hosts"}),
+        watcher::SOURCE => serde_json::json!({"built_in": "warning and critical findings of AI schedules (watchers)"}),
         _ => Value::Null,
     }
 }

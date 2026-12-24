@@ -29,7 +29,7 @@ use virca_incident::{rules, Alert, Severity};
 use virca_proto::now_ms;
 
 pub(crate) mod actions;
-mod intake;
+pub(crate) mod intake;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
 pub use intake::book::{send as book_event, BookLog};
@@ -45,7 +45,7 @@ use crate::registry::State;
 
 pub const SOURCE_TOKEN_PREFIX: &str = "vevt_";
 const PROCESSOR_SETTING: &str = "incident.processor";
-const RESERVED_SOURCES: &[&str] = &["native", intake::book::SOURCE];
+const RESERVED_SOURCES: &[&str] = &["native", intake::book::SOURCE, intake::watcher::SOURCE];
 
 /// Built-in adapter definitions, shipped with vserv (library/adapters, Apache-2.0).
 const BUILTIN_ADAPTERS: &[(&str, &str)] = &[
@@ -295,11 +295,14 @@ fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
     db.pragma_update(None, "synchronous", "NORMAL")?;
     db.execute_batch(SCHEMA)?;
     load_builtin_adapters(&db)?;
-    // Built-in source for ActionBook info/warn/fatal; an admin may revoke it to stop those events.
-    db.execute(
-        "INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES (?1,?1,'native','vserv',?2)",
-        params![intake::book::SOURCE, now_ms()],
-    )?;
+    // Built-in sources for ActionBook info/warn/fatal and AI schedule findings; an admin may revoke
+    // one to stop those events.
+    for src in [intake::book::SOURCE, intake::watcher::SOURCE] {
+        db.execute(
+            "INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES (?1,?1,'native','vserv',?2)",
+            params![src, now_ms()],
+        )?;
+    }
     let _ = STORE.set(Store { db: Mutex::new(db), conf });
     Ok(())
 }

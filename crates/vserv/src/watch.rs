@@ -242,7 +242,12 @@ fn lines(label: &str, fs: &[Finding]) -> String {
 
 /// Sends `schedule.observation` when the observation differs from the previous run's.
 fn notify_change(s: &State, sch: &crate::schedules::Schedule, prev: Option<&Observation>, cur: &Observation) {
-    let (what, level, text) = match compare(prev, cur) {
+    let change = compare(prev, cur);
+    crate::incidents::intake::watcher::send(
+        crate::incidents::intake::watcher::bodies(&sch.name, &sch.id, cur.ask_id, &change, cur.at_ms),
+        cur.at_ms,
+    );
+    let (what, level, text) = match change {
         Change::Same => return,
         Change::Changed { new, worse, gone } => {
             let lvl = if level_rank(&cur.status) >= level_rank("warning") { "warning" } else { "info" };
