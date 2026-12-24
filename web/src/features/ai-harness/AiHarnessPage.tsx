@@ -49,6 +49,7 @@ export interface Harness {
   overlays: { scope: string; active: OverlayVersion | null }[];
   run_kinds: RunKind[];
   tools: string;
+  tools_by_role: { role: string; builtin: boolean; categories: Record<string, { name: string; guard: Guard }[]> }[];
   context_card: {
     max_bytes: number;
     placement: string;
@@ -59,6 +60,17 @@ export interface Harness {
   can_edit: boolean;
   transport: string;
 }
+
+type Guard = "read" | "severity" | "own_approval" | "decision" | "run" | "role_only";
+
+const GUARD: Record<Guard, { label: string; tone: "neutral" | "ok" | "info" | "warn" | "danger" }> = {
+  read: { label: "read", tone: "neutral" },
+  severity: { label: "allowed severity", tone: "ok" },
+  own_approval: { label: "own approval", tone: "info" },
+  decision: { label: "decision (ceiling, not own)", tone: "warn" },
+  run: { label: "its run only", tone: "neutral" },
+  role_only: { label: "role only", tone: "danger" },
+};
 
 interface Composed {
   prompt_id: string;
@@ -401,6 +413,49 @@ function MayDoTab({ h }: { h: Harness }) {
   );
 }
 
+function ToolsByRoleTab({ h }: { h: Harness }) {
+  const names = h.tools_by_role.map((r) => r.role);
+  const [role, setRole] = useState(names.find((n) => n.startsWith("ai-")) ?? names[0] ?? "");
+  const row = h.tools_by_role.find((r) => r.role === role);
+  return (
+    <div className="virca-sections">
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Tools by role</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              The MCP tools a token of each role can call, from the same permission check the MCP handler applies. Tools
+              that change something are held back by the allowed severity (runs), by their own approval (deploy requests,
+              schedules, proposals), by the decision ceiling (approvals, reviews, trust), or by the role only.
+            </p>
+          </div>
+          <Select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)} className="w-auto">
+            {names.map((n) => <option key={n} value={n}>{n}</option>)}
+          </Select>
+        </CardHeader>
+        <CardBody className="space-y-3">
+          <div className="flex flex-wrap gap-2 text-xs">
+            {(Object.keys(GUARD) as Guard[]).map((g) => <Badge key={g} tone={GUARD[g].tone}>{GUARD[g].label}</Badge>)}
+          </div>
+          {row &&
+            Object.entries(row.categories).map(([cat, tools]) => (
+              <div key={cat}>
+                <h3 className="section-title">{cat}</h3>
+                <div className="flex flex-wrap gap-1.5" data-testid={`tools-${cat}`}>
+                  {tools.map((t) => (
+                    <span key={t.name} title={GUARD[t.guard].label}>
+                      <Badge tone={GUARD[t.guard].tone}><span className="font-mono">{t.name}</span></Badge>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
 function ContextTab({ h }: { h: Harness }) {
   const c = h.context_card;
   return (
@@ -473,12 +528,14 @@ export function AiHarnessPage({ me }: RoutePageProps) {
               { value: "prompts", label: "Prompts" },
               { value: "overlays", label: "Overlays" },
               { value: "maydo", label: "What a run may do" },
+              { value: "roles", label: "Tools by role" },
               { value: "context", label: "Context card" },
             ]}
           >
             <TabContent value="prompts" className="mt-3"><PromptsTab h={q.data} /></TabContent>
             <TabContent value="overlays" className="mt-3"><OverlaysTab h={q.data} /></TabContent>
             <TabContent value="maydo" className="mt-3"><MayDoTab h={q.data} /></TabContent>
+            <TabContent value="roles" className="mt-3"><ToolsByRoleTab h={q.data} /></TabContent>
             <TabContent value="context" className="mt-3"><ContextTab h={q.data} /></TabContent>
           </Tabs>
         )}

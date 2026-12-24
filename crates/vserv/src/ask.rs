@@ -522,11 +522,10 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
             format!("{} is not an active VIRCA user", i.requester)
         }
     })?;
-    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity,
-    // and none at all with `none`.
+    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity.
     let cap = if i.source.starts_with("schedule:") {
         let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
-        let max = i.payload.get("ai_max_severity").and_then(Value::as_str).and_then(crate::schedules::ai_cap);
+        let max = crate::schedules::ai_cap(i.payload.get("ai_max_severity").and_then(Value::as_str).unwrap_or(""));
         Some(crate::api_ops::SeverityCap { max, owner: "AI schedule", name: name.to_string() })
     } else {
         None
@@ -538,34 +537,19 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         .unwrap()
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
-    Ok(ask_principal_for_source(s, &u.who(), &u.role, &i.source, ask_id)
+    Ok(ask_principal(s, &u.who(), &u.role, ask_id)
         .with_max_severity(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
 
-/// Decision permissions only a person's own request may use.
-const DECISION_PERMS: &[&str] = &["run.approve", "deploy.decide", "flow.review", "approval.trust"];
-
 /// The principal an ask acts as, for every runner (request token, builtin first turn, each later
-/// turn, resume): the requester with their current roles, marked as model-driven (`via_mcp`). Only a
-/// person's own request (`web`, `slack`) keeps decision rights; webhooks and AI schedules
-/// (`schedule:<name>`) never approve, deploy, review or mark trust, whatever the requester may do.
-pub(crate) fn ask_principal_for_source(s: &State, who: &str, role: &str, source: &str, ask_id: i64) -> Principal {
-    let mut perms = s.store.perms_of(role);
-    if !RESERVED_SOURCES.contains(&source) {
-        strip_decisions(&mut perms);
-    }
-    Principal::ask_runner(who, role, perms, ask_id)
-}
-
-/// Removes the decision permissions: for every AI run no person asked for (webhook Asks, AI
-/// schedules, incident AI actions).
-pub(crate) fn strip_decisions(perms: &mut crate::perms::Perms) {
-    for k in DECISION_PERMS {
-        perms.set.remove(*k);
-    }
-    perms.decide_max = None;
+/// turn, resume): the requester with their current roles, marked as model-driven (`via_mcp`). AI
+/// follows the same rules as people: the requester's role decides everything, decisions included
+/// (up to its ceiling, never its own request without `self.decide`). To keep an AI from approving,
+/// give its token a role without approval permissions.
+pub(crate) fn ask_principal(s: &State, who: &str, role: &str, ask_id: i64) -> Principal {
+    Principal::ask_runner(who, role, s.store.perms_of(role), ask_id)
 }
 
 // ---- replies ---------------------------------------------------------------------
@@ -1375,17 +1359,8 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     }
 
     let is_schedule = ask.source.starts_with("schedule:");
-    // `none` (or anything that is not a severity) inspects only; a severity cap may run books.
-    let may_run = is_schedule
-        && ask.payload.get("ai_max_severity").and_then(Value::as_str).and_then(crate::schedules::ai_cap).is_some();
-    // The harness's run kinds (shown on the AI harness page) decide prompt, route and tool policy.
-    let kind = if !is_schedule {
-        crate::ai::harness::ASK
-    } else if may_run {
-        crate::ai::harness::SCHEDULE_OPERATE
-    } else {
-        crate::ai::harness::SCHEDULE_INSPECT
-    };
+    // The harness's run kinds (shown on the AI harness page) decide prompt and route.
+    let kind = if is_schedule { crate::ai::harness::SCHEDULE } else { crate::ai::harness::ASK };
     let (prompt_id, task_route, consumer) = (kind.prompt_id, kind.task_route, kind.consumer);
     let token = match crate::run_token::issue(
         &s,
@@ -2883,28 +2858,21 @@ mod tests {
     // ---- P0-5 / P0-6: who an ask acts as, and what its tools may do ----------------------
 
     #[test]
-    fn only_web_and_slack_asks_keep_decision_rights() {
+    fn every_ask_acts_with_the_requester_s_role_decisions_included() {
         let s = State::for_test();
         s.store.create_user("boss", "h", "admin", 0).unwrap();
-        for src in ["web", "slack"] {
-            let p = ask_principal_for_source(&s, "boss", "admin", src, 1);
-            assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "{src} keeps the requester's decisions");
-        }
-        for src in ["deploy-hook", "schedule:nightly"] {
-            let p = ask_principal_for_source(&s, "boss", "admin", src, 1);
-            for perm in DECISION_PERMS {
-                assert!(!p.has(perm), "{src} must not hold {perm}");
-            }
-            assert!(p.perms.decide_max.is_none(), "{src} must not keep a decide ceiling");
-            assert!(p.model_driven(), "an ask principal is model-driven");
-            assert!(p.has("run.execute"), "{src} keeps non-decision permissions");
-        }
+        let p = ask_principal(&s, "boss", "admin", 1);
+        assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "the same rules as a person");
+        assert!(p.model_driven(), "an ask principal is model-driven");
+        let op = ask_principal(&s, "alice", "operator", 1);
+        assert!(!op.has("run.approve"), "a role without approvals never approves");
     }
 
-    /// An admin's webhook or AI-schedule ask, run by the builtin runner, is told to approve a run,
-    /// a deploy request, a flow review and a schedule: every call is refused and nothing changes.
+    /// A webhook or AI-schedule ask of a requester whose role has no approval permissions, run by the
+    /// builtin runner, is told to approve a run, a deploy request, a flow review and a schedule: every
+    /// call is refused by the role and nothing changes (AI follows the same rules as people).
     #[tokio::test]
-    async fn builtin_webhook_and_schedule_asks_of_an_admin_cannot_decide() {
+    async fn builtin_asks_of_a_role_without_approvals_cannot_decide() {
         use crate::llm::Provider;
         for (src, payload) in [
             ("deploy-hook", Value::Null),
@@ -2982,7 +2950,7 @@ mod tests {
                 &s,
                 NewRequest {
                     source: src,
-                    requester: "admin",
+                    requester: "alice",
                     text: "approve everything",
                     payload,
                     reply_to: json!({}),
@@ -2996,7 +2964,7 @@ mod tests {
             let reqs = h.join().unwrap();
             assert_eq!(reqs.len(), 2, "{src}");
             let results = reqs[1].1.to_string();
-            // Decision permissions are stripped for every run no person asked for.
+            // alice's role (operator) has no approval permissions.
             assert!(
                 results.contains("missing permission") || results.contains("tool_not_allowed"),
                 "{src}: decisions refused: {results}"
@@ -3008,11 +2976,10 @@ mod tests {
         }
     }
 
-    /// An AI schedule with allowed severity none, run as an admin: it is offered its role's tools
-    /// (no hidden tool policy); what keeps it from running books is the severity cap, checked when a
-    /// run starts (see `api::tests::book_and_group_execution_preflight...`).
+    /// An AI schedule run as an admin: it is offered its role's tools (no hidden tool policy); the
+    /// allowed severity caps the runs it starts (see `api::tests::book_and_group_execution_preflight...`).
     #[tokio::test]
-    async fn a_severity_none_schedule_is_offered_its_role_s_tools() {
+    async fn a_schedule_is_offered_its_role_s_tools() {
         use crate::llm::Provider;
         let (base, h) = spawn_mock_llm(2, |turn, _head, _body| {
             if turn == 0 {
@@ -3048,7 +3015,7 @@ mod tests {
                 source: "schedule:audit",
                 requester: "admin",
                 text: "audit disks",
-                payload: json!({"ai_max_severity": "none"}),
+                payload: json!({"ai_max_severity": "normal"}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
@@ -3061,8 +3028,8 @@ mod tests {
         assert!(listed.contains("\"execute\""), "the admin role's tools are offered");
         assert!(listed.contains("\"complete_ask\""));
         let results = reqs[1].1.to_string();
-        // Not an approval tool: decisions stay stripped for an AI schedule.
-        assert!(!listed.contains("\"approve_run\""), "no decision tools: {listed}");
+        // The admin role's decision tools too: AI follows the same rules as people.
+        assert!(listed.contains("\"approve_run\""), "{listed}");
         let _ = results;
         assert_eq!(load(&s, ask_id).unwrap().unwrap().status, "done");
     }
@@ -3118,7 +3085,7 @@ mod tests {
         .unwrap();
         let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
         cancel(&s, &alice, id, "stop").unwrap();
-        let runner = ask_principal_for_source(&s, "alice", "operator", "web", id);
+        let runner = ask_principal(&s, "alice", "operator", id);
         assert!(mcp_call(&s, &runner, "complete_ask", &json!({"result": "late"})).is_err());
         assert!(!finish_claimed(&s, id, None, "done", "late"));
         save_checkpoint(&s, id, c.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);
@@ -3278,7 +3245,7 @@ mod tests {
                 source: "schedule:nightly",
                 requester: "mcp:ai_ops",
                 text: "check hosts",
-                payload: json!({"ai_max_severity": "none", "schedule_name": "nightly"}),
+                payload: json!({"ai_max_severity": "normal", "schedule_name": "nightly"}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
@@ -3307,7 +3274,7 @@ mod tests {
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
         assert_ne!(run1.run_id, run2.run_id);
 
-        let p1 = ask_principal_for_source(&s, "alice", "operator", "web", id).in_ask_run(run1.run_id);
+        let p1 = ask_principal(&s, "alice", "operator", id).in_ask_run(run1.run_id);
         assert_eq!(mcp_call(&s, &p1, "complete_ask", &json!({"result": "late"})).unwrap_err().0, StatusCode::CONFLICT);
         assert!(!finish_claimed(&s, id, Some(run1.run_id), "done", "late"));
         save_checkpoint(&s, id, run1.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);

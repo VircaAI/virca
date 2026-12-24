@@ -63,8 +63,7 @@ pub fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         "configured": info.as_ref().is_some_and(|i| i.configured),
         "ask_configured": ready("ask_ticket"),
         "incident_configured": ready("incident_remediate"),
-        "schedule_read_only_configured": ready("schedule_readonly"),
-        "schedule_propose_configured": ready("schedule_propose"),
+        "schedule_configured": ready("schedule"),
     }))
 }
 

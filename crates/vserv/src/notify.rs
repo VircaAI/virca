@@ -2680,10 +2680,10 @@ mod tests {
         st.store.create_user("boss", "x", "admin", 0).unwrap();
         st.store.create_user("kim", "x", "operator", 0).unwrap();
         st.store.create_user("park", "x", "viewer", 0).unwrap();
-        st.store.add_mcp_token("setup", "h1", "ai-setup", "boss", 0).unwrap();
+        st.store.add_mcp_token("setup", "h1", "test-setup", "boss", 0).unwrap();
         st.store.add_mcp_token("ai_op", "h2", "operator", "boss", 0).unwrap();
         let boss = Principal::for_test(&st, "boss", "admin", false);
-        let ai = Principal::for_test(&st, "setup", "ai-setup", true);
+        let ai = Principal::for_test(&st, "setup", "test-setup", true);
         let kim = Principal::for_test(&st, "kim", "operator", false);
         let park = Principal::for_test(&st, "park", "viewer", false);
 
@@ -2939,9 +2939,10 @@ mod tests {
         crate::secrets::init_for_test();
         let st = State::for_test();
         st.store.create_user("boss", "x", "admin", 0).unwrap();
-        st.store.add_mcp_token("setup", "h1", "ai-setup", "boss", 0).unwrap();
+        // An AI token whose role may write notification rules.
+        st.store.add_mcp_token("setup", "h1", "test-setup", "boss", 0).unwrap();
         st.store.add_mcp_token("ops", "h2", "operator", "boss", 0).unwrap();
-        let ai = Principal::for_test(&st, "setup", "ai-setup", true);
+        let ai = Principal::for_test(&st, "setup", "test-setup", true);
         let op = Principal::for_test(&st, "ops", "operator", true);
         let names: Vec<String> = mcp_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert!(
@@ -3776,7 +3777,7 @@ mod tests {
         for by_name in [false, true] {
             let s = State::for_test();
             s.store.create_user("boss", "x", "admin", 0).unwrap();
-            for (name, role) in [("lead", "ai-supervisor"), ("setup", "ai-setup"), ("gone", "operator")] {
+            for (name, role) in [("lead", "supervisor"), ("setup", "test-setup"), ("gone", "operator")] {
                 assert!(s.store.add_mcp_token(name, name, role, "boss", 0).unwrap());
             }
             let lead = Principal::load(&s, "mcp:lead").unwrap();

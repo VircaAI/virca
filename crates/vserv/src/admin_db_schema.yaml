@@ -929,7 +929,7 @@ incidents:
       sha256: {"kind": "readonly", "label": "Sha256", "description": "of rule, guide, run_as and ai_max_severity"}
       guide: {"kind": "multiline", "label": "Guide"}
       run_as: {"kind": "text", "label": "Run as"}
-      ai_max_severity: {"kind": "enum", "label": "Allowed severity", "values": ["none", "normal", "minor", "warning", "major", "critical"]}
+      ai_max_severity: {"kind": "enum", "label": "Allowed severity", "values": ["normal", "minor", "warning", "major", "critical"]}
       status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
       requested_by: {"kind": "text", "label": "Requested by"}
       requested_ms: {"kind": "timestamp_ms", "label": "Requested"}

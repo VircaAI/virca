@@ -19,9 +19,9 @@ pub(crate) fn action_sha256(rule: &str, a: &rules::AiAction) -> String {
     hex::encode(h.finalize())
 }
 
-/// Whether the action's allowed severity is above the no-approval level (`none` never is).
+/// Whether the action's allowed severity is above the no-approval level.
 pub(crate) fn needs_approval(s: &State, a: &rules::AiAction) -> bool {
-    crate::schedules::ai_cap(&a.cap()).is_some_and(|c| c > crate::approval::free_max(s))
+    crate::schedules::ai_cap(&a.cap()) > crate::approval::free_max(s)
 }
 
 pub(crate) fn approved(db: &Connection, rule: &str, sha: &str) -> bool {
@@ -43,8 +43,7 @@ pub(crate) fn check_actions(s: &State, p: &Principal, parsed: &[rules::Rule]) ->
         for a in r.actions.iter().filter_map(|a| a.ai_action()) {
             let run_as = a.run_as();
             if !run_as.is_empty() {
-                crate::schedules::check_run_as(s, p, &run_as, &a.cap())
-                    .map_err(|e| err(e.0, format!("{}: {}", r.name, e.1)))?;
+                crate::schedules::check_run_as(s, p, &run_as).map_err(|e| err(e.0, format!("{}: {}", r.name, e.1)))?;
             }
         }
     }
@@ -94,8 +93,25 @@ pub(crate) fn list(p: &Principal) -> ApiResult<Value> {
     let mut q = db
         .prepare(&format!("SELECT {COLS} FROM incident_ai_approval ORDER BY status='pending' DESC, id DESC LIMIT 100"))
         .map_err(db_err)?;
-    let rows = q.query_map([], row).map_err(db_err)?.flatten().collect::<Vec<_>>();
+    let rows = q
+        .query_map([], row)
+        .map_err(db_err)?
+        .flatten()
+        .map(|mut v| {
+            v["can_decide"] = json!(v["status"] == "pending" && may_decide(p, &v));
+            v
+        })
+        .collect::<Vec<_>>();
     Ok(json!({"approvals": rows}))
+}
+
+/// Whether `p` may decide this approval: a person with `run.approve` up to its severity, their own
+/// request only with `self.decide`.
+fn may_decide(p: &Principal, a: &Value) -> bool {
+    let cap = actionbook::Severity::parse(a["ai_max_severity"].as_str().unwrap_or("")).unwrap_or_default();
+    !p.model_driven()
+        && p.perms.may_decide("run.approve", cap)
+        && (a["requested_by"] != p.who().as_str() || p.has("self.decide"))
 }
 
 /// `POST /api/incident-ai-approvals/:id/decide`: a person with `run.approve` up to the cap decides;

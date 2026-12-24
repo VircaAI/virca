@@ -206,20 +206,16 @@ export function useRunnerWarning(enabled: boolean) {
     queryFn: () => api.get<{
       ask_configured?: boolean;
       configured: boolean;
-      schedule_read_only_configured?: boolean;
-      schedule_propose_configured?: boolean;
+      schedule_configured?: boolean;
     }>("/api/ai/status"),
     enabled,
     refetchInterval: 30_000,
   });
-  return (schedule: ScheduleRecord) => {
+  return (_schedule: ScheduleRecord) => {
     if (error) return "Unable to check the AI settings.";
     if (!data) return null;
     if (data.ask_configured === false) return "Cannot run until the AI API is configured.";
-    const routeConfigured = schedule.ai_max_severity !== "none"
-      ? (data.schedule_propose_configured ?? data.configured)
-      : (data.schedule_read_only_configured ?? data.configured);
-    return routeConfigured ? null : "Cannot run until an AI provider is configured.";
+    return (data.schedule_configured ?? data.configured) ? null : "Cannot run until an AI provider is configured.";
   };
 }
 
@@ -234,9 +230,9 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   );
 }
 
-/** How an AI schedule's allowed severity reads: `none` runs no ActionBook or ActionFlow. */
+/** How an AI schedule's allowed severity reads. */
 export function severityCapLabel(cap: string) {
-  return cap === "none" ? "No runs (allowed severity none)" : `Up to ${cap}`;
+  return `Up to ${cap || "normal"}`;
 }
 
 export function AskReference({ value, me }: {

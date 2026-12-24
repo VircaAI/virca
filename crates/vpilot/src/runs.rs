@@ -55,7 +55,7 @@ pub struct RunAskReq {
     pub token: String,
     /// The request as the model first sees it (untrusted data), without the context card.
     pub request_text: String,
-    /// Task prompt VSERV chose (`work_ask`, `schedule_inspect`, `schedule_operate`) and route (`ask_ticket`, ...).
+    /// Task prompt VSERV chose (`work_ask`, `schedule_work`) and route (`ask_ticket`, ...).
     pub prompt_id: String,
     pub task_route: String,
     /// `ask` or `schedule` (usage and traces are filed under it).
@@ -578,9 +578,8 @@ mod tests {
             ..Default::default()
         };
         let _ = run_incident(state.clone(), mcp.clone(), r).await;
-        let a =
-            RunAskReq { prompt_id: "schedule_inspect".into(), trace_run_id: "sched_1_1".into(), ..Default::default() };
+        let a = RunAskReq { prompt_id: "schedule_work".into(), trace_run_id: "sched_1_1".into(), ..Default::default() };
         let _ = run_ask(state, mcp, a).await;
-        assert_eq!(*seen.lock().unwrap(), vec!["custom_incident".to_string(), "schedule_inspect".to_string()]);
+        assert_eq!(*seen.lock().unwrap(), vec!["custom_incident".to_string(), "schedule_work".to_string()]);
     }
 }

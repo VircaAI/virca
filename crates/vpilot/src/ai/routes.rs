@@ -49,8 +49,7 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
     Ok(json!({
         "configured": configured(s),
         "shared_configured": crate::ai::profiles::shared_configured(s),
-        "schedule_read_only_configured": route_ready("schedule_readonly"),
-        "schedule_propose_configured": route_ready("schedule_propose"),
+        "schedule_configured": route_ready("schedule"),
         "provider": prov.as_str(),
         "key_hint": setting(s, HINT).unwrap_or_default(),
         "model": model(s),

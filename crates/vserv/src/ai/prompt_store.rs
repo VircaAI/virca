@@ -329,7 +329,7 @@ mod tests {
     #[test]
     fn embedded_catalog_has_all_core_prompts() {
         let cat = catalog();
-        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_inspect", "schedule_operate"] {
+        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_work"] {
             let doc = cat.get(id).unwrap_or_else(|| panic!("missing prompt {id}"));
             assert!(doc.version >= 1);
             assert!(!doc.body.is_empty());
@@ -341,8 +341,7 @@ mod tests {
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
             ("base", "base"),
-            ("schedule_inspect", "schedule_inspect"),
-            ("schedule_operate", "schedule_operate"),
+            ("schedule_work", "schedule_work"),
             ("work_ask", "ask"),
             ("work_incident", "incident"),
             ("work_interactive", "ask_interactive"),

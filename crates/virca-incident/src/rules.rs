@@ -16,7 +16,8 @@
 //! Actions: `notify: {to?, level?}` (Activity incident.opened, then the notification rules plus the
 //! `to` destinations, at the highest `level` of the hit rules), `record` (keep the
 //! incident, tell nobody), `flow: {name, params?}` (run a reviewed ActionFlow with the incident as
-//! data) and `ai: {guide}` (hand the incident to the AI agent with this guide).
+//! data) and `ai: {guide, run_as, ai_max_severity?}` (hand the incident to the AI agent with this
+//! guide, acting as the `run_as` MCP token, starting ActionBooks/ActionFlows up to the severity).
 
 use std::collections::BTreeMap;
 
@@ -151,9 +152,9 @@ impl NotifyAction {
 }
 
 /// `ai: {guide, run_as?, ai_max_severity?}`: what the agent should look at and may do, written by a
-/// person; the MCP token it acts as (`run_as`, else the incident processor's principal); and the
+/// person; the MCP token it acts as (`run_as`, required); and the
 /// highest severity of ActionBooks and ActionFlows it may start (`ai_max_severity`, default
-/// `normal`; `none` starts none).
+/// `normal`). Looking without running is a Run-as role without run.execute.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiAction {
@@ -165,7 +166,7 @@ pub struct AiAction {
 }
 
 /// The allowed severities of an AI action (and an AI schedule).
-pub const AI_SEVERITIES: &[&str] = &["none", "normal", "minor", "warning", "major", "critical"];
+pub const AI_SEVERITIES: &[&str] = &["normal", "minor", "warning", "major", "critical"];
 
 impl AiAction {
     /// `ai_max_severity`, `normal` when not set.
@@ -176,7 +177,7 @@ impl AiAction {
         }
     }
 
-    /// `run_as` as `mcp:<name>`, or "" for the incident processor's principal.
+    /// `run_as` as `mcp:<name>` ("" when missing, which the rules refuse).
     pub fn run_as(&self) -> String {
         let raw = self.run_as.trim();
         let name = raw.strip_prefix("mcp:").unwrap_or(raw).trim();
@@ -303,6 +304,9 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                     serde_json::from_value(v.clone()).map_err(|e| format!("{}: ai needs {{guide}}: {e}", r.name))?;
                 if g.guide.trim().is_empty() {
                     return Err(format!("{}: ai needs a guide: what to look at and what it may do", r.name));
+                }
+                if g.run_as().is_empty() {
+                    return Err(format!("{}: ai needs run_as: the MCP token the AI acts as", r.name));
                 }
                 if !AI_SEVERITIES.contains(&g.cap().as_str()) {
                     return Err(format!("{}: ai_max_severity is one of {}", r.name, AI_SEVERITIES.join(", ")));
@@ -458,7 +462,9 @@ mod tests {
 
     #[test]
     fn validation() {
-        let r = parse("- name: a\n  do: [{flow: {name: x, params: {mode: quick}}}, {ai: {guide: look}}]\n").unwrap();
+        let r =
+            parse("- name: a\n  do: [{flow: {name: x, params: {mode: quick}}}, {ai: {guide: look, run_as: ops_ai}}]\n")
+                .unwrap();
         assert_eq!(r[0].actions[0].flow_action().unwrap().params["mode"], "quick");
         assert_eq!(r[0].actions[1].ai_action().unwrap().guide, "look");
         assert!(parse("- name: a\n  do: [{flow: {}}]\n").is_err(), "flow needs a name");

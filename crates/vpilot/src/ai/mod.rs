@@ -1096,15 +1096,15 @@ mod tests {
             (
                 f("configured"),
                 f("shared_configured"),
-                f("schedule_read_only_configured"),
-                f("schedule_propose_configured"),
+                f("schedule_configured"),
+                crate::ai::profiles::route_status(s, "book_ai").2,
             )
         };
         assert_eq!(ready(&s), (false, false, false, false));
-        // A keyless loopback OpenAI profile on the strong tier: propose and ask routes use it,
-        // read-only schedules (fast tier) still fall to the unconfigured shared provider.
+        // A keyless loopback OpenAI profile on the strong tier: schedule and ask routes use it,
+        // the book_ai route (fast tier) still falls to the unconfigured shared provider.
         upsert(&s, "local", "openai", "llama3", None, "http://127.0.0.1:11434", "strong");
-        assert_eq!(ready(&s), (true, false, false, true));
+        assert_eq!(ready(&s), (true, false, true, false));
         assert_eq!(crate::ai::profiles::route_status(&s, "ask_ticket"), (Provider::OpenAi, "llama3".to_string(), true));
     }
 

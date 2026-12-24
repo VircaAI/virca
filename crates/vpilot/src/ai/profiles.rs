@@ -63,20 +63,12 @@ const DEFAULT_DAILY_MAX_COST_USD: f64 = 10.0;
 const DEFAULT_DAILY_SCHEDULE_SHARE_PCT: u64 = 50;
 const DEFAULT_ASK_WAIT_TIMEOUT_HOURS: u64 = 72;
 
-pub const KNOWN_TASKS: &[&str] = &[
-    "book_ai",
-    "compaction",
-    "schedule_readonly",
-    "incident_triage",
-    "ask_interactive",
-    "ask_ticket",
-    "incident_remediate",
-    "schedule_propose",
-];
+pub const KNOWN_TASKS: &[&str] =
+    &["book_ai", "compaction", "schedule", "incident_triage", "ask_interactive", "ask_ticket", "incident_remediate"];
 
 pub fn default_tier_for_task(task: &str) -> &'static str {
     match task {
-        "book_ai" | "compaction" | "schedule_readonly" | "incident_triage" => "fast",
+        "book_ai" | "compaction" | "incident_triage" => "fast",
         _ => "strong",
     }
 }
@@ -869,7 +861,7 @@ mod tests {
         s.store.set_setting(PROVIDER, "anthropic", "admin", 1).unwrap();
         s.store.set_setting(MODEL, "claude-sonnet-5-5", "admin", 1).unwrap();
         s.store.set_setting(KEY, &crate::secrets::seal("sk-ant-legacy-1234").unwrap(), "admin", 1).unwrap();
-        let r = resolve_profile(&s, Some("schedule_readonly")).unwrap();
+        let r = resolve_profile(&s, Some("book_ai")).unwrap();
         assert_eq!(r.name, "default");
         assert_eq!(r.model, "claude-sonnet-5-5");
 
@@ -902,16 +894,16 @@ mod tests {
         .unwrap();
 
         assert_eq!(resolve_profile(&s, Some("book_ai")).unwrap().model, "claude-haiku-4-5");
-        assert_eq!(resolve_profile(&s, Some("schedule_readonly")).unwrap().model, "claude-haiku-4-5");
+        assert_eq!(resolve_profile(&s, Some("book_ai")).unwrap().model, "claude-haiku-4-5");
         assert_eq!(resolve_profile(&s, Some("ask_ticket")).unwrap().model, "claude-sonnet-5-5");
-        assert_eq!(resolve_profile(&s, Some("schedule_propose")).unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(resolve_profile(&s, Some("schedule")).unwrap().model, "claude-sonnet-5-5");
         assert_eq!(resolve_profile(&s, Some("incident_remediate")).unwrap().model, "claude-sonnet-5-5");
 
         // Explicit route override works.
         let mut overrides = std::collections::BTreeMap::new();
-        overrides.insert("schedule_readonly".to_string(), "strong".to_string());
+        overrides.insert("book_ai".to_string(), "strong".to_string());
         update_routes(&s, &admin, &overrides).unwrap();
-        assert_eq!(resolve_profile(&s, Some("schedule_readonly")).unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(resolve_profile(&s, Some("book_ai")).unwrap().model, "claude-sonnet-5-5");
     }
 
     fn profile(provider: &str, model: &str, key: Option<&str>, tier: &str) -> ProfileUpsert {

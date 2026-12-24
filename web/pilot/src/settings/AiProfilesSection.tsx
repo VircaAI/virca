@@ -51,8 +51,7 @@ const profilesKey = ["settings", "ai-profiles"];
 const endpoint = "/api/profiles";
 const tasks: Record<string, [label: string, description: string, reserved?: boolean]> = {
   book_ai: ["ActionBook ai_ask / ai_struct", 'Books can override per step with { tier = "strong" } or { profile = "..." }.'],
-  schedule_readonly: ["AI schedules (read-only)", "Inspect hosts and summarize findings."],
-  schedule_propose: ["AI schedules (propose)", "Suggest changes for review."],
+  schedule: ["AI schedules", "Watch hosts and act within the Run-as role and allowed severity."],
   ask_ticket: ["Ask requests (Web / Slack / Webhook)", "Handle incoming requests with the built-in runner."],
   ask_interactive: ["Interactive AI threads", "Respond in ongoing conversations."],
   incident_remediate: ["Incident remediation", "Plan corrective actions for incidents."],

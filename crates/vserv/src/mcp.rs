@@ -1492,14 +1492,30 @@ mod tests {
             assert!(!operator.contains(no), "operator must not see {no}");
         }
 
-        // ai-operator: operator + incident.view
+        // ai-operator: least privilege for an unattended AI: look, inspect, run (capped), close incidents.
         let ai_op = names_for("ai-operator");
-        assert!(ai_op.contains("execute") && ai_op.contains("list_incidents") && ai_op.contains("get_incident_record"));
-        assert!(
-            !ai_op.contains("create_event_source")
-                && !ai_op.contains("put_incident_rules")
-                && !ai_op.contains("approve_run")
-        );
+        for yes in ["execute", "inspect_host", "list_incidents", "resolve_incident", "cancel_execution"] {
+            assert!(ai_op.contains(yes), "ai-operator should see {yes}");
+        }
+        for no in [
+            "create_function",
+            "create_actionbook",
+            "request_deploy",
+            "create_schedule",
+            "delete_schedule",
+            "put_notify_rule",
+            "silence",
+            "end_silence",
+            "set_host_config",
+            "create_action_group",
+            "create_event_source",
+            "put_incident_rules",
+            "approve_run",
+            "mark_trust",
+            "undeploy_function",
+        ] {
+            assert!(!ai_op.contains(no), "ai-operator must not see {no}");
+        }
 
         // supervisor: has decide_max = Some(Major)
         let supervisor = names_for("supervisor");
@@ -1526,19 +1542,24 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: supervisor without approval.trust / incident.view
+        // ai-supervisor: decisions within its ceiling, nothing else that changes anything.
         let ai_sup = names_for("ai-supervisor");
         assert!(
             ai_sup.contains("approve_run")
                 && ai_sup.contains("decide_deploy_request")
                 && ai_sup.contains("review_actionflow")
         );
-        assert!(
-            !ai_sup.contains("mark_trust")
-                && !ai_sup.contains("unmark_trust")
-                && !ai_sup.contains("list_incidents")
-                && !ai_sup.contains("execute")
-        );
+        for no in [
+            "mark_trust",
+            "unmark_trust",
+            "list_incidents",
+            "execute",
+            "create_action_group",
+            "put_notify_rule",
+            "undeploy_function",
+        ] {
+            assert!(!ai_sup.contains(no), "ai-supervisor must not see {no}");
+        }
 
         // ai-setup: setup & management, decides nothing
         let ai_setup = names_for("ai-setup");
@@ -1546,16 +1567,30 @@ mod tests {
             "create_action_group",
             "propose_change",
             "list_people",
+            "execute",
+            "install_library",
+            "create_actionbook",
+            "create_function",
+            "request_deploy",
+            "create_schedule",
+        ] {
+            assert!(ai_setup.contains(yes), "ai-setup should see {yes}");
+        }
+        for no in [
+            "approve_run",
+            "decide_deploy_request",
+            "review_actionflow",
+            "undeploy_function",
+            "delete_function_file",
+            "mark_trust",
             "set_approval_lines",
             "create_event_source",
             "put_incident_rules",
             "set_incident_processor",
-            "execute",
-            "install_library",
+            "put_notify_rule",
+            "silence",
+            "set_host_config",
         ] {
-            assert!(ai_setup.contains(yes), "ai-setup should see {yes}");
-        }
-        for no in ["approve_run", "decide_deploy_request", "review_actionflow", "undeploy_function", "mark_trust"] {
             assert!(!ai_setup.contains(no), "ai-setup must not see {no}");
         }
 
@@ -1583,7 +1618,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (46, 71, 84, 82, 67, 104, 113)
+            (46, 71, 62, 82, 51, 84, 113)
         );
     }
 

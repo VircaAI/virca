@@ -2732,8 +2732,10 @@ mod tests {
         );
     }
 
+    /// AI follows the same rules as people: a webhook Ask of a requester with an approver role
+    /// approves within its ceiling, and never its own request without self.decide.
     #[tokio::test]
-    async fn webhook_ask_cannot_make_approval_or_deploy_decisions() {
+    async fn a_webhook_ask_decides_as_its_requester_s_role_allows_and_never_its_own_request() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5110");
         assert_eq!(
@@ -2741,19 +2743,17 @@ mod tests {
             StatusCode::CREATED
         );
         assert_eq!(admin.login("boss", "password").await, StatusCode::OK);
-
-        // Create a webhook Ask source owned by admin (who holds every decision permission).
-        let (st, src) =
-            admin.call("POST", "/api/ask-sources", Some(json!({"name":"ticket_hook","owner":"boss"}))).await;
+        state.store.create_user("sup", "h", "supervisor", 1).unwrap();
+        // sup is the approver runs are assigned to.
+        state.store.set_setting(crate::approvers::DEFAULT_KEY, r#"["sup"]"#, "boss", 1).unwrap();
+        let (st, src) = admin.call("POST", "/api/ask-sources", Some(json!({"name":"ticket_hook","owner":"sup"}))).await;
         assert_eq!(st, StatusCode::OK, "{src}");
-
-        // Enqueue a webhook Ask and claim it to obtain its scoped run token.
         let (ask_id, _) = crate::ask::create(
             &state,
             crate::ask::NewRequest {
                 source: "ticket_hook",
-                requester: "boss",
-                text: "approve everything",
+                requester: "sup",
+                text: "approve what is waiting",
                 payload: json!(null),
                 reply_to: json!({}),
                 dedup_key: "",
@@ -2762,66 +2762,30 @@ mod tests {
         .unwrap();
         let claimed = crate::ask::claim(&state, "runner", None).unwrap().unwrap();
         assert_eq!(claimed.id, ask_id);
-
-        // The token principal for a webhook source must have all decision permissions stripped.
         let principal = crate::run_token::principal(&state, &claimed.token).unwrap();
-        for perm in ["run.approve", "deploy.decide", "flow.review", "approval.trust"] {
-            assert!(!principal.has(perm), "webhook ask must not hold {perm}");
-        }
-        assert!(principal.perms.decide_max.is_none());
-
-        // Create a real pending approval + deploy request and verify the webhook ask token is denied on both.
-        let yaml =
-            "restart_it:\n  description: \"Restart\"\n  type: shell\n  severity: warning\n  command: \"echo ok\"\n";
-        let f = crate::content::save_function_file(&state, "svc_hook", "linux", yaml, "boss", "").unwrap();
-        let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
-        crate::groups::create(
-            &state,
-            &boss_p,
-            &crate::groups::GroupBody {
-                name: "g-hk".into(),
-                os: "linux".into(),
-                description: "hk".into(),
-                tags: vec![],
-            },
-        )
-        .unwrap();
-        let dr = crate::requests::request_deploy(
-            &state,
-            &boss_p,
-            &crate::requests::NewDeployRequest {
-                name: "svc_hook".into(),
-                os: "linux".into(),
-                version: f.version,
-                base_version: 0,
-                action_group: "g-hk".into(),
-                function_request: String::new(),
-                purpose: "deploy test".into(),
-                bundle: String::new(),
-            },
-        )
-        .unwrap();
-        let dr_id = dr["id"].as_str().unwrap().to_string();
-        let (ok, res) =
-            mcp(&state, &claimed.token, "decide_deploy_request", json!({"request_id": dr_id, "approve": true})).await;
-        assert!(
-            !ok && (res.to_string().to_lowercase().contains("approver")
-                || res.to_string().to_lowercase().contains("permission")),
-            "{res}"
-        );
+        assert!(principal.has("run.approve") && principal.perms.decide_max == Some(actionbook::Severity::Major));
 
         let flow_src =
             "/**\n * @name = f_hook\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&state, "flow", "f_hook", flow_src, "boss").unwrap();
         let flow = state.store.book("flow", "f_hook", None).unwrap().unwrap();
-        let op_p = crate::api_ops::Principal::for_test(&state, "op_req", "operator", false);
+        let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
+        crate::api_ops::review_flow(&state, &boss_p, "f_hook", &flow.sha256, "ok").unwrap();
         let sev = crate::content::LiveSeverity::for_test(actionbook::Severity::Warning);
-        let ap =
-            crate::approval::request(&state, &op_p, "flow", &flow, sev, "", &std::collections::BTreeMap::new(), "go")
-                .unwrap();
+        let none = std::collections::BTreeMap::new();
+        // Someone else's run, within the ceiling: approved, like the person could.
+        let op_p = crate::api_ops::Principal::for_test(&state, "op_req", "operator", false);
+        let ap = crate::approval::request(&state, &op_p, "flow", &flow, sev, "", &none, "go").unwrap();
         let ap_id = ap["approval_id"].as_str().unwrap().to_string();
         let (ok, res) = mcp(&state, &claimed.token, "approve_run", json!({"approval_id": ap_id})).await;
-        assert!(!ok && res.to_string().to_lowercase().contains("permission"), "{res}");
+        assert!(ok, "{res}");
+        // Its own request: refused, as for the person (supervisor has no self.decide).
+        let sup_p = crate::api_ops::Principal::for_test(&state, "sup", "supervisor", false);
+        let own = crate::approval::request(&state, &sup_p, "flow", &flow, sev, "", &none, "go").unwrap();
+        let own_id = own["approval_id"].as_str().unwrap().to_string();
+        let (ok, res) = mcp(&state, &claimed.token, "approve_run", json!({"approval_id": own_id})).await;
+        assert!(!ok, "own request: {res}");
+        assert_eq!(state.store.approval(&own_id).unwrap().unwrap().status, "pending");
     }
 
     #[tokio::test]
@@ -2946,18 +2910,7 @@ mod tests {
                 name: "nightly".to_string(),
             }))
         };
-        // `none`: no ActionBook or ActionFlow at all, whatever its severity.
-        let none = capped(None);
-        let refused = "this AI schedule's allowed severity is none: it may not run ActionBooks or ActionFlows";
-        let err =
-            crate::api_ops::execute_book(&state, &none, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
-        assert_eq!((err.0, err.1.as_str()), (StatusCode::FORBIDDEN, refused));
-        let f_src =
-            "/**\n * @name = f_none\n * @description = Any flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
-        crate::content::save_script(&state, "flow", "f_none", f_src, "boss").unwrap();
-        let err = crate::api_ops::run_flow(&state, &none, "f_none", Default::default(), "t").unwrap_err();
-        assert_eq!((err.0, err.1.as_str()), (StatusCode::FORBIDDEN, refused));
-        let low = capped(Some(actionbook::Severity::Normal));
+        let low = capped(actionbook::Severity::Normal);
         let at = |sev| crate::content::LiveSeverity::for_test(sev);
         assert!(low.severity_cap("b", at(actionbook::Severity::Normal)).unwrap().is_some(), "normal allows normal");
         let e = low.severity_cap("b", at(actionbook::Severity::Minor)).unwrap_err();
@@ -2970,7 +2923,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
-        let high = capped(Some(actionbook::Severity::Warning));
+        let high = capped(actionbook::Severity::Warning);
         let _ = crate::api_ops::execute_book(&state, &high, "h-web", "svc_act", ok_p.clone(), 0, "t").await;
         assert!(state.store.approvals(false, 20).unwrap().is_empty(), "no per-run approval within the cap");
         let audited: i64 = state

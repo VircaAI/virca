@@ -57,10 +57,10 @@ pub struct Principal {
     pub max_severity: Option<SeverityCap>,
 }
 
-/// The allowed severity of an AI schedule or incident rule (`max` None: `none`, no runs at all).
+/// The allowed severity of an AI schedule or incident AI action.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeverityCap {
-    pub max: Option<actionbook::Severity>,
+    pub max: actionbook::Severity,
     /// "AI schedule" or "incident rule".
     pub owner: &'static str,
     /// The schedule's or rule's name, for the no-approval record.
@@ -166,12 +166,7 @@ impl Principal {
     /// principal has no cap (the normal approval rules apply).
     pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
         let Some(c) = &self.max_severity else { return Ok(None) };
-        let Some(cap) = c.max else {
-            return Err(crate::api::err(
-                StatusCode::FORBIDDEN,
-                format!("this {}'s allowed severity is none: it may not run ActionBooks or ActionFlows", c.owner),
-            ));
-        };
+        let cap = c.max;
         if sev.severity() > cap {
             return Err(crate::api::err(
                 StatusCode::FORBIDDEN,

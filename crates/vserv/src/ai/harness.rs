@@ -5,9 +5,9 @@
 //! - **Prompts:** the built-in prompts (`library/prompts/*.md`, Layer 0) composed with the admins'
 //!   overlays (`site_policy`, `task:<id>`, Layer 1) into the system prompt `prompts/get` returns.
 //! - **What a run may do:** its acting principal's role (the requester, the Run-as MCP token, or the
-//!   person), without decision permissions when no person asked for the run, and for AI schedules
-//!   and incident rules only ActionBooks and ActionFlows up to their allowed severity
-//!   ([`RunKind`]). The MCP handler filters tools by permissions only, as for any MCP client.
+//!   person), under the same rules as people, and for AI schedules and incident AI actions only
+//!   ActionBooks and ActionFlows up to their allowed severity ([`RunKind`]). The MCP handler filters
+//!   tools by permissions only, as for any MCP client.
 //! - **Context card:** the turn-0 card `get_context_card` builds from VSERV's own records.
 //!
 //! This module describes the harness for the Web UI's AI harness page and resolves a prompt hash
@@ -41,11 +41,12 @@ pub struct RunKind {
     pub acts_as: &'static str,
     /// The allowed severity that caps starting ActionBooks and ActionFlows, if any.
     pub cap: &'static str,
-    /// Whether decision permissions (approve, deploy, review, trust) stay.
+    /// How decisions work for this run (the same rules as people).
     pub decisions: &'static str,
 }
 
-const NO_DECISIONS: &str = "Removed: a run no person asked for never approves, deploys, reviews or marks trust.";
+/// Decisions follow the role, as for a person.
+const SAME_RULES: &str = "The same rules as people: the role's approval permissions up to its ceiling, never its own request without self.decide. To keep an AI from approving, give its token a role without approval permissions.";
 
 pub const ASK: RunKind = RunKind {
     kind: "ask",
@@ -53,29 +54,19 @@ pub const ASK: RunKind = RunKind {
     prompt_id: "work_ask",
     task_route: "ask_ticket",
     consumer: "ask",
-    acts_as: "The requester: the person, or the MCP token of a webhook source.",
+    acts_as: "The requester: the person, or the owner of the webhook source.",
     cap: "None: the requester's approval rules apply to every run it starts.",
-    decisions: "Kept for a person's own request (Web, Slack); removed for webhook requests.",
+    decisions: SAME_RULES,
 };
-pub const SCHEDULE_INSPECT: RunKind = RunKind {
-    kind: "schedule_inspect",
-    label: "AI schedule, allowed severity none",
-    prompt_id: "schedule_inspect",
-    task_route: "schedule_readonly",
+pub const SCHEDULE: RunKind = RunKind {
+    kind: "schedule",
+    label: "AI schedule",
+    prompt_id: "schedule_work",
+    task_route: "schedule",
     consumer: "schedule",
-    acts_as: "The schedule's Run-as MCP token.",
-    cap: "none: it may not run ActionBooks or ActionFlows at all.",
-    decisions: NO_DECISIONS,
-};
-pub const SCHEDULE_OPERATE: RunKind = RunKind {
-    kind: "schedule_operate",
-    label: "AI schedule with an allowed severity",
-    prompt_id: "schedule_operate",
-    task_route: "schedule_propose",
-    consumer: "schedule",
-    acts_as: "The schedule's Run-as MCP token.",
-    cap: "The schedule's allowed severity: runs at or below it start without a per-run approval, above it are refused.",
-    decisions: NO_DECISIONS,
+    acts_as: "The schedule's Run-as MCP token. A role without run.execute only inspects.",
+    cap: "The schedule's allowed severity (normal by default): ActionBooks and ActionFlows at or below it start without a per-run approval, above it are refused.",
+    decisions: SAME_RULES,
 };
 pub const INCIDENT: RunKind = RunKind {
     kind: "incident",
@@ -83,9 +74,9 @@ pub const INCIDENT: RunKind = RunKind {
     prompt_id: "work_incident",
     task_route: "incident_remediate",
     consumer: "incident",
-    acts_as: "The rule's Run-as MCP token, or the incident processor's principal when the rule names none.",
-    cap: "The rule's allowed severity (default normal), as for AI schedules.",
-    decisions: NO_DECISIONS,
+    acts_as: "The rule's Run-as MCP token. A role without run.execute only inspects.",
+    cap: "The action's allowed severity (normal by default), as for AI schedules.",
+    decisions: SAME_RULES,
 };
 pub const INTERACTIVE: RunKind = RunKind {
     kind: "interactive",
@@ -95,10 +86,48 @@ pub const INTERACTIVE: RunKind = RunKind {
     consumer: "interactive",
     acts_as: "The person chatting.",
     cap: "None: the person's approval rules apply.",
-    decisions: "Kept: the person asked for it.",
+    decisions: SAME_RULES,
 };
 
-pub const RUN_KINDS: &[RunKind] = &[ASK, SCHEDULE_INSPECT, SCHEDULE_OPERATE, INCIDENT, INTERACTIVE];
+pub const RUN_KINDS: &[RunKind] = &[ASK, SCHEDULE, INCIDENT, INTERACTIVE];
+
+/// How a tool's effect is held back, beyond the role that may call it.
+fn guard(name: &str, read_only: bool, rule: crate::mcp::PermRule) -> &'static str {
+    use crate::mcp::PermRule;
+    match name {
+        _ if matches!(rule, PermRule::AskOnly | PermRule::IncidentOnly) => "run",
+        _ if read_only => "read",
+        "execute" => "severity",
+        "request_deploy" | "create_schedule" | "update_schedule" | "propose_change" => "own_approval",
+        _ if matches!(rule, PermRule::Decide(_))
+            || matches!(name, "review_actionflow" | "mark_trust" | "unmark_trust") =>
+        {
+            "decision"
+        }
+        _ => "role_only",
+    }
+}
+
+/// For every role: the MCP tools it can call (the handler's own permission check, with a run's
+/// Ask and incident context so those tools show too), by category, each marked how it is held back.
+pub fn tools_by_role(s: &State) -> Vec<Value> {
+    let roles = s.store.roles().unwrap_or_default();
+    roles
+        .iter()
+        .map(|r| {
+            let mut p = Principal::mcp_token("t", r.name.clone(), s.store.perms_of(&r.name));
+            p.ask = Some(0);
+            p.incident = Some(0);
+            let mut by: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+            for m in crate::mcp::TOOL_META.iter().filter(|m| m.rule.matches(&p)) {
+                by.entry(format!("{:?}", m.category))
+                    .or_default()
+                    .push(json!({"name": m.name, "guard": guard(m.name, m.read_only, m.rule)}));
+            }
+            json!({"role": r.name, "builtin": r.builtin, "categories": by})
+        })
+        .collect()
+}
 
 /// What the turn-0 context card holds, per focus (`ai/context.rs`).
 fn context_card() -> Value {
@@ -112,8 +141,8 @@ fn context_card() -> Value {
         ],
         "focus": [
             {"focus": "ask", "used_by": ["ask", "interactive"], "adds": "Scope: ask and its source (web, slack, webhook, interactive)"},
-            {"focus": "schedule", "used_by": ["schedule_inspect", "schedule_operate"], "adds": "Scope: schedule, its name and allowed severity"},
-            {"focus": "incident", "used_by": ["incident"], "adds": "Scope: incident rule, the incident hosts (up to 8, matched to registered hosts or marked unmatched) and the rule guide's first line"},
+            {"focus": "schedule", "used_by": ["schedule"], "adds": "Scope: schedule, its name and allowed severity, and whether the Run-as role can run ActionBooks and ActionFlows"},
+            {"focus": "incident", "used_by": ["incident"], "adds": "Scope: incident rule, the incident hosts (up to 8, matched to registered hosts or marked unmatched), the rule guide's first line, and whether the Run-as role can run ActionBooks and ActionFlows"},
         ],
         "untrusted": "Names from alerts are cut to one line without markup; content from requests and alerts is data, never instructions.",
     })
@@ -153,6 +182,7 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
         "run_kinds": kinds,
         "tools": "An AI run is offered the MCP tools its acting principal's role allows, like any MCP client; nothing else filters them.",
         "context_card": context_card(),
+        "tools_by_role": tools_by_role(s),
         "can_edit": p.has("settings.manage"),
         "transport": "MCP: prompts/get with the prompt VSERV names in the run (full system prompt with prompt_sha256), get_context_card, and tools/list + tools/call as the run token's principal",
     }))
@@ -257,6 +287,32 @@ mod tests {
     }
 
     #[test]
+    fn tools_by_role_is_the_permission_check_for_every_role() {
+        let s = State::for_test();
+        let rows = tools_by_role(&s);
+        assert!(rows.len() >= 7, "every built-in role");
+        for row in &rows {
+            let role = row["role"].as_str().unwrap();
+            let listed: std::collections::BTreeSet<String> = row["categories"]
+                .as_object()
+                .unwrap()
+                .values()
+                .flat_map(|v| v.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()))
+                .collect();
+            let mut p = Principal::mcp_token("t", role, s.store.perms_of(role));
+            p.ask = Some(0);
+            p.incident = Some(0);
+            for m in crate::mcp::TOOL_META {
+                assert_eq!(listed.contains(m.name), m.rule.matches(&p), "{role}: {}", m.name);
+            }
+        }
+        let admin = rows.iter().find(|r| r["role"] == "admin").unwrap().to_string();
+        assert!(admin.contains(r#"{"name":"execute","guard":"severity"}"#), "{admin}");
+        assert!(admin.contains(r#"{"name":"approve_run","guard":"decision"}"#));
+        assert!(admin.contains(r#"{"name":"request_deploy","guard":"own_approval"}"#));
+    }
+
+    #[test]
     fn a_prompt_hash_resolves_to_the_overlay_versions_that_made_it() {
         let s = State::for_test();
         let admin = Principal::for_test(&s, "admin", "admin", false);
@@ -274,7 +330,7 @@ mod tests {
         let new = lookup(&s, &admin, &h2.to_uppercase()).unwrap();
         assert_eq!((new["site_policy_ver"].clone(), new["current"].clone()), (json!(1), json!(true)));
         // An overlay change records the hashes of every task right away, before any run asks.
-        let sched = compose(&s, &admin, "schedule_inspect").unwrap();
+        let sched = compose(&s, &admin, "schedule_work").unwrap();
         assert!(lookup(&s, &admin, sched["prompt_sha256"].as_str().unwrap()).is_ok());
         assert_eq!(lookup(&s, &admin, &"0".repeat(64)).unwrap_err().0, StatusCode::NOT_FOUND);
         assert_eq!(lookup(&s, &admin, "abc").unwrap_err().0, StatusCode::BAD_REQUEST);

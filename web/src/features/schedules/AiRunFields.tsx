@@ -5,14 +5,13 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import type { MeResponse } from "../../api/types";
 import { Label, Select } from "../../components/ui/Input";
-import type { McpTokenRecord } from "../users/ApproverDialog";
+import type { McpTokenRecord, RolesResponse } from "../users/ApproverDialog";
 
 /**
  * What an AI run may do is its Run-as token's role plus an allowed severity: these fields set both,
  * for AI schedules and incident AI actions alike.
  */
 export const AI_SEVERITIES: readonly { value: string; label: string }[] = [
-  { value: "none", label: "None (no ActionBook or ActionFlow runs)" },
   { value: "normal", label: "Normal" },
   { value: "minor", label: "Minor" },
   { value: "warning", label: "Warning" },
@@ -23,6 +22,29 @@ export const AI_SEVERITIES: readonly { value: string; label: string }[] = [
 /** A token that has not been revoked, is not past its end, and whose owner can still act. */
 export function tokenLive(t: McpTokenRecord, now: number): boolean {
   return !t.revoked && !t.owner_inactive && (t.expires_ms === 0 || now < t.expires_ms);
+}
+
+/** What a role (or roles, comma separated) lets an AI do, in a few words. */
+export function capabilities(role: string, roles: RolesResponse | undefined): { text: string; canRun: boolean } {
+  const perms = new Set<string>();
+  if (!Array.isArray(roles?.roles)) return { text: role, canRun: true };
+  for (const r of role.split(",").map((x) => x.trim())) {
+    for (const p of roles.roles.find((d) => d.name === r)?.permissions ?? []) perms.add(p);
+  }
+  const has = (...ps: string[]) => ps.some((p) => perms.has(p));
+  const mark = (ok: boolean) => (ok ? "✓" : "✗");
+  const canRun = has("run.execute");
+  return {
+    text: `${role} · runs ${mark(canRun)} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
+      has("run.approve", "deploy.decide", "flow.review"),
+    )} · incident close ${mark(has("incident.resolve"))}`,
+    canRun,
+  };
+}
+
+/** The roles and their permissions, for the capability summaries. */
+export function useRoles() {
+  return useQuery({ queryKey: ["roles"], queryFn: () => api.get<RolesResponse>("/api/roles") }).data;
 }
 
 /** MCP tokens `me` may choose as Run as: their own, plus admin-issued ones with tokens.manage. */
@@ -51,19 +73,20 @@ export function useRunAsTokens(me: MeResponse) {
   return { tokens, canManageTokens };
 }
 
-export function RunAsField({ id, value, onChange, tokens, canManageTokens, allowEmpty }: {
+export function RunAsField({ id, value, onChange, tokens, canManageTokens }: {
   id: string;
   value: string;
   onChange: (v: string) => void;
   tokens: McpTokenRecord[];
   canManageTokens: boolean;
-  /** Offer "" (an incident action then acts as the incident processor's principal). */
-  allowEmpty?: string;
 }) {
+  const roles = useRoles();
+  const chosen = tokens.find((t) => t.name === value);
+  const caps = chosen ? capabilities(chosen.role, roles) : null;
   return (
     <div>
       <Label htmlFor={id}>Run as (MCP token)</Label>
-      {tokens.length === 0 && !value && !allowEmpty ? (
+      {tokens.length === 0 && !value ? (
         <p className="text-xs text-[var(--text-muted)] m-0">
           No MCP token you may choose. Create one on the{" "}
           <a className="font-medium underline" href={canManageTokens ? "#mcp" : "#account"}>
@@ -73,17 +96,22 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens, allow
         </p>
       ) : (
         <Select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
-          {allowEmpty !== undefined && <option value="">{allowEmpty}</option>}
           {value && !tokens.some((t) => t.name === value) ? <option value={value}>{value}</option> : null}
           {tokens.map((t) => (
             <option key={t.name} value={t.name}>
-              {t.name} ({t.role})
+              {t.name} ({capabilities(t.role, roles).text})
             </option>
           ))}
         </Select>
       )}
+      {caps && !caps.canRun && (
+        <p className="mt-1 text-xs text-[var(--warn-ink)] m-0" role="note">
+          This role cannot run ActionBooks/ActionFlows: the AI only inspects.
+        </p>
+      )}
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-        The run may use what this token's role allows; approving, deploying, reviewing and marking trust never.
+        The AI follows the same rules as a person with this token's role. To keep it from approving, choose a role without
+        approval permissions.
       </p>
     </div>
   );
@@ -107,8 +135,8 @@ export function AllowedSeverityField({ id, value, onChange, what }: {
         ))}
       </Select>
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-        Runs existing ActionBooks/ActionFlows up to this severity without asking each time; anything above is refused,
-        and with None nothing runs. Above the approval-free level the {what} needs approval once.
+        Runs existing ActionBooks/ActionFlows up to this severity without asking each time; anything above is refused.
+        Above the approval-free level the {what} needs approval once.
       </p>
     </div>
   );

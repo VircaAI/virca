@@ -1366,8 +1366,17 @@ fn save_incident(
             log("rule", "no rule matched: default notify".into());
         }
         for r in hit {
-            let acts: Vec<&str> = r.actions.iter().map(|a| a.kind()).collect();
-            log("rule", format!("{} -> {} (as {})", r.name, acts.join(", "), setting.principal));
+            // Flows run as the processor's principal; an AI action as its own run_as token.
+            let acts: Vec<String> = r
+                .actions
+                .iter()
+                .map(|a| match (a.kind(), a.ai_action()) {
+                    ("ai", Some(ai)) => format!("ai (as {})", ai.run_as()),
+                    ("flow", _) => format!("flow (as {})", setting.principal),
+                    (k, _) => k.to_string(),
+                })
+                .collect();
+            log("rule", format!("{} -> {}", r.name, acts.join(", ")));
         }
     } else {
         log("below", "below the open level or count: recorded only".into());
@@ -1981,6 +1990,12 @@ mod tests {
         )
         .unwrap();
         set_processor(s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        // The token AI actions in the test rules act as (run_as: boss_ai), owned by boss.
+        if !s.store.mcp_tokens().unwrap().iter().any(|t| t.name == "boss_ai") {
+            assert!(s.store.add_mcp_token("boss_ai", "h_boss_ai", "admin", "boss", now_ms()).unwrap());
+            let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "boss_ai").unwrap().id;
+            s.store.set_token_owner(id, "boss").unwrap();
+        }
         put_rules(s, &admin, rules_yaml, "").unwrap();
         (admin, 1_800_000_000_000i64)
     }
@@ -2031,7 +2046,7 @@ mod tests {
         let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
         assert_eq!(p.mcp_audit_actor(), "mcp:inc_ai (incident #9, ai agent)");
         assert_eq!(p.role, "ai-operator", "the token's role");
-        assert!(!p.has("run.approve") && p.perms.decide_max.is_none(), "an incident run never decides");
+        assert!(!p.has("run.approve"), "ai-operator has no approval permission: the role decides");
         let sev = |x| crate::content::LiveSeverity::for_test(x);
         assert!(p
             .severity_cap("b", sev(actionbook::Severity::Warning))
@@ -2046,20 +2061,18 @@ mod tests {
         // Changing the cap (or run_as) asks again; the old approval does not cover it.
         let v = put_rules(&s, &admin, &rule("inc_ai", "major"), "").unwrap();
         assert_eq!(v["approvals_requested"].as_array().unwrap().len(), 1);
-        // At or below the no-approval level nothing is asked, and `none` starts no runs at all.
-        let v = put_rules(&s, &admin, &rule("inc_ai", "none"), "").unwrap();
+        // At or below the no-approval level nothing is asked; `none` is no longer a severity.
+        let v = put_rules(&s, &admin, &rule("inc_ai", "normal"), "").unwrap();
         assert!(v["approvals_requested"].as_array().unwrap().is_empty());
-        st.db
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE incident_action SET spec=?2 WHERE id=?1",
-                params![aid, r#"{"guide":"fix disk","run_as":"inc_ai","ai_max_severity":"none"}"#],
-            )
-            .unwrap();
-        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
-        let e = p.severity_cap("b", sev(actionbook::Severity::Normal)).unwrap_err();
-        assert_eq!(e.1, "this incident rule's allowed severity is none: it may not run ActionBooks or ActionFlows");
+        assert!(put_rules(&s, &admin, &rule("inc_ai", "none"), "").is_err());
+        // A look-only token (no run.execute) is accepted: its runs only inspect, refused by its role.
+        assert!(s.store.add_mcp_token("look_ai", "h_look", "viewer", "boss", now_ms()).unwrap());
+        let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "look_ai").unwrap().id;
+        s.store.set_token_owner(id, "boss").unwrap();
+        put_rules(&s, &admin, &rule("look_ai", "normal"), "").unwrap();
+        // An AI action names the token it acts as: no silent fallback to the processor.
+        let e = put_rules(&s, &admin, "- name: d\n  when: {}\n  do:\n    - ai: {guide: \"look\"}\n", "").unwrap_err();
+        assert!(e.1.contains("run_as"), "{}", e.1);
     }
 
     #[test]
@@ -2072,29 +2085,28 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{\"guide\":\"g\"}','g','running',0)",
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{\"guide\":\"g\",\"run_as\":\"boss_ai\"}','g','running',0)",
                 [],
             )
             .unwrap();
         let aid = st.db.lock().unwrap().last_insert_rowid();
-        let check = || actions::incident_run_principal(&s, aid, "boss", 7);
+        let check = || actions::incident_run_principal(&s, aid, "mcp:boss_ai", 7);
         assert!(check().is_ok());
 
         set_processor(&s, &admin, &ProcessorSetting { enabled: false, principal: "boss".into() }).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("processor is off")));
         set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
 
+        // The token's owner disabled: the token cannot act.
         s.store.update_user("boss", None, None, Some(true)).unwrap();
-        assert!(check().is_err(), "a disabled principal cannot act");
+        assert!(check().is_err(), "a token whose owner is disabled cannot act");
         s.store.update_user("boss", None, None, Some(false)).unwrap();
         assert!(check().is_ok());
 
-        // The processor now acts as someone else: a run started as boss stops acting as boss.
-        let _ = s.store.create_user("boss2", "x", "admin", 0);
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss2".into() }).unwrap();
-        assert!(check().err().is_some_and(|e| e.contains("principal changed")));
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
-        assert!(check().is_ok());
+        // A run started as boss_ai never acts as anyone else.
+        assert!(actions::incident_run_principal(&s, aid, "boss", 7)
+            .err()
+            .is_some_and(|e| e.contains("principal changed")));
 
         st.db.lock().unwrap().execute("UPDATE incident_action SET status='done' WHERE id=?1", [aid]).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("no longer running")));
@@ -2164,13 +2176,13 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let (admin, t0) =
-            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\"}\n");
+            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\", run_as: boss_ai}\n");
         builtin_on(&s);
         incident_at(&s, t0, "Critical");
-        let job = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("an AI action to claim");
-        let p = actions::incident_run_principal(&s, job.aid, "boss", job.incident_id).unwrap();
+        let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
+        let p = actions::incident_run_principal(&s, job.aid, "mcp:boss_ai", job.incident_id).unwrap();
         assert_eq!(p.incident, Some(job.incident_id));
-        assert_eq!(p.who(), "boss", "it acts as the processor's principal");
+        assert_eq!(p.who(), "mcp:boss_ai", "it acts as the rule's run_as token");
         let card = crate::ai::context::card_for(&s, &p);
         assert!(card.contains("Scope: incident (rule=look)"), "the card is scoped to this incident: {card}");
         let g = incident_call(&s, &p, "get_incident", &json!({})).unwrap();
@@ -2188,11 +2200,11 @@ mod tests {
         .unwrap();
         assert_eq!(done["outcome"], json!("recovered"));
         assert!(
-            actions::incident_run_principal(&s, job.aid, "boss", job.incident_id).is_err(),
+            actions::incident_run_principal(&s, job.aid, "mcp:boss_ai", job.incident_id).is_err(),
             "the agent stops acting with the handling"
         );
         assert_eq!(action_rows()[0].1, "done");
-        assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none(), "nothing left to claim");
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none(), "nothing left to claim");
     }
 
     #[test]
@@ -2202,7 +2214,7 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let (admin, t0) =
-            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\"}\n");
+            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\", run_as: boss_ai}\n");
         let (base, mock) = spawn_mock_llm(2, |turn, _head, _body| match turn {
             0 => (
                 200,
@@ -2230,7 +2242,7 @@ mod tests {
         s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
         s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
-        let job = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("an AI action to claim");
+        let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
         let iid = job.incident_id;
         tokio::runtime::Runtime::new().unwrap().block_on(actions::run_ai(&s, job));
 
@@ -2241,8 +2253,8 @@ mod tests {
         assert!(rows[0].2.contains("recovered"), "{rows:?}");
         let rec = incident_one(&s, &admin, iid).unwrap();
         assert!(rec["timeline"].to_string().contains("looking at top"), "the note is on the timeline");
-        // Every tool call and model call is audited as the incident processor acting for this incident.
-        let actor = format!("boss (incident #{iid}, ai agent)");
+        // Every tool call and model call is audited as the run_as token acting for this incident.
+        let actor = format!("mcp:boss_ai (incident #{iid}, ai agent)");
         let audit = s.store.audit_recent(200).unwrap();
         for tool in ["note_incident", "complete_incident"] {
             assert!(
@@ -2317,12 +2329,9 @@ mod tests {
     fn an_ai_action_fails_with_a_reason_without_an_ai_profile() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\"}\n");
+        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         incident_at(&s, t0, "Critical");
-        assert!(
-            actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none(),
-            "nothing runs without an AI profile"
-        );
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none(), "nothing runs without an AI profile");
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
         let tl = incident_one(&s, &admin, rows[0].0).unwrap()["timeline"].to_string();
@@ -2333,11 +2342,11 @@ mod tests {
     fn an_ai_action_fails_with_the_off_reason_while_an_admin_turned_ai_off() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\"}\n");
+        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         builtin_on(&s);
         s.store.set_pilot_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
-        assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none());
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
         let tl = incident_one(&s, &admin, rows[0].0).unwrap()["timeline"].to_string();
@@ -2530,7 +2539,7 @@ mod tests {
         let s = setup();
         let (admin, t0) = fresh(
             &s,
-            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", ai_max_severity: major}\n",
+            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai, ai_max_severity: major}\n",
         );
         // Allowed severity major is above the no-approval level: approved once, by a person.
         let pending = ai_approval::list(&admin).unwrap();
@@ -2632,7 +2641,7 @@ mod tests {
 
         // Incident #1
         incident_at(&s, t0, "Critical");
-        let job1 = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("claim builtin job 1");
+        let job1 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 1");
         rt.block_on(actions::run_ai(&s, job1));
 
         let rows = action_rows();
@@ -2640,7 +2649,7 @@ mod tests {
         assert_eq!(rows[0].1, "done");
         let rec1 = incident_one(&s, &admin, rows[0].0).unwrap();
         let tl1 = rec1["timeline"].to_string();
-        assert!(tl1.contains("ai agent started as boss"), "expected start log: {tl1}");
+        assert!(tl1.contains("ai agent started as mcp:boss_ai"), "expected start log: {tl1}");
         assert!(tl1.contains("execute by the ai agent: web1 not started"), "expected link_run in timeline: {tl1}");
         let no_approval: i64 = s
             .store
@@ -2658,7 +2667,7 @@ mod tests {
         // Incident #2 for the same group_key (bypass rerun window by advancing created_ms of action 1)
         STORE.get().unwrap().db.lock().unwrap().execute("UPDATE incident_action SET created_ms=0", []).unwrap();
         incident_at(&s, t0 + 120_000, "Critical");
-        let job2 = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("claim builtin job 2");
+        let job2 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 2");
         rt.block_on(actions::run_ai(&s, job2));
 
         let rows2 = action_rows();
@@ -2675,7 +2684,7 @@ mod tests {
         // The acting principal's role decides the rest: boss is an admin, so authoring tools are offered too.
         assert!(tools0.contains(&"create_function"), "the role's tools, no hidden policy");
         assert!(!tools0.contains(&"get_ask"), "Ask tools need an Ask run");
-        assert!(!tools0.contains(&"approve_run"), "an incident run never decides");
+        assert!(tools0.contains(&"approve_run"), "the admin role's decisions too: the same rules as people");
 
         let msgs2 = reqs[2]["messages"].as_array().unwrap();
         assert!(msgs2.len() >= 6, "expected continued group_key history in Incident #2, got {} msgs", msgs2.len());

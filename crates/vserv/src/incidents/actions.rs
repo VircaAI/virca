@@ -497,9 +497,8 @@ async fn start_ai(s: &Arc<State>) {
             return;
         }
         let s2 = s.clone();
-        let who = setting.principal.clone();
         let c2 = c.clone();
-        let job = tokio::task::spawn_blocking(move || claim_ai(&s2, &c2, &who, now_ms())).await.ok().flatten();
+        let job = tokio::task::spawn_blocking(move || claim_ai(&s2, &c2, now_ms())).await.ok().flatten();
         let Some(job) = job else { return };
         AI_RUNNING.fetch_add(1, Ordering::SeqCst);
         let s3 = s.clone();
@@ -511,9 +510,8 @@ async fn start_ai(s: &Arc<State>) {
     }
 }
 
-/// The rule, AI action and acting principal (`run_as`, else the incident processor's principal
-/// `processor`) of one queued or running AI action.
-fn ai_setup(st: &Store, aid: i64, processor: &str) -> Option<(String, rules::AiAction, String)> {
+/// The rule, AI action and acting principal (its `run_as` token) of one queued or running AI action.
+fn ai_setup(st: &Store, aid: i64) -> Option<(String, rules::AiAction, String)> {
     let (rule, spec): (String, String) = st
         .db
         .lock()
@@ -523,11 +521,8 @@ fn ai_setup(st: &Store, aid: i64, processor: &str) -> Option<(String, rules::AiA
         .ok()
         .flatten()?;
     let a: rules::AiAction = serde_json::from_str(&spec).ok()?;
-    let who = match a.run_as() {
-        r if r.is_empty() => processor.to_string(),
-        r => r,
-    };
-    Some((rule, a, who))
+    let who = a.run_as();
+    (!who.is_empty()).then_some((rule, a, who))
 }
 
 /// Why the action may not run yet: an allowed severity above the no-approval level not approved.
@@ -545,7 +540,7 @@ fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> O
     ))
 }
 
-pub(super) fn claim_ai(s: &State, c: &Conf, processor: &str, now: i64) -> Option<AiJob> {
+pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     let st = STORE.get()?;
     let (aid, iid, gk): (i64, i64, String) = st
         .db
@@ -558,8 +553,8 @@ pub(super) fn claim_ai(s: &State, c: &Conf, processor: &str, now: i64) -> Option
         .ok()
         .flatten()?;
     let inc = load(&st.db.lock().unwrap(), iid)?;
-    let Some((rule, a, who)) = ai_setup(st, aid, processor) else {
-        fail(s, st, aid, &inc, "the AI action's settings cannot be read", now);
+    let Some((rule, a, who)) = ai_setup(st, aid) else {
+        fail(s, st, aid, &inc, "the AI action names no run_as token", now);
         return None;
     };
     let who = who.as_str();
@@ -618,8 +613,7 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     if !proc_cfg.enabled {
         return Err("the incident processor is off".into());
     }
-    let (rule, a, expected) =
-        ai_setup(st, aid, &proc_cfg.principal).ok_or("the AI action's settings cannot be read")?;
+    let (rule, a, expected) = ai_setup(st, aid).ok_or("the AI action names no run_as token")?;
     if expected != who {
         return Err(format!("the principal changed: this AI action now acts as {expected}, not {who}"));
     }
@@ -629,10 +623,9 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     Ok(capped_principal(acting(s, who)?, &rule, &a).for_incident(incident_id))
 }
 
-/// An incident run's principal: no decision permissions (no person asked for it), and ActionBooks
-/// and ActionFlows only up to the rule's allowed severity.
-fn capped_principal(mut p: Principal, rule: &str, a: &rules::AiAction) -> Principal {
-    crate::ask::strip_decisions(&mut p.perms);
+/// An incident run's principal: its role as it is (AI follows the same rules as people), with
+/// ActionBooks and ActionFlows only up to the rule's allowed severity.
+fn capped_principal(p: Principal, rule: &str, a: &rules::AiAction) -> Principal {
     p.with_max_severity(Some(crate::api_ops::SeverityCap {
         max: crate::schedules::ai_cap(&a.cap()),
         owner: "incident rule",

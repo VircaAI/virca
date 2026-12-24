@@ -34,8 +34,7 @@ type Connection = { model: string; base_url: string };
 type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
   configured: boolean;
   shared_configured?: boolean;
-  schedule_read_only_configured?: boolean;
-  schedule_propose_configured?: boolean;
+  schedule_configured?: boolean;
   key_hint: string;
   provider: Provider;
   provider_defaults: ProviderDefaults;

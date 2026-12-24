@@ -46,6 +46,9 @@ function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: st
   const [guide, setGuide] = useState("");
   const [runAs, setRunAs] = useState("");
   const [cap, setCap] = useState("normal");
+  useEffect(() => {
+    if (!runAs && tokens.length > 0) setRunAs(tokens[0].name);
+  }, [runAs, tokens]);
   return (
     <Card>
       <CardHeader>
@@ -53,8 +56,8 @@ function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: st
           <CardTitle>AI action</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             An <code className="font-mono">ai</code> action hands the incident to the AI agent. Like an AI schedule, it acts
-            as a Run-as MCP token (or the incident processor's principal) and may start ActionBooks and ActionFlows only up
-            to its allowed severity.
+            as a Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to its allowed
+            severity.
           </p>
         </div>
       </CardHeader>
@@ -63,8 +66,7 @@ function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: st
           <Label htmlFor="ai-guide">Guide</Label>
           <Input id="ai-guide" value={guide} placeholder="Find what fills the disk; clean rotated logs only." onChange={(e) => setGuide(e.target.value)} />
         </div>
-        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens}
-          allowEmpty="The incident processor's principal" />
+        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} />
         <AllowedSeverityField id="ai-max-severity" value={cap} onChange={setCap} what="rule's AI action" />
         <div className="md:col-span-3 flex flex-wrap items-center gap-2">
           <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{aiActionYaml(guide, runAs, cap)}</code>
@@ -121,7 +123,7 @@ export function AiApprovals({ me }: { me: MeResponse }) {
               {rows.map((a) => (
                 <tr key={a.id}>
                   <td className="font-mono text-xs">{a.rule}</td>
-                  <td>{a.run_as || "incident processor"}</td>
+                  <td>{a.run_as}</td>
                   <td>{a.ai_max_severity}</td>
                   <td className="[overflow-wrap:anywhere]">{a.guide}</td>
                   <td>{a.requested_by} · {ago(a.requested_ms)}</td>

@@ -20,9 +20,13 @@ const harness = (canEdit: boolean): Harness => ({
   overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
   run_kinds: [
     { kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", acts_as: "The requester.", cap: "None.", decisions: "Kept for a person's own request." },
-    { kind: "schedule_inspect", label: "AI schedule, allowed severity none", prompt_id: "schedule_inspect", task_route: "schedule_readonly", acts_as: "The schedule's Run-as MCP token.", cap: "none: it may not run ActionBooks or ActionFlows at all.", decisions: "Removed." },
+    { kind: "schedule", label: "AI schedule", prompt_id: "schedule_work", task_route: "schedule", acts_as: "The schedule's Run-as MCP token.", cap: "The schedule's allowed severity.", decisions: "The same rules as people." },
   ],
   tools: "An AI run is offered the MCP tools its acting principal's role allows.",
+  tools_by_role: [
+    { role: "admin", builtin: true, categories: { ActionExec: [{ name: "execute", guard: "severity" }] } },
+    { role: "ai-operator", builtin: true, categories: { ActionExec: [{ name: "execute", guard: "severity" }], FleetRead: [{ name: "list_hosts", guard: "read" }] } },
+  ],
   context_card: { max_bytes: 4096, placement: "First user message.", always: ["Caller"], focus: [{ focus: "ask", used_by: ["ask"], adds: "Scope: ask" }], untrusted: "Data only." },
   can_edit: canEdit,
   transport: "MCP: prompts/get",
@@ -67,8 +71,12 @@ describe("AI harness", () => {
     expect(screen.getByLabelText("work_ask prompt")).toHaveTextContent("Handle the Ask.");
     fireEvent.click(screen.getByRole("tab", { name: "What a run may do" }));
     expect(screen.getByText("The schedule's Run-as MCP token.")).toBeInTheDocument();
-    expect(screen.getByText(/none: it may not run ActionBooks or ActionFlows/)).toBeInTheDocument();
+    expect(screen.getByText("The schedule's allowed severity.")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Tool policies" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Tools by role" }));
+    expect(screen.getByLabelText("Role")).toHaveValue("ai-operator");
+    expect(screen.getByTestId("tools-FleetRead")).toHaveTextContent("list_hosts");
+    expect(screen.getByTestId("tools-ActionExec")).toHaveTextContent("execute");
     fireEvent.click(screen.getByRole("tab", { name: "Context card" }));
     expect(screen.getByText(/At most 4,096 bytes/)).toBeInTheDocument();
   });

@@ -65,7 +65,7 @@ pub fn card_for(s: &State, p: &Principal) -> String {
         let focus = match ask.source.strip_prefix("schedule:") {
             Some(name) => ContextFocus::Schedule {
                 name,
-                ai_max_severity: ask.payload.get("ai_max_severity").and_then(|v| v.as_str()).unwrap_or("none"),
+                ai_max_severity: ask.payload.get("ai_max_severity").and_then(|v| v.as_str()).unwrap_or("normal"),
             },
             None => ContextFocus::Ask { source: &ask.source },
         };
@@ -75,6 +75,16 @@ pub fn card_for(s: &State, p: &Principal) -> String {
         return build_turn0_context_card(s, p, ContextFocus::Incident { hosts: &hosts, rule: &rule, guide: &guide });
     }
     build_turn0_context_card(s, p, ContextFocus::Ask { source: "interactive" })
+}
+
+/// Whether the acting role may start ActionBooks and ActionFlows at all, so an unattended run does
+/// not try what its role refuses.
+fn run_line(p: &Principal) -> String {
+    if p.has("run.execute") {
+        "Your role can run ActionBooks and ActionFlows (up to the allowed severity).\n".into()
+    } else {
+        "Your role cannot run ActionBooks or ActionFlows: only inspect and report.\n".into()
+    }
 }
 
 /// Builds a compact, bounded (<= 4 KB) Turn-0 Scoped Context Card for the initial User turn.
@@ -124,6 +134,7 @@ pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_
         }
         ContextFocus::Incident { hosts: inc_hosts, rule, guide } => {
             out.push_str(&format!("Scope: incident (rule={rule})\n"));
+            out.push_str(&run_line(p));
             if !inc_hosts.is_empty() {
                 let matched: Vec<String> = inc_hosts
                     .iter()
@@ -149,6 +160,7 @@ pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_
         }
         ContextFocus::Schedule { name, ai_max_severity } => {
             out.push_str(&format!("Scope: schedule (name={name}, ai_max_severity={ai_max_severity})\n"));
+            out.push_str(&run_line(p));
         }
     }
 
@@ -184,6 +196,16 @@ mod tests {
     use virca_proto::now_ms;
 
     #[test]
+    fn a_schedule_card_says_whether_the_role_can_run_books() {
+        let s = State::for_test();
+        let focus = || ContextFocus::Schedule { name: "n", ai_max_severity: "normal" };
+        let op = Principal::for_test(&s, "a", "operator", true);
+        assert!(build_turn0_context_card(&s, &op, focus()).contains("Your role can run ActionBooks"));
+        let viewer = Principal::for_test(&s, "v", "viewer", true);
+        assert!(build_turn0_context_card(&s, &viewer, focus()).contains("cannot run ActionBooks or ActionFlows"));
+    }
+
+    #[test]
     fn context_card_is_bounded_and_scoped() {
         let s = State::for_test();
         let admin = Principal::for_test(&s, "alice", "operator", false);
@@ -202,12 +224,12 @@ mod tests {
             );
         }
         let card =
-            build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly", ai_max_severity: "none" });
+            build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly", ai_max_severity: "normal" });
         assert!(card.len() <= MAX_CONTEXT_CARD_BYTES, "card exceeded 4KB: {}", card.len());
         assert!(card.starts_with("<context_card>"));
         assert!(card.ends_with("</context_card>"));
         assert!(card.contains("Caller: alice"));
-        assert!(card.contains("ai_max_severity=none"));
+        assert!(card.contains("ai_max_severity=normal"));
     }
 
     #[test]

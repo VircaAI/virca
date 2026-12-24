@@ -121,7 +121,7 @@ pub struct Schedule {
     pub prompt: String,
     pub run_as: String,
     /// The highest severity of an existing ActionBook/ActionFlow an AI schedule's run may start
-    /// (`none` = inspect only). Runs above it are refused; at or below it they need no per-run
+    /// (normal, minor, warning, major or critical). Runs above it are refused; at or below it they need no per-run
     /// approval, since the schedule was approved for this cap.
     pub ai_max_severity: String,
     pub ai_limits: Value,
@@ -353,8 +353,7 @@ fn ai_limits_expanded(old: &Value, new: &Value) -> bool {
 fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
     if sch.kind == "ask" {
         let cap = sch.ai_max_severity.as_str();
-        // `none` (inspect only) is judged as the lowest severity; it never needs approval.
-        let sev = crate::content::LiveSeverity::fixed(ai_cap(cap).unwrap_or_default());
+        let sev = crate::content::LiveSeverity::fixed(ai_cap(cap));
         return Ok(Live {
             sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as, cap),
             severity: sev,
@@ -407,11 +406,11 @@ struct NoApprovalRule {
 
 /// Whether the schedule's content needs approval and, when a group policy's no-approval rule lets
 /// a book run without it, that rule. An AI (`ask`) schedule needs it when its allowed severity
-/// (`ai_max_severity`) is above the no-approval level; `none` never does. A book or flow needs it above the
+/// (`ai_max_severity`) is above the no-approval level. A book or flow needs it above the
 /// no-approval level, unless (book only) a no-approval rule of the group policy covers it.
 fn decide(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> (bool, Option<NoApprovalRule>) {
     if sch.kind == "ask" {
-        return (ai_cap(&sch.ai_max_severity).is_some_and(|c| c > crate::approval::free_max(s)), None);
+        return (ai_cap(&sch.ai_max_severity) > crate::approval::free_max(s), None);
     }
     if sch.kind == "flow" {
         return (crate::approval::needs_approval(s, sev), None);
@@ -558,19 +557,19 @@ fn effective_ai_max_severity(b: &Body) -> String {
     }
 }
 
-/// The severity an AI schedule's `ai_max_severity` allows: `None` for `none` (inspect only) or an
-/// unknown value.
-pub(crate) fn ai_cap(v: &str) -> Option<actionbook::Severity> {
-    if v == "none" {
-        None
-    } else {
-        actionbook::Severity::parse(v)
-    }
+/// The severity an AI schedule's or incident AI action's `ai_max_severity` allows (normal when unset).
+pub(crate) fn ai_cap(v: &str) -> actionbook::Severity {
+    actionbook::Severity::parse(v).unwrap_or(actionbook::Severity::Normal)
+}
+
+/// Whether `v` is an allowed severity: normal, minor, warning, major or critical.
+pub(crate) fn valid_ai_cap(v: &str) -> bool {
+    actionbook::Severity::parse(v).is_some()
 }
 
 /// Whether `p` may choose the MCP token `run_as` (`mcp:<name>`) for an AI schedule: it must be
 /// live, and either their own token or one an admin issued while they hold `tokens.manage`.
-pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, cap: &str) -> ApiResult<()> {
+pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str) -> ApiResult<()> {
     let Some(name) = run_as.strip_prefix("mcp:") else {
         return Err(bad("run_as (an MCP token) is required for an AI (ask) schedule"));
     };
@@ -594,12 +593,7 @@ pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, cap: &str) ->
             ),
         ));
     }
-    if cap != "none" && !s.store.perms_of(&t.role).has("run.execute") {
-        return Err(bad(format!(
-            "token {name} (role {}) cannot run ActionBooks or ActionFlows: choose `none` or a token whose role has run.execute",
-            t.role
-        )));
-    }
+    // A role without run.execute is fine: its runs only inspect (the role refuses books and flows).
     Ok(())
 }
 
@@ -635,10 +629,10 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
                 return Err(bad(format!("prompt exceeds {MAX_AI_PROMPT} bytes")));
             }
             let cap = effective_ai_max_severity(b);
-            if cap != "none" && ai_cap(&cap).is_none() {
-                return Err(bad("ai_max_severity must be none, normal, minor, warning, major or critical"));
+            if !valid_ai_cap(&cap) {
+                return Err(bad("ai_max_severity must be normal, minor, warning, major or critical"));
             }
-            check_run_as(s, p, &effective_run_as(b), &cap)?;
+            check_run_as(s, p, &effective_run_as(b))?;
             if !b.ai_limits.is_null() && !b.ai_limits.is_object() {
                 return Err(bad("ai_limits must be a JSON object"));
             }
@@ -1488,11 +1482,10 @@ mod tests {
         let e = create(&s, &op, &ask_body("bad_sev", "alice_ai", "extreme")).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
         assert!(e.1.contains("ai_max_severity"), "{}", e.1);
-        // A token whose role cannot run books may only inspect.
-        let e = create(&s, &op, &ask_body("look_run", "alice_look", "normal")).unwrap_err();
+        // `none` is gone: looking without running is a role without run.execute, accepted as it is.
+        let e = create(&s, &op, &ask_body("old_none", "alice_ai", "none")).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
-        assert!(e.1.contains("token alice_look (role viewer) cannot run ActionBooks or ActionFlows"), "{}", e.1);
-        create(&s, &op, &ask_body("look_only", "alice_look", "none")).unwrap();
+        create(&s, &op, &ask_body("look_only", "alice_look", "normal")).unwrap();
 
         // Own token, with or without the prefix; stored with it. Default cap is normal.
         let v = create(&s, &op, &ask_body("mine", "alice_ai", "")).unwrap();
@@ -1504,8 +1497,8 @@ mod tests {
         assert_eq!(e.0, StatusCode::FORBIDDEN);
 
         // An admin (tokens.manage) may choose an admin-issued token, but not someone's own.
-        create(&s, &admin, &ask_body("ops", "ai_ops", "none")).unwrap();
-        assert_eq!(create(&s, &admin, &ask_body("ops2", "bob_ai", "none")).unwrap_err().0, StatusCode::FORBIDDEN);
+        create(&s, &admin, &ask_body("ops", "ai_ops", "normal")).unwrap();
+        assert_eq!(create(&s, &admin, &ask_body("ops2", "bob_ai", "normal")).unwrap_err().0, StatusCode::FORBIDDEN);
 
         // A revoked token cannot be chosen.
         let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "alice_ai").unwrap().id;
@@ -1521,7 +1514,7 @@ mod tests {
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
         tok(&s, "alice_ai", "operator", "alice");
-        for (name, cap) in [("inspect", "none"), ("low", "normal")] {
+        for (name, cap) in [("inspect", ""), ("low", "normal")] {
             let v = create(&s, &op, &ask_body(name, "alice_ai", cap)).unwrap();
             assert_eq!(v["schedule"]["approval_state"], "not_needed", "{cap}");
         }
@@ -1566,7 +1559,7 @@ mod tests {
                 kind: "ask".into(),
                 prompt: "Audit disk usage across hosts".into(),
                 run_as: "alice_ai".into(),
-                ai_max_severity: "none".into(),
+                ai_max_severity: "normal".into(),
                 ai_limits: json!({"max_turns": 4}),
                 cron: "*/15 * * * *".into(),
                 ..Default::default()
@@ -1654,8 +1647,8 @@ mod tests {
         crate::ask::run_builtin(s.clone(), claimed).await;
 
         let captured = srv.join().unwrap();
-        // 1. Routed to `fast` profile for the `schedule_readonly` route (prompt schedule_inspect).
-        assert_eq!(captured["model"], "fast-haiku");
+        // 1. Routed to the profile of the `schedule` route (prompt schedule_work).
+        assert_eq!(captured["model"], "strong-sonnet");
         // 2. The Run-as token's role decides the tools; decision tools are never offered to a schedule.
         let tool_names: Vec<&str> =
             captured["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
@@ -1667,7 +1660,7 @@ mod tests {
         let user_content = captured["messages"][1]["content"].as_str().unwrap();
         assert!(!sys_content.contains("<context_card>"));
         assert!(user_content.contains("<context_card>"));
-        assert!(user_content.contains("ai_max_severity=none"));
+        assert!(user_content.contains("ai_max_severity=normal"));
         // 4. Budget recorded under consumer='schedule'.
         let sched_calls: i64 = s
             .store
@@ -1767,9 +1760,10 @@ mod tests {
         assert_eq!(approval_valid(&s, &sch, &live(&s, &sch).unwrap()).unwrap_err().0, "approval_expired");
 
         // Inspect-only schedules never need approval, whatever their limits.
-        create(&s, &op, &Body { name: "ro".into(), ai_max_severity: "none".into(), ..body(json!({"max_turns": 1})) })
+        create(&s, &op, &Body { name: "ro".into(), ai_max_severity: "normal".into(), ..body(json!({"max_turns": 1})) })
             .unwrap();
-        update(&s, &op, "ro", &Body { name: "ro".into(), ai_max_severity: "none".into(), ..body(json!({})) }).unwrap();
+        update(&s, &op, "ro", &Body { name: "ro".into(), ai_max_severity: "normal".into(), ..body(json!({})) })
+            .unwrap();
         assert_eq!(s.store.schedule("ro").unwrap().unwrap().approval_state, "not_needed");
     }
 
@@ -1850,7 +1844,7 @@ mod tests {
     #[test]
     fn ask_schedule_needs_and_target_are_shared_by_every_path() {
         let s = State::for_test();
-        let ro = Schedule { kind: "ask".into(), name: "a".into(), ai_max_severity: "none".into(), ..blank() };
+        let ro = Schedule { kind: "ask".into(), name: "a".into(), ai_max_severity: "normal".into(), ..blank() };
         let pr = Schedule { ai_max_severity: "major".into(), ..ro.clone() };
         let sev = crate::content::LiveSeverity::fixed(actionbook::Severity::Major);
         assert!(!needs(&s, &ro, sev) && needs(&s, &pr, sev));
@@ -1910,7 +1904,7 @@ mod tests {
         assert_eq!(
             p.max_severity,
             Some(crate::api_ops::SeverityCap {
-                max: Some(actionbook::Severity::Minor),
+                max: actionbook::Severity::Minor,
                 owner: "AI schedule",
                 name: "as_tok".to_string()
             })

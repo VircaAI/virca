@@ -268,7 +268,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
   const aiSchedule = {
     id: "s1", name: "daily", kind: "ask", prompt: "Check disk space", run_as: "mcp:kim_ai",
-    ai_max_severity: "none", ai_limits: { max_turns: 4, max_tokens: 550, max_cost_micros: 125000 },
+    ai_max_severity: "minor", ai_limits: { max_turns: 4, max_tokens: 550, max_cost_micros: 125000 },
     last_status: "failed", last_ref: "ask:12", approval_state: "not_needed",
     enabled: true, cron: "0 9 * * *", created_by: "kim",
   };
@@ -308,7 +308,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
     expect(await screen.findByText("Check disk space")).toBeInTheDocument();
-    for (const label of ["Check disk space", "mcp:kim_ai", "No runs (allowed severity none)", "4 turns · 550 tokens · $0.125",
+    for (const label of ["Check disk space", "mcp:kim_ai", "Up to minor", "4 turns · 550 tokens · $0.125",
       "owner inactive", "approval expired"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
@@ -342,7 +342,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     const promptBox = await screen.findByLabelText("Prompt");
     expect(promptBox).toHaveValue("Check disk space");
     expect(screen.queryByLabelText(/Params/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Allowed severity")).toHaveValue("none");
+    expect(screen.getByLabelText("Allowed severity")).toHaveValue("minor");
     // Own live tokens and admin-issued ones; not revoked or other people's tokens.
     await screen.findByRole("option", { name: "ai_ops (ai-operator)" });
     const runAs = screen.getByLabelText("Run as (MCP token)");
@@ -899,16 +899,16 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(screen.getAllByText(/Up to major/).length).toBeGreaterThan(0);
   });
 
-  it.each(["#schedules", "#schedules/s2"])("warns only for the unconfigured propose route on %s", async (route) => {
+  it.each(["#schedules", "#schedules/s2"])("warns when the schedule route has no provider on %s", async (route) => {
     const schedule = { ...aiSchedule, id: "s2", name: "weekly", ai_max_severity: "major" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
       url === "/api/ai/status"
-        ? { ask_configured: true, configured: true, schedule_read_only_configured: true, schedule_propose_configured: false }
+        ? { ask_configured: true, configured: true, schedule_configured: false }
         : { schedules: [aiSchedule, schedule], schedule, runs: [] },
     ));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash(route)} />);
-    const warning = await screen.findByText(/Cannot run until an AI provider/);
-    if (route === "#schedules") expect(warning.closest("tr")).toHaveTextContent("weekly");
+    const warnings = await screen.findAllByText(/Cannot run until an AI provider/);
+    if (route === "#schedules") expect(warnings.some((w) => w.closest("tr")?.textContent?.includes("weekly"))).toBe(true);
   });
 
   it("restricts the token's Ask and links missing provider settings independently", async () => {
