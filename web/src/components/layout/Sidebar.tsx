@@ -5,6 +5,7 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Bot,
   CalendarClock,
   FileText,
   CheckSquare,
@@ -57,6 +58,7 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   "server-log": FileText,
   "vgent-log": Server,
   database: Database,
+  "ai-harness": Bot,
   settings: Settings,
 };
 

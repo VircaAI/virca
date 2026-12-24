@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { api } from "../../api/client";
+import { DiffView } from "../../components/common/DiffView";
+import { PageLayout } from "../../components/layout/PageLayout";
+import { Badge } from "../../components/ui/Badge";
+import { Button } from "../../components/ui/Button";
+import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
+import { ErrorNotice } from "../../components/ui/ErrorNotice";
+import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/Input";
+import { TabContent, Tabs } from "../../components/ui/Tabs";
+import { useToast } from "../../components/ui/Toast";
+import { when } from "../../lib/format";
+import type { RoutePageProps } from "../../router/routes";
+
+interface Prompt {
+  id: string;
+  version: number;
+  task: string;
+  sha256: string;
+  used_by: string[];
+  body: string;
+}
+
+interface OverlayVersion {
+  scope: string;
+  version: number;
+  content: string;
+  sha256: string;
+  by: string;
+  ms: number;
+  note: string;
+}
+
+interface Policy {
+  name: string;
+  summary: string;
+  used_by: string[];
+  tools: { name: string; category: string; read_only: boolean; permission: string }[];
+}
+
+interface RunKind {
+  kind: string;
+  label: string;
+  prompt_id: string;
+  task_route: string;
+  policy: string;
+}
+
+export interface Harness {
+  layer0: Prompt[];
+  overlays: { scope: string; active: OverlayVersion | null }[];
+  run_kinds: RunKind[];
+  policies: Policy[];
+  context_card: {
+    max_bytes: number;
+    placement: string;
+    always: string[];
+    focus: { focus: string; used_by: string[]; adds: string }[];
+    untrusted: string;
+  };
+  can_edit: boolean;
+  transport: string;
+}
+
+interface Composed {
+  prompt_id: string;
+  system: string;
+  prompt_sha256: string;
+  builtin_ver: number;
+  site_policy_ver: number;
+  task_ver: number;
+}
+
+interface HashLookup {
+  hash: string;
+  prompt_id: string;
+  builtin_ver: number;
+  site_policy_ver: number;
+  task_ver: number;
+  first_ms: number;
+  last_ms: number;
+  current: boolean;
+}
+
+const short = (h: string) => `${h.slice(0, 12)}…`;
+
+function hashParam(): string {
+  const m = /[?&]hash=([0-9a-fA-F]{64})/.exec(window.location.hash);
+  return m ? m[1].toLowerCase() : "";
+}
+
+function HashLookupCard({ hash }: { hash: string }) {
+  const q = useQuery({ queryKey: ["ai-harness", "hash", hash], queryFn: () => api.get<HashLookup>(`/api/ai/harness/hash/${hash}`) });
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Prompt hash</CardTitle>
+          <p className="mt-1 text-xs font-mono text-[var(--text-muted)] m-0 [overflow-wrap:anywhere]">{hash}</p>
+        </div>
+      </CardHeader>
+      <CardBody>
+        {q.error ? (
+          <ErrorNotice>{q.error.message}</ErrorNotice>
+        ) : !q.data ? (
+          <Skeleton className="h-10 w-full" />
+        ) : (
+          <p className="m-0 text-xs text-[var(--ink-2)]" data-testid="hash-result">
+            Prompt <strong>{q.data.prompt_id}</strong> (built-in v{q.data.builtin_ver}), site policy{" "}
+            {q.data.site_policy_ver ? `v${q.data.site_policy_ver}` : "none"}, task overlay{" "}
+            {q.data.task_ver ? `v${q.data.task_ver}` : "none"} · composed {when(q.data.first_ms)} – {when(q.data.last_ms)}{" "}
+            {q.data.current ? <Badge tone="ok">current</Badge> : <Badge tone="warn">no longer current</Badge>}
+          </p>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+function PromptsTab({ h }: { h: Harness }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className="virca-sections">
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Run kinds</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              Which prompt and tool policy each kind of AI run gets. The policy is fixed in the run token VIRCA issues; the
+              agent cannot choose another one.
+            </p>
+          </div>
+        </CardHeader>
+        <CardBody className="p-0">
+          <div className="overflow-x-auto" role="region" aria-label="Run kinds" tabIndex={0}>
+          <table className="virca-table">
+            <thead><tr><th>Run</th><th>Prompt</th><th>Model route</th><th>Tool policy</th></tr></thead>
+            <tbody>
+              {h.run_kinds.map((k) => (
+                <tr key={k.kind}>
+                  <td>{k.label}</td>
+                  <td className="font-mono text-xs">{k.prompt_id}</td>
+                  <td className="font-mono text-xs">{k.task_route}</td>
+                  <td><Badge tone="neutral">{k.policy}</Badge></td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        </CardBody>
+      </Card>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Built-in prompts (Layer 0)</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">Shipped with VIRCA (library/prompts). Read-only; add to them with overlays.</p>
+          </div>
+        </CardHeader>
+        <CardBody className="p-0">
+          <div className="overflow-x-auto" role="region" aria-label="Built-in prompts" tabIndex={0}>
+          <table className="virca-table">
+            <thead><tr><th>Prompt</th><th>Version</th><th>Hash</th><th>Used by</th><th /></tr></thead>
+            <tbody>
+              {h.layer0.map((p) => (
+                <tr key={p.id}>
+                  <td className="font-mono text-xs">{p.id}</td>
+                  <td>v{p.version}</td>
+                  <td className="font-mono text-xs" title={p.sha256}>{short(p.sha256)}</td>
+                  <td>{p.id === "base" ? "every run" : p.used_by.join(", ") || "-"}</td>
+                  <td className="text-right">
+                    <Button size="sm" variant="ghost" aria-expanded={open === p.id} onClick={() => setOpen(open === p.id ? null : p.id)}>
+                      {open === p.id ? "Hide" : "Show"}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+          {open && (
+            <pre className="m-3 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-surface-2)] p-3 text-xs" aria-label={`${open} prompt`}>
+              {h.layer0.find((p) => p.id === open)?.body}
+            </pre>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
+function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: boolean; onSaved: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const hist = useQuery({
+    queryKey: ["ai-harness", "history", scope],
+    queryFn: () => api.get<{ versions: OverlayVersion[] }>(`/api/ai/prompts/overlays/${encodeURIComponent(scope)}/history`),
+  });
+  const versions = hist.data?.versions ?? [];
+  const active = versions[0];
+  const [draft, setDraft] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [compare, setCompare] = useState<number | null>(null);
+  useEffect(() => {
+    setDraft(null);
+    setCompare(null);
+  }, [scope]);
+  const text = draft ?? active?.content ?? "";
+  const other = versions.find((v) => v.version === compare);
+
+  async function run(fn: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      toast.push(done, "ok");
+      setDraft(null);
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["ai-harness"] });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle className="font-mono">{scope}</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+            {scope === "site_policy" ? "Added to every run's system prompt." : `Added to the ${scope.slice(5)} prompt only.`}{" "}
+            {active ? `Active: v${active.version} by ${active.by}, ${when(active.ms)}.` : "No overlay yet."}
+          </p>
+        </div>
+      </CardHeader>
+      <CardBody className="space-y-3">
+        <div>
+          <Label htmlFor="ov-text">Overlay text</Label>
+          <Textarea id="ov-text" rows={8} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
+        </div>
+        {canEdit && (
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="flex-1 min-w-48">
+              <Label htmlFor="ov-note">Note</Label>
+              <Input id="ov-note" value={note} placeholder="Why this change" onChange={(e) => setNote(e.target.value)} />
+            </div>
+            <Button
+              variant="primary"
+              disabled={busy || draft === null || draft === (active?.content ?? "")}
+              onClick={() => void run(() => api.put(`/api/ai/prompts/overlays/${encodeURIComponent(scope)}`, { content: text, note }), "Overlay saved.")}
+            >
+              Save as new version
+            </Button>
+          </div>
+        )}
+        <FieldError message={error} />
+        {draft !== null && draft !== (active?.content ?? "") && (
+          <DiffView title="Unsaved change" oldText={active?.content ?? ""} newText={draft} />
+        )}
+        <div>
+          <h3 className="section-title">History</h3>
+          {versions.length === 0 ? (
+            <p className="m-0 text-xs text-[var(--ink-3)]">No versions.</p>
+          ) : (
+            <div className="overflow-x-auto" role="region" aria-label="Overlay history" tabIndex={0}>
+            <table className="virca-table">
+              <thead><tr><th>Version</th><th>By</th><th>When</th><th>Note</th><th /></tr></thead>
+              <tbody>
+                {versions.map((v) => (
+                  <tr key={v.version}>
+                    <td>v{v.version}{v === active && <Badge tone="ok" className="ml-2">active</Badge>}</td>
+                    <td>{v.by}</td>
+                    <td className="whitespace-nowrap">{when(v.ms)}</td>
+                    <td>{v.note || "-"}</td>
+                    <td className="text-right whitespace-nowrap">
+                      {v !== active && (
+                        <>
+                          <Button size="sm" variant="ghost" onClick={() => setCompare(compare === v.version ? null : v.version)}>
+                            {compare === v.version ? "Hide diff" : "Diff with active"}
+                          </Button>
+                          {canEdit && (
+                            <Button
+                              size="sm"
+                              disabled={busy}
+                              onClick={() =>
+                                void run(
+                                  () => api.post(`/api/ai/prompts/overlays/${encodeURIComponent(scope)}/revert`, { version: v.version, note: "" }),
+                                  `Reverted to v${v.version}.`,
+                                )
+                              }
+                            >
+                              Revert to v{v.version}
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          {other && active && <DiffView title={`v${other.version} → v${active.version}`} oldText={other.content} newText={active.content} />}
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
+
+function OverlaysTab({ h }: { h: Harness }) {
+  const [scope, setScope] = useState("site_policy");
+  const tasks = h.layer0.filter((p) => p.id !== "base").map((p) => p.id);
+  const [task, setTask] = useState(tasks[0] ?? "work_ask");
+  const composed = useQuery({
+    queryKey: ["ai-harness", "compose", task],
+    queryFn: () => api.get<Composed>(`/api/ai/harness/compose/${encodeURIComponent(task)}`),
+  });
+  return (
+    <div className="virca-sections">
+      <Card>
+        <CardBody className="flex flex-wrap items-end gap-3">
+          <div>
+            <Label htmlFor="ov-scope">Overlay</Label>
+            <Select id="ov-scope" value={scope} onChange={(e) => setScope(e.target.value)}>
+              {h.overlays.map((o) => (
+                <option key={o.scope} value={o.scope}>
+                  {o.scope}{o.active ? ` (v${o.active.version})` : ""}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <p className="m-0 text-xs text-[var(--text-muted)]">
+            Overlays are kept in VIRCA with every version; a run composes built-in base + task prompt + language rule +
+            site policy + task overlay.{!h.can_edit && " Changing them needs settings.manage."}
+          </p>
+        </CardBody>
+      </Card>
+      <OverlayEditor key={scope} scope={scope} canEdit={h.can_edit} onSaved={() => void composed.refetch()} />
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Composed system prompt</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">What prompts/get (full) returns to the agent for this task right now.</p>
+          </div>
+          <Select aria-label="Task prompt" value={task} onChange={(e) => setTask(e.target.value)} className="w-auto">
+            {tasks.map((t) => <option key={t} value={t}>{t}</option>)}
+          </Select>
+        </CardHeader>
+        <CardBody className="space-y-2">
+          {composed.error ? (
+            <ErrorNotice>{composed.error.message}</ErrorNotice>
+          ) : !composed.data ? (
+            <Skeleton className="h-32 w-full" />
+          ) : (
+            <>
+              <p className="m-0 text-xs text-[var(--ink-2)]">
+                Hash <span className="font-mono [overflow-wrap:anywhere]" data-testid="composed-hash">{composed.data.prompt_sha256}</span> · built-in v
+                {composed.data.builtin_ver} · site policy {composed.data.site_policy_ver ? `v${composed.data.site_policy_ver}` : "none"} · task
+                overlay {composed.data.task_ver ? `v${composed.data.task_ver}` : "none"}
+              </p>
+              <pre className="m-0 max-h-[32rem] overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-surface-2)] p-3 text-xs">{composed.data.system}</pre>
+            </>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  );
+}
+
+function PoliciesTab({ h }: { h: Harness }) {
+  const label = (k: string) => h.run_kinds.find((r) => r.kind === k)?.label ?? k;
+  return (
+    <div className="virca-sections">
+      {h.policies.map((p) => (
+        <Card key={p.name}>
+          <CardHeader>
+            <div>
+              <CardTitle className="font-mono">{p.name}</CardTitle>
+              <p className="mt-1 text-xs text-[var(--text-muted)] m-0">{p.summary}</p>
+              <p className="mt-1 text-xs text-[var(--ink-2)] m-0">Used by: {p.used_by.map(label).join("; ") || "no built-in run (external MCP tokens)"}</p>
+            </div>
+            <Badge tone="neutral">{p.tools.length} tools</Badge>
+          </CardHeader>
+          <CardBody className="p-0">
+            <details>
+              <summary className="cursor-pointer px-3 py-2 text-xs">Allowed tools</summary>
+              <div className="overflow-x-auto" role="region" aria-label="Allowed tools" tabIndex={0}>
+              <table className="virca-table">
+                <thead><tr><th>Tool</th><th>Category</th><th>Changes</th><th>Also needs</th></tr></thead>
+                <tbody>
+                  {p.tools.map((t) => (
+                    <tr key={t.name}>
+                      <td className="font-mono text-xs">{t.name}</td>
+                      <td>{t.category}</td>
+                      <td>{t.read_only ? "read-only" : <Badge tone="warn">changes</Badge>}</td>
+                      <td>{t.permission}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </details>
+          </CardBody>
+        </Card>
+      ))}
+      <p className="m-0 text-xs text-[var(--text-muted)]">
+        A tool is offered only when the policy allows it and the acting person (or token) also holds its permission. The list
+        comes from the same check the MCP handler applies.
+      </p>
+    </div>
+  );
+}
+
+function ContextTab({ h }: { h: Harness }) {
+  const c = h.context_card;
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Turn-0 context card</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)] m-0">{c.placement} At most {c.max_bytes.toLocaleString()} bytes; built from VIRCA's records, never from the caller.</p>
+        </div>
+      </CardHeader>
+      <CardBody className="space-y-3 text-xs">
+        <div>
+          <h3 className="section-title">Always</h3>
+          <ul className="m-0 pl-5">{c.always.map((a) => <li key={a}>{a}</li>)}</ul>
+        </div>
+        <div>
+          <h3 className="section-title">By focus</h3>
+          <div className="overflow-x-auto" role="region" aria-label="Context card by focus" tabIndex={0}>
+          <table className="virca-table">
+            <thead><tr><th>Focus</th><th>Runs</th><th>Adds</th></tr></thead>
+            <tbody>
+              {c.focus.map((f) => (
+                <tr key={f.focus}><td className="font-mono">{f.focus}</td><td>{f.used_by.join(", ")}</td><td>{f.adds}</td></tr>
+              ))}
+            </tbody>
+          </table></div>
+        </div>
+        <p className="m-0 text-[var(--ink-2)]">{c.untrusted}</p>
+      </CardBody>
+    </Card>
+  );
+}
+
+/**
+ * The AI harness: everything VIRCA gives an AI agent (prompts with overlays, tool policies, the context
+ * card). It belongs to VIRCA, not to any one agent: VPILOT or another agent receives it over MCP.
+ */
+export function AiHarnessPage({ me }: RoutePageProps) {
+  const [tab, setTab] = useState("prompts");
+  const hash = hashParam();
+  const q = useQuery({ queryKey: ["ai-harness"], queryFn: () => api.get<Harness>("/api/ai/harness") });
+  if (!me.permissions.includes("ai.harness.view")) {
+    return <PageLayout archetype="fluid"><EmptyState title="Access denied" description="Needs ai.harness.view." /></PageLayout>;
+  }
+  return (
+    <PageLayout archetype="fluid">
+      <div className="virca-sections">
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>AI harness</CardTitle>
+              <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                What VIRCA gives any AI agent that works for it: the system prompts, the tools each run may use, and the
+                first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
+              </p>
+            </div>
+          </CardHeader>
+          {q.data && <CardBody><p className="m-0 text-xs text-[var(--ink-2)]">{q.data.transport}</p></CardBody>}
+        </Card>
+        {hash && <HashLookupCard hash={hash} />}
+        {q.error ? (
+          <ErrorNotice onRetry={() => void q.refetch()}>{q.error.message}</ErrorNotice>
+        ) : !q.data ? (
+          <Skeleton className="h-64 w-full" />
+        ) : (
+          <Tabs
+            value={tab}
+            onValueChange={setTab}
+            items={[
+              { value: "prompts", label: "Prompts" },
+              { value: "overlays", label: "Overlays" },
+              { value: "policies", label: "Tool policies" },
+              { value: "context", label: "Context card" },
+            ]}
+          >
+            <TabContent value="prompts" className="mt-3"><PromptsTab h={q.data} /></TabContent>
+            <TabContent value="overlays" className="mt-3"><OverlaysTab h={q.data} /></TabContent>
+            <TabContent value="policies" className="mt-3"><PoliciesTab h={q.data} /></TabContent>
+            <TabContent value="context" className="mt-3"><ContextTab h={q.data} /></TabContent>
+          </Tabs>
+        )}
+      </div>
+    </PageLayout>
+  );
+}

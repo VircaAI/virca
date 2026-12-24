@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parsePilotHash } from "../route";
-import { TracesPage } from "./TracesPage";
+import { openInVirca, TracesPage } from "./TracesPage";
 
 function mount(hash: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -68,7 +68,7 @@ describe("Traces", () => {
 
   it("shows a run's turns and tool calls", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
-      run_id: "ask_12_1", consumer: "ask", owner: "kim",
+      run_id: "ask_12_1", consumer: "ask", owner: "kim", prompt_id: "work_ask", prompt_hash: "ab".repeat(32),
       summary: { turns: 1, tool_calls: 1, latency_ms: 900, input_tokens: 10, output_tokens: 5, cost_usd: 0.001 },
       entries: [{
         turn_no: 1, created_ms: 1, model: "m1", stop_reason: "tool_use", latency_ms: 900, input_tokens: 10,
@@ -82,5 +82,21 @@ describe("Traces", () => {
     expect(screen.getByText(/list_hosts/)).toBeInTheDocument();
     expect(screen.getByText("[REDACTED] web-1")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "ask #12" })).toHaveAttribute("href", "/#ask/12");
+    // The prompt hash opens VIRCA's AI harness, which resolves it.
+    expect(screen.getByRole("link", { name: /^abababababab/ })).toHaveAttribute("href", `/#ai-harness?hash=${"ab".repeat(32)}`);
+  });
+
+  it("opens VIRCA links in the VIRCA tab that opened the console", () => {
+    const assign = vi.fn();
+    const focus = vi.fn();
+    const opener = { closed: false, location: { origin: window.location.origin, assign }, focus } as unknown as Window;
+    const e = { preventDefault: vi.fn() };
+    openInVirca(e, "/#ai-harness?hash=x", opener);
+    expect(e.preventDefault).toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith("/#ai-harness?hash=x");
+    expect(focus).toHaveBeenCalled();
+    const plain = { preventDefault: vi.fn() };
+    openInVirca(plain, "/#x", null);
+    expect(plain.preventDefault).not.toHaveBeenCalled();
   });
 });

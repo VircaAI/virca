@@ -60,6 +60,8 @@ interface TraceDetail {
   run_id: string;
   consumer: string;
   owner: string;
+  prompt_id?: string;
+  prompt_hash?: string;
   summary: {
     turns: number;
     tool_calls: number;
@@ -82,6 +84,22 @@ export function dayStartMs(day: string): number | null {
 }
 
 const PERIODS = { "1h": 3_600_000, "24h": 86_400_000, "7d": 7 * 86_400_000, all: 0 } as const;
+
+/**
+ * Opens a VIRCA address in the VIRCA tab that opened this console (and brings it forward); without
+ * one (the console was opened directly) the link navigates normally.
+ */
+export function openInVirca(e: { preventDefault: () => void }, href: string, opener: Window | null = window.opener) {
+  try {
+    if (opener && !opener.closed && opener.location.origin === window.location.origin) {
+      e.preventDefault();
+      opener.location.assign(href);
+      opener.focus();
+    }
+  } catch {
+    // Another origin: follow the link here.
+  }
+}
 
 /** A source reference as a link into VSERV's Web UI: `ask:12` opens Ask #12. */
 export function RefLink({ value }: { value: string }) {
@@ -305,6 +323,19 @@ function TraceDetailView({ id }: { id: string }) {
             {(t.summary.input_tokens + t.summary.output_tokens).toLocaleString()} tokens · ${t.summary.cost_usd.toFixed(4)} ·{" "}
             {seconds(t.summary.latency_ms)}
           </p>
+          {t.prompt_hash && (
+            <p className="mt-1 mb-0 text-xs text-[var(--ink-2)]">
+              Prompt {t.prompt_id || "-"} ·{" "}
+              <a
+                href={vservHref(`#ai-harness?hash=${t.prompt_hash}`)}
+                onClick={(e) => openInVirca(e, vservHref(`#ai-harness?hash=${t.prompt_hash}`))}
+                className="font-mono text-[var(--accent)] hover:underline"
+                title="Open in VIRCA's AI harness: the prompt and overlay versions behind this hash"
+              >
+                {t.prompt_hash.slice(0, 12)}…
+              </a>
+            </p>
+          )}
           <p className="mt-1 mb-0 text-xs text-[var(--ink-3)]">Message bodies were masked when they were recorded.</p>
         </CardBody>
       </Card>

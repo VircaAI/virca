@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { MeResponse } from "../../api/types";
+import { ToastProvider } from "../../components/ui/Toast";
+import { parseHash } from "../../router/hashRouter";
+import { AiHarnessPage, type Harness } from "./AiHarnessPage";
+
+const me = (permissions: string[]): MeResponse => ({
+  username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+});
+
+const harness = (canEdit: boolean): Harness => ({
+  layer0: [
+    { id: "base", version: 3, task: "", sha256: "a".repeat(64), used_by: ["ask"], body: "You are VIRCA's agent." },
+    { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask." },
+  ],
+  overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
+  run_kinds: [{ kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", policy: "full" }],
+  policies: [
+    { name: "full", summary: "Everything", used_by: ["ask"], tools: [{ name: "execute", category: "ActionExec", read_only: false, permission: "run.execute" }] },
+    { name: "read_only", summary: "Read only", used_by: [], tools: [{ name: "list_hosts", category: "FleetRead", read_only: true, permission: "view" }] },
+  ],
+  context_card: { max_bytes: 4096, placement: "First user message.", always: ["Caller"], focus: [{ focus: "ask", used_by: ["ask"], adds: "Scope: ask" }], untrusted: "Data only." },
+  can_edit: canEdit,
+  transport: "MCP: prompts/get",
+});
+
+const versions = [
+  { scope: "site_policy", version: 2, content: "Answer briefly.\nUse metric units.", sha256: "c", by: "ada", ms: 2, note: "units" },
+  { scope: "site_policy", version: 1, content: "Answer briefly.", sha256: "d", by: "ada", ms: 1, note: "" },
+];
+
+function mount(canEdit: boolean, perms = ["view", "ai.harness.view"]) {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/ai/harness") return Response.json(harness(canEdit));
+    if (url.startsWith("/api/ai/harness/compose/")) {
+      return Response.json({ prompt_id: "work_ask", system: "You are VIRCA's agent.\nHandle the Ask.", prompt_sha256: "e".repeat(64), builtin_ver: 2, site_policy_ver: 2, task_ver: 0 });
+    }
+    if (url.startsWith("/api/ai/harness/hash/")) {
+      return Response.json({ hash: "f".repeat(64), prompt_id: "work_ask", builtin_ver: 2, site_policy_ver: 1, task_ver: 0, first_ms: 1, last_ms: 2, current: false });
+    }
+    if (url.endsWith("/history")) return Response.json({ versions });
+    if (init?.method === "PUT" || init?.method === "POST") return Response.json(versions[0]);
+    return Response.json({ error: `not mocked ${url}` }, { status: 404 });
+  });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(<QueryClientProvider client={qc}><ToastProvider><AiHarnessPage me={me(perms)} route={parseHash(window.location.hash)} /></ToastProvider></QueryClientProvider>);
+  return fetch;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  window.location.hash = "";
+});
+
+describe("AI harness", () => {
+  it("shows run kinds, built-in prompts, tool policies and the context card", async () => {
+    mount(false);
+    expect(await screen.findByText("Ask request")).toBeInTheDocument();
+    expect(screen.getByText(/VIRCA owns it; the agent \(VPILOT, or another\) only receives it over MCP/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Show" })[1]);
+    expect(screen.getByLabelText("work_ask prompt")).toHaveTextContent("Handle the Ask.");
+    fireEvent.click(screen.getByRole("tab", { name: "Tool policies" }));
+    expect(screen.getByText("execute")).toBeInTheDocument();
+    expect(screen.getByText(/no built-in run/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Context card" }));
+    expect(screen.getByText(/At most 4,096 bytes/)).toBeInTheDocument();
+  });
+
+  it("edits overlays with a note, diffs versions, reverts and previews the composed prompt", async () => {
+    const fetch = mount(true);
+    fireEvent.click(await screen.findByRole("tab", { name: "Overlays" }));
+    expect(await screen.findByText(/Active: v2 by ada/)).toBeInTheDocument();
+    expect(await screen.findByTestId("composed-hash")).toHaveTextContent("e".repeat(64));
+    fireEvent.click(screen.getByRole("button", { name: "Diff with active" }));
+    expect(screen.getByText("v1 → v2")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Overlay text"), { target: { value: "Answer briefly.\nUse metric units.\nNo jokes." } });
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "tone" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save as new version" }));
+    await screen.findByText("Overlay saved.");
+    const put = fetch.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === "PUT")!;
+    expect(String(put[0])).toBe("/api/ai/prompts/overlays/site_policy");
+    expect(JSON.parse(String((put[1] as RequestInit).body))).toEqual({ content: "Answer briefly.\nUse metric units.\nNo jokes.", note: "tone" });
+    fireEvent.click(screen.getByRole("button", { name: "Revert to v1" }));
+    await screen.findByText("Reverted to v1.");
+    const post = fetch.mock.calls.find((c) => String(c[0]).endsWith("/revert"))!;
+    expect(JSON.parse(String((post[1] as RequestInit).body))).toEqual({ version: 1, note: "" });
+  });
+
+  it("is read-only without settings.manage and resolves a prompt hash from the address", async () => {
+    window.location.hash = `#ai-harness?hash=${"f".repeat(64)}`;
+    mount(false);
+    expect(await screen.findByTestId("hash-result")).toHaveTextContent("Prompt work_ask (built-in v2), site policy v1, task overlay none");
+    expect(screen.getByText("no longer current")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Overlays" }));
+    expect(await screen.findByLabelText("Overlay text")).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Save as new version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Revert/ })).toBeNull();
+  });
+
+  it("refuses people without ai.harness.view", () => {
+    mount(false, ["view"]);
+    expect(within(document.body).getByText("Access denied")).toBeInTheDocument();
+  });
+});

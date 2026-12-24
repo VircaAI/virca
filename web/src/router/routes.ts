@@ -42,6 +42,9 @@ const SchedulesPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import("../features/reports/ReportsPage").then((m) => ({ default: m.ReportsPage })),
 );
+const AiHarnessPage = lazy(() =>
+  import("../features/ai-harness/AiHarnessPage").then((m) => ({ default: m.AiHarnessPage })),
+);
 const DatabasePage = lazy(() =>
   import("../features/database/DatabasePage").then((m) => ({ default: m.DatabasePage })),
 );
@@ -94,6 +97,7 @@ export const ROUTE_COMPONENTS = {
   schedules: SchedulesPage,
   pages: ReportsPage,
   database: DatabasePage,
+  "ai-harness": AiHarnessPage,
   ask: AskPage,
   incidents: IncidentsPage,
   users: UsersPage,
@@ -136,6 +140,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   "server-log": "fluid",
   "vgent-log": "fluid",
   database: "fluid",
+  "ai-harness": "fluid",
   account: "settings",
   help: "docs",
   about: "docs",
@@ -143,6 +148,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
 };
 
 export const VIEW_TITLES: Record<string, string> = {
+  "ai-harness": "AI harness",
   overview: "Overview",
   approvals: "Approvals",
   requests: "Requests",

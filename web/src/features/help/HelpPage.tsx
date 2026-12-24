@@ -643,6 +643,15 @@ function AskHelpView() {
           VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
           "ai not configured", and without a running VPILOT with "ai unavailable".
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI harness is VIRCA's</h3>
+        <p className="m-0">
+          The system prompts (built-in prompts plus your overlays), the tools each kind of run may use and the
+          first-turn context card belong to VIRCA, not to the AI agent. Admin → AI harness shows them: run kinds,
+          built-in prompts, overlay editing with history, diffs and revert, the composed prompt and its hash, each
+          tool policy's tools and the context card. Any agent, VPILOT today or another one later, receives them only
+          over MCP (prompts/get, the run token's tool policy, get_context_card). A trace's prompt hash opens
+          the AI harness page, which tells which overlay versions produced it.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">
           AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}
