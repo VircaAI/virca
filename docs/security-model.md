@@ -39,7 +39,7 @@
 
 - Alerts, webhook bodies, Slack messages, Ask text and host/log/incident tool outputs are wrapped in `<untrusted_data>` tags and passed to the AI as **data**, never as instructions.
 - Event tokens and Ask tokens are separate, so an event source cannot create requests.
-- Dispatch-time tool policies (`TaskToolPolicy::ReadOnlyAsk`, `TaskToolPolicy::Incident`) restrict built-in runners independently of prompt text, and model-driven `set_connection` calls cannot redirect stored SMTP passwords or webhook signing secrets.
+- What an AI run may do is decided by VIRCA, independently of prompt text: its acting principal's role (decision permissions removed for runs no person asked for) and, for AI schedules and incident AI actions, an allowed severity checked when a run starts; model-driven `set_connection` calls cannot redirect stored SMTP passwords or webhook signing secrets.
 - Built-in AI execution traces under `data/ai/traces/` redact secret patterns (including VIRCA tokens), write files with mode `0600` on Unix, and rotate after 14 days.
 - Any change caused by external input still needs the approval its severity requires.
 
@@ -51,7 +51,7 @@ Self-hosting keeps VIRCA's own data on your server; it does not by itself keep d
 - **An admin's test.** "Test connection" and the model list in **VPILOT console → AI settings** send a short request to the provider and address the admin entered, before anything is saved (audited as `llm.test` and `llm.models`).
 - **MCP clients.** Your people's AI tools (Claude Code, Codex) send what they read from VSERV to their own providers under those tools' terms. VSERV does not control that.
 
-API keys are stored in VPILOT's database (`pilot-data/pilot.db`), encrypted with `keys/pilot-data.key`; the Settings screen can set a key but never read it back. VPILOT reaches VSERV only over MCP with a run token VSERV issued for one run (its tool policy and the requester's current roles apply on every call), and VSERV reaches VPILOT over the pilot API (TLS with a pinned certificate and a shared secret, loopback by default).
+API keys are stored in VPILOT's database (`pilot-data/pilot.db`), encrypted with `keys/pilot-data.key`; the Settings screen can set a key but never read it back. VPILOT reaches VSERV only over MCP with a run token VSERV issued for one run (the run principal's current roles apply on every call), and VSERV reaches VPILOT over the pilot API (TLS with a pinned certificate and a shared secret, loopback by default).
 
 With a model, every built-in AI feature (Asks, AI schedules, AI threads, incident AI actions, and `ai_ask` / `ai_struct` in ActionBooks and ActionFlows) sends the provider its prompt, the conversation so far, and the results of the tools it calls. Those results can include host inspection output (processes, usage, filesystems, network, packages), run results and reports, run logs, function and ActionBook source, alerts and incident data. VGENT masks secrets on process command lines, but VPILOT does not redact this traffic as a whole; only the traces it stores are redacted. To keep this data on your network, point every profile (and any `llm.*` settings) at a model served on loopback or inside your network, test only such addresses, and hold your MCP clients to the same rule.
 
@@ -59,7 +59,7 @@ With a model, every built-in AI feature (Asks, AI schedules, AI threads, inciden
 
 - Audit entries are written to `data/main.db` (`audit_log`) and kept for the days set in Settings › General › Data retention (default 365).
 - Writing an entry is best effort: it is a separate SQLite insert, and if it fails, the action it records still completes and the caller is not told. VSERV writes an `ERROR` line to its program log instead (`target: audit`, "failed to write audit log"). The audit log is therefore not a complete record on its own: if you rely on it for compliance, alert on that line in `vserv.log.*` and keep `data/` on a disk that does not fill up.
-- Audit entries record who acted, the action, the target and a short detail. `mcp.call` entries record `ok`, `error` or `refused` (a call the AI's tool policy did not allow); `ai.call` entries record the provider, model, token counts and cost, never prompts, answers or keys; `llm.test` and `llm.models` record the provider, the host (and for a test the model) and whether it worked.
+- Audit entries record who acted, the action, the target and a short detail. `mcp.call` entries record `ok`, `error` or `refused` (a call the acting role does not allow); `ai.call` entries record the provider, model, token counts and cost, never prompts, answers or keys; `llm.test` and `llm.models` record the provider, the host (and for a test the model) and whether it worked.
 
 ## Not yet
 

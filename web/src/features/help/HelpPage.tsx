@@ -648,8 +648,8 @@ function AskHelpView() {
           The system prompts (built-in prompts plus your overlays), the tools each kind of run may use and the
           first-turn context card belong to VIRCA, not to the AI agent. Admin → AI harness shows them: run kinds,
           built-in prompts, overlay editing with history, diffs and revert, the composed prompt and its hash, each
-          tool policy's tools and the context card. Any agent, VPILOT today or another one later, receives them only
-          over MCP (prompts/get, the run token's tool policy, get_context_card). A trace's prompt hash opens
+          what each kind of run may do and the context card. Any agent, VPILOT today or another one later, receives them
+          only over MCP (prompts/get with the prompt VIRCA names, the run token's role, get_context_card). A trace's prompt hash opens
           the AI harness page, which tells which overlay versions produced it.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
@@ -682,7 +682,7 @@ function AskHelpView() {
           prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
           recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
           source, so they join incidents. A prompt schedule runs as an MCP token you own (or an admin-issued one, with
-          tokens.manage) and has an allowed severity: Inspect only, or up to a severity, in which case it may run
+          tokens.manage) and has an allowed severity: None (it runs no ActionBook or ActionFlow), or up to a severity, in which case it may run
           existing ActionBooks/ActionFlows up to it without asking each time and anything above is refused. Above the
           approval-free level the schedule itself needs approval once.
         </p>

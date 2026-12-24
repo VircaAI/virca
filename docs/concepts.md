@@ -69,6 +69,7 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 | **Event → Alert → Incident** | Monitoring sends **events**; an **adapter** turns them into **alerts**; alerts with the same group key inside a time window form an **incident**. |
 | **Incident rule** | Says what to do with an incident: notify, run an ActionFlow, start an AI agent, or just record it. |
 | **Schedule** | Runs a book, flow, or AI Ask (as an MCP token, up to an allowed severity) on a cron expression. |
+| **What an AI run may do** | Its acting principal's role (requester, Run-as MCP token, or person), never decision permissions when no person asked for it, and for AI schedules and incident AI actions only ActionBooks and ActionFlows up to an allowed severity (`none`: none). No other tool filter. |
 | **Notification** | Everything VIRCA sends to people: failed runs, approval requests, incident results. Routed by rules to Slack, email, webhooks or an MCP feed. |
 | **Library** | Base for every group, add-ons for software (nginx, MySQL, PostgreSQL, Redis, Kafka, Docker, security scans and more), function files and ActionBooks under `library/`, Apache-2.0. |
 | **Audit log** | Every review, approval, deploy, run, token change and settings change; every AI tool call that changes something or inspects a host; every model API call. |
