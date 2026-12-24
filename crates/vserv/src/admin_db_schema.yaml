@@ -291,7 +291,7 @@ main:
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
       prompt: {"kind": "multiline", "label": "Prompt"}
       run_as: {"kind": "text", "label": "Run as"}
-      ai_mode: {"kind": "text", "label": "Ai mode"}
+      ai_max_severity: {"kind": "text", "label": "Ai max severity"}
       ai_limits: {"kind": "json", "label": "Ai limits"}
       delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last chose run_as (create/update), never a toggle"}
       stages: {"kind": "json", "label": "Stages"}

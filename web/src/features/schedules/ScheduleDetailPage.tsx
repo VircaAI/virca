@@ -29,7 +29,7 @@ export interface ScheduleRecord {
   kind: "book" | "flow" | "ask";
   prompt: string;
   run_as: string;
-  ai_mode: string;
+  ai_max_severity: string;
   ai_limits: { max_turns?: number; max_tokens?: number; max_cost_micros?: number };
   target: string;
   group: string;
@@ -100,10 +100,9 @@ export function ObservationPill({ status }: { status: string }) {
 }
 
 /** What an AI schedule saw: the latest observation with its findings, then earlier ones. */
-export function Observations({ items, me, schedule }: {
+export function Observations({ items, me }: {
   items: ScheduleObservation[];
   me: MeResponse;
-  schedule: ScheduleRecord;
 }) {
   const [latest, ...earlier] = items;
   return (
@@ -122,7 +121,7 @@ export function Observations({ items, me, schedule }: {
               <span className="font-medium">Now</span>
               <ObservationPill status={latest.status} />
               <span className="text-xs text-[var(--text-muted)]">{when(latest.at_ms)}</span>
-              <AskReference me={me} schedule={schedule} value={`ask:${latest.ask_id}`} />
+              <AskReference me={me} value={`ask:${latest.ask_id}`} />
             </div>
             <p className="m-0 text-sm text-[var(--text-primary)]">{latest.summary}</p>
             {latest.findings.length > 0 && (
@@ -216,7 +215,7 @@ export function useRunnerWarning(enabled: boolean) {
     if (error) return "Unable to check the AI settings.";
     if (!data) return null;
     if (data.ask_configured === false) return "Cannot run until the AI API is configured.";
-    const routeConfigured = schedule.ai_mode === "propose"
+    const routeConfigured = schedule.ai_max_severity !== "none"
       ? (data.schedule_propose_configured ?? data.configured)
       : (data.schedule_read_only_configured ?? data.configured);
     return routeConfigured ? null : "Cannot run until an AI provider is configured.";
@@ -234,18 +233,19 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   );
 }
 
-function policyLabel(mode: string) {
-  return mode === "read_only" ? "Observe" : mode === "propose" ? "Propose" : mode;
+/** How an AI schedule's allowed severity reads: `none` only inspects. */
+export function severityCapLabel(cap: string) {
+  return cap === "none" ? "Inspect only" : `Up to ${cap}`;
 }
 
-export function AskReference({ value, me, schedule }: {
+export function AskReference({ value, me }: {
   value: string;
   me: MeResponse;
-  schedule: ScheduleRecord;
 }) {
   const id = /^ask:(\d+)$/.exec(value)?.[1];
   if (!id) return null;
-  if (!me.permissions.includes("ask.view") && schedule.run_as !== me.username) {
+  // The Ask is requested by the schedule's MCP token, so only ask.view shows it.
+  if (!me.permissions.includes("ask.view")) {
     return <span className="text-[var(--text-muted)]">Ask #{id} (restricted)</span>;
   }
   return <a className="text-[var(--accent)] hover:underline" href={`#ask/${id}`}>Ask #{id}</a>;
@@ -253,7 +253,7 @@ export function AskReference({ value, me, schedule }: {
 
 export function ScheduleWhat({ schedule }: { schedule: ScheduleRecord }) {
   if (schedule.kind === "ask") {
-    return <span><Badge tone="neutral">Ask</Badge> {policyLabel(schedule.ai_mode)} · as {schedule.run_as}</span>;
+    return <span><Badge tone="neutral">Ask</Badge> {severityCapLabel(schedule.ai_max_severity)} · as {schedule.run_as}</span>;
   }
   if (schedule.kind === "flow") {
     return (
@@ -329,7 +329,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
   }
 
   const isAsk = x.kind === "ask";
-  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${policyLabel(x.ai_mode)})` : x.target;
+  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${severityCapLabel(x.ai_max_severity)})` : x.target;
   const needsApproval =
     x.approval_state !== "not_needed" && !(x.approval_state === "approved" && x.approval_valid);
   const canApprove = x.can_decide ?? me.permissions.includes("run.approve");
@@ -424,7 +424,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 <dt>Prompt</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">{x.prompt}</dd>
                 <dt>Run as</dt><dd>{x.run_as}</dd>
-                <dt>AI policy</dt><dd>{policyLabel(x.ai_mode)}</dd>
+                <dt>Allowed severity</dt><dd>{severityCapLabel(x.ai_max_severity)}</dd>
                 <dt>AI limits</dt>
                 <dd>
                   {x.ai_limits?.max_turns || "Default"} turns · {x.ai_limits?.max_tokens || "Default"} tokens ·{" "}
@@ -433,7 +433,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 <dt>Last dispatch</dt>
                 <dd className="space-x-2">
                   <ScheduleStatusPill isAsk status={x.last_status} />
-                  <AskReference me={me} schedule={x} value={x.last_ref} />
+                  <AskReference me={me} value={x.last_ref} />
                   {x.last_detail && <span>{x.last_detail}</span>}
                 </dd>
               </dl>
@@ -573,7 +573,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
         </CardBody>
       </Card>
 
-      {isAsk && <Observations items={detailQ.data?.observations ?? []} me={me} schedule={x} />}
+      {isAsk && <Observations items={detailQ.data?.observations ?? []} me={me} />}
 
       <Card>
         <CardHeader>
@@ -603,7 +603,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                         {refs.length === 0
                           ? "—"
                           : isAsk
-                            ? refs.map((ref) => <AskReference me={me} schedule={x} key={ref} value={ref} />)
+                            ? refs.map((ref) => <AskReference me={me} key={ref} value={ref} />)
                             : x.kind === "flow"
                               ? (
                               <button

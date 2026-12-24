@@ -2932,6 +2932,33 @@ mod tests {
         assert_eq!(vids, vec!["h-web".to_string()]);
         // Explicit foreign group in condition is rejected.
         assert!(crate::api_ops::group_targets(&state, "g-web", "group:g-db&tag:env=prod", "svc_act").is_err());
+        // 5. A run capped by an AI schedule: above the cap it is refused, at or below it it runs
+        //    without a per-run approval and the schedule's rule is recorded.
+        let capped = |sev| boss.clone().with_max_severity(Some((sev, "nightly".to_string())));
+        let low = capped(actionbook::Severity::Normal);
+        let err =
+            crate::api_ops::execute_book(&state, &low, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1, "above this AI schedule's allowed severity normal: svc_act is warning");
+        let err = crate::api_ops::execute_in_group(&state, &low, "g-web", "", "svc_act", ok_p.clone(), "t")
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
+        let high = capped(actionbook::Severity::Warning);
+        let _ = crate::api_ops::execute_book(&state, &high, "h-web", "svc_act", ok_p.clone(), 0, "t").await;
+        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "no per-run approval within the cap");
+        let audited: i64 = state
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly approved up to warning%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 1);
     }
 
     #[test]

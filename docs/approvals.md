@@ -127,7 +127,7 @@ Deciding your own request needs `self.decide`, for people and tokens alike. No b
 | Approved thing | Bound to | Changes that void it |
 |---|---|---|
 | Run | the book or flow version and targets | — (one-time) |
-| Schedule | book/flow body hash, severity, called functions or books; for `kind = "ask"` (`propose`), SHA-256 of `(prompt, run_as, ai_mode)` plus `ai_limits` ceiling | edit the book, the flow, what it calls, the AI prompt/`run_as`/`ai_mode`, or expand `ai_limits` → `approval_expired` |
+| Schedule | book/flow body hash, severity, called functions or books; for `kind = "ask"` with `ai_max_severity` above the approval-free level, SHA-256 of `(prompt, run_as, ai_max_severity)` plus `ai_limits` ceiling | edit the book, the flow, what it calls, the AI prompt/`run_as`/`ai_max_severity`, or expand `ai_limits` → `approval_expired` |
 | Flow review | flow content hash | any edit |
 | Deploy | function file version and base version | a newer deploy in between → stale |
 

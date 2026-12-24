@@ -656,7 +656,10 @@ function AskHelpView() {
           A schedule runs either an ActionBook/ActionFlow (VSERV runs it) or a prompt (an Ask that VPILOT runs). A
           prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
           recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
-          source, so they join incidents.
+          source, so they join incidents. A prompt schedule runs as an MCP token you own (or an admin-issued one, with
+          tokens.manage) and has an allowed severity: Inspect only, or up to a severity, in which case it may run
+          existing ActionBooks/ActionFlows up to it without asking each time and anything above is refused. Above the
+          approval-free level the schedule itself needs approval once.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">

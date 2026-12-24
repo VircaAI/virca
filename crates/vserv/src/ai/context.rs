@@ -26,7 +26,7 @@ pub enum ContextFocus<'a> {
     },
     Schedule {
         name: &'a str,
-        ai_mode: &'a str,
+        ai_max_severity: &'a str,
     },
 }
 
@@ -65,7 +65,7 @@ pub fn card_for(s: &State, p: &Principal) -> String {
         let focus = match ask.source.strip_prefix("schedule:") {
             Some(name) => ContextFocus::Schedule {
                 name,
-                ai_mode: ask.payload.get("ai_mode").and_then(|v| v.as_str()).unwrap_or("read_only"),
+                ai_max_severity: ask.payload.get("ai_max_severity").and_then(|v| v.as_str()).unwrap_or("none"),
             },
             None => ContextFocus::Ask { source: &ask.source },
         };
@@ -147,8 +147,8 @@ pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_
                 out.push_str(&format!("Rule guide: {}\n", first_line(guide, 200)));
             }
         }
-        ContextFocus::Schedule { name, ai_mode } => {
-            out.push_str(&format!("Scope: schedule (name={name}, ai_mode={ai_mode})\n"));
+        ContextFocus::Schedule { name, ai_max_severity } => {
+            out.push_str(&format!("Scope: schedule (name={name}, ai_max_severity={ai_max_severity})\n"));
         }
     }
 
@@ -202,12 +202,12 @@ mod tests {
             );
         }
         let card =
-            build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly", ai_mode: "read_only" });
+            build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly", ai_max_severity: "none" });
         assert!(card.len() <= MAX_CONTEXT_CARD_BYTES, "card exceeded 4KB: {}", card.len());
         assert!(card.starts_with("<context_card>"));
         assert!(card.ends_with("</context_card>"));
         assert!(card.contains("Caller: alice"));
-        assert!(card.contains("ai_mode=read_only"));
+        assert!(card.contains("ai_max_severity=none"));
     }
 
     #[test]

@@ -210,7 +210,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE schedule ADD COLUMN stages TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE schedule ADD COLUMN prompt TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE schedule ADD COLUMN run_as TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE schedule ADD COLUMN ai_mode TEXT NOT NULL DEFAULT 'read_only'",
         "ALTER TABLE schedule ADD COLUMN ai_limits TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE mcp_token ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE user ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",

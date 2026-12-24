@@ -4447,7 +4447,7 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_mode: String::new(),
+            ai_max_severity: String::new(),
             ai_limits: Value::Null,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap_or_else(|e| panic!("{}", e.1));
@@ -5309,7 +5309,7 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_mode: String::new(),
+            ai_max_severity: String::new(),
             ai_limits: Value::Null,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap();

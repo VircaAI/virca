@@ -71,8 +71,13 @@ pub enum ToolCategory {
 pub enum TaskToolPolicy {
     /// All tools allowed by `PermRule` (external MCP, interactive/propose Ask).
     Full,
-    /// Read-only Ask / AI schedule `read_only` mode: `read_only == true` or `get_ask`/`reply_ask`/`complete_ask`.
+    /// Read-only Ask / AI schedule with allowed severity `none`: `read_only == true` or the ask
+    /// lifecycle tools that only answer (`get_ask`/`reply_ask`/`complete_ask`/`report_observation`).
     ReadOnlyAsk,
+    /// AI schedule with an allowed severity: read-only tools, running existing ActionBooks and
+    /// ActionFlows (capped at run time by the principal's `max_severity`) and the ask lifecycle.
+    /// Authoring, deploy requests, governance, settings and admin tools stay blocked.
+    Watch,
     /// Built-in incident handler default: fleet inspection, action execution, and incident lifecycle.
     #[allow(dead_code)]
     Incident,
@@ -87,6 +92,7 @@ impl TaskToolPolicy {
         match self {
             TaskToolPolicy::Full => Some("full"),
             TaskToolPolicy::ReadOnlyAsk => Some("read_only"),
+            TaskToolPolicy::Watch => Some("watch"),
             TaskToolPolicy::Incident => Some("incident"),
             TaskToolPolicy::Categories(_) => None,
         }
@@ -96,6 +102,7 @@ impl TaskToolPolicy {
         match name {
             "full" => Some(TaskToolPolicy::Full),
             "read_only" => Some(TaskToolPolicy::ReadOnlyAsk),
+            "watch" => Some(TaskToolPolicy::Watch),
             "incident" => Some(TaskToolPolicy::Incident),
             _ => None,
         }
@@ -106,6 +113,9 @@ impl TaskToolPolicy {
             TaskToolPolicy::Full => true,
             TaskToolPolicy::ReadOnlyAsk => {
                 meta.read_only || matches!(meta.name, "get_ask" | "reply_ask" | "complete_ask" | "report_observation")
+            }
+            TaskToolPolicy::Watch => {
+                meta.read_only || matches!(meta.category, ToolCategory::ActionExec | ToolCategory::LifecycleAsk)
             }
             TaskToolPolicy::Incident => {
                 matches!(meta.category, ToolCategory::FleetRead | ToolCategory::ActionExec | ToolCategory::LifecycleInc)

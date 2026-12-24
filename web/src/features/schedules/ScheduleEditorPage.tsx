@@ -14,7 +14,23 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import type { McpTokenRecord } from "../users/ApproverDialog";
 import type { ScheduleDetailResponse, ScheduleRecord } from "./ScheduleDetailPage";
+
+/** Allowed severity choices for an AI schedule; `none` only inspects. */
+const AI_SEVERITIES: readonly { value: string; label: string }[] = [
+  { value: "none", label: "Inspect only (no runs)" },
+  { value: "normal", label: "Normal" },
+  { value: "minor", label: "Minor" },
+  { value: "warning", label: "Warning" },
+  { value: "major", label: "Major" },
+  { value: "critical", label: "Critical" },
+];
+
+/** A token that has not been revoked, is not past its end, and whose owner can still act. */
+function tokenLive(t: McpTokenRecord, now: number): boolean {
+  return !t.revoked && !t.owner_inactive && (t.expires_ms === 0 || now < t.expires_ms);
+}
 
 export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
   ["0 * * * *", "Every hour"],
@@ -101,10 +117,10 @@ export function ScheduleEditorPage({
       </PageLayout>
     );
   }
-  return <ScheduleForm key={scheduleId} existing={existing} />;
+  return <ScheduleForm key={scheduleId} existing={existing} me={me} />;
 }
 
-function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
+function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeResponse }) {
   const qc = useQueryClient();
   const toast = useToast();
   const isEdit = !!existing;
@@ -120,14 +136,39 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
 
   const groupsQ = useQuery(actionGroupsQueryOptions);
 
+  // MCP tokens the editor may run an AI schedule as: their own, plus admin-issued ones with tokens.manage.
+  const canOwnTokens = me.permissions.includes("tokens.own");
+  const canManageTokens = me.permissions.includes("tokens.manage");
+  const myTokensQ = useQuery({
+    queryKey: ["schedules", "options", "my-tokens"],
+    queryFn: () => api.get<{ tokens: McpTokenRecord[] }>("/api/me/tokens"),
+    enabled: canOwnTokens,
+  });
+  const allTokensQ = useQuery({
+    queryKey: ["schedules", "options", "mcp-tokens"],
+    queryFn: () => api.get<{ tokens: McpTokenRecord[] }>("/api/mcp-tokens"),
+    enabled: canManageTokens,
+  });
+  const runAsTokens = useMemo(() => {
+    const now = Date.now();
+    const out = new Map<string, McpTokenRecord>();
+    for (const t of myTokensQ.data?.tokens ?? []) if (t.owner === me.username) out.set(t.name, t);
+    for (const t of allTokensQ.data?.tokens ?? []) {
+      if (t.owner === me.username || t.owner === "") out.set(t.name, t);
+    }
+    return [...out.values()].filter((t) => tokenLive(t, now));
+  }, [myTokensQ.data, allTokensQ.data, me.username]);
+
   const books = booksQ.data?.items ?? [];
   const flows = flowsQ.data?.items ?? [];
   const groups = groupsQ.data?.groups ?? [];
   const [name, setName] = useState(existing?.name ?? "");
   const [kind, setKind] = useState<"book" | "flow" | "ask">(existing?.kind ?? "book");
   const [prompt, setPrompt] = useState(existing?.kind === "ask" ? existing.prompt : "");
-  const [runAs, setRunAs] = useState(existing?.kind === "ask" ? existing.run_as : "");
-  const [aiMode, setAiMode] = useState(existing?.kind === "ask" && existing.ai_mode === "propose" ? "propose" : "read_only");
+  const [runAs, setRunAs] = useState(existing?.kind === "ask" ? existing.run_as.replace(/^mcp:/, "") : "");
+  const [aiMaxSeverity, setAiMaxSeverity] = useState(
+    existing?.kind === "ask" && existing.ai_max_severity ? existing.ai_max_severity : "normal",
+  );
   const [bookTarget, setBookTarget] = useState(existing?.kind === "book" ? existing.target : "");
   const [flowTarget, setFlowTarget] = useState(existing?.kind === "flow" ? existing.target : "");
   const [group, setGroup] = useState(existing?.group ?? "");
@@ -156,6 +197,10 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
     if (!group && groups.length > 0) setGroup(groups[0].name);
   }, [group, groups]);
 
+  useEffect(() => {
+    if (!runAs && runAsTokens.length > 0) setRunAs(runAsTokens[0].name);
+  }, [runAs, runAsTokens]);
+
   const requestBody = useMemo(
     () => kind === "ask"
       ? {
@@ -164,7 +209,7 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
         target: "",
         prompt: prompt.trim(),
         run_as: runAs.trim(),
-        ai_mode: aiMode,
+        ai_max_severity: aiMaxSeverity,
         ai_limits: existing?.kind === "ask" ? existing.ai_limits : {},
         params: {},
         cron: cron.trim(),
@@ -180,7 +225,7 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
       cron: cron.trim(),
       purpose: purpose.trim(),
     },
-    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, aiMode, existing],
+    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, aiMaxSeverity, existing],
   );
 
   const previewSeqRef = useRef(0);
@@ -287,20 +332,45 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
                   </p>
                 </div>
                 <div>
-                  <Label htmlFor="sched-run-as">Run as</Label>
-                  <Input
-                    id="sched-run-as"
-                    value={runAs}
-                    onChange={(e) => setRunAs(e.target.value)}
-                    placeholder="you (a user with no more permissions than yours)"
-                  />
+                  <Label htmlFor="sched-run-as">Run as (MCP token)</Label>
+                  {runAsTokens.length === 0 && !runAs ? (
+                    <p className="text-xs text-[var(--text-muted)] m-0">
+                      No MCP token you may choose. Create one on the{" "}
+                      <a className="font-medium underline" href={canManageTokens ? "#mcp" : "#account"}>
+                        {canManageTokens ? "MCP Tokens" : "Account"}
+                      </a>{" "}
+                      page first.
+                    </p>
+                  ) : (
+                    <Select id="sched-run-as" value={runAs} onChange={(e) => setRunAs(e.target.value)}>
+                      {runAs && !runAsTokens.some((t) => t.name === runAs) ? (
+                        <option value={runAs}>{runAs}</option>
+                      ) : null}
+                      {runAsTokens.map((t) => (
+                        <option key={t.name} value={t.name}>
+                          {t.name} ({t.role})
+                        </option>
+                      ))}
+                    </Select>
+                  )}
                 </div>
                 <div>
-                  <Label htmlFor="sched-ai-mode">Mode</Label>
-                  <Select id="sched-ai-mode" value={aiMode} onChange={(e) => setAiMode(e.target.value === "propose" ? "propose" : "read_only")}>
-                    <option value="read_only">Observe (read only, reports what it sees)</option>
-                    <option value="propose">Propose (may request changes; they wait for approval)</option>
+                  <Label htmlFor="sched-ai-max-severity">Allowed severity</Label>
+                  <Select
+                    id="sched-ai-max-severity"
+                    value={aiMaxSeverity}
+                    onChange={(e) => setAiMaxSeverity(e.target.value)}
+                  >
+                    {AI_SEVERITIES.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
                   </Select>
+                  <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                    Runs existing ActionBooks/ActionFlows up to this severity; anything above is refused. Above the
+                    approval-free level the schedule needs approval once.
+                  </p>
                 </div>
               </div>
             ) : kind === "book" ? (

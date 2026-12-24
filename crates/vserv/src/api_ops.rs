@@ -55,6 +55,9 @@ pub struct Principal {
     /// Tools this principal may call: `Full` for people and MCP tokens; a run token carries the
     /// policy of the run it was issued for (read-only AI schedule, incident agent).
     pub policy: crate::mcp::TaskToolPolicy,
+    /// Set for an AI schedule's run: the highest severity it may start (and the schedule's name).
+    /// Above it a run is refused; at or below it, it runs without a per-run approval.
+    pub max_severity: Option<(actionbook::Severity, String)>,
 }
 
 impl Principal {
@@ -100,6 +103,7 @@ impl Principal {
             model: false,
             external_runner: false,
             policy: crate::mcp::TaskToolPolicy::Full,
+            max_severity: None,
         }
     }
 
@@ -115,6 +119,7 @@ impl Principal {
             model: false,
             external_runner: false,
             policy: crate::mcp::TaskToolPolicy::Full,
+            max_severity: None,
         }
     }
 
@@ -135,6 +140,7 @@ impl Principal {
             model: true,
             external_runner: false,
             policy: crate::mcp::TaskToolPolicy::Full,
+            max_severity: None,
         }
     }
 
@@ -143,6 +149,26 @@ impl Principal {
         self.incident = Some(incident_id);
         self.model = true;
         self
+    }
+
+    /// The same principal, capped at an AI schedule's allowed severity.
+    pub fn with_max_severity(mut self, cap: Option<(actionbook::Severity, String)>) -> Self {
+        self.max_severity = cap;
+        self
+    }
+
+    /// For a principal capped by an AI schedule: refuses a run above the cap, and otherwise
+    /// returns the rule to record for running it without a per-run approval. `None` when the
+    /// principal has no cap (the normal approval rules apply).
+    pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
+        let Some((cap, schedule)) = &self.max_severity else { return Ok(None) };
+        if sev.severity() > *cap {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("above this AI schedule's allowed severity {}: {what} is {}", cap.as_str(), sev.as_str()),
+            ));
+        }
+        Ok(Some(format!("AI schedule {schedule} approved up to {}", cap.as_str())))
     }
 
     /// The same principal, acting in one builtin `ask_run`.
@@ -192,6 +218,7 @@ impl Principal {
             model: false,
             external_runner: false,
             policy: crate::mcp::TaskToolPolicy::Full,
+            max_severity: None,
         }
     }
 
@@ -586,9 +613,14 @@ pub fn run_flow(
     let reviewed = s.store.flow_review(&f.name, &f.sha256)?.is_some();
     // Judge by the books the flow references now, not the severity stored when it was saved.
     let sev = crate::flow::live_severity(s, &f);
+    let cap_rule = p.severity_cap(&f.name, sev)?;
     if f.valid && reviewed && crate::approval::needs_approval(s, sev) {
-        crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-        return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+        if let Some(rule) = cap_rule {
+            crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule);
+        } else {
+            crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
+            return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+        }
     }
     match crate::flow::start(s.clone(), f, params, &principal, None) {
         Ok(fw_exid) => Ok(json!(FlowRunStarted { fw_exid })),
@@ -661,6 +693,7 @@ pub async fn execute_book(
         let resolved_host = exec::resolve_host(s, host)?;
         let grp_os = resolved_host.as_ref().map(|h| (h.action_group.as_str(), content::fn_os(&h.os_type)));
         let sev = content::live_book_severity(s, &b, grp_os);
+        let cap_rule = p.severity_cap(&b.name, sev)?;
         if b.valid && crate::approval::needs_approval(s, sev) {
             let Some(h) = resolved_host else {
                 return Err(not_found(format!("no host {host}")));
@@ -695,12 +728,16 @@ pub async fn execute_book(
                 vids: vec![h.virca_id.clone()],
                 groups: vec![],
             };
-            match crate::approval::needs_approval_for(s, sev, &t) {
-                (true, _) => return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose),
-                (false, Some(rule)) => {
-                    crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), &rule)
+            if let Some(rule) = &cap_rule {
+                crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), rule);
+            } else {
+                match crate::approval::needs_approval_for(s, sev, &t) {
+                    (true, _) => return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose),
+                    (false, Some(rule)) => {
+                        crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), &rule)
+                    }
+                    (false, None) => {}
                 }
-                (false, None) => {}
             }
         }
     }
@@ -789,17 +826,21 @@ pub async fn execute_in_group(
         vids: vids.clone(),
         groups: vec![],
     };
-    match crate::approval::needs_approval_for(s, sev, &t) {
-        (true, _) => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
-        (false, Some(rule)) => crate::approval::record_no_approval(
-            s,
-            &principal,
-            &b.name,
-            &format!("group {}", g.name),
-            sev.as_str(),
-            &rule,
-        ),
-        (false, None) => {}
+    if let Some(rule) = p.severity_cap(&b.name, sev)? {
+        crate::approval::record_no_approval(s, &principal, &b.name, &format!("group {}", g.name), sev.as_str(), &rule);
+    } else {
+        match crate::approval::needs_approval_for(s, sev, &t) {
+            (true, _) => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
+            (false, Some(rule)) => crate::approval::record_no_approval(
+                s,
+                &principal,
+                &b.name,
+                &format!("group {}", g.name),
+                sev.as_str(),
+                &rule,
+            ),
+            (false, None) => {}
+        }
     }
     let mut runs = Vec::new();
     for vid in &vids {

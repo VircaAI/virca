@@ -301,6 +301,12 @@ fn active_user(s: &State, name: &str) -> Option<crate::store::User> {
     s.store.user(name).ok().flatten().filter(|u| u.can_act(now))
 }
 
+/// The requester of an ask as it stands now: an active user, or a live MCP token (`mcp:<name>`,
+/// the run_as of an AI schedule).
+fn active_requester(s: &State, name: &str) -> Option<Principal> {
+    Principal::load(s, name).ok()
+}
+
 fn wake_signal() -> &'static tokio::sync::Notify {
     static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
     N.get_or_init(tokio::sync::Notify::new)
@@ -325,8 +331,8 @@ pub struct NewRequest<'a> {
 /// Stores a request. Returns (id, duplicate): an open request with the same source and dedup key
 /// is counted instead of stored again.
 pub fn create(s: &State, r: NewRequest) -> ApiResult<(i64, bool)> {
-    if active_user(s, r.requester).is_none() {
-        return Err(err(StatusCode::FORBIDDEN, format!("{} is not an active VIRCA user", r.requester)));
+    if active_requester(s, r.requester).is_none() {
+        return Err(err(StatusCode::FORBIDDEN, format!("{} is not an active VIRCA user or MCP token", r.requester)));
     }
     let text = r.text.trim();
     if text.is_empty() {
@@ -453,8 +459,15 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
         if !runner_may_claim(runner, &source) {
             continue;
         }
-        let Some(user) = active_user(s, &requester) else {
-            finish_from(s, id, "new", None, "rejected", &format!("{requester} is not an active VIRCA user"));
+        let Some(user) = active_requester(s, &requester) else {
+            finish_from(
+                s,
+                id,
+                "new",
+                None,
+                "rejected",
+                &format!("{requester} is not an active VIRCA user or MCP token"),
+            );
             continue;
         };
         if let Some(mine) = within {
@@ -502,16 +515,24 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         return Err(NOT_CLAIMED.into());
     }
     let i = load(s, ask_id).ok().flatten().ok_or(NOT_CLAIMED)?;
-    let u = active_user(s, &i.requester).ok_or_else(|| format!("{} is not an active VIRCA user", i.requester))?;
-    if i.source.starts_with("schedule:") {
-        let delegated_by = i.payload.get("delegated_by").and_then(Value::as_str).unwrap_or("");
-        if !delegated_by.is_empty() && delegated_by != u.username {
-            let editor = Principal::load(s, delegated_by).map_err(|m| format!("schedule editor: {m}"))?;
-            crate::mcp::roles_within(s, &editor.perms, &u.role).map_err(|m| {
-                format!("role_exceeded: run_as '{}' is beyond its editor {delegated_by}: {m}", u.username)
-            })?;
+    let u = Principal::load(s, &i.requester).map_err(|m| {
+        if i.requester.starts_with("mcp:") {
+            m
+        } else {
+            format!("{} is not an active VIRCA user", i.requester)
         }
-    }
+    })?;
+    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity.
+    let cap = if i.source.starts_with("schedule:") {
+        let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
+        i.payload
+            .get("ai_max_severity")
+            .and_then(Value::as_str)
+            .and_then(crate::schedules::ai_cap)
+            .map(|c| (c, name.to_string()))
+    } else {
+        None
+    };
     let runner: String = s
         .store
         .db
@@ -519,7 +540,8 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         .unwrap()
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
-    Ok(ask_principal_for_source(s, &u, &i.source, ask_id)
+    Ok(ask_principal_for_source(s, &u.who(), &u.role, &i.source, ask_id)
+        .with_max_severity(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
@@ -531,15 +553,15 @@ const DECISION_PERMS: &[&str] = &["run.approve", "deploy.decide", "flow.review",
 /// turn, resume): the requester with their current roles, marked as model-driven (`via_mcp`). Only a
 /// person's own request (`web`, `slack`) keeps decision rights; webhooks and AI schedules
 /// (`schedule:<name>`) never approve, deploy, review or mark trust, whatever the requester may do.
-pub(crate) fn ask_principal_for_source(s: &State, u: &crate::store::User, source: &str, ask_id: i64) -> Principal {
-    let mut perms = s.store.perms_of(&u.role);
+pub(crate) fn ask_principal_for_source(s: &State, who: &str, role: &str, source: &str, ask_id: i64) -> Principal {
+    let mut perms = s.store.perms_of(role);
     if !RESERVED_SOURCES.contains(&source) {
         for k in DECISION_PERMS {
             perms.set.remove(*k);
         }
         perms.decide_max = None;
     }
-    Principal::ask_runner(u.username.clone(), u.role.clone(), perms, ask_id)
+    Principal::ask_runner(who, role, perms, ask_id)
 }
 
 // ---- replies ---------------------------------------------------------------------
@@ -940,8 +962,15 @@ pub fn sweep(s: &State) {
 /// sweep; each change is conditional on that status (and claim), so a request canceled or claimed
 /// again since is left as it is.
 fn sweep_one(s: &State, i: &Ask, now: i64, claim_ms: i64, wait_timeout_hours: u64) {
-    if active_user(s, &i.requester).is_none() {
-        finish_from(s, i.id, &i.status, None, "rejected", &format!("{} is not an active VIRCA user", i.requester));
+    if active_requester(s, &i.requester).is_none() {
+        finish_from(
+            s,
+            i.id,
+            &i.status,
+            None,
+            "rejected",
+            &format!("{} is not an active VIRCA user or MCP token", i.requester),
+        );
         return;
     }
     if i.status == "claimed" && i.claimed_ms + claim_ms < now {
@@ -1342,11 +1371,12 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     }
 
     let is_schedule = ask.source.starts_with("schedule:");
-    let sched_mode =
-        if is_schedule { ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only") } else { "" };
+    // `none` (or anything that is not a severity) inspects only; a severity cap may run books.
+    let may_run = is_schedule
+        && ask.payload.get("ai_max_severity").and_then(Value::as_str).and_then(crate::schedules::ai_cap).is_some();
     let (prompt_id, task_route, policy, consumer) = if is_schedule {
-        if sched_mode == "propose" {
-            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Full, "schedule")
+        if may_run {
+            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Watch, "schedule")
         } else {
             ("schedule_readonly", "schedule_readonly", crate::mcp::TaskToolPolicy::ReadOnlyAsk, "schedule")
         }
@@ -2853,13 +2883,12 @@ mod tests {
     fn only_web_and_slack_asks_keep_decision_rights() {
         let s = State::for_test();
         s.store.create_user("boss", "h", "admin", 0).unwrap();
-        let u = s.store.user("boss").unwrap().unwrap();
         for src in ["web", "slack"] {
-            let p = ask_principal_for_source(&s, &u, src, 1);
+            let p = ask_principal_for_source(&s, "boss", "admin", src, 1);
             assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "{src} keeps the requester's decisions");
         }
         for src in ["deploy-hook", "schedule:nightly"] {
-            let p = ask_principal_for_source(&s, &u, src, 1);
+            let p = ask_principal_for_source(&s, "boss", "admin", src, 1);
             for perm in DECISION_PERMS {
                 assert!(!p.has(perm), "{src} must not hold {perm}");
             }
@@ -2874,7 +2903,10 @@ mod tests {
     #[tokio::test]
     async fn builtin_webhook_and_schedule_asks_of_an_admin_cannot_decide() {
         use crate::llm::Provider;
-        for (src, payload) in [("deploy-hook", Value::Null), ("schedule:nightly", json!({"ai_mode": "propose"}))] {
+        for (src, payload) in [
+            ("deploy-hook", Value::Null),
+            ("schedule:nightly", json!({"ai_max_severity": "major", "schedule_name": "nightly"})),
+        ] {
             let ids: Arc<std::sync::Mutex<(String, String)>> = Arc::new(std::sync::Mutex::new(Default::default()));
             let ids_h = ids.clone();
             let (base, h) = spawn_mock_llm(2, move |turn, _head, _body| {
@@ -2961,7 +2993,11 @@ mod tests {
             let reqs = h.join().unwrap();
             assert_eq!(reqs.len(), 2, "{src}");
             let results = reqs[1].1.to_string();
-            assert!(results.contains("missing permission"), "{src}: decisions refused: {results}");
+            // A schedule's tool policy already hides them; the stripped permissions back it up.
+            assert!(
+                results.contains("missing permission") || results.contains("tool_not_allowed"),
+                "{src}: decisions refused: {results}"
+            );
             assert_eq!(s.store.approval(&ap_id).unwrap().unwrap().status, "pending", "{src}: run not approved");
             assert_eq!(s.store.deploy_request(&dr_id).unwrap().unwrap().status, "pending", "{src}: deploy not decided");
             assert!(s.store.flow_review("f_hook", &flow.sha256).unwrap().is_none(), "{src}: flow not reviewed");
@@ -3008,7 +3044,7 @@ mod tests {
                 source: "schedule:audit",
                 requester: "admin",
                 text: "audit disks",
-                payload: json!({"ai_mode": "read_only"}),
+                payload: json!({"ai_max_severity": "none"}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
@@ -3087,7 +3123,7 @@ mod tests {
         .unwrap();
         let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
         cancel(&s, &alice, id, "stop").unwrap();
-        let runner = ask_principal_for_source(&s, &s.store.user("alice").unwrap().unwrap(), "web", id);
+        let runner = ask_principal_for_source(&s, "alice", "operator", "web", id);
         assert!(mcp_call(&s, &runner, "complete_ask", &json!({"result": "late"})).is_err());
         assert!(!finish_claimed(&s, id, None, "done", "late"));
         save_checkpoint(&s, id, c.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);
@@ -3226,58 +3262,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schedule_ask_stops_when_its_delegator_loses_the_right_to_run_as_the_requester() {
+    async fn a_schedule_ask_stops_when_its_run_as_token_is_revoked() {
         use crate::llm::Provider;
         let holder: Arc<std::sync::Mutex<Option<Arc<State>>>> = Arc::new(std::sync::Mutex::new(None));
         let hook = holder.clone();
         let (base, h) = spawn_mock_llm(1, move |_turn, _head, _body| {
-            // The admin who set run_as=alice is demoted below her while the model answers.
+            // The token the schedule runs as is revoked while the model answers.
             if let Some(st) = hook.lock().unwrap().as_ref() {
-                st.store.update_user("admin", None, Some("viewer"), None).unwrap();
+                let id = st.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "ai_ops").unwrap().id;
+                st.store.revoke_mcp_token(id).unwrap();
             }
             (200, provider_tool_calls_resp(Provider::Anthropic, &[("t1", "list_hosts", json!({}))], 40, 10))
         });
         let s = setup_builtin_state(Provider::Anthropic, &base);
+        assert!(s.store.add_mcp_token("ai_ops", "h_ai_ops", "operator", "admin", now_ms()).unwrap());
         *holder.lock().unwrap() = Some(s.clone());
-        let sched = |st: &State| {
-            create(
-                st,
-                NewRequest {
-                    source: "schedule:nightly",
-                    requester: "alice",
-                    text: "check hosts",
-                    payload: json!({"ai_mode": "read_only", "delegated_by": "admin"}),
-                    reply_to: json!({}),
-                    dedup_key: "",
-                },
-            )
-            .unwrap()
-            .0
-        };
-        let id = sched(&s);
+        let (id, _) = create(
+            &s,
+            NewRequest {
+                source: "schedule:nightly",
+                requester: "mcp:ai_ops",
+                text: "check hosts",
+                payload: json!({"ai_max_severity": "none", "schedule_name": "nightly"}),
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
         let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
         run_builtin(s.clone(), c).await;
-        assert_eq!(h.join().unwrap().len(), 1, "no model call after the delegation broke");
+        assert_eq!(h.join().unwrap().len(), 1, "no model call after the token was revoked");
         assert!(refused_targets(&s).iter().any(|t| t == "list_hosts"), "the pending call was refused");
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!(i.status, "rejected");
-        assert!(i.result.contains("role_exceeded"), "{}", i.result);
-
-        // A resumed (or new) run checks it before the first model call: nothing is sent.
-        let id2 = sched(&s);
-        let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
-        assert_eq!(c.id, id2);
-        run_builtin(s.clone(), c).await;
-        let i = load(&s, id2).unwrap().unwrap();
-        assert_eq!(i.status, "rejected");
-        assert!(i.result.contains("role_exceeded"), "{}", i.result);
-        assert_eq!(runs(&s, id2).unwrap()[0]["exit_code"].as_i64(), Some(1));
-        // A disabled delegator stops it too.
-        s.store.update_user("admin", None, Some("admin"), Some(true)).unwrap();
-        let id3 = sched(&s);
-        let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
-        run_builtin(s.clone(), c).await;
-        assert!(load(&s, id3).unwrap().unwrap().result.contains("schedule editor"));
+        assert!(i.result.contains("revoked"), "{}", i.result);
     }
 
     #[test]
@@ -3294,8 +3312,7 @@ mod tests {
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
         assert_ne!(run1.run_id, run2.run_id);
 
-        let user = s.store.user("alice").unwrap().unwrap();
-        let p1 = ask_principal_for_source(&s, &user, "web", id).in_ask_run(run1.run_id);
+        let p1 = ask_principal_for_source(&s, "alice", "operator", "web", id).in_ask_run(run1.run_id);
         assert_eq!(mcp_call(&s, &p1, "complete_ask", &json!({"result": "late"})).unwrap_err().0, StatusCode::CONFLICT);
         assert!(!finish_claimed(&s, id, Some(run1.run_id), "done", "late"));
         save_checkpoint(&s, id, run1.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);
