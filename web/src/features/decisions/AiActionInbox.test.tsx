@@ -7,7 +7,7 @@ import { AiActionPane, type AiActionApproval } from "./AiActionPane";
 import { normalizeDecisionItems } from "./DecisionsInboxPage";
 
 const pending: AiActionApproval = {
-  id: 4, rule: "disk", guide: "clean logs", run_as: "mcp:ops_ai", run_max: "major", status: "pending",
+  id: 4, rule: "disk", kind: "ai", subject: "clean logs", run_as: "mcp:ops_ai", run_max: "major", status: "pending",
   requested_by: "kim", requested_ms: 5, decided_by: "", can_decide: true,
 };
 
@@ -29,8 +29,8 @@ describe("incident AI actions in the Decisions Inbox", () => {
     const done = vi.fn();
     render(<ToastProvider><AiActionPane a={pending} onMutated={done} /></ToastProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-    await screen.findByText("AI action approved.");
-    expect(String(fetch.mock.calls[0][0])).toBe("/api/incident-ai-approvals/4/decide");
+    await screen.findByText("Rule action approved.");
+    expect(String(fetch.mock.calls[0][0])).toBe("/api/incident-action-approvals/4/decide");
     expect(done).toHaveBeenCalled();
     cleanup();
     render(<ToastProvider><AiActionPane a={{ ...pending, can_decide: false }} onMutated={done} /></ToastProvider>);

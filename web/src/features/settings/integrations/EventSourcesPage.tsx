@@ -71,7 +71,6 @@ interface DeadEvent {
 interface IncidentStatusResponse {
   processor: {
     enabled: boolean;
-    principal: string;
   };
   queued: number;
   in_open_windows: number;
@@ -117,11 +116,6 @@ interface CreatedEventSource {
   url: string;
   adapter: string;
   secret: string;
-}
-
-interface UserSummary {
-  username: string;
-  disabled?: boolean;
 }
 
 const ALERT_SAMPLES: Record<string, string> = {
@@ -175,7 +169,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
 
   // Processor controls
   const [procEnabled, setProcEnabled] = useState(false);
-  const [procPrincipal, setProcPrincipal] = useState("");
   const [procBusy, setProcBusy] = useState(false);
   const [procErr, setProcErr] = useState<string | null>(null);
 
@@ -236,28 +229,12 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
     queryFn: () => api.get<IncidentStatusResponse>("/api/incident-status"),
   });
 
-  const usersQ = useQuery({
-    queryKey: ["settings", "event-sources", "users"],
-    enabled: canRules,
-    queryFn: () =>
-      api
-        .get<UserSummary[] | { users: UserSummary[] }>("/api/users")
-        .catch(() => [] as UserSummary[]),
-  });
-
   useEffect(() => {
     const pr = statusQ.data?.processor;
     if (pr) {
       setProcEnabled(Boolean(pr.enabled));
-      setProcPrincipal(pr.principal || "");
     }
   }, [statusQ.data?.processor]);
-
-  const activeUsers = useMemo(() => {
-    const raw = usersQ.data;
-    const list = Array.isArray(raw) ? raw : (raw?.users ?? []);
-    return list.filter((u) => !u.disabled).map((u) => u.username);
-  }, [usersQ.data]);
 
   const adapterNames = useMemo(() => {
     const list = (adaptersQ.data?.adapters ?? []).map((a) => a.name);
@@ -288,7 +265,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
     try {
       await api.put("/api/incident-processor", {
         enabled: procEnabled,
-        principal: procPrincipal.trim(),
       });
       toast.push("Incident processor updated.", "ok");
       void qc.invalidateQueries({ queryKey: ["settings", "incident-status"] });
@@ -536,22 +512,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
                 />
                 Processor enabled
               </label>
-              <div className="w-72">
-                <Label htmlFor="event-proc-principal">Acts as principal</Label>
-                <Input
-                  id="event-proc-principal"
-                  list="event-proc-users"
-                  disabled={!canRules}
-                  value={procPrincipal}
-                  onChange={(e) => setProcPrincipal(e.target.value)}
-                  placeholder="user or mcp:token"
-                />
-                <datalist id="event-proc-users">
-                  {activeUsers.map((u) => (
-                    <option key={u} value={u} />
-                  ))}
-                </datalist>
-              </div>
               {canRules && (
                 <Button variant="primary" disabled={procBusy} onClick={() => void saveProcessor()}>
                   {procBusy ? "Saving..." : "Save processor"}

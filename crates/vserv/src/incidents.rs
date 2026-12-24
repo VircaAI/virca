@@ -28,8 +28,8 @@ use virca_incident::incident::{bundle, OpenRule};
 use virca_incident::{rules, Alert, Severity};
 use virca_proto::now_ms;
 
+pub(crate) mod action_approval;
 pub(crate) mod actions;
-pub(crate) mod ai_approval;
 pub(crate) mod intake;
 pub(crate) mod lifecycle;
 pub(crate) mod views;
@@ -109,11 +109,12 @@ CREATE TABLE IF NOT EXISTS event_adapter (
   ms          INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (name, version)
 );
-CREATE TABLE IF NOT EXISTS incident_ai_approval (
+CREATE TABLE IF NOT EXISTS incident_action_approval (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   rule            TEXT NOT NULL,
   sha256          TEXT NOT NULL,
-  guide           TEXT NOT NULL,
+  kind            TEXT NOT NULL,             -- ai | flow
+  subject         TEXT NOT NULL,             -- the AI guide or the ActionFlow name
   run_as          TEXT NOT NULL,
   run_max         TEXT NOT NULL,             -- the Run-as role's run ceiling it approves
   status          TEXT NOT NULL,             -- pending | approved | rejected
@@ -724,9 +725,9 @@ fn current_rules(db: &Connection) -> (i64, String) {
     .unwrap_or((0, DEFAULT_RULES.to_string()))
 }
 
-/// For the setup checklist: (active sources, sources that ever posted, processor on, principal set, rules version).
-pub fn setup_facts(s: &State) -> (i64, i64, bool, bool, i64) {
-    let Ok(st) = store() else { return (0, 0, false, false, 0) };
+/// For the setup checklist: (active sources, sources that ever posted, processor on, rules version).
+pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
+    let Ok(st) = store() else { return (0, 0, false, 0) };
     let db = st.db.lock().unwrap();
     let (n, used): (i64, i64) = db
         .query_row("SELECT COUNT(*), COALESCE(SUM(last_ms > 0), 0) FROM event_source WHERE revoked=0", [], |r| {
@@ -736,7 +737,7 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, bool, i64) {
     let version = current_rules(&db).0;
     drop(db);
     let pr = processor(s);
-    (n, used, pr.enabled, !pr.principal.is_empty(), version)
+    (n, used, pr.enabled, version)
 }
 
 /// Names of the current incident rules that start this ActionFlow.
@@ -780,7 +781,7 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
         }
     }
     // An AI action's Run-as is a token the editor may choose, as for an AI schedule.
-    ai_approval::check_actions(s, p, &parsed)?;
+    action_approval::check_actions(s, p, &parsed)?;
     let st = store()?;
     let db = st.db.lock().unwrap();
     db.execute(
@@ -789,7 +790,7 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
     )
     .map_err(db_err)?;
     let v = db.last_insert_rowid();
-    let waiting = ai_approval::request_missing(s, &db, p, &parsed);
+    let waiting = action_approval::request_missing(s, &db, p, &parsed);
     s.store.audit(&p.who(), "incident.rules.save", &format!("v{v}"), note, now_ms());
     Ok(json!({"version": v, "approvals_requested": waiting}))
 }
@@ -833,13 +834,12 @@ struct DecideBody {
     note: String,
 }
 
+/// Whether queued events are processed. Rule actions act as their own Run-as tokens, never as the
+/// processor.
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 struct ProcessorSetting {
     #[serde(default)]
     enabled: bool,
-    /// The principal its rules act as (`user` or `mcp:<token>`), e.g. an AI token with ai-operator.
-    #[serde(default)]
-    principal: String,
 }
 
 fn processor(s: &State) -> ProcessorSetting {
@@ -853,18 +853,11 @@ pub(crate) fn processor_on(s: &State) -> bool {
 
 fn set_processor(s: &State, p: &Principal, b: &ProcessorSetting) -> ApiResult<Value> {
     p.need("incident.rules")?;
-    let principal = b.principal.trim().to_string();
-    if b.enabled && principal.is_empty() {
-        return Err(err(StatusCode::BAD_REQUEST, "choose the principal the processor acts as"));
-    }
-    if !principal.is_empty() && !crate::notify::principal_exists(s, &principal) {
-        return Err(err(StatusCode::BAD_REQUEST, format!("no user or token {principal}")));
-    }
-    let v = ProcessorSetting { enabled: b.enabled, principal };
+    let v = ProcessorSetting { enabled: b.enabled };
     s.store
         .set_setting(PROCESSOR_SETTING, &serde_json::to_string(&v).unwrap_or_default(), &p.who(), now_ms())
         .map_err(db_err)?;
-    s.store.audit(&p.who(), "incident.processor", &v.principal, if v.enabled { "on" } else { "off" }, now_ms());
+    s.store.audit(&p.who(), "incident.processor", "", if v.enabled { "on" } else { "off" }, now_ms());
     Ok(json!(v))
 }
 
@@ -1104,7 +1097,7 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     let started = Instant::now();
     let c = st.conf.clone();
     let parsed = parse_queue(st, &c)?;
-    let made = close_windows(s, st, &c, &setting, now)?;
+    let made = close_windows(s, st, &c, now)?;
     purge(st, &c, now);
     let x = stats();
     x.last_tick_ms.store(now as u64, Ordering::Relaxed);
@@ -1202,7 +1195,7 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
 /// A received alert: item id, the alert, received ms.
 type Item = (i64, Alert, i64);
 
-fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, now: i64) -> anyhow::Result<u64> {
+fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u64> {
     let w = c.window_ms();
     let windows: Vec<i64> = {
         let db = st.db.lock().unwrap();
@@ -1260,7 +1253,7 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
             let opens = b.opens(rule_for);
             let hit: Vec<&rules::Rule> = if opens { rules::matching(&rules, &b, minute) } else { Vec::new() };
             let notify = opens && (hit.is_empty() || hit.iter().any(|r| r.actions.iter().any(|a| a.notify.is_some())));
-            let id = save_incident(st, c, &b, win, opens, &hit, setting, now)?;
+            let id = save_incident(st, c, &b, win, opens, &hit, now)?;
             made_for.insert(b.group_key.clone(), id);
             if opens {
                 made += 1;
@@ -1305,7 +1298,6 @@ fn save_incident(
     win: i64,
     opened: bool,
     hit: &[&rules::Rule],
-    setting: &ProcessorSetting,
     now: i64,
 ) -> anyhow::Result<i64> {
     let db = st.db.lock().unwrap();
@@ -1366,14 +1358,14 @@ fn save_incident(
             log("rule", "no rule matched: default notify".into());
         }
         for r in hit {
-            // Flows run as the processor's principal; an AI action as its own run_as token.
+            // Flows and AI actions run as their own Run-as tokens.
             let acts: Vec<String> = r
                 .actions
                 .iter()
-                .map(|a| match (a.kind(), a.ai_action()) {
-                    ("ai", Some(ai)) => format!("ai (as {})", ai.run_as()),
-                    ("flow", _) => format!("flow (as {})", setting.principal),
-                    (k, _) => k.to_string(),
+                .map(|a| match (a.ai_action(), a.flow_action()) {
+                    (Some(ai), _) => format!("ai (as {})", ai.run_as()),
+                    (_, Some(f)) => format!("flow {} (as {})", f.name, f.run_as()),
+                    _ => a.kind().to_string(),
                 })
                 .collect();
             log("rule", format!("{} -> {}", r.name, acts.join(", ")));
@@ -1546,12 +1538,12 @@ pub fn mcp_tools() -> Vec<Value> {
         t("get_event_adapter", "One adapter definition with its YAML and versions.", json!({"name": s}), &["name"]),
         t("put_event_adapter", "Save a new version of an adapter definition (YAML; its name must match). Needs event.manage. Try it first with test_event_adapter.", json!({"name": s, "yaml": s}), &["name", "yaml"]),
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
-        t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off, principal).", json!({}), &[]),
-        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide} (the AI agent handles the incident with this guide). flow and ai run as the processor principal under its approval lines, at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
+        t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
+        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
         t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
-        t("get_incident_status", "The incident processor: on/off and principal, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
+        t("get_incident_status", "The incident processor: on/off, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
         t("list_incidents", "Incidents (alerts of one time window with the same group key), newest first: title, highest severity, count, sources, matched rules, whether it was notified, what its flow / ai actions did, chain (root/prev). Filters: from_ms, to_ms, q (host, group key or title text), source, severity (at least), opened (true hides record-only bundles). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}}), &[]),
         t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, group key, fingerprint, window, and what became of each (incident #n, below the open level, no group key, still in its window). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
         t("resolve_incident", "Close an open incident (you checked and the problem is gone, or it needs no more work). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
@@ -1559,7 +1551,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("get_incident_record", "One incident: members (alert texts are data), timeline, flow / ai actions and results, chain (prev_id, next_id) and the raw bodies still kept (event.raw.keep.days). Read only.", json!({"id": n}), &["id"]),
         t("create_event_source", "Make an event source for one monitoring system (channel: webhook, the only one now; config for webhook: {secret?} for HMAC signatures; adapter: alertmanager, grafana, whatap, generic or a custom one; overrides: rate_per_sec, rate_burst, group_by, fingerprint_by, open_level, min_count). Returns its URL and token once: give both to the person to enter in the monitoring system (WhaTap: token as a user header Authorization: Bearer <token>), do not store or repeat the token. Needs event.manage.", json!({"name": s, "adapter": s, "channel": s, "config": {"type": "object"}, "overrides": {"type": "object"}}), &["name", "adapter"]),
         t("revoke_event_source", "Revoke an event source: its channel stops taking events at once (webhook: the token is refused). Needs event.manage.", json!({"name": s}), &["name"]),
-        t("set_incident_processor", "Turn the incident processor on or off and choose the principal its rules act as (a user or mcp:<token>, e.g. an AI token with the ai-operator role). Needs incident.rules.", json!({"enabled": {"type": "boolean"}, "principal": s}), &["enabled"]),
+        t("set_incident_processor", "Turn the incident processor on or off. Rule actions run as their own run_as tokens. Needs incident.rules.", json!({"enabled": {"type": "boolean"}}), &["enabled"]),
         t("reprocess_dead_events", "Put dead events (bodies the adapter could not read event.retry.max times) back in the queue: one by id, or all when id is left out. Needs event.manage.", json!({"id": n}), &[]),
     ]
 }
@@ -1689,11 +1681,11 @@ pub fn routes() -> Router<Arc<State>> {
             }),
         )
         .route("/api/incident-rules/history", get(|a: Auth| async move { rules_history(&(&a).into()).map(Json) }))
-        .route("/api/incident-ai-approvals", get(|a: Auth| async move { ai_approval::list(&(&a).into()).map(Json) }))
+        .route("/api/incident-action-approvals", get(|a: Auth| async move { action_approval::list(&(&a).into()).map(Json) }))
         .route(
-            "/api/incident-ai-approvals/:id/decide",
+            "/api/incident-action-approvals/:id/decide",
             post(|AxState(s): S, a: Auth, Path(id): Path<i64>, Json(b): Json<DecideBody>| async move {
-                ai_approval::decide(&s, &(&a).into(), id, b.approve, &b.note).map(Json)
+                action_approval::decide(&s, &(&a).into(), id, b.approve, &b.note).map(Json)
             }),
         )
         .route(
@@ -1794,7 +1786,7 @@ mod tests {
             },
         )
         .unwrap();
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
         let t0 = 1_800_000_000_000i64;
         let wt = json!({"pcode": "1", "oid": "9", "oname": "web1", "title": "CPU high", "level": "Critical", "status": "on", "metricName": "cpu"});
         let am = json!({"groupKey": "g", "commonLabels": {}, "alerts": [{"status": "firing", "labels": {"alertname": "HostDiskFull", "instance": "web1:9100"}, "annotations": {}, "startsAt": "2026-12-09T17:29:59Z", "fingerprint": "f"}]});
@@ -1989,7 +1981,7 @@ mod tests {
             },
         )
         .unwrap();
-        set_processor(s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(s, &admin, &ProcessorSetting { enabled: true }).unwrap();
         // The token AI actions in the test rules act as (run_as: boss_ai), owned by boss.
         // Its role has admin's permissions but runs only up to normal, the no-approval level, so the
         // test rules need no registration approval.
@@ -2014,7 +2006,7 @@ mod tests {
     }
 
     fn st_clear_ai_approvals() {
-        STORE.get().unwrap().db.lock().unwrap().execute("DELETE FROM incident_ai_approval", []).unwrap();
+        STORE.get().unwrap().db.lock().unwrap().execute("DELETE FROM incident_action_approval", []).unwrap();
     }
 
     #[test]
@@ -2062,11 +2054,11 @@ mod tests {
         let aid = st.db.lock().unwrap().last_insert_rowid();
         let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
         assert!(e.contains("waiting for approval"), "{e}");
-        let id = ai_approval::list(&admin).unwrap()["approvals"][0]["id"].as_i64().unwrap();
+        let id = action_approval::list(&admin).unwrap()["approvals"][0]["id"].as_i64().unwrap();
         // A viewer cannot decide; boss (admin, self.decide) can.
         let viewer = Principal::for_test(&s, "vee", "viewer", false);
-        assert_eq!(ai_approval::decide(&s, &viewer, id, true, "").unwrap_err().0, StatusCode::FORBIDDEN);
-        ai_approval::decide(&s, &admin, id, true, "").unwrap();
+        assert_eq!(action_approval::decide(&s, &viewer, id, true, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        action_approval::decide(&s, &admin, id, true, "").unwrap();
 
         let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
         assert_eq!(p.mcp_audit_actor(), "mcp:inc_ai (incident #9, ai agent)");
@@ -2128,9 +2120,9 @@ mod tests {
         let check = || actions::incident_run_principal(&s, aid, "mcp:boss_ai", 7);
         assert!(check().is_ok());
 
-        set_processor(&s, &admin, &ProcessorSetting { enabled: false, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: false }).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("processor is off")));
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
 
         // The token's owner disabled: the token cannot act.
         s.store.update_user("boss", None, None, Some(true)).unwrap();
@@ -2159,7 +2151,8 @@ mod tests {
     fn flow_action_runs_once_per_rerun_window_and_reports_failure() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: fix\n  when: {}\n  do:\n    - flow: {name: no_such_flow}\n");
+        let (admin, t0) =
+            fresh(&s, "- name: fix\n  when: {}\n  do:\n    - flow: {name: no_such_flow, run_as: boss_ai}\n");
         incident_at(&s, t0, "Critical");
         incident_at(&s, t0 + 120_000, "Critical");
         let rows = action_rows();
@@ -2167,7 +2160,7 @@ mod tests {
         assert_eq!(rows[0].1, "queued");
         assert_eq!(rows[1].1, "skipped");
         assert!(rows[1].2.contains("rerun window"), "{rows:?}");
-        // The action loop starts the flow as the processor's principal; a missing flow fails and says so.
+        // The action loop starts the flow as its Run-as token; a missing flow fails and says so.
         actions::pass(&s, now_ms()).unwrap();
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
@@ -2198,6 +2191,64 @@ mod tests {
             }
         }
         assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
+    }
+
+    /// A flow action runs as its Run-as token, capped by the token role's run ceiling, with the same
+    /// registration approval as an AI action; its start is audited as the token for the incident.
+    #[test]
+    fn a_flow_action_runs_as_its_run_as_token_within_its_role_s_run_ceiling() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(&s, "[]\n");
+        st_clear_ai_approvals();
+        let src =
+            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
+        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
+        let yaml = "- name: tri\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
+        let v = put_rules(&s, &admin, yaml, "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty(), "run_max normal: no approval");
+        incident_at(&s, t0, "Critical");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        actions::pass(&s, now_ms()).unwrap();
+        let rows = action_rows();
+        assert_eq!(rows[0].1, "running", "{rows:?}");
+        let rec = incident_one(&s, &admin, rows[0].0).unwrap();
+        assert!(rec["timeline"].to_string().contains("flow triage (as mcp:boss_ai)"), "{}", rec["timeline"]);
+        assert!(rec["timeline"].to_string().contains("started as mcp:boss_ai"), "{}", rec["timeline"]);
+        let actor: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT actor FROM audit_log WHERE action='incident.flow' ORDER BY id DESC LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(actor, format!("mcp:boss_ai (incident #{}, flow)", rows[0].0));
+
+        // Above the no-approval level: approval asked on save, in the same list as AI actions.
+        let set_run_max = |m: &str| {
+            s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?1 WHERE name='boss-ai'", [m]).unwrap();
+        };
+        set_run_max("major");
+        let v = put_rules(&s, &admin, yaml, "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["kind"], "flow");
+        assert_eq!(v["approvals_requested"][0]["subject"], "triage");
+        let act = action_approval::Act::flow(&rules::parse(yaml).unwrap()[0].actions[0].flow_action().unwrap());
+        let gate = || action_approval::missing(&s, &STORE.get().unwrap().db.lock().unwrap(), "tri", &act);
+        assert!(gate().unwrap().starts_with("waiting for approval: the flow triage"), "{:?}", gate());
+        let list = action_approval::list(&admin).unwrap();
+        assert_eq!(list["approvals"][0]["kind"], "flow");
+        action_approval::decide(&s, &admin, list["approvals"][0]["id"].as_i64().unwrap(), true, "").unwrap();
+        assert_eq!(gate(), None);
+        set_run_max("minor");
+        assert_eq!(gate(), None, "a lowered ceiling keeps the approval");
+        set_run_max("critical");
+        assert!(gate().unwrap().starts_with("approval_expired"), "a raised ceiling expires it");
+        set_run_max("normal");
     }
 
     /// Configures a local model (no call is made unless a test runs the job).
@@ -2396,7 +2447,7 @@ mod tests {
         incident_at(&s, t0, "Critical");
         incident_at(&s, t0 + 120_000, "Warning");
         let before = action_rows().len();
-        let v = actions::preview("- name: crit\n  when: {severity: {at_least: critical}}\n  do: [{flow: {name: x}}]\n- name: rest\n  when: {}\n  do: [{record: {}}]\n").unwrap();
+        let v = actions::preview("- name: crit\n  when: {severity: {at_least: critical}}\n  do: [{flow: {name: x, run_as: boss_ai}}]\n- name: rest\n  when: {}\n  do: [{record: {}}]\n").unwrap();
         assert_eq!(v["incidents_checked"], json!(2));
         assert_eq!(v["rules"][0]["incidents"], json!(1));
         assert_eq!(v["rules"][0]["would"], json!(["flow x"]));
@@ -2498,10 +2549,10 @@ mod tests {
             .is_err());
     }
 
-    /// Incident rules and the processor keep the existence check: a disabled, expired or
+    /// Incident rule destinations keep the existence check: a disabled, expired or
     /// owner-inactive principal is accepted (it may be renewed), a revoked or unknown one is refused.
     #[test]
-    fn incident_destinations_and_processor_only_need_an_existing_principal() {
+    fn incident_destinations_only_need_an_existing_principal() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let admin = Principal::for_test(&s, "boss", "admin", false);
@@ -2533,19 +2584,11 @@ mod tests {
         ] {
             let v = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_or_else(|e| panic!("{who}: {}", e.1));
             ok_versions.push(v["version"].as_i64().unwrap());
-            set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: who.into() })
-                .unwrap_or_else(|e| panic!("processor {who}: {}", e.1));
         }
         for (kind, who) in [("mcp", "mcp:rev"), ("slack_dm", "ghost"), ("mcp", "mcp:nobody")] {
             let e = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_err();
             assert!(e.0 == StatusCode::BAD_REQUEST && e.1.contains("no user or token"), "{who}: {}", e.1);
-            let e = set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: who.into() }).unwrap_err();
-            assert!(e.0 == StatusCode::BAD_REQUEST && e.1.contains("no user or token"), "processor {who}: {}", e.1);
         }
-        // A processor that is turned off still names an existing principal.
-        let e =
-            set_processor(&s, &admin, &ProcessorSetting { enabled: false, principal: "mcp:rev".into() }).unwrap_err();
-        assert!(e.1.contains("no user or token"), "{}", e.1);
         // Reverting to a saved version runs the same check: still accepted for an inactive principal,
         // refused once the token it names is revoked.
         for v in &ok_versions {
@@ -2583,10 +2626,10 @@ mod tests {
             "",
         )
         .unwrap();
-        let pending = ai_approval::list(&admin).unwrap();
+        let pending = action_approval::list(&admin).unwrap();
         let id = pending["approvals"][0]["id"].as_i64().expect("approval requested on save");
         assert_eq!(pending["approvals"][0]["status"], "pending");
-        ai_approval::decide(&s, &admin, id, true, "ok").unwrap();
+        action_approval::decide(&s, &admin, id, true, "ok").unwrap();
 
         // Register a host + an actionbook of severity major (above the default no-approval level):
         // within the rule's cap it starts without a per-run approval, and `link_run` records it.

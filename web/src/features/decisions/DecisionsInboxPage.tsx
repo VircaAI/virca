@@ -104,7 +104,7 @@ export function normalizeDecisionItems(input: {
       key: `ai_action:${a.id}`,
       kind: "ai_action",
       id: String(a.id),
-      title: `AI action of ${a.rule}`,
+      title: a.kind === "flow" ? `Flow ${a.subject} of ${a.rule}` : `AI action of ${a.rule}`,
       subtitle: `as ${a.run_as} · up to ${a.run_max}`,
       status: a.status,
       severity: a.run_max,
@@ -220,7 +220,7 @@ const KIND_LABELS: Record<DecisionKind, string> = {
   deploy: "Deploy",
   function_request: "Function",
   proposal: "Proposal",
-  ai_action: "AI action",
+  ai_action: "Rule action",
 };
 
 export function DecisionsInboxPage({ me, route }: RoutePageProps) {
@@ -284,8 +284,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
   });
 
   const aiActionsQ = useQuery({
-    queryKey: ["decisions", "incident-ai-approvals"],
-    queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-ai-approvals"),
+    queryKey: ["decisions", "incident-action-approvals"],
+    queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-action-approvals"),
     enabled: canView && me.permissions.includes("incident.view"),
   });
 
@@ -447,7 +447,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     { id: "deploy", label: "Deploys" },
     { id: "function_request", label: "Functions" },
     { id: "proposal", label: "Proposals" },
-    ...(me.permissions.includes("incident.view") ? [{ id: "ai_action" as const, label: "AI actions" }] : []),
+    ...(me.permissions.includes("incident.view") ? [{ id: "ai_action" as const, label: "Rule actions" }] : []),
   ];
 
   const directTarget =

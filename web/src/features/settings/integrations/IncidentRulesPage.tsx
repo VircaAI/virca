@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Eye, History, Play, RotateCcw, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../../api/client";
 import type { MeResponse } from "../../../api/types";
 import {
@@ -14,7 +14,7 @@ import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
 import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
-import { FieldError, Input, Label } from "../../../components/ui/Input";
+import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
@@ -23,7 +23,9 @@ import { RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
 interface AiApproval {
   id: number;
   rule: string;
-  guide: string;
+  kind: "ai" | "flow";
+  /** The AI guide or the ActionFlow name. */
+  subject: string;
   run_as: string;
   /** The Run-as role's run ceiling this approval covers. */
   run_max: string;
@@ -40,48 +42,73 @@ export function aiActionYaml(guide: string, runAs: string): string {
   return `    - ai: {${parts.join(", ")}}`;
 }
 
-/** Builds an AI action with the same Run as choice as an AI schedule. */
-function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: string) => void }) {
+/** The YAML of one flow action, ready to paste under a rule's `do:`. */
+export function flowActionYaml(name: string, runAs: string): string {
+  const parts = [`name: ${name.trim() || "my_flow"}`];
+  if (runAs.trim()) parts.push(`run_as: ${runAs.trim()}`);
+  return `    - flow: {${parts.join(", ")}}`;
+}
+
+/** Builds an AI or flow action; both act as a Run-as token, the same choice as an AI schedule. */
+function ActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: string) => void }) {
   const { tokens, canManageTokens } = useRunAsTokens(me);
+  const [kind, setKind] = useState<"ai" | "flow">("ai");
   const [guide, setGuide] = useState("");
+  const [flow, setFlow] = useState("");
   const [runAs, setRunAs] = useState("");
   useEffect(() => {
     if (!runAs && tokens.length > 0) setRunAs(tokens[0].name);
   }, [runAs, tokens]);
+  const line = kind === "ai" ? aiActionYaml(guide, runAs) : flowActionYaml(flow, runAs);
   return (
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>AI action</CardTitle>
+          <CardTitle>AI or flow action</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            An <code className="font-mono">ai</code> action hands the incident to the AI agent. Like an AI schedule, it acts
-            as a Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to that role's
-            run ceiling.
+            An <code className="font-mono">ai</code> action hands the incident to the AI agent; a{" "}
+            <code className="font-mono">flow</code> action runs a reviewed ActionFlow with the incident as data. Both act as a
+            Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to that role's run
+            ceiling.
           </p>
         </div>
       </CardHeader>
       <CardBody className="grid gap-3 md:grid-cols-3">
         <div>
-          <Label htmlFor="ai-guide">Guide</Label>
-          <Input id="ai-guide" value={guide} placeholder="Find what fills the disk; clean rotated logs only." onChange={(e) => setGuide(e.target.value)} />
+          <Label htmlFor="act-kind">Action</Label>
+          <Select id="act-kind" value={kind} onChange={(e) => setKind(e.target.value as "ai" | "flow")}>
+            <option value="ai">AI agent</option>
+            <option value="flow">ActionFlow</option>
+          </Select>
         </div>
-        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="rule's AI action" />
+        {kind === "ai" ? (
+          <div>
+            <Label htmlFor="ai-guide">Guide</Label>
+            <Input id="ai-guide" value={guide} placeholder="Find what fills the disk; clean rotated logs only." onChange={(e) => setGuide(e.target.value)} />
+          </div>
+        ) : (
+          <div>
+            <Label htmlFor="flow-name">ActionFlow</Label>
+            <Input id="flow-name" value={flow} placeholder="disk_triage" onChange={(e) => setFlow(e.target.value)} />
+          </div>
+        )}
+        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="rule action" />
         <div className="md:col-span-3 flex flex-wrap items-center gap-2">
-          <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{aiActionYaml(guide, runAs)}</code>
-          <Button size="sm" onClick={() => onInsert(aiActionYaml(guide, runAs))}>Add to the end of the rules</Button>
+          <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{line}</code>
+          <Button size="sm" onClick={() => onInsert(line)}>Add to the end of the rules</Button>
         </div>
       </CardBody>
     </Card>
   );
 }
 
-/** AI actions waiting for approval (Run-as run ceiling above the approval-free level), and the last decided. */
+/** AI and flow actions waiting for approval (Run-as run ceiling above the approval-free level), and the last decided. */
 export function AiApprovals({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({
-    queryKey: ["settings", "incident-ai-approvals"],
-    queryFn: () => api.get<{ approvals: AiApproval[] }>("/api/incident-ai-approvals"),
+    queryKey: ["settings", "incident-action-approvals"],
+    queryFn: () => api.get<{ approvals: AiApproval[] }>("/api/incident-action-approvals"),
   });
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -92,9 +119,9 @@ export function AiApprovals({ me }: { me: MeResponse }) {
     setBusy(id);
     setError("");
     try {
-      await api.post(`/api/incident-ai-approvals/${id}/decide`, { approve, note: "" });
-      toast.push(approve ? "AI action approved." : "AI action rejected.", "ok");
-      void qc.invalidateQueries({ queryKey: ["settings", "incident-ai-approvals"] });
+      await api.post(`/api/incident-action-approvals/${id}/decide`, { approve, note: "" });
+      toast.push(approve ? "Rule action approved." : "Rule action rejected.", "ok");
+      void qc.invalidateQueries({ queryKey: ["settings", "incident-action-approvals"] });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -105,25 +132,25 @@ export function AiApprovals({ me }: { me: MeResponse }) {
     <Card>
       <CardHeader>
         <div>
-          <CardTitle>AI action approvals</CardTitle>
+          <CardTitle>Rule action approvals</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            An AI action whose Run-as role runs above the approval-free level runs only once a person approves it; changing
-            its guide or Run as, or raising that role's run ceiling, asks again.
+            An AI or flow action whose Run-as role runs above the approval-free level runs only once a person approves it;
+            changing its guide, flow or Run as, or raising that role's run ceiling, asks again.
           </p>
         </div>
       </CardHeader>
       <CardBody className="p-0">
         <FieldError message={error} />
-        <div className="overflow-x-auto" role="region" aria-label="AI action approvals" tabIndex={0}>
+        <div className="overflow-x-auto" role="region" aria-label="Rule action approvals" tabIndex={0}>
           <table className="virca-table">
-            <thead><tr><th>Rule</th><th>Run as</th><th>Runs up to</th><th>Guide</th><th>Asked by</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Rule</th><th>Run as</th><th>Runs up to</th><th>Action</th><th>Asked by</th><th>Status</th><th /></tr></thead>
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id}>
                   <td className="font-mono text-xs">{a.rule}</td>
                   <td>{a.run_as}</td>
                   <td>{a.run_max}</td>
-                  <td className="[overflow-wrap:anywhere]">{a.guide}</td>
+                  <td className="[overflow-wrap:anywhere]">{a.kind === "flow" ? `flow ${a.subject}` : `ai: ${a.subject}`}</td>
                   <td>{a.requested_by} · {ago(a.requested_ms)}</td>
                   <td><Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge></td>
                   <td className="whitespace-nowrap text-right">
@@ -149,7 +176,6 @@ interface IncidentRulesResponse {
   yaml: string;
   processor: {
     enabled: boolean;
-    principal: string;
   };
 }
 
@@ -176,11 +202,6 @@ interface IncidentPreviewResponse {
   note: string;
 }
 
-interface UserSummary {
-  username: string;
-  disabled?: boolean;
-}
-
 const RULE_SYNTAX_EXAMPLE = `- name: disk-full-on-db
   when:
     name: "HostDisk*|DiskUsage*"     # glob, | between alternatives
@@ -191,7 +212,7 @@ const RULE_SYNTAX_EXAMPLE = `- name: disk-full-on-db
     time: {from: "09:00", to: "18:00"}
   do:
     - notify: {}
-    - flow: {name: disk_triage, params: {mode: quick}}
+    - flow: {name: disk_triage, run_as: ops_ai, params: {mode: quick}}
     - ai: {guide: "Find what fills the disk. Clean only rotated logs older than 7 days.", run_as: ops_ai}
   continue: false`;
 
@@ -201,7 +222,6 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
   const canEdit = me.permissions.includes("incident.rules");
 
   const [procEnabled, setProcEnabled] = useState(false);
-  const [procPrincipal, setProcPrincipal] = useState("");
   const [procBusy, setProcBusy] = useState(false);
   const [procErr, setProcErr] = useState<string | null>(null);
 
@@ -232,31 +252,15 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
         .catch(() => ({ history: [] as IncidentRulesHistoryEntry[] })),
   });
 
-  const usersQ = useQuery({
-    queryKey: ["settings", "incident-rules", "users"],
-    enabled: canEdit,
-    queryFn: () =>
-      api
-        .get<UserSummary[] | { users: UserSummary[] }>("/api/users")
-        .catch(() => [] as UserSummary[]),
-  });
-
   useEffect(() => {
     const r = rulesQ.data;
     if (!r) return;
     setYaml(r.yaml || "");
     setProcEnabled(Boolean(r.processor?.enabled));
-    setProcPrincipal(r.processor?.principal || "");
     setDiagnostics([]);
     setRulesErr(null);
     setValidationOk(null);
   }, [rulesQ.data]);
-
-  const activeUsers = useMemo(() => {
-    const raw = usersQ.data;
-    const list = Array.isArray(raw) ? raw : (raw?.users ?? []);
-    return list.filter((u) => !u.disabled).map((u) => u.username);
-  }, [usersQ.data]);
 
   function refreshAll() {
     void qc.invalidateQueries({ queryKey: ["settings", "incident-rules"] });
@@ -269,7 +273,6 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
     try {
       await api.put("/api/incident-processor", {
         enabled: procEnabled,
-        principal: procPrincipal.trim(),
       });
       toast.push("Incident processor saved.", "ok");
       refreshAll();
@@ -330,7 +333,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
         `Saved incident rules v${res.version}.${asked.length ? ` Approval asked for the AI action of ${asked.map((a) => a.rule).join(", ")}.` : ""}`,
         "ok",
       );
-      void qc.invalidateQueries({ queryKey: ["settings", "incident-ai-approvals"] });
+      void qc.invalidateQueries({ queryKey: ["settings", "incident-action-approvals"] });
       refreshAll();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save incident rules";
@@ -399,7 +402,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
                 Bundles alerts per time window by group key and checks rules top-down (first match
                 wins unless <code className="font-mono">continue: true</code>). Flow and AI actions
-                run as the processor principal under its approval lines.
+                run as their own Run-as token: its role decides what they may do.
               </p>
             </div>
           </div>
@@ -423,22 +426,6 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
               />
               Processor on
             </label>
-            <div className="w-80">
-              <Label htmlFor="ir-proc-principal">Acts as principal</Label>
-              <Input
-                id="ir-proc-principal"
-                list="ir-proc-users"
-                disabled={!canEdit}
-                value={procPrincipal}
-                onChange={(e) => setProcPrincipal(e.target.value)}
-                placeholder="user or mcp:token (e.g. an AI token with ai-operator)"
-              />
-              <datalist id="ir-proc-users">
-                {activeUsers.map((u) => (
-                  <option key={u} value={u} />
-                ))}
-              </datalist>
-            </div>
             {canEdit && (
               <Button variant="primary" disabled={procBusy} onClick={() => void saveProcessor()}>
                 {procBusy ? "Saving..." : "Save processor"}
@@ -450,7 +437,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
       </Card>
 
       <AiApprovals me={me} />
-      {canEdit && <AiActionBuilder me={me} onInsert={(line) => setYaml((y) => `${y.replace(/\s*$/, "")}\n${line}\n`)} />}
+      {canEdit && <ActionBuilder me={me} onInsert={(line) => setYaml((y) => `${y.replace(/\s*$/, "")}\n${line}\n`)} />}
 
       <Card>
         <CardHeader>
@@ -473,8 +460,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
           <LazyCodeEditor
             dirty={
               yaml !== (rulesQ.data?.yaml ?? "") || !!note ||
-              procEnabled !== Boolean(rulesQ.data?.processor?.enabled) ||
-              procPrincipal !== (rulesQ.data?.processor?.principal ?? "")
+              procEnabled !== Boolean(rulesQ.data?.processor?.enabled)
             }
             value={yaml}
             onChange={(val) => {

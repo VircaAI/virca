@@ -2,13 +2,14 @@
 
 //! Rule actions that do work (docs/incidents.md): `flow` runs a reviewed ActionFlow with the
 //! incident as data, `ai` hands the incident to the built-in AI agent (VSERV calling the model of
-//! the `incident_remediate` route), which continues one conversation per group key. Both act as the incident processor's principal, under its permissions
-//! and approval lines. Results go to the incident's timeline and, as notification `incident.handled`,
-//! to the incident's Slack thread.
+//! the `incident_remediate` route), which continues one conversation per group key. Each acts as
+//! its own Run-as MCP token (`run_as`, required): that token's role decides what it may do, and its
+//! run ceiling (`run_max`) caps what it may start (see [`super::action_approval`]). Results go to the
+//! incident's timeline and, as notification `incident.handled`, to the incident's Slack thread.
 //!
-//! The AI agent acts as the processor principal bound to that incident while it handles it: the
-//! incident tools (`get_incident`, `note_incident`, `complete_incident`) work, and every other tool
-//! works under the processor principal's permissions, its runs linked to the incident.
+//! The AI agent acts as its Run-as token bound to that incident while it handles it: the incident
+//! tools (`get_incident`, `note_incident`, `complete_incident`) work, and every other tool works
+//! under the token role's permissions, its runs linked to the incident.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -99,17 +100,9 @@ pub(super) fn queue(
 
 // ---- the principal ----------------------------------------------------------------------------
 
-/// The incident processor's principal (`user` or `mcp:<token>`) as it stands now.
+/// An action's Run-as token (`mcp:<token>`) as it stands now.
 pub(super) fn acting(s: &State, who: &str) -> Result<Principal, String> {
-    Principal::load(s, who).map_err(
-        |e| {
-            if who.starts_with("mcp:") {
-                format!("the incident processor's {e}")
-            } else {
-                e
-            }
-        },
-    )
+    Principal::load(s, who).map_err(|e| format!("Run-as {who}: {e}"))
 }
 
 // ---- incident data ----------------------------------------------------------------------------
@@ -256,15 +249,14 @@ pub fn spawn(s: Arc<State>) {
 /// Starts queued flows and follows started ones. Public for tests.
 pub fn pass(s: &Arc<State>, now: i64) -> anyhow::Result<()> {
     let Some(st) = STORE.get() else { return Ok(()) };
-    let setting = processor(s);
-    if setting.enabled {
-        start_flows(s, st, &setting, now)?;
+    if processor(s).enabled {
+        start_flows(s, st, now)?;
     }
     follow(s, st, now)?;
     Ok(())
 }
 
-fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64) -> anyhow::Result<()> {
+fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<()> {
     let queued: Vec<(i64, i64, String, String)> = {
         let db = st.db.lock().unwrap();
         let busy: i64 = db.query_row(
@@ -286,13 +278,24 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
                 continue;
             }
         };
-        let p = match acting(s, &setting.principal) {
-            Ok(p) => p,
+        let run_as = f.run_as();
+        if run_as.is_empty() {
+            fail(s, st, aid, &inc, &format!("flow {} names no run_as token", f.name), now);
+            continue;
+        }
+        let p = match acting(s, &run_as) {
+            Ok(p) => capped_principal(p, &rule),
             Err(why) => {
                 fail(s, st, aid, &inc, &why, now);
                 continue;
             }
         };
+        let gate =
+            super::action_approval::missing(s, &st.db.lock().unwrap(), &rule, &super::action_approval::Act::flow(&f));
+        if let Some(why) = gate {
+            fail(s, st, aid, &inc, &why, now);
+            continue;
+        }
         let mut params = f.params.clone();
         params.insert("incident".into(), incident_value(&inc).to_string());
         params.insert("incident_id".into(), inc.id.to_string());
@@ -307,6 +310,11 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
         }
         let purpose = format!("alert incident #{} (rule {rule}): {}", inc.id, inc.title);
         let res = crate::api_ops::run_flow(s, &p, &f.name, params, &purpose);
+        let outcome = match &res {
+            Ok(v) => v["fw_exid"].as_str().map(|r| format!("run {r}")).unwrap_or_else(|| "approval".into()),
+            Err(e) => format!("refused: {}", e.1),
+        };
+        s.store.audit(&format!("{} (incident #{}, flow)", p.who(), inc.id), "incident.flow", &f.name, &outcome, now);
         let db = st.db.lock().unwrap();
         match res {
             Ok(v) if v["fw_exid"].is_string() => {
@@ -525,27 +533,10 @@ fn ai_setup(st: &Store, aid: i64) -> Option<(String, rules::AiAction, String)> {
     (!who.is_empty()).then_some((rule, a, who))
 }
 
-/// Why the action may not run yet: a Run-as run ceiling above the no-approval level not approved
-/// (or approved for a lower ceiling).
+/// Why the AI action may not run yet: a Run-as run ceiling above the no-approval level not
+/// approved (or approved for a lower ceiling).
 fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> Option<String> {
-    if !super::ai_approval::needs_approval(s, a) {
-        return None;
-    }
-    let max = super::ai_approval::run_max(s, a)?;
-    let sha = super::ai_approval::action_sha256(rule, a);
-    let had = super::ai_approval::approved_max(&st.db.lock().unwrap(), rule, &sha);
-    match had {
-        Some(m) if m >= max => None,
-        Some(m) => Some(format!(
-            "approval_expired: the run ceiling of the Run-as role rose to {} (approved up to {}); a person approves it again in the Decisions Inbox",
-            max.as_str(),
-            m.as_str()
-        )),
-        None => Some(format!(
-            "waiting for approval: the AI action of rule {rule} may run up to {} (its Run-as role's run ceiling), above the no-approval level; a person approves it in the Decisions Inbox",
-            max.as_str()
-        )),
-    }
+    super::action_approval::missing(s, &st.db.lock().unwrap(), rule, &super::action_approval::Act::ai(a))
 }
 
 pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
@@ -584,7 +575,9 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     };
     // Within action.ai.session.hours the same group key continues its conversation.
     let continuing = last > 0 && now - last < c.ai_session_hours * 3_600_000;
-    let runs_up_to = super::ai_approval::run_max(s, &a).map(|m| m.as_str()).unwrap_or("nothing: its role cannot run");
+    let runs_up_to = super::action_approval::run_max(s, &super::action_approval::Act::ai(&a))
+        .map(|m| m.as_str())
+        .unwrap_or("nothing: its role cannot run");
     let db = st.db.lock().unwrap();
     db.execute("UPDATE incident_action SET status='running', started_ms=?2 WHERE id=?1", params![aid, now]).ok()?;
     state_set(&db, &format!("ai_last:{gk}"), &now.to_string());
@@ -610,7 +603,7 @@ fn still_running(st: &Store, aid: i64) -> bool {
 }
 
 /// The principal the built-in agent acts as right now: refused once the action stopped running,
-/// the processor was turned off, or the processor's principal can no longer act. Checked before
+/// the processor was turned off, or the Run-as token can no longer act. Checked before
 /// each turn and again right before each tool call (the model may answer long after the turn began).
 pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id: i64) -> Result<Principal, String> {
     let st = STORE.get().ok_or("incident store not initialized")?;

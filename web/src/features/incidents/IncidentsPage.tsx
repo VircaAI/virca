@@ -49,7 +49,7 @@ export interface DeadEvent {
 }
 
 export interface IncidentStatusResponse {
-  processor?: { enabled: boolean; principal: string };
+  processor?: { enabled: boolean };
   queued: number;
   in_open_windows: number;
   dead: DeadEvent[];
@@ -260,11 +260,6 @@ function IncidentsListView({
               <Badge tone={proc?.enabled ? "ok" : "warn"}>
                 {proc?.enabled ? "processor on" : "processor off"}
               </Badge>
-              {proc?.principal && (
-                <span className="text-[var(--text-secondary)]">
-                  as <span className="font-mono">{proc.principal}</span>
-                </span>
-              )}
               <span className="text-[var(--text-muted)]">
                 · {statusQ.data.queued} queued · {statusQ.data.in_open_windows} in open windows
               </span>

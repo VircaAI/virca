@@ -135,7 +135,7 @@ flowchart LR
 
 - Intake is fast: the webhook stores the event and returns `202`. An incident processor batches events every tick.
 - Incidents live in a separate database file so an alert storm cannot slow approvals or runs.
-- The AI agent works as the processor's token, with that token's role. A change still goes through the approval line.
+- Flow and AI actions work as their own Run-as token, with that token's role and its run ceiling.
 
 ![An incident from a monitoring tool: its alert, runs and timeline](images/incident-detail.png)
 

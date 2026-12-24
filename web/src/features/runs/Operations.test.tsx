@@ -587,7 +587,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
       if (method === "GET" && url.endsWith("/api/incident-status")) {
         const res: IncidentStatusResponse = {
-          processor: { enabled: true, principal: "kim" },
+          processor: { enabled: true },
           queued: 0,
           in_open_windows: 1,
           dead: [

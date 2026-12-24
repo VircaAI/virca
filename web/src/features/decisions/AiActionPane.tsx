@@ -9,11 +9,13 @@ import { FieldError } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 
-/** An incident AI action whose Run-as role's run ceiling is above the approval-free level. */
+/** An incident rule action (AI or flow) whose Run-as role's run ceiling is above the approval-free level. */
 export interface AiActionApproval {
   id: number;
   rule: string;
-  guide: string;
+  kind: "ai" | "flow";
+  /** The AI guide or the ActionFlow name. */
+  subject: string;
   run_as: string;
   /** The Run-as role's run ceiling this approval covers. */
   run_max: string;
@@ -32,8 +34,8 @@ export function AiActionPane({ a, onMutated }: { a: AiActionApproval; onMutated:
     setBusy(true);
     setError("");
     try {
-      await api.post(`/api/incident-ai-approvals/${a.id}/decide`, { approve, note: "" });
-      toast.push(approve ? "AI action approved." : "AI action rejected.", "ok");
+      await api.post(`/api/incident-action-approvals/${a.id}/decide`, { approve, note: "" });
+      toast.push(approve ? "Rule action approved." : "Rule action rejected.", "ok");
       onMutated();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -46,11 +48,11 @@ export function AiActionPane({ a, onMutated }: { a: AiActionApproval; onMutated:
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Incident AI action · {a.rule}</CardTitle>
+            <CardTitle>Incident {a.kind === "flow" ? "flow" : "AI"} action · {a.rule}</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Asked by {a.requested_by}, {when(a.requested_ms)}. Once approved, the AI acting as {a.run_as} may start
+              Asked by {a.requested_by}, {when(a.requested_ms)}. Once approved, the {a.kind === "flow" ? `flow ${a.subject}` : "AI"} acting as {a.run_as} may start
               ActionBooks and ActionFlows up to {a.run_max} (the role's run ceiling) for this rule without asking each time.
-              Changing the guide or Run as, or raising that role's ceiling, asks again.
+              Changing the guide, flow or Run as, or raising that role's ceiling, asks again.
             </p>
           </div>
           <Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge>
@@ -58,7 +60,7 @@ export function AiActionPane({ a, onMutated }: { a: AiActionApproval; onMutated:
         <CardBody className="space-y-2 text-xs">
           <div><strong>Run as</strong> {a.run_as}</div>
           <div><strong>Runs up to</strong> {a.run_max}</div>
-          <div><strong>Guide</strong> <span className="[overflow-wrap:anywhere]">{a.guide}</span></div>
+          <div><strong>{a.kind === "flow" ? "ActionFlow" : "Guide"}</strong> <span className="[overflow-wrap:anywhere]">{a.subject}</span></div>
           <FieldError message={error} />
           {a.status === "pending" && a.can_decide && (
             <div className="flex gap-2">

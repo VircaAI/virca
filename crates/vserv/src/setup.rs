@@ -309,20 +309,19 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
             perms: &["settings.propose"],
         },
         {
-            let (sources, used, on, principal, rules_version) = crate::incidents::setup_facts(s);
+            let (sources, used, on, rules_version) = crate::incidents::setup_facts(s);
             Step {
                 key: "incidents",
                 title: "Take events from monitoring and handle incidents (optional)",
                 required: false,
                 state: state(sources > 0 && used > 0 && on && rules_version > 0, sources > 0 || on || rules_version > 0),
                 facts: format!(
-                    "{sources} event source(s), {used} have sent events; incident processor {}{}; incident rules version {rules_version}",
-                    if on { "on" } else { "off" },
-                    if principal { "" } else { ", no principal" }
+                    "{sources} event source(s), {used} have sent events; incident processor {}; incident rules version {rules_version}",
+                    if on { "on" } else { "off" }
                 ),
-                next: "Ask which monitoring systems should send events (WhaTap, Prometheus Alertmanager, Grafana, other). For each: create_event_source(name, adapter; channel webhook) and give the person the URL and the token once to enter there (WhaTap: Webhook JSON with the default template and the token as a user header Authorization: Bearer <token>); never repeat the token. If a product's event body differs, write or adjust an adapter (it turns events into alerts) (put_event_adapter) and check it with test_event_adapter on a sample the person pastes. Agree how alerts group into incidents: the group key (default host) and window (incident.window.min in vserv.conf). Then write the incident rules with the person (put_incident_rules: notify for what people must hear, record for noise; flow: {name} for a reviewed ActionFlow that checks or fixes, ai: {guide} for the AI agent to look, act within the guide and report; check with preview_incident_rules) and make sure a notification rule sends incident.* to the team's Slack channel (put_notify_rule). Finally turn the incident processor on with a principal (set_incident_processor): an AI token with the ai-operator role, which a person creates in Account -> My AI tokens or proposes with propose_change. Check with get_incident_status and list_incidents after the first events arrive.".into(),
+                next: "Ask which monitoring systems should send events (WhaTap, Prometheus Alertmanager, Grafana, other). For each: create_event_source(name, adapter; channel webhook) and give the person the URL and the token once to enter there (WhaTap: Webhook JSON with the default template and the token as a user header Authorization: Bearer <token>); never repeat the token. If a product's event body differs, write or adjust an adapter (it turns events into alerts) (put_event_adapter) and check it with test_event_adapter on a sample the person pastes. Agree how alerts group into incidents: the group key (default host) and window (incident.window.min in vserv.conf). Then write the incident rules with the person (put_incident_rules: notify for what people must hear, record for noise; flow: {name, run_as} for a reviewed ActionFlow that checks or fixes, ai: {guide, run_as} for the AI agent to look, act within the guide and report; run_as is an MCP token whose role decides what the action may do, e.g. one with the ai-operator role, which a person creates in Account -> My AI tokens or proposes with propose_change; check with preview_incident_rules) and make sure a notification rule sends incident.* to the team's Slack channel (put_notify_rule). Finally turn the incident processor on (set_incident_processor). Check with get_incident_status and list_incidents after the first events arrive.".into(),
                 tools: &["create_event_source", "list_event_sources", "put_event_adapter", "test_event_adapter", "get_incident_rules", "put_incident_rules", "set_incident_processor", "get_incident_status", "list_incidents", "put_notify_rule"],
-                person: "Enter the URL and token in the monitoring system; create the AI token the incident processor acts as (role ai-operator); open port 7801's /api/hook/ path to the monitoring system through a TLS proxy if it is outside this machine.",
+                person: "Enter the URL and token in the monitoring system; create the AI tokens rule actions run as (role ai-operator); open port 7801's /api/hook/ path to the monitoring system through a TLS proxy if it is outside this machine.",
                 perms: &["event.manage", "incident.rules"],
             }
         },

@@ -918,16 +918,17 @@ incidents:
       builtin: {"kind": "bool", "label": "Builtin"}
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
-  incident_ai_approval:
-    description: "Approvals of incident AI actions whose Run-as role run ceiling is above the no-approval level"
+  incident_action_approval:
+    description: "Approvals of incident rule actions (ai, flow) whose Run-as role run ceiling is above the no-approval level"
     group: "Incidents"
-    screens: ["#settings/incidentrules"]
-    protected: "approvals: decide them on the Incident rules page"
+    screens: ["#settings/incidentrules", "#decisions"]
+    protected: "approvals: decide them in the Decisions Inbox or on the Incident rules page"
     columns:
       id: {"kind": "id", "label": "Id"}
       rule: {"kind": "text", "label": "Rule"}
-      sha256: {"kind": "readonly", "label": "Sha256", "description": "of rule, guide and run_as"}
-      guide: {"kind": "multiline", "label": "Guide"}
+      sha256: {"kind": "readonly", "label": "Sha256", "description": "of kind, rule, guide or flow name, and run_as"}
+      kind: {"kind": "enum", "label": "Kind", "values": ["ai", "flow"]}
+      subject: {"kind": "multiline", "label": "Guide or flow"}
       run_as: {"kind": "text", "label": "Run as"}
       run_max: {"kind": "enum", "label": "Approved run ceiling", "values": ["normal", "minor", "warning", "major", "critical"]}
       status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
