@@ -140,7 +140,7 @@ pub async fn assist(s: &State, p: &Principal, b: &AssistBody) -> ApiResult<Value
         "system": system_prompt(),
         "max_tokens": 4000,
         "tier": "strong",
-        "schema": {"type": "object", "properties": {"proposed": {"type": "string"}, "notes": {"type": "array", "items": {"type": "string"}}}, "required": ["proposed", "notes"]},
+        "schema": {"type": "object", "properties": {"proposed": {"type": "string"}, "notes": {"type": "array", "items": {"type": "string"}}}, "required": ["proposed", "notes"], "additionalProperties": false},
     });
     let scope = b.scope.trim();
     let who = p.who();
