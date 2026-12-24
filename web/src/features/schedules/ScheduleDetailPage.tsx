@@ -139,7 +139,7 @@ export function Observations({ items, me, schedule }: {
             )}
           </CardBody>
           {earlier.length > 0 && (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" role="region" aria-label="Earlier observations" tabIndex={0}>
               <table className="virca-table">
                 <thead>
                   <tr>
