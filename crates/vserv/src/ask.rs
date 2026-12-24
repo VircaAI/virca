@@ -653,6 +653,7 @@ fn finished(s: &State, id: i64, status: &str, result: &str) {
     add_log(s, id, status, result);
     if let Ok(Some(i)) = load(s, id) {
         deliver(s, &i, status, &format!("#{id} {status}: {result}"));
+        crate::watch::run_finished(s, &i);
     }
     crate::chat::ask_status_changed(s, id);
     s.store.audit("system", &format!("ask.{status}"), &id.to_string(), "", now);

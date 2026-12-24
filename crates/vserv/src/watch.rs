@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS schedule_observation (
   UNIQUE (ask_id)
 );
 CREATE INDEX IF NOT EXISTS schedule_observation_by_schedule ON schedule_observation(schedule_id, id);
+CREATE TABLE IF NOT EXISTS schedule_watch (
+  schedule_id     TEXT PRIMARY KEY,
+  no_report_ask   INTEGER NOT NULL DEFAULT 0   -- the run that finished without reporting (told once), 0: none
+);
 ";
 
 /// Observations kept per schedule; older ones are dropped when a new one is stored.
@@ -142,6 +146,27 @@ pub fn record(s: &State, schedule_id: &str, ask_id: i64, a: &Value) -> ApiResult
     let (status, summary, findings) = parse(a)?;
     let fp = fingerprint(&findings);
     let now = now_ms();
+    // The previous run's observation, to compare with.
+    let prev = recent(s, schedule_id, 2)?.into_iter().find(|o| o.ask_id != ask_id);
+    let o = store(s, schedule_id, ask_id, now, &status, &summary, &findings, &fp)?;
+    let _ = s.store.db.lock().unwrap().execute("DELETE FROM schedule_watch WHERE schedule_id=?1", [schedule_id]);
+    if let Ok(Some(sch)) = s.store.schedule(schedule_id) {
+        notify_change(s, &sch, prev.as_ref(), &o);
+    }
+    Ok(o)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store(
+    s: &State,
+    schedule_id: &str,
+    ask_id: i64,
+    now: i64,
+    status: &str,
+    summary: &str,
+    findings: &[Finding],
+    fp: &str,
+) -> ApiResult<Observation> {
     let db = s.store.db.lock().unwrap();
     db.execute(
         "INSERT INTO schedule_observation (schedule_id, ask_id, at_ms, status, summary, findings, fingerprint)
@@ -164,11 +189,137 @@ pub fn record(s: &State, schedule_id: &str, ask_id: i64, a: &Value) -> ApiResult
         schedule_id: schedule_id.into(),
         ask_id,
         at_ms: now,
-        status,
-        summary,
-        findings,
-        fingerprint: fp,
+        status: status.into(),
+        summary: summary.into(),
+        findings: findings.to_vec(),
+        fingerprint: fp.into(),
     })
+}
+
+/// How a run's observation differs from the run before it.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    /// Nothing to tell: same keys and severities.
+    Same,
+    /// New or worse findings (and maybe some gone).
+    Changed { new: Vec<Finding>, worse: Vec<Finding>, gone: Vec<Finding> },
+    /// Some findings gone, none new or worse, some left.
+    Improved { gone: Vec<Finding> },
+    /// Every previous finding is gone.
+    Recovered { gone: Vec<Finding> },
+}
+
+pub fn compare(prev: Option<&Observation>, cur: &Observation) -> Change {
+    let before: &[Finding] = prev.map(|p| p.findings.as_slice()).unwrap_or(&[]);
+    if fingerprint(before) == cur.fingerprint {
+        return Change::Same;
+    }
+    let mut new = vec![];
+    let mut worse = vec![];
+    for f in &cur.findings {
+        match before.iter().find(|b| b.key == f.key) {
+            None => new.push(f.clone()),
+            Some(b) if level_rank(&f.severity) > level_rank(&b.severity) => worse.push(f.clone()),
+            Some(_) => {}
+        }
+    }
+    let gone: Vec<Finding> = before.iter().filter(|b| !cur.findings.iter().any(|f| f.key == b.key)).cloned().collect();
+    if !new.is_empty() || !worse.is_empty() {
+        Change::Changed { new, worse, gone }
+    } else if cur.findings.is_empty() {
+        Change::Recovered { gone }
+    } else if !gone.is_empty() {
+        Change::Improved { gone }
+    } else {
+        // Only less severe: tell it like an improvement with nothing gone.
+        Change::Improved { gone: vec![] }
+    }
+}
+
+fn lines(label: &str, fs: &[Finding]) -> String {
+    fs.iter().map(|f| format!("{label} [{}] {}: {}\n", f.severity, f.key, f.text)).collect()
+}
+
+/// Sends `schedule.observation` when the observation differs from the previous run's.
+fn notify_change(s: &State, sch: &crate::schedules::Schedule, prev: Option<&Observation>, cur: &Observation) {
+    let (what, level, text) = match compare(prev, cur) {
+        Change::Same => return,
+        Change::Changed { new, worse, gone } => {
+            let lvl = if level_rank(&cur.status) >= level_rank("warning") { "warning" } else { "info" };
+            ("changed", lvl, format!("{}{}{}", lines("new", &new), lines("worse", &worse), lines("gone", &gone)))
+        }
+        Change::Improved { gone } => ("improved", "info", lines("gone", &gone)),
+        Change::Recovered { gone } => ("recovered", "info", lines("gone", &gone)),
+    };
+    emit(
+        s,
+        sch,
+        what,
+        level,
+        format!("{}\n{}", cur.summary, text.trim_end()),
+        cur.findings.iter().map(|f| f.host.clone()).collect(),
+    );
+}
+
+fn emit(s: &State, sch: &crate::schedules::Schedule, what: &str, level: &str, text: String, mut hosts: Vec<String>) {
+    hosts.retain(|h| !h.is_empty());
+    hosts.sort();
+    hosts.dedup();
+    let mut people = vec![sch.run_as.clone()];
+    people.retain(|p| !p.is_empty());
+    crate::notify::emit(
+        s,
+        crate::notify::Event {
+            kind: "schedule.observation".into(),
+            level: level.into(),
+            title: format!("{}: {what}", sch.name),
+            text,
+            link: format!("schedules/{}", sch.id),
+            attrs: crate::notify::Attrs {
+                hosts,
+                requester: format!("schedule:{}", sch.name),
+                origin: "schedule".into(),
+                ..Default::default()
+            },
+            people,
+            key: format!("schedule.observation:{}:{what}:{}", sch.id, now_ms()),
+            ..Default::default()
+        },
+    );
+}
+
+/// An AI schedule run finished: if it never reported what it saw, tell once (until a run reports
+/// again).
+pub fn run_finished(s: &State, i: &crate::ask::Ask) {
+    let Some(schedule_id) = schedule_of(i) else { return };
+    {
+        let db = s.store.db.lock().unwrap();
+        let reported = db
+            .query_row("SELECT COUNT(*) FROM schedule_observation WHERE ask_id=?1", [i.id], |r| r.get::<_, i64>(0))
+            .map_or(true, |n| n > 0);
+        if reported {
+            return;
+        }
+        // Told already, until a run reports again.
+        let n = db
+            .execute(
+                "INSERT INTO schedule_watch (schedule_id, no_report_ask) VALUES (?1, ?2) ON CONFLICT(schedule_id) DO NOTHING",
+                params![schedule_id, i.id],
+            )
+            .unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+    }
+    let Ok(Some(sch)) = s.store.schedule(&schedule_id) else { return };
+    emit(
+        s,
+        &sch,
+        "no_report",
+        "warning",
+        format!("Run #{} finished without report_observation, so VIRCA cannot tell what changed.", i.id),
+        vec![],
+    );
 }
 
 /// The newest observations of a schedule, newest first; `before_ask` leaves out that run and later.
@@ -283,6 +434,41 @@ mod tests {
         ] {
             assert!(parse(&a).is_err(), "{a}");
         }
+    }
+
+    fn obs(fs: &[(&str, &str)]) -> Observation {
+        let findings: Vec<Finding> = fs
+            .iter()
+            .map(|(k, v)| Finding { key: k.to_string(), severity: v.to_string(), host: "h".into(), text: "".into() })
+            .collect();
+        Observation {
+            id: 0,
+            schedule_id: "s".into(),
+            ask_id: 0,
+            at_ms: 0,
+            status: "ok".into(),
+            summary: "".into(),
+            fingerprint: fingerprint(&findings),
+            findings,
+        }
+    }
+
+    #[test]
+    fn compare_tells_new_worse_improved_and_recovered_apart() {
+        let none = obs(&[]);
+        assert_eq!(compare(None, &none), Change::Same);
+        let a = obs(&[("disk", "warning")]);
+        assert!(matches!(compare(None, &a), Change::Changed { ref new, .. } if new.len() == 1));
+        assert_eq!(compare(Some(&a), &obs(&[("disk", "warning")])), Change::Same);
+        assert!(
+            matches!(compare(Some(&a), &obs(&[("disk", "critical")])), Change::Changed { ref worse, .. } if worse.len() == 1)
+        );
+        let two = obs(&[("disk", "warning"), ("mem", "notice")]);
+        assert!(matches!(compare(Some(&two), &a), Change::Improved { ref gone } if gone[0].key == "mem"));
+        assert!(
+            matches!(compare(Some(&a), &obs(&[("disk", "notice")])), Change::Improved { ref gone } if gone.is_empty())
+        );
+        assert!(matches!(compare(Some(&two), &none), Change::Recovered { ref gone } if gone.len() == 2));
     }
 
     #[test]

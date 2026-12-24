@@ -118,6 +118,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         true,
         "A schedule could not start its run (failed, overlap, missed, approval expired)",
     ),
+    (
+        "schedule.observation",
+        "info",
+        "view",
+        true,
+        "An AI schedule saw something new, worse or recovered, or finished without reporting what it saw",
+    ),
     ("approval.requested", "info", "view", false, "A run or schedule waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
     ("deploy.requested", "info", "view", false, "A function deploy waits for a decision"),

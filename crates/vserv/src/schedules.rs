@@ -1930,6 +1930,53 @@ mod tests {
         assert_eq!(prev.as_array().unwrap().len(), 1, "{prev}");
         assert_eq!(prev[0]["status"], "warning");
         assert_eq!(prev[0]["findings"][0]["key"], "disk:/var:web-1");
+
+        let told = |what: &str| -> i64 {
+            s.store
+                .db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM notify_event WHERE kind='schedule.observation' AND title=?1",
+                    [format!("disk_watch: {what}")],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(told("changed"), 1, "the first warning is new");
+        let report = |ask: i64, v: Value| {
+            let p = Principal::ask_runner("boss", "admin", boss.perms.clone(), ask);
+            let s = s.clone();
+            async move { crate::mcp::dispatch(&s, &p, "report_observation", &v).await.unwrap() }
+        };
+        let same = json!({"status": "warning", "summary": "/var still filling",
+            "findings": [{"key": "disk:/var:web-1", "severity": "warning", "host": "web-1", "text": "/var 93%"}]});
+        report(second, same).await;
+        assert_eq!(told("changed"), 1, "unchanged: quiet");
+
+        // A run that finishes without reporting is told once, until a run reports again.
+        let next = |ask: i64, at: i64| {
+            let s = s.clone();
+            async move {
+                s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask]).unwrap();
+                let cur = s.store.schedule("disk_watch").unwrap().unwrap();
+                fire(&s, cur, at).await;
+                let cur = s.store.schedule("disk_watch").unwrap().unwrap();
+                cur.last_ref.trim_start_matches("ask:").parse::<i64>().unwrap()
+            }
+        };
+        let third = next(second, now_ms() + 1_800_000).await;
+        let fourth = next(third, now_ms() + 2_700_000).await;
+        for id in [third, fourth] {
+            let i = crate::ask::load(&s, id).unwrap().unwrap();
+            crate::watch::run_finished(&s, &i);
+        }
+        assert_eq!(told("no_report"), 1);
+        report(fourth, json!({"status": "ok", "summary": "/var cleaned up", "findings": []})).await;
+        assert_eq!(told("recovered"), 1);
+        let fifth = next(fourth, now_ms() + 3_600_000).await;
+        crate::watch::run_finished(&s, &crate::ask::load(&s, fifth).unwrap().unwrap());
+        assert_eq!(told("no_report"), 2, "told again after a run reported");
     }
 
     #[tokio::test]

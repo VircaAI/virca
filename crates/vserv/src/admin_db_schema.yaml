@@ -320,6 +320,13 @@ main:
       summary: {"kind": "multiline", "label": "Summary"}
       findings: {"kind": "json", "label": "Findings", "description": "key, severity, host, text per problem"}
       fingerprint: {"kind": "text", "label": "Fingerprint", "description": "sha256 of the sorted key:severity list"}
+  schedule_watch:
+    description: "Per AI schedule: the run that finished without report_observation (told once until a run reports)"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      schedule_id: {"kind": "text", "label": "Schedule id"}
+      no_report_ask: {"kind": "integer", "label": "Run without report"}
   proposal:
     description: "Changes proposed by AI tokens, waiting for a person"
     group: "Approvals"
