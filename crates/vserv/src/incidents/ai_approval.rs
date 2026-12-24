@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Approval of incident AI actions, as for AI schedules: an `ai` action whose allowed severity
-//! (`ai_max_severity`) is above the no-approval level needs a person's approval once, bound to the
-//! SHA-256 of (rule, guide, run_as, ai_max_severity). Saving rules asks for it; changing any of the
-//! four asks again. Until it is approved the action fails with a clear reason; afterwards its runs
-//! up to the cap start without a per-run approval (recorded as `run.no_approval`).
+//! Approval of incident AI actions, as for AI schedules: an `ai` action whose Run-as role's run
+//! ceiling (`run_max`) is above the no-approval level needs a person's approval once, bound to the
+//! SHA-256 of (rule, guide, run_as) and to that ceiling. Saving rules asks for it; changing the
+//! guide or run_as, or the role's ceiling rising above the approved one, asks again. A lowered
+//! ceiling keeps the approval (the cap simply shrinks). Until it is approved the action fails with a
+//! clear reason; afterwards its runs up to the ceiling start without a per-run approval
+//! (recorded as `run.no_approval`).
 
 use super::*;
 
@@ -12,28 +14,35 @@ use super::*;
 pub(crate) fn action_sha256(rule: &str, a: &rules::AiAction) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    for part in [rule, a.guide.trim(), &a.run_as(), &a.cap()] {
+    for part in [rule, a.guide.trim(), &a.run_as()] {
         h.update(part.as_bytes());
         h.update(b"\0");
     }
     hex::encode(h.finalize())
 }
 
-/// Whether the action's allowed severity is above the no-approval level.
-pub(crate) fn needs_approval(s: &State, a: &rules::AiAction) -> bool {
-    crate::schedules::ai_cap(&a.cap()) > crate::approval::free_max(s)
+/// The Run-as role's run ceiling, read now (`None`: the role cannot run).
+pub(crate) fn run_max(s: &State, a: &rules::AiAction) -> Option<actionbook::Severity> {
+    crate::schedules::role_run_max(s, &a.run_as())
 }
 
-pub(crate) fn approved(db: &Connection, rule: &str, sha: &str) -> bool {
-    db.query_row(
-        "SELECT 1 FROM incident_ai_approval WHERE rule=?1 AND sha256=?2 AND status='approved'",
-        params![rule, sha],
-        |_| Ok(()),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some()
+/// Whether the Run-as role's run ceiling is above the no-approval level.
+pub(crate) fn needs_approval(s: &State, a: &rules::AiAction) -> bool {
+    run_max(s, a).is_some_and(|m| m > crate::approval::free_max(s))
+}
+
+/// The highest run ceiling approved for this rule and hash, if any.
+pub(crate) fn approved_max(db: &Connection, rule: &str, sha: &str) -> Option<actionbook::Severity> {
+    let mut q = db
+        .prepare("SELECT run_max FROM incident_ai_approval WHERE rule=?1 AND sha256=?2 AND status='approved'")
+        .ok()?;
+    let rows = q.query_map(params![rule, sha], |r| r.get::<_, String>(0)).ok()?;
+    rows.flatten().filter_map(|v| actionbook::Severity::parse(&v)).max()
+}
+
+/// Approved for `max`: an approval at or above that ceiling exists.
+pub(crate) fn approved(db: &Connection, rule: &str, sha: &str, max: actionbook::Severity) -> bool {
+    approved_max(db, rule, sha).is_some_and(|m| m >= max)
 }
 
 /// After rules are saved: checks each AI action's Run-as for `p` and asks for the approvals that
@@ -58,17 +67,18 @@ pub(crate) fn request_missing(s: &State, db: &Connection, p: &Principal, parsed:
             if !needs_approval(s, &a) {
                 continue;
             }
+            let Some(max) = run_max(s, &a) else { continue };
             let sha = action_sha256(&r.name, &a);
-            if approved(db, &r.name, &sha) {
+            if approved(db, &r.name, &sha, max) {
                 continue;
             }
             let _ = db.execute(
                 "INSERT OR IGNORE INTO incident_ai_approval
-                   (rule, sha256, guide, run_as, ai_max_severity, status, requested_by, requested_ms)
+                   (rule, sha256, guide, run_as, run_max, status, requested_by, requested_ms)
                  VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)",
-                params![r.name, sha, a.guide.trim(), a.run_as(), a.cap(), p.who(), now],
+                params![r.name, sha, a.guide.trim(), a.run_as(), max.as_str(), p.who(), now],
             );
-            out.push(json!({"rule": r.name, "ai_max_severity": a.cap(), "run_as": a.run_as()}));
+            out.push(json!({"rule": r.name, "run_max": max.as_str(), "run_as": a.run_as()}));
         }
     }
     out
@@ -77,13 +87,14 @@ pub(crate) fn request_missing(s: &State, db: &Connection, p: &Principal, parsed:
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": r.get::<_, i64>(0)?, "rule": r.get::<_, String>(1)?, "sha256": r.get::<_, String>(2)?,
-        "guide": r.get::<_, String>(3)?, "run_as": r.get::<_, String>(4)?, "ai_max_severity": r.get::<_, String>(5)?,
+        "guide": r.get::<_, String>(3)?, "run_as": r.get::<_, String>(4)?, "run_max": r.get::<_, String>(5)?,
         "status": r.get::<_, String>(6)?, "requested_by": r.get::<_, String>(7)?, "requested_ms": r.get::<_, i64>(8)?,
         "decided_by": r.get::<_, String>(9)?, "decided_ms": r.get::<_, i64>(10)?, "note": r.get::<_, String>(11)?,
     }))
 }
 
-const COLS: &str = "id, rule, sha256, guide, run_as, ai_max_severity, status, requested_by, requested_ms, decided_by, decided_ms, note";
+const COLS: &str =
+    "id, rule, sha256, guide, run_as, run_max, status, requested_by, requested_ms, decided_by, decided_ms, note";
 
 /// `GET /api/incident-ai-approvals`: pending ones first, then the last decided.
 pub(crate) fn list(p: &Principal) -> ApiResult<Value> {
@@ -108,7 +119,7 @@ pub(crate) fn list(p: &Principal) -> ApiResult<Value> {
 /// Whether `p` may decide this approval: a person with `run.approve` up to its severity, their own
 /// request only with `self.decide`.
 fn may_decide(p: &Principal, a: &Value) -> bool {
-    let cap = actionbook::Severity::parse(a["ai_max_severity"].as_str().unwrap_or("")).unwrap_or_default();
+    let cap = actionbook::Severity::parse(a["run_max"].as_str().unwrap_or("")).unwrap_or_default();
     !p.model_driven()
         && p.perms.may_decide("run.approve", cap)
         && (a["requested_by"] != p.who().as_str() || p.has("self.decide"))
@@ -130,7 +141,7 @@ pub(crate) fn decide(s: &State, p: &Principal, id: i64, approve: bool, note: &st
     if cur["status"] != "pending" {
         return Err(err(StatusCode::CONFLICT, format!("already {}", cur["status"].as_str().unwrap_or(""))));
     }
-    let cap = actionbook::Severity::parse(cur["ai_max_severity"].as_str().unwrap_or("")).unwrap_or_default();
+    let cap = actionbook::Severity::parse(cur["run_max"].as_str().unwrap_or("")).unwrap_or_default();
     if !p.perms.may_decide("run.approve", cap) {
         return Err(err(StatusCode::FORBIDDEN, format!("deciding needs run.approve up to {}", cap.as_str())));
     }

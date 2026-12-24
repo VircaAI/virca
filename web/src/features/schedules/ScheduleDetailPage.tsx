@@ -30,7 +30,8 @@ export interface ScheduleRecord {
   kind: "book" | "flow" | "ask";
   prompt: string;
   run_as: string;
-  ai_max_severity: string;
+  /** AI schedules: the Run-as role's run ceiling now ("" = it only inspects). */
+  run_max?: string;
   ai_limits: { max_turns?: number; max_tokens?: number; max_cost_micros?: number };
   target: string;
   group: string;
@@ -230,9 +231,9 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   );
 }
 
-/** How an AI schedule's allowed severity reads. */
-export function severityCapLabel(cap: string) {
-  return `Up to ${cap || "normal"}`;
+/** How an AI schedule's Run-as run ceiling reads. */
+export function severityCapLabel(runMax: string | undefined) {
+  return runMax ? `Runs up to ${runMax}` : "Inspects only";
 }
 
 export function AskReference({ value, me }: {
@@ -250,7 +251,7 @@ export function AskReference({ value, me }: {
 
 export function ScheduleWhat({ schedule }: { schedule: ScheduleRecord }) {
   if (schedule.kind === "ask") {
-    return <span><Badge tone="neutral">Ask</Badge> {severityCapLabel(schedule.ai_max_severity)} · as {schedule.run_as}</span>;
+    return <span><Badge tone="neutral">Ask</Badge> {severityCapLabel(schedule.run_max)} · as {schedule.run_as}</span>;
   }
   if (schedule.kind === "flow") {
     return (
@@ -326,7 +327,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
   }
 
   const isAsk = x.kind === "ask";
-  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${severityCapLabel(x.ai_max_severity)})` : x.target;
+  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${severityCapLabel(x.run_max)})` : x.target;
   const needsApproval =
     x.approval_state !== "not_needed" && !(x.approval_state === "approved" && x.approval_valid);
   const canApprove = x.can_decide ?? me.permissions.includes("run.approve");
@@ -421,7 +422,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 <dt>Prompt</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">{x.prompt}</dd>
                 <dt>Run as</dt><dd>{x.run_as}</dd>
-                <dt>Allowed severity</dt><dd>{severityCapLabel(x.ai_max_severity)}</dd>
+                <dt>Run-as role runs</dt><dd>{severityCapLabel(x.run_max)}</dd>
                 <dt>AI limits</dt>
                 <dd>
                   {x.ai_limits?.max_turns || "Default"} turns · {x.ai_limits?.max_tokens || "Default"} tokens ·{" "}

@@ -32,6 +32,8 @@ export interface RoleDef {
   description: string;
   permissions: string[];
   decide_max: string;
+  /** The highest severity holders may start; "" = cannot run. */
+  run_max?: string;
   builtin: boolean;
   holders: string[];
 }
@@ -47,6 +49,7 @@ export interface PermissionDef {
 export interface RolesResponse {
   roles: RoleDef[];
   permissions: PermissionDef[];
+  approval_free_max?: string;
 }
 
 export interface ApproverPrincipal {

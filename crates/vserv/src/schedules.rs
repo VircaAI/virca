@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS schedule (
   updated_ms        INTEGER NOT NULL,
   prompt            TEXT NOT NULL DEFAULT '',
   run_as            TEXT NOT NULL DEFAULT '',
-  ai_max_severity   TEXT NOT NULL DEFAULT 'normal',
   ai_limits         TEXT NOT NULL DEFAULT '{}',
   delegated_by      TEXT NOT NULL DEFAULT ''   -- who last chose run_as (create/update), never a toggle
 );
@@ -120,10 +119,6 @@ pub struct Schedule {
     pub stage: usize,
     pub prompt: String,
     pub run_as: String,
-    /// The highest severity of an existing ActionBook/ActionFlow an AI schedule's run may start
-    /// (normal, minor, warning, major or critical). Runs above it are refused; at or below it they need no per-run
-    /// approval, since the schedule was approved for this cap.
-    pub ai_max_severity: String,
     pub ai_limits: Value,
     /// Who last chose run_as through `create`/`update`, for the record. Enabling or disabling never
     /// changes it.
@@ -133,7 +128,7 @@ pub struct Schedule {
 const COLS: &str = "id, name, kind, target, grp, targets, params, cron, purpose, enabled, next_fire_ms, last_fire_ms,
   last_status, last_ref, last_detail, approval_state, assignees, approved_by, approved_ms, approved_sha256,
   approved_severity, approved_deps, created_by, created_ms, updated_by, updated_ms, stages, stage,
-  prompt, run_as, ai_max_severity, ai_limits, delegated_by";
+  prompt, run_as, ai_limits, delegated_by";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
     Ok(Schedule {
@@ -167,9 +162,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
         stage: r.get::<_, i64>(27)?.max(0) as usize,
         prompt: r.get(28)?,
         run_as: r.get(29)?,
-        ai_max_severity: r.get(30)?,
-        ai_limits: serde_json::from_str(&r.get::<_, String>(31)?).unwrap_or_else(|_| json!({})),
-        delegated_by: r.get(32)?,
+        ai_limits: serde_json::from_str(&r.get::<_, String>(30)?).unwrap_or_else(|_| json!({})),
+        delegated_by: r.get(31)?,
     })
 }
 
@@ -231,13 +225,12 @@ impl Store {
             s.stage as i64,
             s.prompt,
             s.run_as,
-            s.ai_max_severity,
             s.ai_limits.to_string(),
             s.delegated_by,
         ];
         let n = if create {
             db.execute(
-                &format!("INSERT OR IGNORE INTO schedule ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33)"),
+                &format!("INSERT OR IGNORE INTO schedule ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)"),
                 p,
             )?
         } else {
@@ -246,7 +239,7 @@ impl Store {
                  enabled=?10, next_fire_ms=?11, last_fire_ms=?12, last_status=?13, last_ref=?14, last_detail=?15,
                  approval_state=?16, assignees=?17, approved_by=?18, approved_ms=?19, approved_sha256=?20,
                  approved_severity=?21, approved_deps=?22, created_by=?23, created_ms=?24, updated_by=?25, updated_ms=?26, stages=?27, stage=?28,
-                 prompt=?29, run_as=?30, ai_max_severity=?31, ai_limits=?32, delegated_by=?33
+                 prompt=?29, run_as=?30, ai_limits=?31, delegated_by=?32
                  WHERE id=?1",
                 p,
             )?
@@ -308,15 +301,19 @@ struct Live {
     reviewed: bool,
 }
 
-fn ask_schedule_sha256(prompt: &str, run_as: &str, ai_max_severity: &str) -> String {
+fn ask_schedule_sha256(prompt: &str, run_as: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(prompt.as_bytes());
     h.update(b"\0");
     h.update(run_as.as_bytes());
-    h.update(b"\0");
-    h.update(ai_max_severity.as_bytes());
     hex::encode(h.finalize())
+}
+
+/// The run ceiling (`run_max`) of the role of the MCP token `run_as` (`mcp:<name>`), read now;
+/// `None` when the role cannot run ActionBooks/ActionFlows or the token is gone.
+pub(crate) fn role_run_max(s: &State, run_as: &str) -> Option<actionbook::Severity> {
+    Principal::load(s, run_as).ok().and_then(|p| p.perms.run_max)
 }
 
 /// The per-run limits an AI schedule may set; a positive integer caps that limit, anything else
@@ -352,12 +349,15 @@ fn ai_limits_expanded(old: &Value, new: &Value) -> bool {
 
 fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
     if sch.kind == "ask" {
-        let cap = sch.ai_max_severity.as_str();
-        let sev = crate::content::LiveSeverity::fixed(ai_cap(cap));
+        // An AI schedule may start what its Run-as role's run ceiling allows: that is its severity.
+        // The approval records it (approved_severity): a raised ceiling expires it, a lowered one
+        // keeps it and the cap simply shrinks.
+        let run_max = role_run_max(s, &sch.run_as);
+        let sev = crate::content::LiveSeverity::fixed(run_max.unwrap_or(actionbook::Severity::Normal));
         return Ok(Live {
-            sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as, cap),
+            sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as),
             severity: sev,
-            deps: json!({ "run_as": sch.run_as, "ai_max_severity": cap, "ai_limits": ai_bounds(&sch.ai_limits) }),
+            deps: json!({ "run_as": sch.run_as, "run_max": run_max.map(|m| m.as_str()).unwrap_or(""), "ai_limits": ai_bounds(&sch.ai_limits) }),
             reviewed: true,
         });
     }
@@ -405,12 +405,12 @@ struct NoApprovalRule {
 }
 
 /// Whether the schedule's content needs approval and, when a group policy's no-approval rule lets
-/// a book run without it, that rule. An AI (`ask`) schedule needs it when its allowed severity
-/// (`ai_max_severity`) is above the no-approval level. A book or flow needs it above the
+/// a book run without it, that rule. An AI (`ask`) schedule needs it when its Run-as role's run
+/// ceiling (`run_max`) is above the no-approval level. A book or flow needs it above the
 /// no-approval level, unless (book only) a no-approval rule of the group policy covers it.
 fn decide(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> (bool, Option<NoApprovalRule>) {
     if sch.kind == "ask" {
-        return (ai_cap(&sch.ai_max_severity) > crate::approval::free_max(s), None);
+        return (role_run_max(s, &sch.run_as).is_some_and(|m| m > crate::approval::free_max(s)), None);
     }
     if sch.kind == "flow" {
         return (crate::approval::needs_approval(s, sev), None);
@@ -532,8 +532,11 @@ pub struct Body {
     pub enabled: Option<bool>,
     pub prompt: String,
     pub run_as: String,
-    pub ai_max_severity: String,
     pub ai_limits: Value,
+    /// Removed: the Run-as token's role (`run_max`) decides what an AI schedule may start. Sent
+    /// anyway, it is refused rather than silently ignored.
+    #[serde(rename = "ai_max_severity")]
+    pub removed_severity: Option<Value>,
 }
 
 /// The MCP token an AI schedule runs as, stored as `mcp:<token name>`; the API takes the name with
@@ -546,25 +549,6 @@ fn effective_run_as(b: &Body) -> String {
     } else {
         format!("mcp:{name}")
     }
-}
-
-fn effective_ai_max_severity(b: &Body) -> String {
-    let raw = b.ai_max_severity.trim();
-    if raw.is_empty() {
-        "normal".into()
-    } else {
-        raw.to_ascii_lowercase()
-    }
-}
-
-/// The severity an AI schedule's or incident AI action's `ai_max_severity` allows (normal when unset).
-pub(crate) fn ai_cap(v: &str) -> actionbook::Severity {
-    actionbook::Severity::parse(v).unwrap_or(actionbook::Severity::Normal)
-}
-
-/// Whether `v` is an allowed severity: normal, minor, warning, major or critical.
-pub(crate) fn valid_ai_cap(v: &str) -> bool {
-    actionbook::Severity::parse(v).is_some()
 }
 
 /// Whether `p` may choose the MCP token `run_as` (`mcp:<name>`) for an AI schedule: it must be
@@ -604,6 +588,11 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
     if !ok_name {
         return Err(bad("name: a-z 0-9 _ - only, up to 64 characters"));
     }
+    if b.removed_severity.is_some() {
+        return Err(bad(
+            "ai_max_severity no longer exists: the Run-as token's role (run_max) decides what the AI may run",
+        ));
+    }
     match b.kind.as_str() {
         "book" => {
             if b.group.trim().is_empty() {
@@ -628,10 +617,6 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
             if prompt.len() > MAX_AI_PROMPT {
                 return Err(bad(format!("prompt exceeds {MAX_AI_PROMPT} bytes")));
             }
-            let cap = effective_ai_max_severity(b);
-            if !valid_ai_cap(&cap) {
-                return Err(bad("ai_max_severity must be normal, minor, warning, major or critical"));
-            }
             check_run_as(s, p, &effective_run_as(b))?;
             if !b.ai_limits.is_null() && !b.ai_limits.is_object() {
                 return Err(bad("ai_limits must be a JSON object"));
@@ -645,6 +630,10 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
 
 fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
     let mut v = serde_json::to_value(sch).unwrap_or_default();
+    if sch.kind == "ask" {
+        // What the Run-as role may start now ('' = it only inspects).
+        v["run_max"] = json!(role_run_max(s, &sch.run_as).map(|m| m.as_str()).unwrap_or(""));
+    }
     match live(s, sch) {
         Ok(l) => {
             v["severity"] = json!(l.severity.as_str());
@@ -711,7 +700,7 @@ fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<Option<NoApprov
         ));
     }
     if sch.kind == "ask" {
-        // MD4: the approved prompt, run_as and ai_max_severity are in the hash; ai_limits may tighten
+        // MD4: the approved prompt and run_as are in the hash, the run ceiling in approved_severity; ai_limits may tighten
         // freely but raising or removing a cap needs a new approval.
         let null = Value::Null;
         if ai_limits_expanded(
@@ -761,7 +750,6 @@ pub fn preview(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         params: b.params.clone(),
         prompt: b.prompt.trim().to_string(),
         run_as: effective_run_as(b),
-        ai_max_severity: effective_ai_max_severity(b),
         ai_limits: if b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
         ..blank()
     };
@@ -822,7 +810,6 @@ fn blank() -> Schedule {
         stage: 0,
         prompt: String::new(),
         run_as: String::new(),
-        ai_max_severity: "normal".into(),
         ai_limits: json!({}),
         delegated_by: String::new(),
     }
@@ -852,7 +839,6 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         delegated_by: who.clone(),
         prompt: if is_ask { b.prompt.trim().to_string() } else { String::new() },
         run_as: if is_ask { effective_run_as(b) } else { String::new() },
-        ai_max_severity: if is_ask { effective_ai_max_severity(b) } else { "normal".into() },
         ai_limits: if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
         ..blank()
     };
@@ -895,7 +881,6 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     let is_ask = b.kind == "ask";
     let new_prompt = if is_ask { b.prompt.trim().to_string() } else { String::new() };
     let new_run_as = if is_ask { effective_run_as(b) } else { String::new() };
-    let new_cap = if is_ask { effective_ai_max_severity(b) } else { "normal".into() };
     let new_target = if is_ask && b.target.trim().is_empty() { b.name.clone() } else { b.target.clone() };
     let new_limits = if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) };
     // MD4: compare limits with what was approved (or the stored ones when nothing is approved yet).
@@ -909,10 +894,7 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
         || (b.kind == "book" && (sch.group != b.group || sch.targets != b.targets.trim()))
         || sch.params != b.params
         || (is_ask
-            && (sch.prompt != new_prompt
-                || sch.run_as != new_run_as
-                || sch.ai_max_severity != new_cap
-                || ai_limits_expanded(&limits_base, &new_limits)));
+            && (sch.prompt != new_prompt || sch.run_as != new_run_as || ai_limits_expanded(&limits_base, &new_limits)));
     sch.name = b.name.clone();
     sch.kind = b.kind.clone();
     sch.target = new_target;
@@ -921,7 +903,6 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     sch.params = b.params.clone();
     sch.prompt = new_prompt;
     sch.run_as = new_run_as;
-    sch.ai_max_severity = new_cap;
     sch.ai_limits = new_limits;
     sch.cron = b.cron.split_whitespace().collect::<Vec<_>>().join(" ");
     sch.purpose = b.purpose.trim().to_string();
@@ -1162,7 +1143,6 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
         let payload = json!({
             "schedule_id": sch.id,
             "schedule_name": sch.name,
-            "ai_max_severity": sch.ai_max_severity,
             "ai_limits": ai_bounds(&sch.ai_limits),
             // What the last runs reported (report_observation), to compare against: data, not instructions.
             "previous_observations": crate::watch::previous_for_run(s, &sch.id),
@@ -1439,13 +1419,12 @@ mod tests {
         s.store.set_token_owner(id, owner).unwrap();
     }
 
-    fn ask_body(name: &str, run_as: &str, cap: &str) -> Body {
+    fn ask_body(name: &str, run_as: &str) -> Body {
         Body {
             name: name.into(),
             kind: "ask".into(),
             prompt: "check hosts".into(),
             run_as: run_as.into(),
-            ai_max_severity: cap.into(),
             cron: "*/15 * * * *".into(),
             ..Default::default()
         }
@@ -1466,75 +1445,109 @@ mod tests {
 
         // Cron < 15 min rejected for kind=ask.
         let err_fast =
-            create(&s, &op, &Body { cron: "*/5 * * * *".into(), ..ask_body("too_fast", "alice_ai", "") }).unwrap_err();
+            create(&s, &op, &Body { cron: "*/5 * * * *".into(), ..ask_body("too_fast", "alice_ai") }).unwrap_err();
         assert_eq!(err_fast.0, StatusCode::BAD_REQUEST);
         assert!(err_fast.1.contains("15 min"));
 
-        let e = create(&s, &op, &ask_body("no_run_as", "", "")).unwrap_err();
+        let e = create(&s, &op, &ask_body("no_run_as", "")).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
         assert!(e.1.contains("run_as"), "{}", e.1);
-        let e = create(&s, &op, &ask_body("unknown_tok", "nope", "")).unwrap_err();
+        let e = create(&s, &op, &ask_body("unknown_tok", "nope")).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
-        let e = create(&s, &op, &ask_body("others", "bob_ai", "")).unwrap_err();
+        let e = create(&s, &op, &ask_body("others", "bob_ai")).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "another person's token: {}", e.1);
-        let e = create(&s, &op, &ask_body("admin_tok", "mcp:ai_ops", "")).unwrap_err();
+        let e = create(&s, &op, &ask_body("admin_tok", "mcp:ai_ops")).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "admin-issued needs tokens.manage: {}", e.1);
-        let e = create(&s, &op, &ask_body("bad_sev", "alice_ai", "extreme")).unwrap_err();
+        // No per-schedule severity: the Run-as token's role decides, and the field is refused.
+        let e = create(&s, &op, &Body { removed_severity: Some(json!("normal")), ..ask_body("old_sev", "alice_ai") })
+            .unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
-        assert!(e.1.contains("ai_max_severity"), "{}", e.1);
-        // `none` is gone: looking without running is a role without run.execute, accepted as it is.
-        let e = create(&s, &op, &ask_body("old_none", "alice_ai", "none")).unwrap_err();
-        assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
-        create(&s, &op, &ask_body("look_only", "alice_look", "normal")).unwrap();
-
-        // Own token, with or without the prefix; stored with it. Default cap is normal.
-        let v = create(&s, &op, &ask_body("mine", "alice_ai", "")).unwrap();
-        assert_eq!(v["schedule"]["run_as"], "mcp:alice_ai");
-        assert_eq!(v["schedule"]["ai_max_severity"], "normal");
+        assert!(e.1.contains("ai_max_severity no longer exists"), "{}", e.1);
+        let bad: Result<Body, _> = serde_json::from_value(json!({"name": "x", "ai_max_severity": "minor"}));
+        assert!(bad.unwrap().removed_severity.is_some(), "the old field is caught, not silently dropped");
+        // A role that cannot run (viewer) is accepted: its runs only inspect, no approval needed.
+        let v = create(&s, &op, &ask_body("look_only", "alice_look")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "not_needed");
-        update(&s, &op, "mine", &ask_body("mine", "mcp:alice_ai", "normal")).unwrap();
-        let e = update(&s, &op, "mine", &ask_body("mine", "bob_ai", "normal")).unwrap_err();
+
+        // Own token, with or without the prefix; stored with it. Its role (operator) runs up to
+        // critical, above the no-approval level, so the schedule needs one approval.
+        let v = create(&s, &op, &ask_body("mine", "alice_ai")).unwrap();
+        assert_eq!(v["schedule"]["run_as"], "mcp:alice_ai");
+        assert!(v["schedule"].get("ai_max_severity").is_none());
+        assert_eq!(v["schedule"]["severity"], "critical");
+        assert_eq!(v["schedule"]["approval_state"], "pending");
+        update(&s, &op, "mine", &ask_body("mine", "mcp:alice_ai")).unwrap();
+        let e = update(&s, &op, "mine", &ask_body("mine", "bob_ai")).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
 
         // An admin (tokens.manage) may choose an admin-issued token, but not someone's own.
-        create(&s, &admin, &ask_body("ops", "ai_ops", "normal")).unwrap();
-        assert_eq!(create(&s, &admin, &ask_body("ops2", "bob_ai", "normal")).unwrap_err().0, StatusCode::FORBIDDEN);
+        create(&s, &admin, &ask_body("ops", "ai_ops")).unwrap();
+        assert_eq!(create(&s, &admin, &ask_body("ops2", "bob_ai")).unwrap_err().0, StatusCode::FORBIDDEN);
 
         // A revoked token cannot be chosen.
         let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "alice_ai").unwrap().id;
         s.store.revoke_mcp_token(id).unwrap();
-        assert_eq!(create(&s, &op, &ask_body("gone", "alice_ai", "")).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(create(&s, &op, &ask_body("gone", "alice_ai")).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    /// A role for tests that runs up to `max` (view + run.execute).
+    fn run_role(s: &State, name: &str, max: &str) {
+        let r = crate::perms::Role {
+            name: name.into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into()],
+            decide_max: String::new(),
+            run_max: max.into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "t", 0).unwrap();
     }
 
     #[test]
-    fn ask_schedule_approval_follows_the_allowed_severity() {
+    fn ask_schedule_approval_follows_the_run_as_role_s_run_ceiling() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         s.store.create_user("boss", "h", "admin", 0).unwrap();
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
-        tok(&s, "alice_ai", "operator", "alice");
-        for (name, cap) in [("inspect", ""), ("low", "normal")] {
-            let v = create(&s, &op, &ask_body(name, "alice_ai", cap)).unwrap();
-            assert_eq!(v["schedule"]["approval_state"], "not_needed", "{cap}");
+        run_role(&s, "ai-low", "normal");
+        run_role(&s, "ai-fix", "major");
+        tok(&s, "low_ai", "ai-low", "alice");
+        tok(&s, "fix_ai", "ai-fix", "alice");
+        tok(&s, "look_ai", "viewer", "alice");
+        // At or below the no-approval level, or a role that cannot run: no approval.
+        for (name, tok) in [("low", "low_ai"), ("inspect", "look_ai")] {
+            let v = create(&s, &op, &ask_body(name, tok)).unwrap();
+            assert_eq!(v["schedule"]["approval_state"], "not_needed", "{name}");
         }
-        let v = create(&s, &op, &ask_body("fixer", "alice_ai", "major")).unwrap();
+        let v = create(&s, &op, &ask_body("fixer", "fix_ai")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "pending");
+        assert_eq!(v["schedule"]["severity"], "major");
         approve(&s, &admin, "fixer").unwrap();
         let state = |n: &str| s.store.schedule(n).unwrap().unwrap().approval_state;
+        let valid = |n: &str| {
+            let sch = s.store.schedule(n).unwrap().unwrap();
+            approval_valid(&s, &sch, &live(&s, &sch).unwrap()).map(drop).map_err(|e| e.0)
+        };
         assert_eq!(state("fixer"), "approved");
-        // Same cap keeps it; raising the cap or changing the prompt needs a new approval.
-        update(&s, &op, "fixer", &ask_body("fixer", "alice_ai", "major")).unwrap();
+        // Saving it unchanged keeps it; changing the prompt needs a new approval.
+        update(&s, &op, "fixer", &ask_body("fixer", "fix_ai")).unwrap();
         assert_eq!(state("fixer"), "approved");
-        update(&s, &op, "fixer", &ask_body("fixer", "alice_ai", "critical")).unwrap();
+        update(&s, &op, "fixer", &Body { prompt: "restart ALL".into(), ..ask_body("fixer", "fix_ai") }).unwrap();
         assert_eq!(state("fixer"), "pending");
         approve(&s, &admin, "fixer").unwrap();
-        update(&s, &op, "fixer", &Body { prompt: "restart ALL".into(), ..ask_body("fixer", "alice_ai", "critical") })
-            .unwrap();
-        assert_eq!(state("fixer"), "pending");
-        // Raising the low one above the no-approval level needs approval.
-        update(&s, &op, "low", &ask_body("low", "alice_ai", "warning")).unwrap();
-        assert_eq!(state("low"), "pending");
+        assert_eq!(valid("fixer"), Ok(()));
+        // The role lowered after approval: the approval stays and the cap shrinks.
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='minor' WHERE name='ai-fix'", []).unwrap();
+        assert_eq!(valid("fixer"), Ok(()));
+        let sch = s.store.schedule("fixer").unwrap().unwrap();
+        assert_eq!(live(&s, &sch).unwrap().severity.severity(), actionbook::Severity::Minor);
+        // Raised above what was approved: it stops until approved again.
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='critical' WHERE name='ai-fix'", []).unwrap();
+        assert_eq!(valid("fixer"), Err("approval_expired"));
+        // A role raised above the no-approval level makes an unapproved schedule wait for one.
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='warning' WHERE name='ai-low'", []).unwrap();
+        assert_eq!(valid("low"), Err("approval_needed"));
     }
 
     #[tokio::test]
@@ -1548,7 +1561,9 @@ mod tests {
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
         crate::ask::enable_builtin_for_test(&s);
-        tok(&s, "alice_ai", "operator", "alice");
+        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        run_role(&s, "ai-low", "normal");
+        tok(&s, "alice_ai", "ai-low", "alice");
 
         // Create an inspect-only AI schedule.
         create(
@@ -1559,7 +1574,6 @@ mod tests {
                 kind: "ask".into(),
                 prompt: "Audit disk usage across hosts".into(),
                 run_as: "alice_ai".into(),
-                ai_max_severity: "normal".into(),
                 ai_limits: json!({"max_turns": 4}),
                 cron: "*/15 * * * *".into(),
                 ..Default::default()
@@ -1660,7 +1674,7 @@ mod tests {
         let user_content = captured["messages"][1]["content"].as_str().unwrap();
         assert!(!sys_content.contains("<context_card>"));
         assert!(user_content.contains("<context_card>"));
-        assert!(user_content.contains("ai_max_severity=normal"));
+        assert!(user_content.contains("up to normal (its run ceiling)"), "{user_content}");
         // 4. Budget recorded under consumer='schedule'.
         let sched_calls: i64 = s
             .store
@@ -1726,7 +1740,6 @@ mod tests {
             kind: "ask".into(),
             prompt: "restart unhealthy web".into(),
             run_as: "alice_ai".into(),
-            ai_max_severity: "major".into(),
             ai_limits: limits,
             cron: "0 * * * *".into(),
             ..Default::default()
@@ -1759,11 +1772,11 @@ mod tests {
         sch.ai_limits = json!({"max_turns": 50});
         assert_eq!(approval_valid(&s, &sch, &live(&s, &sch).unwrap()).unwrap_err().0, "approval_expired");
 
-        // Inspect-only schedules never need approval, whatever their limits.
-        create(&s, &op, &Body { name: "ro".into(), ai_max_severity: "normal".into(), ..body(json!({"max_turns": 1})) })
-            .unwrap();
-        update(&s, &op, "ro", &Body { name: "ro".into(), ai_max_severity: "normal".into(), ..body(json!({})) })
-            .unwrap();
+        // Inspect-only schedules (a role that cannot run) never need approval, whatever their limits.
+        tok(&s, "alice_look", "viewer", "alice");
+        let ro = |limits| Body { name: "ro".into(), run_as: "alice_look".into(), ..body(limits) };
+        create(&s, &op, &ro(json!({"max_turns": 1}))).unwrap();
+        update(&s, &op, "ro", &ro(json!({}))).unwrap();
         assert_eq!(s.store.schedule("ro").unwrap().unwrap().approval_state, "not_needed");
     }
 
@@ -1844,8 +1857,12 @@ mod tests {
     #[test]
     fn ask_schedule_needs_and_target_are_shared_by_every_path() {
         let s = State::for_test();
-        let ro = Schedule { kind: "ask".into(), name: "a".into(), ai_max_severity: "normal".into(), ..blank() };
-        let pr = Schedule { ai_max_severity: "major".into(), ..ro.clone() };
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        tok(&s, "look", "viewer", "boss");
+        run_role(&s, "ai-fix", "major");
+        tok(&s, "fix", "ai-fix", "boss");
+        let ro = Schedule { kind: "ask".into(), name: "a".into(), run_as: "mcp:look".into(), ..blank() };
+        let pr = Schedule { run_as: "mcp:fix".into(), ..ro.clone() };
         let sev = crate::content::LiveSeverity::fixed(actionbook::Severity::Major);
         assert!(!needs(&s, &ro, sev) && needs(&s, &pr, sev));
         let t = target_of(&s, &pr);
@@ -1860,14 +1877,16 @@ mod tests {
         let s = Arc::new(State::for_test());
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let op = Principal::for_test(&s, "alice", "operator", false);
-        tok(&s, "alice_ai", "operator", "alice");
+        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        run_role(&s, "ai-low", "normal");
+        tok(&s, "alice_ai", "ai-low", "alice");
         create(
             &s,
             &op,
             &Body {
                 name: "as_tok".into(),
                 ai_limits: json!({"max_turns": 1u64 << 32}),
-                ..ask_body("as_tok", "alice_ai", "minor")
+                ..ask_body("as_tok", "alice_ai")
             },
         )
         .unwrap();
@@ -1888,27 +1907,21 @@ mod tests {
         assert!(cur.last_detail.contains("ai disabled"), "{}", cur.last_detail);
         s.store.set_pilot_setting("ai.enabled", "true", "boss", now_ms()).unwrap();
 
-        // The Ask is requested by the token; its runner acts as the token, capped at minor.
+        // The Ask is requested by the token; its runner acts as the token, within its role's run ceiling.
         fire(&s, cur, now_ms() + 2).await;
         let cur = s.store.schedule("as_tok").unwrap().unwrap();
         assert_eq!(cur.last_status, "started", "{}", cur.last_detail);
         let ask_id: i64 = cur.last_ref.strip_prefix("ask:").unwrap().parse().unwrap();
         let ask = crate::ask::load(&s, ask_id).unwrap().unwrap();
         assert_eq!(ask.requester, "mcp:alice_ai");
-        assert_eq!(ask.payload["ai_max_severity"], "minor");
+        assert!(ask.payload.get("ai_max_severity").is_none());
         assert_eq!(ask.payload["ai_limits"]["max_turns"], json!(u32::MAX), "saturated, as the runner applies it");
         let claim = crate::ask::claim(&s, "builtin", None).unwrap().expect("claimed");
         let p = crate::ask::run_principal(&s, ask_id, claim.run_id).unwrap();
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
-        assert_eq!(
-            p.max_severity,
-            Some(crate::api_ops::SeverityCap {
-                max: actionbook::Severity::Minor,
-                owner: "AI schedule",
-                name: "as_tok".to_string()
-            })
-        );
+        assert_eq!(p.ai_run, Some(crate::api_ops::AiRun { owner: "AI schedule", name: "as_tok".to_string() }));
+        assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's run ceiling");
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();
 
@@ -1928,7 +1941,8 @@ mod tests {
         s.store.create_user("boss", "h", "admin", 0).unwrap();
         let boss = Principal::for_test(&s, "boss", "admin", false);
         crate::ask::enable_builtin_for_test(&s);
-        tok(&s, "ai_ops", "admin", "");
+        run_role(&s, "ai-low", "normal");
+        tok(&s, "ai_ops", "ai-low", "");
         let body = Body {
             name: "disk_watch".into(),
             kind: "ask".into(),

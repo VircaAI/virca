@@ -18,14 +18,15 @@ import { FieldError, Input, Label } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
-import { AllowedSeverityField, RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
+import { RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
 
 interface AiApproval {
   id: number;
   rule: string;
   guide: string;
   run_as: string;
-  ai_max_severity: string;
+  /** The Run-as role's run ceiling this approval covers. */
+  run_max: string;
   status: "pending" | "approved" | "rejected";
   requested_by: string;
   requested_ms: number;
@@ -33,19 +34,17 @@ interface AiApproval {
 }
 
 /** The YAML of one AI action, ready to paste under a rule's `do:`. */
-export function aiActionYaml(guide: string, runAs: string, cap: string): string {
+export function aiActionYaml(guide: string, runAs: string): string {
   const parts = [`guide: ${JSON.stringify(guide.trim() || "What to look at and what it may do.")}`];
   if (runAs.trim()) parts.push(`run_as: ${runAs.trim()}`);
-  parts.push(`ai_max_severity: ${cap}`);
   return `    - ai: {${parts.join(", ")}}`;
 }
 
-/** Builds an AI action with the same Run as and Allowed severity choices as an AI schedule. */
+/** Builds an AI action with the same Run as choice as an AI schedule. */
 function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: string) => void }) {
   const { tokens, canManageTokens } = useRunAsTokens(me);
   const [guide, setGuide] = useState("");
   const [runAs, setRunAs] = useState("");
-  const [cap, setCap] = useState("normal");
   useEffect(() => {
     if (!runAs && tokens.length > 0) setRunAs(tokens[0].name);
   }, [runAs, tokens]);
@@ -56,8 +55,8 @@ function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: st
           <CardTitle>AI action</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             An <code className="font-mono">ai</code> action hands the incident to the AI agent. Like an AI schedule, it acts
-            as a Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to its allowed
-            severity.
+            as a Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to that role's
+            run ceiling.
           </p>
         </div>
       </CardHeader>
@@ -66,18 +65,17 @@ function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: st
           <Label htmlFor="ai-guide">Guide</Label>
           <Input id="ai-guide" value={guide} placeholder="Find what fills the disk; clean rotated logs only." onChange={(e) => setGuide(e.target.value)} />
         </div>
-        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} />
-        <AllowedSeverityField id="ai-max-severity" value={cap} onChange={setCap} what="rule's AI action" />
+        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="rule's AI action" />
         <div className="md:col-span-3 flex flex-wrap items-center gap-2">
-          <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{aiActionYaml(guide, runAs, cap)}</code>
-          <Button size="sm" onClick={() => onInsert(aiActionYaml(guide, runAs, cap))}>Add to the end of the rules</Button>
+          <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{aiActionYaml(guide, runAs)}</code>
+          <Button size="sm" onClick={() => onInsert(aiActionYaml(guide, runAs))}>Add to the end of the rules</Button>
         </div>
       </CardBody>
     </Card>
   );
 }
 
-/** AI actions waiting for approval (allowed severity above the approval-free level), and the last decided. */
+/** AI actions waiting for approval (Run-as run ceiling above the approval-free level), and the last decided. */
 export function AiApprovals({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -109,8 +107,8 @@ export function AiApprovals({ me }: { me: MeResponse }) {
         <div>
           <CardTitle>AI action approvals</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            An AI action allowed above the approval-free level runs only once a person approves it; changing its guide,
-            Run as or allowed severity asks again.
+            An AI action whose Run-as role runs above the approval-free level runs only once a person approves it; changing
+            its guide or Run as, or raising that role's run ceiling, asks again.
           </p>
         </div>
       </CardHeader>
@@ -118,13 +116,13 @@ export function AiApprovals({ me }: { me: MeResponse }) {
         <FieldError message={error} />
         <div className="overflow-x-auto" role="region" aria-label="AI action approvals" tabIndex={0}>
           <table className="virca-table">
-            <thead><tr><th>Rule</th><th>Run as</th><th>Allowed severity</th><th>Guide</th><th>Asked by</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Rule</th><th>Run as</th><th>Runs up to</th><th>Guide</th><th>Asked by</th><th>Status</th><th /></tr></thead>
             <tbody>
               {rows.map((a) => (
                 <tr key={a.id}>
                   <td className="font-mono text-xs">{a.rule}</td>
                   <td>{a.run_as}</td>
-                  <td>{a.ai_max_severity}</td>
+                  <td>{a.run_max}</td>
                   <td className="[overflow-wrap:anywhere]">{a.guide}</td>
                   <td>{a.requested_by} · {ago(a.requested_ms)}</td>
                   <td><Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge></td>
@@ -194,7 +192,7 @@ const RULE_SYNTAX_EXAMPLE = `- name: disk-full-on-db
   do:
     - notify: {}
     - flow: {name: disk_triage, params: {mode: quick}}
-    - ai: {guide: "Find what fills the disk. Clean only rotated logs older than 7 days.", run_as: ops_ai, ai_max_severity: minor}
+    - ai: {guide: "Find what fills the disk. Clean only rotated logs older than 7 days.", run_as: ops_ai}
   continue: false`;
 
 export function IncidentRulesPage({ me }: { me: MeResponse }) {

@@ -55,7 +55,7 @@ interface ReferenceTopicResponse {
   text?: string;
   builtins?: BuiltinDoc[];
   role_names?: string[];
-  role_info?: Array<{ name: string; description: string; decide_max: string; builtin: boolean }>;
+  role_info?: Array<{ name: string; description: string; decide_max: string; run_max?: string; builtin: boolean }>;
   roles?: Array<Record<string, string>>;
   approval?: {
     free_max: string;
@@ -682,9 +682,11 @@ function AskHelpView() {
           prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
           recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
           source, so they join incidents. A prompt schedule runs as an MCP token you own (or an admin-issued one, with
-          tokens.manage) and has an allowed severity: None (it runs no ActionBook or ActionFlow), or up to a severity, in which case it may run
-          existing ActionBooks/ActionFlows up to it without asking each time and anything above is refused. Above the
-          approval-free level the schedule itself needs approval once.
+          tokens.manage), and that token's role decides everything: the AI may run existing ActionBooks/ActionFlows up to
+          the role's run ceiling ("Runs up to" on the Roles page) without asking each time, and anything above is refused;
+          a role that cannot run only inspects. When the ceiling is above the approval-free level the schedule needs
+          approval once; raising the role's ceiling later asks again, lowering it keeps the approval. The same applies to
+          incident AI actions, and the run ceiling applies to people too: a run above your role's ceiling is refused.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">
@@ -945,6 +947,7 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
               <tr>
                 <th>Role</th>
                 <th>Decides up to</th>
+                <th>Runs up to</th>
                 <th>Description</th>
               </tr>
             </thead>
@@ -959,6 +962,13 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
                     <td>
                       {info?.decide_max ? (
                         <SeverityPill severity={info.decide_max} />
+                      ) : (
+                        <span className="text-[var(--text-muted)]">nothing</span>
+                      )}
+                    </td>
+                    <td>
+                      {info?.run_max ? (
+                        <SeverityPill severity={info.run_max} />
                       ) : (
                         <span className="text-[var(--text-muted)]">nothing</span>
                       )}

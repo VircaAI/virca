@@ -17,15 +17,14 @@ afterEach(() => {
 });
 
 describe("incident AI action", () => {
-  it("writes the AI action with its Run as and allowed severity", () => {
-    expect(aiActionYaml("Fix the disk", "ops_ai", "minor")).toBe('    - ai: {guide: "Fix the disk", run_as: ops_ai, ai_max_severity: minor}');
-    expect(aiActionYaml("Look", "", "none")).toBe('    - ai: {guide: "Look", ai_max_severity: none}');
+  it("writes the AI action with its Run as and no severity of its own", () => {
+    expect(aiActionYaml("Fix the disk", "ops_ai")).toBe('    - ai: {guide: "Fix the disk", run_as: ops_ai}');
   });
 
   it("lists AI actions waiting for approval and lets an approver decide", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (String(input) === "/api/incident-ai-approvals") {
-        return Response.json({ approvals: [{ id: 3, rule: "disk", guide: "fix", run_as: "mcp:ops_ai", ai_max_severity: "major", status: "pending", requested_by: "kim", requested_ms: 1, decided_by: "" }] });
+        return Response.json({ approvals: [{ id: 3, rule: "disk", guide: "fix", run_as: "mcp:ops_ai", run_max: "major", status: "pending", requested_by: "kim", requested_ms: 1, decided_by: "" }] });
       }
       if (init?.method === "POST") return Response.json({ id: 3, status: "approved" });
       return Response.json({}, { status: 404 });

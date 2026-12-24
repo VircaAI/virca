@@ -9,13 +9,14 @@ import { FieldError } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 
-/** An incident AI action whose allowed severity is above the approval-free level. */
+/** An incident AI action whose Run-as role's run ceiling is above the approval-free level. */
 export interface AiActionApproval {
   id: number;
   rule: string;
   guide: string;
   run_as: string;
-  ai_max_severity: string;
+  /** The Run-as role's run ceiling this approval covers. */
+  run_max: string;
   status: "pending" | "approved" | "rejected";
   requested_by: string;
   requested_ms: number;
@@ -48,15 +49,15 @@ export function AiActionPane({ a, onMutated }: { a: AiActionApproval; onMutated:
             <CardTitle>Incident AI action · {a.rule}</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               Asked by {a.requested_by}, {when(a.requested_ms)}. Once approved, the AI acting as {a.run_as} may start
-              ActionBooks and ActionFlows up to {a.ai_max_severity} for this rule without asking each time. Changing the
-              guide, Run as or allowed severity asks again.
+              ActionBooks and ActionFlows up to {a.run_max} (the role's run ceiling) for this rule without asking each time.
+              Changing the guide or Run as, or raising that role's ceiling, asks again.
             </p>
           </div>
           <Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge>
         </CardHeader>
         <CardBody className="space-y-2 text-xs">
           <div><strong>Run as</strong> {a.run_as}</div>
-          <div><strong>Allowed severity</strong> {a.ai_max_severity}</div>
+          <div><strong>Runs up to</strong> {a.run_max}</div>
           <div><strong>Guide</strong> <span className="[overflow-wrap:anywhere]">{a.guide}</span></div>
           <FieldError message={error} />
           {a.status === "pending" && a.can_decide && (
@@ -66,7 +67,7 @@ export function AiActionPane({ a, onMutated }: { a: AiActionApproval; onMutated:
             </div>
           )}
           {a.status === "pending" && !a.can_decide && (
-            <p className="m-0 text-[var(--ink-3)]">Deciding needs run.approve up to {a.ai_max_severity} (your own request also self.decide).</p>
+            <p className="m-0 text-[var(--ink-3)]">Deciding needs run.approve up to {a.run_max} (your own request also self.decide).</p>
           )}
         </CardBody>
       </Card>

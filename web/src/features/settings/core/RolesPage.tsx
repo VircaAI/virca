@@ -29,6 +29,7 @@ export function RolesPage({ me }: { me: MeResponse }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [decideMax, setDecideMax] = useState("");
+  const [runMax, setRunMax] = useState("");
   const [perms, setPerms] = useState<string[]>([]);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
@@ -60,6 +61,7 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setName("");
     setDescription("");
     setDecideMax("");
+    setRunMax("");
     setPerms(["view"]);
     setSaveErr(null);
     setDialogOpen(true);
@@ -70,6 +72,7 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setName(r.name);
     setDescription(r.description);
     setDecideMax(r.decide_max || "");
+    setRunMax(r.run_max || "");
     setPerms([...r.permissions]);
     setSaveErr(null);
     setDialogOpen(true);
@@ -87,6 +90,7 @@ export function RolesPage({ me }: { me: MeResponse }) {
         await api.put(`/api/roles/${encodeURIComponent(editingRole.name)}`, {
           description,
           decide_max: decideMax,
+          run_max: runMax,
           permissions: perms,
         });
         toast.push(`Role ${editingRole.name} updated.`, "ok");
@@ -95,6 +99,7 @@ export function RolesPage({ me }: { me: MeResponse }) {
           name: name.trim(),
           description,
           decide_max: decideMax,
+          run_max: runMax,
           permissions: perms,
         });
         toast.push(`Role ${name.trim()} created.`, "ok");
@@ -212,6 +217,15 @@ export function RolesPage({ me }: { me: MeResponse }) {
                   )}
                 </span>
                 <span>·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  Runs up to:{" "}
+                  {r.run_max ? (
+                    <SeverityPill severity={r.run_max} />
+                  ) : (
+                    <strong className="text-[var(--text-primary)]">nothing</strong>
+                  )}
+                </span>
+                <span>·</span>
                 <span>
                   Held by:{" "}
                   <strong className="text-[var(--text-primary)]">
@@ -276,6 +290,21 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 </option>
               ))}
             </Select>
+          </div>
+          <div>
+            <Label htmlFor="role-run-max">Runs up to (ActionBooks and ActionFlows)</Label>
+            <Select id="role-run-max" value={runMax} onChange={(e) => setRunMax(e.target.value)}>
+              <option value="">nothing</option>
+              {SEVS.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </Select>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              For people and AI alike: a run above this is refused outright, never sent for approval. An AI schedule or
+              incident AI action acting as a token of this role runs within it without asking each time.
+            </p>
           </div>
           <div>
             <Label>Permissions</Label>

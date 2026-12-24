@@ -52,15 +52,14 @@ pub struct Principal {
     model: bool,
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
-    /// Set for an AI schedule's or incident rule's run: the highest severity it may start. Above it
-    /// a run is refused; at or below it, it runs without a per-run approval.
-    pub max_severity: Option<SeverityCap>,
+    /// Set for an AI schedule's or incident rule's run: within the role's run ceiling it runs
+    /// without a per-run approval, recorded under this schedule or rule.
+    pub ai_run: Option<AiRun>,
 }
 
-/// The allowed severity of an AI schedule or incident AI action.
+/// The AI schedule or incident AI action a run acts for.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SeverityCap {
-    pub max: actionbook::Severity,
+pub struct AiRun {
     /// "AI schedule" or "incident rule".
     pub owner: &'static str,
     /// The schedule's or rule's name, for the no-approval record.
@@ -109,7 +108,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            max_severity: None,
+            ai_run: None,
         }
     }
 
@@ -124,7 +123,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            max_severity: None,
+            ai_run: None,
         }
     }
 
@@ -144,7 +143,7 @@ impl Principal {
             incident: None,
             model: true,
             external_runner: false,
-            max_severity: None,
+            ai_run: None,
         }
     }
 
@@ -155,25 +154,31 @@ impl Principal {
         self
     }
 
-    /// The same principal, capped at an AI schedule's or incident rule's allowed severity.
-    pub fn with_max_severity(mut self, cap: Option<SeverityCap>) -> Self {
-        self.max_severity = cap;
+    /// The same principal, acting for an AI schedule or incident AI action.
+    pub fn with_ai_run(mut self, run: Option<AiRun>) -> Self {
+        self.ai_run = run;
         self
     }
 
-    /// For a principal capped by an AI schedule: refuses a run above the cap, and otherwise
-    /// returns the rule to record for running it without a per-run approval. `None` when the
-    /// principal has no cap (the normal approval rules apply).
+    /// The run ceiling of the principal's role, for people and AI alike: refuses a run above it
+    /// (never sent for approval). For an AI schedule's or incident rule's run, returns the rule to
+    /// record for running it without a per-run approval; `None` otherwise (normal approval rules).
     pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
-        let Some(c) = &self.max_severity else { return Ok(None) };
-        let cap = c.max;
-        if sev.severity() > cap {
+        let roles = self.perms.roles.join(",");
+        let Some(max) = self.perms.run_max else {
             return Err(crate::api::err(
                 StatusCode::FORBIDDEN,
-                format!("above this {}'s allowed severity {}: {what} is {}", c.owner, cap.as_str(), sev.as_str()),
+                format!("run_max: role {roles} cannot run ActionBooks or ActionFlows"),
+            ));
+        };
+        if sev.severity() > max {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("above the run ceiling of role {roles} ({}): {what} is {}", max.as_str(), sev.as_str()),
             ));
         }
-        Ok(Some(format!("{} {} approved up to {}", c.owner, c.name, cap.as_str())))
+        let Some(c) = &self.ai_run else { return Ok(None) };
+        Ok(Some(format!("{} {} approved up to {}", c.owner, c.name, max.as_str())))
     }
 
     /// The same principal, acting in one builtin `ask_run`.
@@ -217,7 +222,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            max_severity: None,
+            ai_run: None,
         }
     }
 

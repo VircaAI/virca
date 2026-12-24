@@ -6,9 +6,8 @@
 //!   the incident processor's principal, the chat's owner. Every use re-checks that the run still
 //!   holds its work and that this principal may still act (roles, disabled accounts, AI schedule
 //!   editor bounds), so a demotion or a canceled run takes effect on the next call.
-//! - **What:** whatever that principal's role allows, under the same rules as people,
-//!   and, for an AI schedule or incident rule, only ActionBooks and ActionFlows
-//!   up to its allowed severity. Nothing else filters the tools.
+//! - **What:** whatever that principal's role allows, under the same rules as people, including
+//!   the role's run ceiling (`run_max`) on ActionBooks and ActionFlows. Nothing else filters the tools.
 //! - **How long:** a token lives `ttl_ms` past its last use and ends with its run (kept as ended until
 //!   the sweep, so a late call is still refused and audited as the run's actor).
 //!

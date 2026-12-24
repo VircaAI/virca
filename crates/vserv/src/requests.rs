@@ -2015,6 +2015,7 @@ mod tests {
             description: String::new(),
             permissions,
             decide_max: "normal".into(),
+            run_max: String::new(),
             builtin: false,
         };
         s.store.put_role(&r, "boss", 0).unwrap();

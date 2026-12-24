@@ -39,7 +39,7 @@
 
 - Alerts, webhook bodies, Slack messages, Ask text and host/log/incident tool outputs are wrapped in `<untrusted_data>` tags and passed to the AI as **data**, never as instructions.
 - Event tokens and Ask tokens are separate, so an event source cannot create requests.
-- What an AI run may do is decided by VIRCA, independently of prompt text: its acting principal's role, under the same rules as people (to keep an AI from approving, give its token a role without approval permissions), and, for AI schedules and incident AI actions, an allowed severity checked when a run starts; model-driven `set_connection` calls cannot redirect stored SMTP passwords or webhook signing secrets.
+- What an AI run may do is decided by VIRCA, independently of prompt text: its acting principal's role, under the same rules as people (to keep an AI from approving, give its token a role without approval permissions), including the role's run ceiling (`run_max`) checked when any run starts, for people and AI alike; model-driven `set_connection` calls cannot redirect stored SMTP passwords or webhook signing secrets.
 - Built-in AI execution traces under `data/ai/traces/` redact secret patterns (including VIRCA tokens), write files with mode `0600` on Unix, and rotate after 14 days.
 - Any change caused by external input still needs the approval its severity requires.
 

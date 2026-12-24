@@ -49,7 +49,7 @@ export interface Harness {
   overlays: { scope: string; active: OverlayVersion | null }[];
   run_kinds: RunKind[];
   tools: string;
-  tools_by_role: { role: string; builtin: boolean; categories: Record<string, { name: string; guard: Guard }[]> }[];
+  tools_by_role: { role: string; builtin: boolean; run_max?: string; decide_max?: string; categories: Record<string, { name: string; guard: Guard }[]> }[];
   context_card: {
     max_bytes: number;
     placement: string;
@@ -65,7 +65,7 @@ type Guard = "read" | "severity" | "own_approval" | "decision" | "run" | "role_o
 
 const GUARD: Record<Guard, { label: string; tone: "neutral" | "ok" | "info" | "warn" | "danger" }> = {
   read: { label: "read", tone: "neutral" },
-  severity: { label: "allowed severity", tone: "ok" },
+  severity: { label: "run ceiling", tone: "ok" },
   own_approval: { label: "own approval", tone: "info" },
   decision: { label: "decision (ceiling, not own)", tone: "warn" },
   run: { label: "its run only", tone: "neutral" },
@@ -385,15 +385,15 @@ function MayDoTab({ h }: { h: Harness }) {
           <div>
             <CardTitle>What an AI run may do</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              {h.tools} Two things set the rest: whose role the run acts with, and for AI schedules and incident AI
-              actions the allowed severity of the ActionBooks and ActionFlows it may start.
+              {h.tools} One thing sets the rest: whose role the run acts with. That role's run ceiling (run_max) caps the
+              ActionBooks and ActionFlows any run may start, for people and AI alike.
             </p>
           </div>
         </CardHeader>
         <CardBody className="p-0">
           <div className="overflow-x-auto" role="region" aria-label="What each AI run may do" tabIndex={0}>
             <table className="virca-table">
-              <thead><tr><th>Run</th><th>Acts with the role of</th><th>Allowed severity</th><th>Decisions</th><th>Prompt</th></tr></thead>
+              <thead><tr><th>Run</th><th>Acts with the role of</th><th>Runs it may start</th><th>Decisions</th><th>Prompt</th></tr></thead>
               <tbody>
                 {h.run_kinds.map((k) => (
                   <tr key={k.kind}>
@@ -425,7 +425,7 @@ function ToolsByRoleTab({ h }: { h: Harness }) {
             <CardTitle>Tools by role</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               The MCP tools a token of each role can call, from the same permission check the MCP handler applies. Tools
-              that change something are held back by the allowed severity (runs), by their own approval (deploy requests,
+              that change something are held back by the role's run ceiling (runs), by their own approval (deploy requests,
               schedules, proposals), by the decision ceiling (approvals, reviews, trust), or by the role only.
             </p>
           </div>
@@ -437,6 +437,11 @@ function ToolsByRoleTab({ h }: { h: Harness }) {
           <div className="flex flex-wrap gap-2 text-xs">
             {(Object.keys(GUARD) as Guard[]).map((g) => <Badge key={g} tone={GUARD[g].tone}>{GUARD[g].label}</Badge>)}
           </div>
+          {row && (
+            <p className="m-0 text-xs" data-testid="role-ceilings">
+              Runs up to <strong>{row.run_max || "nothing"}</strong> · decides up to <strong>{row.decide_max || "nothing"}</strong>
+            </p>
+          )}
           {row &&
             Object.entries(row.categories).map(([cat, tools]) => (
               <div key={cat}>
@@ -508,8 +513,8 @@ export function AiHarnessPage({ me }: RoutePageProps) {
             <div>
               <CardTitle>AI harness</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                What VIRCA gives any AI agent that works for it: the system prompts, what each run may do (a role and an
-                allowed severity), and the first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
+                What VIRCA gives any AI agent that works for it: the system prompts, what each run may do (its role,
+                including the role's run ceiling), and the first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
               </p>
             </div>
           </CardHeader>

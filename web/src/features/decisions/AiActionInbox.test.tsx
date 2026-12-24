@@ -7,7 +7,7 @@ import { AiActionPane, type AiActionApproval } from "./AiActionPane";
 import { normalizeDecisionItems } from "./DecisionsInboxPage";
 
 const pending: AiActionApproval = {
-  id: 4, rule: "disk", guide: "clean logs", run_as: "mcp:ops_ai", ai_max_severity: "major", status: "pending",
+  id: 4, rule: "disk", guide: "clean logs", run_as: "mcp:ops_ai", run_max: "major", status: "pending",
   requested_by: "kim", requested_ms: 5, decided_by: "", can_decide: true,
 };
 

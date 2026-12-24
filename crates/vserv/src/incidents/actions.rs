@@ -525,19 +525,27 @@ fn ai_setup(st: &Store, aid: i64) -> Option<(String, rules::AiAction, String)> {
     (!who.is_empty()).then_some((rule, a, who))
 }
 
-/// Why the action may not run yet: an allowed severity above the no-approval level not approved.
+/// Why the action may not run yet: a Run-as run ceiling above the no-approval level not approved
+/// (or approved for a lower ceiling).
 fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> Option<String> {
     if !super::ai_approval::needs_approval(s, a) {
         return None;
     }
+    let max = super::ai_approval::run_max(s, a)?;
     let sha = super::ai_approval::action_sha256(rule, a);
-    if super::ai_approval::approved(&st.db.lock().unwrap(), rule, &sha) {
-        return None;
+    let had = super::ai_approval::approved_max(&st.db.lock().unwrap(), rule, &sha);
+    match had {
+        Some(m) if m >= max => None,
+        Some(m) => Some(format!(
+            "approval_expired: the run ceiling of the Run-as role rose to {} (approved up to {}); a person approves it again in the Decisions Inbox",
+            max.as_str(),
+            m.as_str()
+        )),
+        None => Some(format!(
+            "waiting for approval: the AI action of rule {rule} may run up to {} (its Run-as role's run ceiling), above the no-approval level; a person approves it in the Decisions Inbox",
+            max.as_str()
+        )),
     }
-    Some(format!(
-        "waiting for approval: the AI action of rule {rule} may run up to {}, above the no-approval level; a person approves it under Settings > Incident rules",
-        a.cap()
-    ))
 }
 
 pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
@@ -576,6 +584,7 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     };
     // Within action.ai.session.hours the same group key continues its conversation.
     let continuing = last > 0 && now - last < c.ai_session_hours * 3_600_000;
+    let runs_up_to = super::ai_approval::run_max(s, &a).map(|m| m.as_str()).unwrap_or("nothing: its role cannot run");
     let db = st.db.lock().unwrap();
     db.execute("UPDATE incident_action SET status='running', started_ms=?2 WHERE id=?1", params![aid, now]).ok()?;
     state_set(&db, &format!("ai_last:{gk}"), &now.to_string());
@@ -584,8 +593,7 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
         iid,
         "ai",
         &format!(
-            "ai agent started as {who} (allowed severity {}){}",
-            a.cap(),
+            "ai agent started as {who} (runs up to {runs_up_to}){}",
             if continuing { " (continuing this group key's conversation)" } else { " (new conversation)" }
         ),
         now,
@@ -620,17 +628,13 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     if let Some(why) = approval_missing(s, st, &rule, &a) {
         return Err(why);
     }
-    Ok(capped_principal(acting(s, who)?, &rule, &a).for_incident(incident_id))
+    Ok(capped_principal(acting(s, who)?, &rule).for_incident(incident_id))
 }
 
-/// An incident run's principal: its role as it is (AI follows the same rules as people), with
-/// ActionBooks and ActionFlows only up to the rule's allowed severity.
-fn capped_principal(p: Principal, rule: &str, a: &rules::AiAction) -> Principal {
-    p.with_max_severity(Some(crate::api_ops::SeverityCap {
-        max: crate::schedules::ai_cap(&a.cap()),
-        owner: "incident rule",
-        name: rule.to_string(),
-    }))
+/// An incident run's principal: its role as it is (AI follows the same rules as people); within
+/// the role's run ceiling its runs need no per-run approval, recorded under the rule.
+fn capped_principal(p: Principal, rule: &str) -> Principal {
+    p.with_ai_run(Some(crate::api_ops::AiRun { owner: "incident rule", name: rule.to_string() }))
 }
 
 pub(super) async fn run_ai(s: &Arc<State>, j: AiJob) {

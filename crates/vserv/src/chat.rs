@@ -4447,8 +4447,8 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_max_severity: String::new(),
             ai_limits: Value::Null,
+            removed_severity: None,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap_or_else(|e| panic!("{}", e.1));
         let sid = v["schedule"]["id"].as_str().unwrap().to_string();
@@ -5309,8 +5309,8 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_max_severity: String::new(),
             ai_limits: Value::Null,
+            removed_severity: None,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap();
         let sid = v["schedule"]["id"].as_str().unwrap().to_string();

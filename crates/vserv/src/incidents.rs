@@ -115,14 +115,14 @@ CREATE TABLE IF NOT EXISTS incident_ai_approval (
   sha256          TEXT NOT NULL,
   guide           TEXT NOT NULL,
   run_as          TEXT NOT NULL,
-  ai_max_severity TEXT NOT NULL,
+  run_max         TEXT NOT NULL,             -- the Run-as role's run ceiling it approves
   status          TEXT NOT NULL,             -- pending | approved | rejected
   requested_by    TEXT NOT NULL,
   requested_ms    INTEGER NOT NULL,
   decided_by      TEXT NOT NULL DEFAULT '',
   decided_ms      INTEGER NOT NULL DEFAULT 0,
   note            TEXT NOT NULL DEFAULT '',
-  UNIQUE(rule, sha256)
+  UNIQUE(rule, sha256, run_max)
 );
 CREATE TABLE IF NOT EXISTS incident_rules (
   version     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1991,17 +1991,34 @@ mod tests {
         .unwrap();
         set_processor(s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
         // The token AI actions in the test rules act as (run_as: boss_ai), owned by boss.
+        // Its role has admin's permissions but runs only up to normal, the no-approval level, so the
+        // test rules need no registration approval.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin)
+                 SELECT 'boss-ai', 'tests', permissions, decide_max, 'normal', 0 FROM role_def WHERE name='admin'",
+                [],
+            )
+            .unwrap();
         if !s.store.mcp_tokens().unwrap().iter().any(|t| t.name == "boss_ai") {
-            assert!(s.store.add_mcp_token("boss_ai", "h_boss_ai", "admin", "boss", now_ms()).unwrap());
+            assert!(s.store.add_mcp_token("boss_ai", "h_boss_ai", "boss-ai", "boss", now_ms()).unwrap());
             let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "boss_ai").unwrap().id;
             s.store.set_token_owner(id, "boss").unwrap();
         }
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
         put_rules(s, &admin, rules_yaml, "").unwrap();
         (admin, 1_800_000_000_000i64)
     }
 
+    fn st_clear_ai_approvals() {
+        STORE.get().unwrap().db.lock().unwrap().execute("DELETE FROM incident_ai_approval", []).unwrap();
+    }
+
     #[test]
-    fn an_ai_action_acts_as_its_run_as_token_within_its_allowed_severity_once_approved() {
+    fn an_ai_action_acts_as_its_run_as_token_within_its_role_s_run_ceiling_once_approved() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let (admin, _) = fresh(&s, "[]\n");
@@ -2013,19 +2030,27 @@ mod tests {
         tok("inc_ai", "boss");
         let _ = s.store.create_user("someone", "x", "operator", 0);
         tok("not_mine", "someone");
-        let rule = |run_as: &str, cap: &str| {
-            format!("- name: disk\n  when: {{}}\n  do:\n    - ai: {{guide: \"fix disk\", run_as: {run_as}, ai_max_severity: {cap}}}\n")
+        let rule = |run_as: &str| {
+            format!("- name: disk\n  when: {{}}\n  do:\n    - ai: {{guide: \"fix disk\", run_as: {run_as}}}\n")
+        };
+        let set_run_max = |role: &str, max: &str| {
+            s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?2 WHERE name=?1", [role, max]).unwrap();
         };
         // Run-as follows the schedule rules: your own token, or an admin-issued one with tokens.manage.
-        let e = put_rules(&s, &admin, &rule("not_mine", "normal"), "").unwrap_err();
+        let e = put_rules(&s, &admin, &rule("not_mine"), "").unwrap_err();
         assert!(e.1.contains("disk") && e.1.contains("your own MCP tokens"), "{}", e.1);
-        assert!(put_rules(&s, &admin, &rule("inc_ai", "extreme"), "").is_err(), "bad severity");
+        // No per-rule severity: the field is refused.
+        let old = "- name: d\n  when: {}\n  do:\n    - ai: {guide: g, run_as: inc_ai, ai_max_severity: minor}\n";
+        assert!(put_rules(&s, &admin, old, "").unwrap_err().1.contains("ai_max_severity"));
 
-        // Above the no-approval level: approval asked on save, the action refused until then.
-        let v = put_rules(&s, &admin, &rule("inc_ai", "warning"), "").unwrap();
+        // The Run-as role (ai-operator) runs up to warning here, above the no-approval level:
+        // approval asked on save, the action refused until then.
+        set_run_max("ai-operator", "warning");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
         assert_eq!(v["approvals_requested"][0]["rule"], "disk");
+        assert_eq!(v["approvals_requested"][0]["run_max"], "warning");
         let st = STORE.get().unwrap();
-        let spec = r#"{"guide":"fix disk","run_as":"inc_ai","ai_max_severity":"warning"}"#;
+        let spec = r#"{"guide":"fix disk","run_as":"inc_ai"}"#;
         st.db
             .lock()
             .unwrap()
@@ -2054,22 +2079,32 @@ mod tests {
             .unwrap()
             .contains("incident rule disk approved up to warning"));
         let e = p.severity_cap("b", sev(actionbook::Severity::Major)).unwrap_err();
-        assert!(e.1.contains("above this incident rule's allowed severity warning"), "{}", e.1);
+        assert!(e.1.contains("above the run ceiling of role ai-operator (warning)"), "{}", e.1);
         // Acting as anyone else is refused.
         assert!(actions::incident_run_principal(&s, aid, "boss", 9).err().unwrap().contains("principal changed"));
 
-        // Changing the cap (or run_as) asks again; the old approval does not cover it.
-        let v = put_rules(&s, &admin, &rule("inc_ai", "major"), "").unwrap();
-        assert_eq!(v["approvals_requested"].as_array().unwrap().len(), 1);
-        // At or below the no-approval level nothing is asked; `none` is no longer a severity.
-        let v = put_rules(&s, &admin, &rule("inc_ai", "normal"), "").unwrap();
+        // The role lowered after approval: still approved, the cap shrinks.
+        set_run_max("ai-operator", "minor");
+        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
+        assert!(p.severity_cap("b", sev(actionbook::Severity::Warning)).is_err(), "cap shrank to minor");
+        assert!(p.severity_cap("b", sev(actionbook::Severity::Minor)).is_ok());
+        // Raised above what was approved: the approval expires until a person approves again.
+        set_run_max("ai-operator", "major");
+        let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
+        assert!(e.contains("approval_expired"), "{e}");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["run_max"], "major", "asked again for the new ceiling");
+        // At or below the no-approval level nothing is asked.
+        set_run_max("ai-operator", "normal");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
         assert!(v["approvals_requested"].as_array().unwrap().is_empty());
-        assert!(put_rules(&s, &admin, &rule("inc_ai", "none"), "").is_err());
-        // A look-only token (no run.execute) is accepted: its runs only inspect, refused by its role.
+        set_run_max("ai-operator", "minor");
+        // A look-only token (no run ceiling) is accepted: its runs only inspect, refused by its role.
         assert!(s.store.add_mcp_token("look_ai", "h_look", "viewer", "boss", now_ms()).unwrap());
         let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "look_ai").unwrap().id;
         s.store.set_token_owner(id, "boss").unwrap();
-        put_rules(&s, &admin, &rule("look_ai", "normal"), "").unwrap();
+        let v = put_rules(&s, &admin, &rule("look_ai"), "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty());
         // An AI action names the token it acts as: no silent fallback to the processor.
         let e = put_rules(&s, &admin, "- name: d\n  when: {}\n  do:\n    - ai: {guide: \"look\"}\n", "").unwrap_err();
         assert!(e.1.contains("run_as"), "{}", e.1);
@@ -2537,11 +2572,17 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         crate::secrets::init_for_test();
         let s = setup();
-        let (admin, t0) = fresh(
+        let (admin, t0) = fresh(&s, "[]\n");
+        // The Run-as role runs up to major here, above the no-approval level: approved once, by a person.
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
+        st_clear_ai_approvals();
+        put_rules(
             &s,
-            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai, ai_max_severity: major}\n",
-        );
-        // Allowed severity major is above the no-approval level: approved once, by a person.
+            &admin,
+            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai}\n",
+            "",
+        )
+        .unwrap();
         let pending = ai_approval::list(&admin).unwrap();
         let id = pending["approvals"][0]["id"].as_i64().expect("approval requested on save");
         assert_eq!(pending["approvals"][0]["status"], "pending");

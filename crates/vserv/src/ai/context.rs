@@ -26,7 +26,6 @@ pub enum ContextFocus<'a> {
     },
     Schedule {
         name: &'a str,
-        ai_max_severity: &'a str,
     },
 }
 
@@ -63,10 +62,7 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
 pub fn card_for(s: &State, p: &Principal) -> String {
     if let Some(ask) = p.ask.and_then(|id| crate::ask::load(s, id).ok().flatten()) {
         let focus = match ask.source.strip_prefix("schedule:") {
-            Some(name) => ContextFocus::Schedule {
-                name,
-                ai_max_severity: ask.payload.get("ai_max_severity").and_then(|v| v.as_str()).unwrap_or("normal"),
-            },
+            Some(name) => ContextFocus::Schedule { name },
             None => ContextFocus::Ask { source: &ask.source },
         };
         return build_turn0_context_card(s, p, focus);
@@ -80,8 +76,11 @@ pub fn card_for(s: &State, p: &Principal) -> String {
 /// Whether the acting role may start ActionBooks and ActionFlows at all, so an unattended run does
 /// not try what its role refuses.
 fn run_line(p: &Principal) -> String {
-    if p.has("run.execute") {
-        "Your role can run ActionBooks and ActionFlows (up to the allowed severity).\n".into()
+    if let (true, Some(max)) = (p.has("run.execute"), p.perms.run_max) {
+        format!(
+            "Your role can run ActionBooks and ActionFlows up to {} (its run ceiling); above it is refused.\n",
+            max.as_str()
+        )
     } else {
         "Your role cannot run ActionBooks or ActionFlows: only inspect and report.\n".into()
     }
@@ -158,8 +157,8 @@ pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_
                 out.push_str(&format!("Rule guide: {}\n", first_line(guide, 200)));
             }
         }
-        ContextFocus::Schedule { name, ai_max_severity } => {
-            out.push_str(&format!("Scope: schedule (name={name}, ai_max_severity={ai_max_severity})\n"));
+        ContextFocus::Schedule { name } => {
+            out.push_str(&format!("Scope: schedule (name={name})\n"));
             out.push_str(&run_line(p));
         }
     }
@@ -198,7 +197,7 @@ mod tests {
     #[test]
     fn a_schedule_card_says_whether_the_role_can_run_books() {
         let s = State::for_test();
-        let focus = || ContextFocus::Schedule { name: "n", ai_max_severity: "normal" };
+        let focus = || ContextFocus::Schedule { name: "n" };
         let op = Principal::for_test(&s, "a", "operator", true);
         assert!(build_turn0_context_card(&s, &op, focus()).contains("Your role can run ActionBooks"));
         let viewer = Principal::for_test(&s, "v", "viewer", true);
@@ -223,13 +222,13 @@ mod tests {
                 true,
             );
         }
-        let card =
-            build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly", ai_max_severity: "normal" });
+        let card = build_turn0_context_card(&s, &admin, ContextFocus::Schedule { name: "nightly" });
         assert!(card.len() <= MAX_CONTEXT_CARD_BYTES, "card exceeded 4KB: {}", card.len());
         assert!(card.starts_with("<context_card>"));
         assert!(card.ends_with("</context_card>"));
         assert!(card.contains("Caller: alice"));
-        assert!(card.contains("ai_max_severity=normal"));
+        assert!(card.contains("Scope: schedule (name=nightly)"));
+        assert!(card.contains("up to critical (its run ceiling)"), "{card}");
     }
 
     #[test]

@@ -254,8 +254,8 @@ pub fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
 }
 
 /// The tools `p` may call: those whose permission rule its role (and run context) meets. Nothing
-/// else filters them: an AI run's limits are its acting principal's role and, where one applies,
-/// the allowed severity checked when it starts a run.
+/// else filters them: an AI run's limits are its acting principal's role, including the role's run
+/// ceiling checked when it starts a run.
 pub fn tools_for(s: &State, p: &Principal) -> Vec<Value> {
     let mut all = tools(&crate::approval::language_rule(s));
     if p.ask.is_some() {
@@ -1600,6 +1600,7 @@ mod tests {
             description: String::new(),
             permissions: vec!["view".into(), "run.approve".into(), "deploy.decide".into()],
             decide_max: String::new(),
+            run_max: String::new(),
             builtin: false,
         };
         s.store.put_role(&no_ceiling, "t", 0).unwrap();

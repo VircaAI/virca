@@ -19,6 +19,7 @@ main:
       description: {"kind": "multiline", "label": "Description"}
       permissions: {"kind": "json", "label": "Permissions"}
       decide_max: {"kind": "text", "label": "Decide max", "description": "'' = no decisions"}
+      run_max: {"kind": "text", "label": "Run max", "description": "highest severity holders may start; '' = cannot run"}
       builtin: {"kind": "bool", "label": "Builtin"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
@@ -290,7 +291,6 @@ main:
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
       prompt: {"kind": "multiline", "label": "Prompt"}
       run_as: {"kind": "text", "label": "Run as"}
-      ai_max_severity: {"kind": "text", "label": "Ai max severity"}
       ai_limits: {"kind": "json", "label": "Ai limits"}
       delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last chose run_as (create/update), never a toggle"}
       stages: {"kind": "json", "label": "Stages"}
@@ -919,17 +919,17 @@ incidents:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
   incident_ai_approval:
-    description: "Approvals of incident AI actions whose allowed severity is above the no-approval level"
+    description: "Approvals of incident AI actions whose Run-as role run ceiling is above the no-approval level"
     group: "Incidents"
     screens: ["#settings/incidentrules"]
     protected: "approvals: decide them on the Incident rules page"
     columns:
       id: {"kind": "id", "label": "Id"}
       rule: {"kind": "text", "label": "Rule"}
-      sha256: {"kind": "readonly", "label": "Sha256", "description": "of rule, guide, run_as and ai_max_severity"}
+      sha256: {"kind": "readonly", "label": "Sha256", "description": "of rule, guide and run_as"}
       guide: {"kind": "multiline", "label": "Guide"}
       run_as: {"kind": "text", "label": "Run as"}
-      ai_max_severity: {"kind": "enum", "label": "Allowed severity", "values": ["normal", "minor", "warning", "major", "critical"]}
+      run_max: {"kind": "enum", "label": "Approved run ceiling", "values": ["normal", "minor", "warning", "major", "critical"]}
       status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
       requested_by: {"kind": "text", "label": "Requested by"}
       requested_ms: {"kind": "timestamp_ms", "label": "Requested"}

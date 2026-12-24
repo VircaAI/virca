@@ -14,7 +14,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import { AllowedSeverityField, RunAsField, useRunAsTokens } from "./AiRunFields";
+import { RunAsField, useRunAsTokens } from "./AiRunFields";
 import type { ScheduleDetailResponse, ScheduleRecord } from "./ScheduleDetailPage";
 
 export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
@@ -131,9 +131,6 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
   const [kind, setKind] = useState<"book" | "flow" | "ask">(existing?.kind ?? "book");
   const [prompt, setPrompt] = useState(existing?.kind === "ask" ? existing.prompt : "");
   const [runAs, setRunAs] = useState(existing?.kind === "ask" ? existing.run_as.replace(/^mcp:/, "") : "");
-  const [aiMaxSeverity, setAiMaxSeverity] = useState(
-    existing?.kind === "ask" && existing.ai_max_severity ? existing.ai_max_severity : "normal",
-  );
   const [bookTarget, setBookTarget] = useState(existing?.kind === "book" ? existing.target : "");
   const [flowTarget, setFlowTarget] = useState(existing?.kind === "flow" ? existing.target : "");
   const [group, setGroup] = useState(existing?.group ?? "");
@@ -174,7 +171,6 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
         target: "",
         prompt: prompt.trim(),
         run_as: runAs.trim(),
-        ai_max_severity: aiMaxSeverity,
         ai_limits: existing?.kind === "ask" ? existing.ai_limits : {},
         params: {},
         cron: cron.trim(),
@@ -190,7 +186,7 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
       cron: cron.trim(),
       purpose: purpose.trim(),
     },
-    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, aiMaxSeverity, existing],
+    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, existing],
   );
 
   const previewSeqRef = useRef(0);
@@ -296,8 +292,7 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
                     saw; you are notified only when that changes.
                   </p>
                 </div>
-                <RunAsField id="sched-run-as" value={runAs} onChange={setRunAs} tokens={runAsTokens} canManageTokens={canManageTokens} />
-                <AllowedSeverityField id="sched-ai-max-severity" value={aiMaxSeverity} onChange={setAiMaxSeverity} what="schedule" />
+                <RunAsField id="sched-run-as" value={runAs} onChange={setRunAs} tokens={runAsTokens} canManageTokens={canManageTokens} what="schedule" />
               </div>
             ) : kind === "book" ? (
               <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3">

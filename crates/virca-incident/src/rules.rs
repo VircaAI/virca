@@ -16,8 +16,8 @@
 //! Actions: `notify: {to?, level?}` (Activity incident.opened, then the notification rules plus the
 //! `to` destinations, at the highest `level` of the hit rules), `record` (keep the
 //! incident, tell nobody), `flow: {name, params?}` (run a reviewed ActionFlow with the incident as
-//! data) and `ai: {guide, run_as, ai_max_severity?}` (hand the incident to the AI agent with this
-//! guide, acting as the `run_as` MCP token, starting ActionBooks/ActionFlows up to the severity).
+//! data) and `ai: {guide, run_as}` (hand the incident to the AI agent with this guide, acting as
+//! the `run_as` MCP token: that token's role decides what it may do).
 
 use std::collections::BTreeMap;
 
@@ -151,32 +151,18 @@ impl NotifyAction {
     }
 }
 
-/// `ai: {guide, run_as?, ai_max_severity?}`: what the agent should look at and may do, written by a
-/// person; the MCP token it acts as (`run_as`, required); and the
-/// highest severity of ActionBooks and ActionFlows it may start (`ai_max_severity`, default
-/// `normal`). Looking without running is a Run-as role without run.execute.
+/// `ai: {guide, run_as}`: what the agent should look at and may do, written by a person, and the
+/// MCP token it acts as (`run_as`, required). That token's role decides the rest, including the
+/// highest severity it may start (the role's run ceiling); there is no severity field.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiAction {
     pub guide: String,
     #[serde(default)]
     pub run_as: String,
-    #[serde(default)]
-    pub ai_max_severity: String,
 }
 
-/// The allowed severities of an AI action (and an AI schedule).
-pub const AI_SEVERITIES: &[&str] = &["normal", "minor", "warning", "major", "critical"];
-
 impl AiAction {
-    /// `ai_max_severity`, `normal` when not set.
-    pub fn cap(&self) -> String {
-        match self.ai_max_severity.trim() {
-            "" => "normal".into(),
-            v => v.to_ascii_lowercase(),
-        }
-    }
-
     /// `run_as` as `mcp:<name>` ("" when missing, which the rules refuse).
     pub fn run_as(&self) -> String {
         let raw = self.run_as.trim();
@@ -307,9 +293,6 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                 }
                 if g.run_as().is_empty() {
                     return Err(format!("{}: ai needs run_as: the MCP token the AI acts as", r.name));
-                }
-                if !AI_SEVERITIES.contains(&g.cap().as_str()) {
-                    return Err(format!("{}: ai_max_severity is one of {}", r.name, AI_SEVERITIES.join(", ")));
                 }
             }
         }

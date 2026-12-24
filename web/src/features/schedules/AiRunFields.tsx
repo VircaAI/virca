@@ -8,16 +8,10 @@ import { Label, Select } from "../../components/ui/Input";
 import type { McpTokenRecord, RolesResponse } from "../users/ApproverDialog";
 
 /**
- * What an AI run may do is its Run-as token's role plus an allowed severity: these fields set both,
- * for AI schedules and incident AI actions alike.
+ * What an AI run may do is its Run-as token's role and nothing else: its permissions, and its run
+ * ceiling (run_max) for ActionBooks and ActionFlows, for AI schedules and incident AI actions alike.
  */
-export const AI_SEVERITIES: readonly { value: string; label: string }[] = [
-  { value: "normal", label: "Normal" },
-  { value: "minor", label: "Minor" },
-  { value: "warning", label: "Warning" },
-  { value: "major", label: "Major" },
-  { value: "critical", label: "Critical" },
-];
+const LEVELS = ["normal", "minor", "warning", "major", "critical"];
 
 /** A token that has not been revoked, is not past its end, and whose owner can still act. */
 export function tokenLive(t: McpTokenRecord, now: number): boolean {
@@ -25,20 +19,30 @@ export function tokenLive(t: McpTokenRecord, now: number): boolean {
 }
 
 /** What a role (or roles, comma separated) lets an AI do, in a few words. */
-export function capabilities(role: string, roles: RolesResponse | undefined): { text: string; canRun: boolean } {
+export function capabilities(
+  role: string,
+  roles: RolesResponse | undefined,
+): { text: string; canRun: boolean; runMax: string; needsApproval: boolean } {
   const perms = new Set<string>();
-  if (!Array.isArray(roles?.roles)) return { text: role, canRun: true };
+  if (!Array.isArray(roles?.roles)) return { text: role, canRun: true, runMax: "", needsApproval: false };
+  let runMax = "";
   for (const r of role.split(",").map((x) => x.trim())) {
-    for (const p of roles.roles.find((d) => d.name === r)?.permissions ?? []) perms.add(p);
+    const def = roles.roles.find((d) => d.name === r);
+    for (const p of def?.permissions ?? []) perms.add(p);
+    const m = def?.run_max ?? "";
+    if (LEVELS.indexOf(m) > LEVELS.indexOf(runMax)) runMax = m;
   }
   const has = (...ps: string[]) => ps.some((p) => perms.has(p));
   const mark = (ok: boolean) => (ok ? "✓" : "✗");
-  const canRun = has("run.execute");
+  const canRun = has("run.execute") && runMax !== "";
+  const free = roles.approval_free_max ?? "normal";
   return {
-    text: `${role} · runs ${mark(canRun)} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
+    text: `${role} · ${canRun ? `runs up to ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
       has("run.approve", "deploy.decide", "flow.review"),
     )} · incident close ${mark(has("incident.resolve"))}`,
     canRun,
+    runMax,
+    needsApproval: canRun && LEVELS.indexOf(runMax) > LEVELS.indexOf(free),
   };
 }
 
@@ -73,12 +77,14 @@ export function useRunAsTokens(me: MeResponse) {
   return { tokens, canManageTokens };
 }
 
-export function RunAsField({ id, value, onChange, tokens, canManageTokens }: {
+export function RunAsField({ id, value, onChange, tokens, canManageTokens, what }: {
   id: string;
   value: string;
   onChange: (v: string) => void;
   tokens: McpTokenRecord[];
   canManageTokens: boolean;
+  /** "schedule" or "rule's AI action", for the approval hint. */
+  what: string;
 }) {
   const roles = useRoles();
   const chosen = tokens.find((t) => t.name === value);
@@ -109,34 +115,18 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens }: {
           This role cannot run ActionBooks/ActionFlows: the AI only inspects.
         </p>
       )}
+      {caps && caps.canRun && (
+        <p className="mt-1 text-xs text-[var(--text-muted)] m-0" role="status">
+          Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's run ceiling) without asking each time;
+          anything above is refused.{" "}
+          {caps.needsApproval
+            ? `This is above the approval-free level, so the ${what} needs approval once.`
+            : `No approval needed: within the approval-free level.`}
+        </p>
+      )}
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
         The AI follows the same rules as a person with this token's role. To keep it from approving, choose a role without
         approval permissions.
-      </p>
-    </div>
-  );
-}
-
-export function AllowedSeverityField({ id, value, onChange, what }: {
-  id: string;
-  value: string;
-  onChange: (v: string) => void;
-  /** "schedule" or "rule", for the help text. */
-  what: string;
-}) {
-  return (
-    <div>
-      <Label htmlFor={id}>Allowed severity</Label>
-      <Select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
-        {AI_SEVERITIES.map((o) => (
-          <option key={o.value} value={o.value}>
-            {o.label}
-          </option>
-        ))}
-      </Select>
-      <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-        Runs existing ActionBooks/ActionFlows up to this severity without asking each time; anything above is refused.
-        Above the approval-free level the {what} needs approval once.
       </p>
     </div>
   );

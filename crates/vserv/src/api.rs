@@ -1743,6 +1743,16 @@ mod tests {
         assert_eq!(aud.call("GET", "/api/users", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(admin.call("DELETE", "/api/roles/auditor", None).await.0, StatusCode::CONFLICT, "still held");
         assert_eq!(admin.call("DELETE", "/api/roles/operator", None).await.0, StatusCode::BAD_REQUEST, "built-in");
+        // The run ceiling is edited next to decide_max and must be a severity or empty.
+        let runner = json!({"name":"runner","permissions":["view","run.execute"],"run_max":"minor"});
+        assert_eq!(admin.call("POST", "/api/roles", Some(runner)).await.0, StatusCode::OK);
+        assert_eq!(state.store.role("runner").unwrap().unwrap().run_max, "minor");
+        assert_eq!(state.store.perms_of("runner").run_max, Some(actionbook::Severity::Minor));
+        let bad_run = json!({"name":"runner","permissions":["view"],"run_max":"extreme"});
+        assert_eq!(admin.call("PUT", "/api/roles/runner", Some(bad_run)).await.0, StatusCode::BAD_REQUEST);
+        let none = json!({"name":"runner","permissions":["view","run.execute"],"run_max":""});
+        assert_eq!(admin.call("PUT", "/api/roles/runner", Some(none)).await.0, StatusCode::OK);
+        assert_eq!(state.store.perms_of("runner").run_max, None, "'' = cannot run");
 
         // AI tools: separate operator and supervisor tokens.
         let (_, op) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_op","role":"operator"}))).await;
@@ -2901,24 +2911,32 @@ mod tests {
         assert_eq!(vids, vec!["h-web".to_string()]);
         // Explicit foreign group in condition is rejected.
         assert!(crate::api_ops::group_targets(&state, "g-web", "group:g-db&tag:env=prod", "svc_act").is_err());
-        // 5. A run capped by an AI schedule: above the cap it is refused, at or below it it runs
-        //    without a per-run approval and the schedule's rule is recorded.
+        // 5. The role's run ceiling (run_max), for people and AI alike: above it a run is refused
+        //    outright, never sent for approval. An AI schedule's run within it starts without a
+        //    per-run approval and the schedule's rule is recorded.
+        let mut person = boss.clone();
+        person.perms.run_max = Some(actionbook::Severity::Normal);
+        let err =
+            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1, "above the run ceiling of role admin (normal): svc_act is warning");
+        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "refused, not sent for approval");
+        person.perms.run_max = None;
+        let err =
+            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!(err.1, "run_max: role admin cannot run ActionBooks or ActionFlows");
         let capped = |max| {
-            boss.clone().with_max_severity(Some(crate::api_ops::SeverityCap {
-                max,
-                owner: "AI schedule",
-                name: "nightly".to_string(),
-            }))
+            let mut p = boss
+                .clone()
+                .with_ai_run(Some(crate::api_ops::AiRun { owner: "AI schedule", name: "nightly".to_string() }));
+            p.perms.run_max = Some(max);
+            p
         };
         let low = capped(actionbook::Severity::Normal);
         let at = |sev| crate::content::LiveSeverity::for_test(sev);
         assert!(low.severity_cap("b", at(actionbook::Severity::Normal)).unwrap().is_some(), "normal allows normal");
         let e = low.severity_cap("b", at(actionbook::Severity::Minor)).unwrap_err();
-        assert_eq!(e.1, "above this AI schedule's allowed severity normal: b is minor");
-        let err =
-            crate::api_ops::execute_book(&state, &low, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert_eq!(err.1, "above this AI schedule's allowed severity normal: svc_act is warning");
+        assert_eq!(e.1, "above the run ceiling of role admin (normal): b is minor");
         let err = crate::api_ops::execute_in_group(&state, &low, "g-web", "", "svc_act", ok_p.clone(), "t")
             .await
             .unwrap_err();

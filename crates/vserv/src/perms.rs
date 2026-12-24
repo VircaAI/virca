@@ -148,6 +148,20 @@ pub fn known(p: &str) -> bool {
     CATALOG.iter().any(|c| c.0 == p)
 }
 
+/// The run ceiling of each built-in role (what its holders may start); missing = cannot run.
+/// People's roles stay at critical, so nothing changes for people unless an admin lowers it.
+pub const BUILTIN_RUN_MAX: &[(&str, Severity)] = &[
+    ("operator", Severity::Critical),
+    ("supervisor", Severity::Critical),
+    ("ai-operator", Severity::Minor),
+    ("ai-setup", Severity::Minor),
+    ("admin", Severity::Critical),
+];
+
+fn builtin_run_max(name: &str) -> &'static str {
+    BUILTIN_RUN_MAX.iter().find(|(n, _)| *n == name).map(|(_, m)| m.as_str()).unwrap_or("")
+}
+
 /// (name, description, permissions, decision ceiling)
 pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ("viewer", "Looks: hosts, runs, reports, logs, Help.", &["view", "notify.self", "tokens.own"], None),
@@ -174,7 +188,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-operator",
-        "For an unattended AI (AI schedules, incident AI actions): looks, inspects hosts, runs existing ActionBooks and ActionFlows (capped by the allowed severity) and closes incidents. Writes, deploys, approves and administers nothing.",
+        "For an unattended AI (AI schedules, incident AI actions): looks, inspects hosts, runs existing ActionBooks and ActionFlows (up to its run ceiling, minor) and closes incidents. Writes, deploys, approves and administers nothing.",
         &["view", "host.inspect", "run.execute", "incident.view", "incident.resolve"],
         None,
     ),
@@ -247,6 +261,7 @@ CREATE TABLE IF NOT EXISTS role_def (
   description TEXT NOT NULL DEFAULT '',
   permissions TEXT NOT NULL DEFAULT '[]',
   decide_max  TEXT NOT NULL DEFAULT '',     -- '' = no decisions
+  run_max     TEXT NOT NULL DEFAULT '',     -- '' = cannot run ActionBooks/ActionFlows
   builtin     INTEGER NOT NULL DEFAULT 0,
   updated_by  TEXT NOT NULL DEFAULT '',
   updated_ms  INTEGER NOT NULL DEFAULT 0
@@ -259,6 +274,8 @@ pub struct Role {
     pub description: String,
     pub permissions: Vec<String>,
     pub decide_max: String,
+    /// The highest severity a holder may start (people and AI alike); '' = cannot run.
+    pub run_max: String,
     pub builtin: bool,
 }
 
@@ -269,6 +286,9 @@ pub struct Perms {
     pub set: BTreeSet<String>,
     #[serde(serialize_with = "ser_sev")]
     pub decide_max: Option<Severity>,
+    /// The highest severity these roles may start (the highest of the roles); `None` = cannot run.
+    #[serde(serialize_with = "ser_sev")]
+    pub run_max: Option<Severity>,
 }
 
 fn ser_sev<S: serde::Serializer>(v: &Option<Severity>, s: S) -> Result<S::Ok, S::Error> {
@@ -317,8 +337,8 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         let list: Vec<String> =
             if *name == "admin" { all_perms() } else { perms.iter().map(|s| s.to_string()).collect() };
         db.execute(
-                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, builtin) VALUES (?1,?2,?3,?4,1)",
-                params![name, desc, ser(&list), max.map(|m| m.as_str()).unwrap_or("")],
+                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin) VALUES (?1,?2,?3,?4,?5,1)",
+                params![name, desc, ser(&list), max.map(|m| m.as_str()).unwrap_or(""), builtin_run_max(name)],
             )?;
     }
     // Tests: a role with the broad setup permissions ai-setup had before it was narrowed, for tests
@@ -334,7 +354,7 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         ].iter().map(|x| x.to_string()).collect())],
     )?;
     db.execute(
-        "UPDATE role_def SET permissions=?1, decide_max='critical' WHERE name='admin'",
+        "UPDATE role_def SET permissions=?1, decide_max='critical', run_max='critical' WHERE name='admin'",
         params![ser(&all_perms())],
     )?;
     // Permissions added after a database was created go to their built-in roles once.
@@ -385,7 +405,7 @@ impl Store {
     pub fn roles(&self) -> anyhow::Result<Vec<Role>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT name, description, permissions, decide_max, builtin FROM role_def ORDER BY builtin DESC, name",
+            "SELECT name, description, permissions, decide_max, builtin, run_max FROM role_def ORDER BY builtin DESC, name",
         )?;
         let v = st
             .query_map([], |r| {
@@ -395,6 +415,7 @@ impl Store {
                     permissions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     decide_max: r.get(3)?,
                     builtin: r.get::<_, i64>(4)? != 0,
+                    run_max: r.get(5)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -406,7 +427,7 @@ impl Store {
     pub fn role(&self, name: &str) -> anyhow::Result<Option<Role>> {
         let db = self.db.lock().unwrap();
         db.query_row(
-            "SELECT name, description, permissions, decide_max, builtin FROM role_def WHERE name=?1",
+            "SELECT name, description, permissions, decide_max, builtin, run_max FROM role_def WHERE name=?1",
             [name],
             |r| {
                 Ok(Role {
@@ -415,6 +436,7 @@ impl Store {
                     permissions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
                     decide_max: r.get(3)?,
                     builtin: r.get::<_, i64>(4)? != 0,
+                    run_max: r.get(5)?,
                 })
             },
         )
@@ -425,9 +447,9 @@ impl Store {
     pub fn put_role(&self, r: &Role, by: &str, now: i64) -> anyhow::Result<()> {
         let db = self.db.lock().unwrap();
         db.execute(
-            "INSERT INTO role_def (name, description, permissions, decide_max, builtin, updated_by, updated_ms) VALUES (?1,?2,?3,?4,0,?5,?6)
-             ON CONFLICT(name) DO UPDATE SET description=?2, permissions=?3, decide_max=?4, updated_by=?5, updated_ms=?6",
-            params![r.name, r.description, serde_json::to_string(&r.permissions)?, r.decide_max, by, now],
+            "INSERT INTO role_def (name, description, permissions, decide_max, builtin, updated_by, updated_ms, run_max) VALUES (?1,?2,?3,?4,0,?5,?6,?7)
+             ON CONFLICT(name) DO UPDATE SET description=?2, permissions=?3, decide_max=?4, updated_by=?5, updated_ms=?6, run_max=?7",
+            params![r.name, r.description, serde_json::to_string(&r.permissions)?, r.decide_max, by, now, r.run_max],
         )?;
         Ok(())
     }
@@ -484,17 +506,20 @@ pub(crate) fn perms_of_in(db: &rusqlite::Connection, roles: &str) -> Perms {
     let names = split_roles(roles);
     let mut p = Perms { roles: names.clone(), ..Default::default() };
     for n in &names {
-        let row: Option<(String, String)> = db
-            .query_row("SELECT permissions, decide_max FROM role_def WHERE name=?1", [n], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+        let row: Option<(String, String, String)> = db
+            .query_row("SELECT permissions, decide_max, run_max FROM role_def WHERE name=?1", [n], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()
             .ok()
             .flatten();
-        if let Some((list, max)) = row {
+        if let Some((list, max, run)) = row {
             p.set.extend(serde_json::from_str::<Vec<String>>(&list).unwrap_or_default());
             if let Some(m) = Severity::parse(&max) {
                 p.decide_max = Some(p.decide_max.map_or(m, |c| c.max(m)));
+            }
+            if let Some(m) = Severity::parse(&run) {
+                p.run_max = Some(p.run_max.map_or(m, |c| c.max(m)));
             }
         }
     }
@@ -524,6 +549,8 @@ pub struct RoleBody {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub decide_max: String,
+    #[serde(default)]
+    pub run_max: String,
 }
 
 pub fn catalog_json() -> Value {
@@ -545,7 +572,10 @@ fn roles_view(s: &State) -> ApiResult<Value> {
             v
         })
         .collect();
-    Ok(json!({"roles": roles, "permissions": catalog_json()}))
+    // The approval-free level, so a Run-as chooser can say whether a role's run ceiling needs approval.
+    Ok(
+        json!({"roles": roles, "permissions": catalog_json(), "approval_free_max": crate::approval::free_max(s).as_str()}),
+    )
 }
 
 fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> ApiResult<Value> {
@@ -572,6 +602,14 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
     if !b.decide_max.is_empty() && Severity::parse(&b.decide_max).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "decide_max must be empty or a severity"));
     }
+    if !b.run_max.is_empty() && Severity::parse(&b.run_max).is_none() {
+        return Err(err(StatusCode::BAD_REQUEST, "run_max must be empty or a severity"));
+    }
+    if let Some(m) = Severity::parse(&b.run_max) {
+        if a.perms.run_max.is_none_or(|c| m > c) {
+            return Err(err(StatusCode::FORBIDDEN, "cannot set run_max higher than your own"));
+        }
+    }
     if let Some(x) = b.permissions.iter().find(|p| !a.perms.set.contains(p.as_str())) {
         return Err(err(StatusCode::FORBIDDEN, format!("cannot grant permission {x} that you do not hold")));
     }
@@ -588,6 +626,7 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
         description: b.description.trim().into(),
         permissions: perms,
         decide_max: b.decide_max.clone(),
+        run_max: b.run_max.clone(),
         builtin: existing.is_some_and(|e| e.builtin),
     };
     let now = virca_proto::now_ms();
@@ -596,7 +635,7 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
         &a.user.username,
         if create { "role.create" } else { "role.update" },
         name,
-        &format!("{} | max {}", r.permissions.join(","), r.decide_max),
+        &format!("{} | max {} | run_max {}", r.permissions.join(","), r.decide_max, r.run_max),
         now,
     );
     roles_view(s)
@@ -664,6 +703,7 @@ mod tests {
             description: String::new(),
             permissions: vec!["view".into(), "run.approve".into()],
             decide_max: "minor".into(),
+            run_max: String::new(),
             builtin: false,
         };
         st.put_role(&r, "t", 0).unwrap();
@@ -678,12 +718,29 @@ mod tests {
     }
 
     #[test]
+    fn built_in_run_ceilings_keep_people_at_critical_and_ai_at_minor() {
+        let st = Store::memory();
+        let run_max = |r: &str| st.perms_of(r).run_max;
+        for r in ["admin", "operator", "supervisor"] {
+            assert_eq!(run_max(r), Some(Severity::Critical), "{r}");
+        }
+        for r in ["ai-operator", "ai-setup"] {
+            assert_eq!(run_max(r), Some(Severity::Minor), "{r}");
+        }
+        for r in ["viewer", "ai-supervisor"] {
+            assert_eq!(run_max(r), None, "{r} cannot run");
+        }
+        assert_eq!(run_max("viewer,ai-operator"), Some(Severity::Minor), "the highest of the roles");
+    }
+
+    #[test]
     fn migrate_does_not_overwrite_custom_roles_or_admin_edits() {
         let st = Store::memory();
         let custom = Role {
             name: "ops-custom".into(),
             description: "custom".into(),
             permissions: vec!["view".into()],
+            run_max: String::new(),
             decide_max: String::new(),
             builtin: false,
         };

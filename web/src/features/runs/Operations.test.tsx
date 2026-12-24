@@ -268,7 +268,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
   const aiSchedule = {
     id: "s1", name: "daily", kind: "ask", prompt: "Check disk space", run_as: "mcp:kim_ai",
-    ai_max_severity: "minor", ai_limits: { max_turns: 4, max_tokens: 550, max_cost_micros: 125000 },
+    run_max: "minor", ai_limits: { max_turns: 4, max_tokens: 550, max_cost_micros: 125000 },
     last_status: "failed", last_ref: "ask:12", approval_state: "not_needed",
     enabled: true, cron: "0 9 * * *", created_by: "kim",
   };
@@ -286,7 +286,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
   it.each([true, false])("allows management and editing of pending AI schedules (enabled=%s)", async (enabled) => {
     const schedule = {
-      ...aiSchedule, enabled, ai_max_severity: "major", approval_state: "pending", approval_valid: false,
+      ...aiSchedule, enabled, run_max: "major", approval_state: "pending", approval_valid: false,
       reviewed: true, can_decide: true, assignees: ["kim"],
     };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedule, runs: [] }));
@@ -308,7 +308,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
     expect(await screen.findByText("Check disk space")).toBeInTheDocument();
-    for (const label of ["Check disk space", "mcp:kim_ai", "Up to minor", "4 turns · 550 tokens · $0.125",
+    for (const label of ["Check disk space", "mcp:kim_ai", "Runs up to minor", "4 turns · 550 tokens · $0.125",
       "owner inactive", "approval expired"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
@@ -329,7 +329,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
       ? { tokens: [token("kim_ai", "kim"), token("ai_ops", ""), token("lee_ai", "lee")] }
       : null;
 
-  it("edits an AI prompt schedule: prompt, run as token and allowed severity are sent, book fields are not", async () => {
+  it("edits an AI prompt schedule: prompt and run as token are sent, no severity or book fields", async () => {
     const calls: Array<[string, string, string]> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       calls.push([String(url), init?.method ?? "GET", String(init?.body ?? "")]);
@@ -342,9 +342,10 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     const promptBox = await screen.findByLabelText("Prompt");
     expect(promptBox).toHaveValue("Check disk space");
     expect(screen.queryByLabelText(/Params/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Allowed severity")).toHaveValue("minor");
+    expect(screen.queryByLabelText("Allowed severity")).not.toBeInTheDocument();
     // Own live tokens and admin-issued ones; not revoked or other people's tokens.
     await screen.findByRole("option", { name: "ai_ops (ai-operator)" });
+    // The chosen token's role decides what the AI may run.
     const runAs = screen.getByLabelText("Run as (MCP token)");
     expect(runAs).toHaveValue("kim_ai");
     expect(screen.getByRole("option", { name: "kim_ai (ai-operator)" })).toBeInTheDocument();
@@ -352,11 +353,11 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(screen.queryByRole("option", { name: /lee_ai/ })).not.toBeInTheDocument();
     fireEvent.change(promptBox, { target: { value: "Check memory" } });
     fireEvent.change(runAs, { target: { value: "ai_ops" } });
-    fireEvent.change(screen.getByLabelText("Allowed severity"), { target: { value: "major" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some(([, m]) => m === "PUT")).toBe(true));
     const body = JSON.parse(calls.find(([, m]) => m === "PUT")![2]);
-    expect(body).toMatchObject({ kind: "ask", prompt: "Check memory", run_as: "ai_ops", ai_max_severity: "major", params: {} });
+    expect(body).toMatchObject({ kind: "ask", prompt: "Check memory", run_as: "ai_ops", params: {} });
+    expect(body.ai_max_severity).toBeUndefined();
     expect(body.ai_mode).toBeUndefined();
     expect(body.group).toBeUndefined();
   });
@@ -389,7 +390,8 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(calls.some(([u, m]) => u === "/api/schedules" && m === "POST")).toBe(true));
     const body = JSON.parse(calls.find(([u, m]) => u === "/api/schedules" && m === "POST")![2]);
-    expect(body).toMatchObject({ name: "mem_watch", kind: "ask", prompt: "Watch memory", run_as: "kim_ai", ai_max_severity: "normal" });
+    expect(body).toMatchObject({ name: "mem_watch", kind: "ask", prompt: "Watch memory", run_as: "kim_ai" });
+    expect(body.ai_max_severity).toBeUndefined();
   });
 
   it.each([
@@ -885,7 +887,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
   });
 
   it.each(["#schedules", "#schedules/s1"])("restricts foreign Ask links and warns viewers on %s", async (route) => {
-    const schedule = { ...aiSchedule, last_status: "started", ai_max_severity: "major" };
+    const schedule = { ...aiSchedule, last_status: "started", run_max: "major" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
       url === "/api/ai/status" ? { ask_configured: false, configured: true } :
       { schedules: [schedule], schedule, runs: [{ planned_ms: 1, ref: "ask:8", status: "started" }] },
@@ -896,11 +898,11 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(screen.getByText("Ask #12 (restricted)")).toBeInTheDocument();
     if (route.includes("s1")) expect(screen.getByText("Ask #8 (restricted)")).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    expect(screen.getAllByText(/Up to major/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Runs up to major/).length).toBeGreaterThan(0);
   });
 
   it.each(["#schedules", "#schedules/s2"])("warns when the schedule route has no provider on %s", async (route) => {
-    const schedule = { ...aiSchedule, id: "s2", name: "weekly", ai_max_severity: "major" };
+    const schedule = { ...aiSchedule, id: "s2", name: "weekly", run_max: "major" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
       url === "/api/ai/status"
         ? { ask_configured: true, configured: true, schedule_configured: false }

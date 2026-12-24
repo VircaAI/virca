@@ -430,8 +430,8 @@ pub fn enable_builtin_for_test(s: &State) {
 /// The runner name of the in-process API agent loop.
 pub const BUILTIN_RUNNER: &str = "builtin";
 
-/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry an
-/// allowed severity and limits that only the builtin runner enforces, so external runners never get
+/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry
+/// limits and a no-approval scope that only the builtin runner enforces, so external runners never get
 /// them.
 fn runner_may_claim(runner: &str, source: &str) -> bool {
     runner == BUILTIN_RUNNER || !source.starts_with("schedule:")
@@ -522,11 +522,11 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
             format!("{} is not an active VIRCA user", i.requester)
         }
     })?;
-    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity.
+    // An AI schedule's run starts existing ActionBooks/ActionFlows within its role's run ceiling
+    // without a per-run approval.
     let cap = if i.source.starts_with("schedule:") {
         let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
-        let max = crate::schedules::ai_cap(i.payload.get("ai_max_severity").and_then(Value::as_str).unwrap_or(""));
-        Some(crate::api_ops::SeverityCap { max, owner: "AI schedule", name: name.to_string() })
+        Some(crate::api_ops::AiRun { owner: "AI schedule", name: name.to_string() })
     } else {
         None
     };
@@ -538,7 +538,7 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
     Ok(ask_principal(s, &u.who(), &u.role, ask_id)
-        .with_max_severity(cap)
+        .with_ai_run(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
@@ -2874,10 +2874,8 @@ mod tests {
     #[tokio::test]
     async fn builtin_asks_of_a_role_without_approvals_cannot_decide() {
         use crate::llm::Provider;
-        for (src, payload) in [
-            ("deploy-hook", Value::Null),
-            ("schedule:nightly", json!({"ai_max_severity": "major", "schedule_name": "nightly"})),
-        ] {
+        for (src, payload) in [("deploy-hook", Value::Null), ("schedule:nightly", json!({"schedule_name": "nightly"}))]
+        {
             let ids: Arc<std::sync::Mutex<(String, String)>> = Arc::new(std::sync::Mutex::new(Default::default()));
             let ids_h = ids.clone();
             let (base, h) = spawn_mock_llm(2, move |turn, _head, _body| {
@@ -2977,7 +2975,7 @@ mod tests {
     }
 
     /// An AI schedule run as an admin: it is offered its role's tools (no hidden tool policy); the
-    /// allowed severity caps the runs it starts (see `api::tests::book_and_group_execution_preflight...`).
+    /// role's run ceiling caps the runs it starts (see `api::tests::book_and_group_execution_preflight...`).
     #[tokio::test]
     async fn a_schedule_is_offered_its_role_s_tools() {
         use crate::llm::Provider;
@@ -3015,7 +3013,7 @@ mod tests {
                 source: "schedule:audit",
                 requester: "admin",
                 text: "audit disks",
-                payload: json!({"ai_max_severity": "normal"}),
+                payload: json!({}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
@@ -3245,7 +3243,7 @@ mod tests {
                 source: "schedule:nightly",
                 requester: "mcp:ai_ops",
                 text: "check hosts",
-                payload: json!({"ai_max_severity": "normal", "schedule_name": "nightly"}),
+                payload: json!({"schedule_name": "nightly"}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
