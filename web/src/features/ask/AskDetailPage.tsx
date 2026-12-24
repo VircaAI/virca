@@ -3,7 +3,7 @@
 import { Answer } from "./Answer";
 import { DailyBudget, type DailyBudgetStatus } from "./DailyBudget";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Ban, RotateCcw } from "lucide-react";
+import { ArrowLeft, Ban, RotateCcw, ScrollText } from "lucide-react";
 import { Fragment, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
@@ -279,9 +279,10 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
               </Button>
             )}
             {canOpenPilot(me.permissions) && (
-              <a className="text-xs text-[var(--accent)] hover:underline" href={pilotHref(`#traces?ref=ask:${item.id}`)} target={PILOT_WINDOW}>
+              <Button variant="secondary" size="sm" onClick={() => window.open(pilotHref(`#traces?ref=ask:${item.id}`), PILOT_WINDOW)}>
+                <ScrollText className="h-3.5 w-3.5" />
                 View trace
-              </a>
+              </Button>
             )}
             <Button variant="secondary" size="sm" onClick={() => navigate("ask")}>
               <ArrowLeft className="h-3.5 w-3.5" />
