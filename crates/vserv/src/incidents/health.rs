@@ -51,14 +51,35 @@ struct Health {
     started_ms: i64,
 }
 
-fn health() -> &'static Mutex<Health> {
+fn health_mutex() -> &'static Mutex<Health> {
     static H: OnceLock<Mutex<Health>> = OnceLock::new();
     H.get_or_init(|| Mutex::new(Health { started_ms: now_ms(), ..Default::default() }))
 }
 
+/// The health table. A panic while it was held (a crashed loop) must not stop the status API or
+/// the watchdog, so a poisoned lock is taken over as it is.
+fn health() -> HealthGuard {
+    HealthGuard(health_mutex().lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+struct HealthGuard(std::sync::MutexGuard<'static, Health>);
+
+impl std::ops::Deref for HealthGuard {
+    type Target = Health;
+    fn deref(&self) -> &Health {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for HealthGuard {
+    fn deref_mut(&mut self) -> &mut Health {
+        &mut self.0
+    }
+}
+
 /// Records one run of `task`: when it started, how long it took, what it handled, and its error.
 pub fn record(task: &'static str, at_ms: i64, duration_ms: u64, processed: u64, error: Option<&str>) {
-    let mut h = health().lock().unwrap();
+    let mut h = health();
     let t = h.tasks.entry(task).or_default();
     t.last_run_ms = at_ms;
     t.last_duration_ms = duration_ms;
@@ -76,11 +97,11 @@ pub fn record(task: &'static str, at_ms: i64, duration_ms: u64, processed: u64, 
 
 /// Sets how many items `task` has in flight now (running AI actions, running flows).
 pub fn in_flight(task: &'static str, n: u64) {
-    health().lock().unwrap().tasks.entry(task).or_default().in_flight = n;
+    health().tasks.entry(task).or_default().in_flight = n;
 }
 
 fn restarted(task: &'static str, why: &str) {
-    let mut h = health().lock().unwrap();
+    let mut h = health();
     let t = h.tasks.entry(task).or_default();
     t.restarts += 1;
     t.last_error = format!("restarted: {why}");
@@ -109,7 +130,7 @@ where
 
 /// The writer channel's fill, set by the writer (queued jobs, capacity).
 pub fn writer_fill(len: usize, cap: usize) {
-    let mut h = health().lock().unwrap();
+    let mut h = health();
     let t = h.tasks.entry("writer").or_default();
     t.in_flight = len as u64;
     WRITER_CAP.store(cap as u64, Ordering::Relaxed);
@@ -118,7 +139,7 @@ static WRITER_CAP: AtomicU64 = AtomicU64::new(0);
 
 /// The tasks' health and the watchdog's warnings, for the status API.
 pub fn snapshot() -> Value {
-    let h = health().lock().unwrap();
+    let h = health();
     let tasks: Vec<Value> = TASKS
         .iter()
         .map(|name| {
@@ -143,7 +164,7 @@ pub fn problems(s: &State, now: i64) -> Vec<(String, String)> {
     let c = &st.conf;
     let mut out = Vec::new();
     let (proc_last, act_last, writer_len, started) = {
-        let h = health().lock().unwrap();
+        let h = health();
         let last = |n: &str| h.tasks.get(n).map(|t| t.last_run_ms).unwrap_or(0);
         (last("processor"), last("actions"), h.tasks.get("writer").map(|t| t.in_flight).unwrap_or(0), h.started_ms)
     };
@@ -211,7 +232,7 @@ pub fn check(s: &State, now: i64) -> Vec<String> {
     let dead: Vec<(i64, String, String)> = STORE
         .get()
         .map(|st| {
-            let seen = health().lock().unwrap().dead_seen;
+            let seen = health().dead_seen;
             let db = st.db.lock().unwrap();
             let mut q = db
                 .prepare("SELECT id, source, error FROM event_in WHERE dead=1 AND id > ?1 ORDER BY id LIMIT 20")
@@ -220,7 +241,7 @@ pub fn check(s: &State, now: i64) -> Vec<String> {
         })
         .unwrap_or_default();
     if let Some(max) = dead.iter().map(|d| d.0).max() {
-        health().lock().unwrap().dead_seen = max;
+        health().dead_seen = max;
         let list: Vec<String> = dead.iter().map(|(id, src, e)| format!("#{id} from {src}: {e}")).collect();
         tracing::warn!(target: "incident", count = dead.len(), "new dead events in the incident queue");
         notify(
@@ -234,7 +255,7 @@ pub fn check(s: &State, now: i64) -> Vec<String> {
             &format!("dead:{max}"),
         );
     }
-    let mut h = health().lock().unwrap();
+    let mut h = health();
     let mut raised = Vec::new();
     for (k, text) in &found {
         if !h.active.contains_key(k) {
@@ -282,8 +303,12 @@ pub fn spawn_watchdog(s: Arc<State>) {
 
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    let mut h = health().lock().unwrap();
-    *h = Health { started_ms: now_ms(), ..Default::default() };
+    let mut h = health();
+    // Only the pipeline's own tasks: other tests' probe tasks run concurrently and keep theirs.
+    h.tasks.retain(|name, _| !TASKS.contains(name));
+    h.active.clear();
+    h.dead_seen = 0;
+    h.started_ms = now_ms();
     WRITER_CAP.store(0, Ordering::Relaxed);
 }
 
@@ -310,8 +335,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(STARTS.load(Ordering::SeqCst), 3, "a panic and an end are both restarted");
-        let h = health().lock().unwrap();
-        let t = h.tasks.get("probe").expect("restarts are recorded");
+        let t = health().tasks.get("probe").cloned();
+        let t = t.expect("restarts are recorded");
         assert!(t.restarts >= 1 && t.last_error.contains("restarted: the loop ended"), "{t:?}");
     }
 }
