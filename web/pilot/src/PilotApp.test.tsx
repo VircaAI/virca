@@ -40,7 +40,7 @@ describe("VPILOT console shell", () => {
     expect(await screen.findByText(/127\.0\.0\.1:7802 · 1\/8 runs/)).toBeInTheDocument();
     expect(screen.getByTestId("virca-wordmark")).toHaveTextContent("VIRCA PILOT");
     expect(document.title).not.toContain("VIRCA PILOT");
-    expect(screen.getByRole("banner")).toHaveTextContent(/^VIRCA PILOT\/AI settings/);
+    expect(screen.getByRole("banner")).toHaveTextContent(/^VIRCA PILOT\/Health/);
   });
 
   it("opens the read-only DB Explorer without the SQL console for managers", async () => {

@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { VircaBrand } from "@virca/ui/icons";
-import { Database, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
+import { Activity, BarChart3, Database, History, HeartPulse, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
 import { Suspense, useEffect, useState, type ComponentType } from "react";
 import { api, setCsrfToken, setUnauthorizedHandler } from "../../src/api/client";
 import type { MeResponse } from "../../src/api/types";
@@ -20,6 +20,10 @@ import { parseHash } from "../../src/router/hashRouter";
 import { usePilotRoute, type PilotView } from "./route";
 import { AiPage } from "./settings/AiPage";
 import { TracesPage } from "./traces/TracesPage";
+import { HealthPage } from "./health/HealthPage";
+import { HistoryPage } from "./history/HistoryPage";
+import { RunsPage } from "./runs/RunsPage";
+import { UsagePage } from "./usage/UsagePage";
 import { nodeHref, nodeIndex, vservGet, vservRoot } from "./vserv";
 
 export interface PilotInfo {
@@ -45,11 +49,15 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { view: "settings", label: "AI settings", icon: Settings },
       { view: "traces", label: "Traces", icon: ListTree },
+      { view: "usage", label: "Usage", icon: BarChart3 },
+      { view: "runs", label: "Runs", icon: Activity },
     ],
   },
   {
     group: "System",
     items: [
+      { view: "health", label: "Health", icon: HeartPulse },
+      { view: "history", label: "Settings history", icon: History },
       { view: "database", label: "DB Explorer", icon: Database, manage: true },
       { view: "logs", label: "VPILOT Log", icon: ScrollText, manage: true },
     ],
@@ -57,8 +65,12 @@ const NAV: { group: string; items: NavItem[] }[] = [
 ];
 
 const TITLES: Record<PilotView, string> = {
+  health: "Health",
   settings: "AI settings",
   traces: "Traces",
+  usage: "Usage",
+  runs: "Runs",
+  history: "Settings history",
   database: "DB Explorer",
   logs: "VPILOT Log",
 };
@@ -135,7 +147,7 @@ export function PilotApp() {
   const canManage = me.data.permissions.includes("pilot.manage");
   const here = nodeIndex();
   const addr = info.data?.node ? info.data.node.split(" ").slice(1).join(" ") : "";
-  const view = !canManage && (route.view === "database" || route.view === "logs") ? "settings" : route.view;
+  const view = !canManage && (route.view === "database" || route.view === "logs") ? "health" : route.view;
   const multi = (nodes.data?.nodes.length ?? 0) > 1;
 
   return (
@@ -232,6 +244,14 @@ export function PilotApp() {
                     VPILOT #{here} does not answer: {info.error.message}. Check it with bin/virca.sh status vpilot.
                   </ErrorNotice>
                 </PageLayout>
+              ) : view === "health" ? (
+                <PageLayout archetype="fluid"><HealthPage canManage={canManage} /></PageLayout>
+              ) : view === "usage" ? (
+                <PageLayout archetype="fluid"><UsagePage route={route} /></PageLayout>
+              ) : view === "runs" ? (
+                <PageLayout archetype="fluid"><RunsPage /></PageLayout>
+              ) : view === "history" ? (
+                <PageLayout archetype="fluid"><HistoryPage route={route} /></PageLayout>
               ) : view === "traces" ? (
                 <PageLayout archetype="fluid"><TracesPage route={route} /></PageLayout>
               ) : view === "database" ? (
