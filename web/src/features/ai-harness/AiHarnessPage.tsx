@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import { AssistColumn, AssistPanel as SharedAssistPanel } from "../../components/assist/AssistPanel";
 import { DiffView } from "../../components/common/DiffView";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -228,77 +229,21 @@ interface AssistResult {
 
 /** Ask AI next to the overlay editor: drafts or reviews the text; applying only fills the editor. */
 export function AssistPanel({ scope, text, onApply }: { scope: string; text: string; onApply: (t: string) => void }) {
-  const [instruction, setInstruction] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<AssistResult | null>(null);
-  async function ask(mode: "draft" | "review") {
-    setBusy(true);
-    setError("");
-    setResult(null);
-    try {
-      setResult(await api.post<AssistResult>("/api/ai/harness/assist", { scope, mode, instruction, draft: text }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
-    <aside className="space-y-2 rounded-lg border border-[var(--border-default)] p-3" aria-label="Ask AI">
-      <h3 className="section-title m-0">Ask AI</h3>
-      <p className="m-0 text-xs text-[var(--text-muted)]">
-        Drafts or reviews this overlay against the built-in prompts and the role model. It never saves: apply the
-        proposal to the editor, then save it as a new version with a note.
-      </p>
-      <div>
-        <Label htmlFor="assist-ask">What you want</Label>
-        <Textarea
-          id="assist-ask"
-          rows={3}
-          maxLength={2000}
-          value={instruction}
-          placeholder="Make schedule runs report in Korean and always mention disk usage"
-          onChange={(e) => setInstruction(e.target.value)}
-        />
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" disabled={busy || !instruction.trim()} onClick={() => void ask("draft")}>
-          {text.trim() ? "Revise" : "Draft"}
-        </Button>
-        <Button size="sm" disabled={busy || !text.trim()} onClick={() => void ask("review")}>Review</Button>
-      </div>
-      {busy && <p className="m-0 text-xs text-[var(--text-muted)]">Asking the AI...</p>}
-      <FieldError message={error} />
-      {result && (
-        <div className="space-y-2" data-testid="assist-result">
-          {result.notes.length > 0 && (
-            <ul className="m-0 list-disc pl-4 text-xs">
-              {result.notes.map((n, i) => <li key={i}>{n}</li>)}
-            </ul>
-          )}
-          {result.proposed === text ? (
-            <p className="m-0 text-xs text-[var(--text-muted)]">No change to the editor content.</p>
-          ) : (
-            <DiffView title="Proposed change" oldText={text} newText={result.proposed} />
-          )}
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={result.proposed === text}
-              onClick={() => {
-                onApply(result.proposed);
-                setResult(null);
-              }}
-            >
-              Apply to editor
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setResult(null)}>Discard</Button>
-          </div>
-        </div>
-      )}
-    </aside>
+    <SharedAssistPanel
+      help="Drafts or reviews this overlay against the built-in prompts and the role model. Never saves."
+      placeholder="Make schedule runs report in Korean and always mention disk usage"
+      current={text}
+      actions={[
+        { mode: "draft", label: text.trim() ? "Revise" : "Draft", primary: true, needsRequest: true },
+        { mode: "review", label: "Review", disabledReason: text.trim() ? undefined : "There is no overlay text to review" },
+      ]}
+      run={async (mode, instruction) => {
+        const r = await api.post<AssistResult>("/api/ai/harness/assist", { scope, mode, instruction, draft: text });
+        return { proposed: r.proposed, notes: r.notes };
+      }}
+      onApply={onApply}
+    />
   );
 }
 
@@ -340,8 +285,8 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
     }
   }
 
-  return (
-    <Card>
+  const card = (
+    <Card className="min-w-0">
       <CardHeader>
         <div>
           <CardTitle className="font-mono">{scope}</CardTitle>
@@ -352,12 +297,9 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
         </div>
       </CardHeader>
       <CardBody className="space-y-3">
-        <div className={canEdit ? "grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]" : undefined}>
-          <div>
-            <Label htmlFor="ov-text">Overlay text</Label>
-            <Textarea id="ov-text" rows={8} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
-          </div>
-          {canEdit && <AssistPanel scope={scope} text={text} onApply={setDraft} />}
+        <div>
+          <Label htmlFor="ov-text">Overlay text</Label>
+          <Textarea id="ov-text" rows={12} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
         </div>
         {canEdit && (
           <div className="flex flex-wrap items-end gap-2">
@@ -425,6 +367,16 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
         </div>
       </CardBody>
     </Card>
+  );
+  if (!canEdit) return card;
+  // The panel sits beside the editor card (not inside it), as tall as the card, and scrolls inside.
+  return (
+    <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_26rem]">
+      {card}
+      <AssistColumn>
+        <AssistPanel scope={scope} text={text} onApply={setDraft} />
+      </AssistColumn>
+    </div>
   );
 }
 
