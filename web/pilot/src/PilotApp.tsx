@@ -192,7 +192,7 @@ export function PilotApp() {
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         <header className="virca-topbar h-[var(--bar-h,48px)] shrink-0 border-b border-[var(--line-default)] bg-[var(--shell-chrome-bg)] px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-1.5 min-w-0 text-[length:var(--fs-base)]">
-            <span className="text-[var(--ink-3)]">VPILOT</span>
+            <span className="text-[var(--ink-3)]">VIRCA PILOT</span>
             <span className="text-[var(--ink-3)]">/</span>
             <h1 className="text-[length:var(--fs-title)] font-semibold text-[var(--ink-1)] truncate m-0">{TITLES[view]}</h1>
           </div>

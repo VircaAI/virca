@@ -38,8 +38,9 @@ describe("VPILOT console shell", () => {
     expect(within(nav).queryByRole("link", { name: "DB Explorer" })).toBeNull();
     expect(within(nav).queryByRole("link", { name: "VPILOT Log" })).toBeNull();
     expect(await screen.findByText(/127\.0\.0\.1:7802 · 1\/8 runs/)).toBeInTheDocument();
-    expect(screen.getByText("VIRCA PILOT")).toBeInTheDocument();
+    expect(screen.getByTestId("virca-wordmark")).toHaveTextContent("VIRCA PILOT");
     expect(document.title).toBe("AI settings · VIRCA PILOT");
+    expect(screen.getByRole("banner")).toHaveTextContent(/^VIRCA PILOT\/AI settings/);
   });
 
   it("opens the read-only DB Explorer without the SQL console for managers", async () => {
