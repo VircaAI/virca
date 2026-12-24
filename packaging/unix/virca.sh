@@ -12,6 +12,9 @@
 #   bin/virca.sh stop                    stop it (TERM, then KILL after 15 s)
 #   bin/virca.sh restart [--vserv ADDR] [--conf FILE]
 #   bin/virca.sh status                  running or not, PID, log files
+#   In the vserv package (vserv and vpilot in one home), start/stop/restart/status take a program:
+#   bin/virca.sh start|stop|restart|status [vserv|vpilot|all]   default all: VPILOT starts first
+#   (VSERV reads its address and secret from conf/vpilot.conf) and stops last.
 #   bin/virca.sh setup [--conf FILE] [options]  set up vserv: ports, folders, how it runs, first admin
 #                                       (asks in a terminal; bin/vserv setup --help lists the options)
 #
@@ -22,6 +25,23 @@
 set -eu
 
 HOME_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+# The vserv package carries two programs, vserv and vpilot. A target after the command picks one:
+#   bin/virca.sh start|stop|restart|status [vserv|vpilot|all]   (default: all)
+if [ $# -ge 2 ]; then
+  case "$2" in
+    vserv|vpilot|all)
+      t_cmd="$1"; t_target="$2"; shift 2; set -- "$t_cmd" "$@"
+      case "$t_cmd" in start|stop|restart|status) ;; *) echo "a program name goes with start, stop, restart or status" >&2; exit 2 ;; esac
+      if [ ! -x "$HOME_DIR/bin/vserv" ]; then echo "this home has no vserv and vpilot to choose from" >&2; exit 2; fi
+      case "$t_target" in
+        vpilot)
+          [ -x "$HOME_DIR/bin/vpilot" ] || { echo "no bin/vpilot in this home" >&2; exit 1; }
+          VIRCA_PROG=vpilot exec "$HOME_DIR/bin/virca.sh" "$@" ;;
+        vserv) VIRCA_ONLY=1 ;;
+      esac ;;
+  esac
+fi
 # VIRCA_PROG picks one program of a home that has several (the vserv package also carries vpilot).
 if [ -n "${VIRCA_PROG:-}" ] && [ -x "$HOME_DIR/bin/$VIRCA_PROG" ]; then
   PROG="$VIRCA_PROG"; ROLE="$(echo "$PROG" | tr '[:lower:]' '[:upper:]')"
@@ -32,7 +52,7 @@ else echo "no vserv, vgent or vpilot next to this script in bin/" >&2; exit 1; f
 EXE="$HOME_DIR/bin/$PROG"
 PIDFILE="$HOME_DIR/var/$PROG.pid"
 
-usage() { echo "usage: bin/virca.sh start [--vserv ADDR] [--conf FILE] | stop | restart [--vserv ADDR] [--conf FILE] | status | setup [--conf FILE] [options]" >&2; exit 2; }
+usage() { echo "usage: bin/virca.sh start [vserv|vpilot|all] [--vserv ADDR] [--conf FILE] | stop [vserv|vpilot|all] | restart [vserv|vpilot|all] [--vserv ADDR] [--conf FILE] | status [vserv|vpilot|all] | setup [--conf FILE] [options]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 VSERV_ADDR=""
@@ -346,7 +366,7 @@ do_setup() {
 # because VSERV reads its address and secret from conf/vpilot.conf (written on its first start);
 # it stops after VSERV.
 with_pilot() {
-  [ "$PROG" = vserv ] && [ -z "${VIRCA_PROG:-}" ] && [ -x "$HOME_DIR/bin/vpilot" ] || return 0
+  [ "$PROG" = vserv ] && [ -z "${VIRCA_PROG:-}" ] && [ -z "${VIRCA_ONLY:-}" ] && [ -x "$HOME_DIR/bin/vpilot" ] || return 0
   VIRCA_PROG=vpilot "$HOME_DIR/bin/virca.sh" "$1" || true
   echo ""
 }

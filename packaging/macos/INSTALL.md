@@ -84,6 +84,7 @@ bin/virca.sh start [--vserv ADDR] [--conf FILE]   start in the background
 bin/virca.sh stop                     stop (TERM, then KILL after 15 s)
 bin/virca.sh restart [--vserv ADDR] [--conf FILE]
 bin/virca.sh status                   running or not, PID, log files
+bin/virca.sh start|stop|restart|status vserv|vpilot   only that program (vserv package; default: both)
 bin/virca.sh setup [--conf FILE] [options]   set up VSERV: ports, folders, how it runs, first admin
 ```
 
