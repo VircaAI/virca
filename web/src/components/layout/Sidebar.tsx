@@ -8,6 +8,8 @@ import {
   CalendarClock,
   FileText,
   CheckSquare,
+  Cpu,
+  ExternalLink,
   Database,
   FileCode2,
   GitBranch,
@@ -31,6 +33,7 @@ import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
 import { cn } from "../../lib/format";
+import { canOpenPilot, pilotHref } from "../../lib/pilot";
 import { navigate } from "../../router/hashRouter";
 
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -266,6 +269,20 @@ export function Sidebar({
           </div>
         ))}
       </nav>
+
+      {canOpenPilot(me.permissions) && (
+        <div className="shrink-0 px-3 pb-1">
+          <a
+            href={pilotHref("#settings")}
+            data-testid="pilot-link"
+            className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
+          >
+            <Cpu className="h-[15px] w-[15px] shrink-0" />
+            <span className="truncate">VPILOT console</span>
+            <ExternalLink className="ml-auto h-3 w-3 text-[var(--ink-3)]" />
+          </a>
+        </div>
+      )}
 
       <div className="shrink-0 px-3 pt-1.5 pb-1 flex items-center gap-1 border-t border-[var(--line-subtle)]">
         <a

@@ -2,21 +2,22 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { api } from "../../../api/client";
-import type { MeResponse } from "../../../api/types";
-import { Badge } from "../../../components/ui/Badge";
-import { Button } from "../../../components/ui/Button";
-import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
-import { ConfirmDialog } from "../../../components/ui/Dialog";
-import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
-import type { SchedulesListResponse } from "../../schedules/SchedulesPage";
-import { useToast } from "../../../components/ui/Toast";
+import { api } from "../../../src/api/client";
+import type { MeResponse } from "../../../src/api/types";
+import { Badge } from "../../../src/components/ui/Badge";
+import { Button } from "../../../src/components/ui/Button";
+import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../src/components/ui/Card";
+import { ConfirmDialog } from "../../../src/components/ui/Dialog";
+import { FieldError, Input, Label, Select } from "../../../src/components/ui/Input";
+import type { SchedulesListResponse } from "../../../src/features/schedules/SchedulesPage";
+import { useToast } from "../../../src/components/ui/Toast";
+import { vservGet } from "../vserv";
 
 import { AiProfilesSection } from "./AiProfilesSection";
 import { ModelCombobox } from "./ModelCombobox";
 import { ConnectionFeedback, probeConnection, providers, type Provider, type ProviderDefaults, type ProbeResult } from "./aiConnection";
 
-const endpoint = "/api/settings/llm";
+const endpoint = "/api/settings";
 const settingsKey = ["governance", "settings", "llm"];
 const limits = [
   ["daily_max_tokens", "Daily max tokens"],
@@ -25,6 +26,8 @@ const limits = [
   ["ask_max_cost_usd", "Max cost per Ask (USD)"],
   ["ask_max_turns", "Max turns per Ask", 100],
   ["max_calls_per_run", "Max AI calls per run", 1000],
+  ["ask_wait_timeout_hours", "Ask wait for an approval (hours)", 8760],
+  ["trace_retention_days", "Keep run traces (days)", 3650],
 ] as const;
 
 type Connection = { model: string; base_url: string };
@@ -41,8 +44,6 @@ type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
   incident_configured: boolean;
   today_usage: { tokens: number; cost_usd: number; calls: number; schedule_cost_usd: number };
   can_edit: boolean;
-  /** Set when VSERV cannot reach VPILOT, which keeps the AI settings: only the switch is shown. */
-  pilot_error?: string;
 };
 
 
@@ -54,7 +55,7 @@ export function AiPage({ me }: { me: MeResponse }) {
   });
   const schedules = useQuery({
     queryKey: ["schedules"],
-    queryFn: () => api.get<SchedulesListResponse>("/api/schedules"),
+    queryFn: () => vservGet<SchedulesListResponse>("/api/schedules"),
     enabled: me.permissions.includes("view"),
     refetchInterval: 30_000,
   });
@@ -65,14 +66,8 @@ export function AiPage({ me }: { me: MeResponse }) {
   return (
     <div className="virca-sections">
       <AiSwitch settings={data} affected={affected} />
-      {data.pilot_error ? (
-        <FieldError message={`VPILOT, which keeps the AI settings and runs AI work, is not reachable: ${data.pilot_error}. Check it with bin/virca.sh status vpilot.`} />
-      ) : (
-        <>
-          <AiForm key={revision} settings={data} affected={affected} onSaved={() => setRevision((n) => n + 1)} />
-          <AiProfilesSection shared={data} />
-        </>
-      )}
+      <AiForm key={revision} settings={data} affected={affected} onSaved={() => setRevision((n) => n + 1)} />
+      <AiProfilesSection shared={data} />
     </div>
   );
 }
@@ -207,7 +202,8 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
           <CardTitle>AI for Ask, ActionBooks and ActionFlows</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
             Built-in Ask, ai_ask and ai_struct can send host and execution data to the configured
-            external provider unless you use a loopback endpoint. vserv stores API keys encrypted.
+            external provider unless you use a loopback endpoint. VPILOT stores API keys encrypted;
+            they never pass through VSERV.
           </p>
         </div>
         <Badge tone={sharedConfigured ? "ok" : "warn"}>
@@ -296,7 +292,7 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
               )}
             </div>
             <div className="border-t border-[var(--border-default)] pt-3">
-              <h3 className="section-title">Budgets and limits</h3>
+              <h3 className="section-title">Budgets, limits and retention</h3>
               <p className="mt-1 text-xs text-[var(--text-muted)]">Set a token or cost limit to 0 for unlimited use.</p>
             </div>
             <div className="grid gap-3 md:grid-cols-2">

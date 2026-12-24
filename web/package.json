@@ -10,7 +10,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node scripts/web-fingerprint.mjs write",
+    "dev:pilot": "vite -c vite.pilot.config.ts",
+    "build": "vite build && node scripts/web-fingerprint.mjs write && vite build -c vite.pilot.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check:policy": "node scripts/check-web-policy.mjs",

@@ -402,11 +402,11 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
       provider: "gemini", model: "flash", running: 2, max: 3,
     };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ items: [], runner }));
-    const me = allowed ? { ...ADMIN_ME, permissions: [...ADMIN_ME.permissions, "settings.manage"] } : ADMIN_ME;
+    const me = allowed ? { ...ADMIN_ME, permissions: [...ADMIN_ME.permissions, "pilot.view"] } : ADMIN_ME;
     renderWithProviders(<AskPage me={me} route={parseHash("#ask")} />);
     expect(await screen.findByText(label)).toBeInTheDocument();
     expect(screen.getByText(/2 running/)).toBeInTheDocument();
-    expect(document.querySelector('a[href="#settings/ai"]') !== null).toBe(link);
+    expect(document.querySelector('a[href="/pilot/#settings"]') !== null).toBe(link);
     if (configured) expect(screen.getByText("gemini / flash")).toBeInTheDocument();
     else expect(screen.getByText(/New requests are refused/)).toBeInTheDocument();
     expect(screen.queryByText(/CLI runner/)).not.toBeInTheDocument();
@@ -887,7 +887,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
   it.each(["#schedules", "#schedules/s1"])("restricts foreign Ask links and warns viewers on %s", async (route) => {
     const schedule = { ...aiSchedule, last_status: "started", ai_max_severity: "major" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
-      url === "/api/settings/llm" ? { ask_configured: false, configured: true } :
+      url === "/api/ai/status" ? { ask_configured: false, configured: true } :
       { schedules: [schedule], schedule, runs: [{ planned_ms: 1, ref: "ask:8", status: "started" }] },
     ));
     renderWithProviders(<SchedulesPage me={VIEWER_NO_INCIDENTS} route={parseHash(route)} />);
@@ -902,7 +902,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
   it.each(["#schedules", "#schedules/s2"])("warns only for the unconfigured propose route on %s", async (route) => {
     const schedule = { ...aiSchedule, id: "s2", name: "weekly", ai_max_severity: "major" };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
-      url === "/api/settings/llm"
+      url === "/api/ai/status"
         ? { ask_configured: true, configured: true, schedule_read_only_configured: true, schedule_propose_configured: false }
         : { schedules: [aiSchedule, schedule], schedule, runs: [] },
     ));
@@ -913,14 +913,14 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
   it("restricts the token's Ask and links missing provider settings independently", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
-      url === "/api/settings/llm" ? { ask_configured: true, configured: false } :
+      url === "/api/ai/status" ? { ask_configured: true, configured: false } :
       { schedules: [{ ...aiSchedule, run_as: "mcp:viewer_ai" }] },
     ));
-    const me = { ...VIEWER_NO_INCIDENTS, permissions: ["view", "settings.manage"] };
+    const me = { ...VIEWER_NO_INCIDENTS, permissions: ["view", "pilot.view"] };
     renderWithProviders(<SchedulesPage me={me} route={parseHash("#schedules")} />);
     await screen.findByText(/Cannot run until an AI provider/);
     expect(screen.getByText("Ask #12 (restricted)")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "AI settings" })).toHaveAttribute("href", "#settings/ai");
+    expect(screen.getByRole("link", { name: "AI settings" })).toHaveAttribute("href", "/pilot/#settings");
   });
 
   it("explains AI field restrictions when schedules are empty", async () => {

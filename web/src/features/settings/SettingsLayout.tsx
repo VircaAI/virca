@@ -25,7 +25,6 @@ const CORE_PAGES: Record<string, ComponentType<SettingsSubPageProps>> = {
   lines: page(() => import("./core/LinesPage"), (m) => m.LinesPage),
   proposals: page(() => import("./core/ProposalsPage"), (m) => m.ProposalsPage),
   general: page(() => import("./core/GeneralPage"), (m) => m.GeneralPage),
-  ai: page(() => import("./core/AiPage"), (m) => m.AiPage),
   limits: page(() => import("./core/LimitsPage"), (m) => m.LimitsPage),
 };
 
@@ -47,7 +46,7 @@ const SETTINGS_KEY_ALIASES: Record<string, string> = {
 };
 
 const SETTINGS_DENSITY: Record<string, "form" | "table"> = {
-  general: "form", ai: "form", limits: "form",
+  general: "form", limits: "form",
   roles: "table", chain: "table", lines: "table", proposals: "table",
   notifications: "table", chat: "table", ask: "table", event: "table", incidentrules: "table",
 };

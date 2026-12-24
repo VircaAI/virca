@@ -132,7 +132,9 @@ function walkFiles(dir, out = []) {
 // Directories every checkout and source archive must have; a missing one fails the check instead
 // of silently checking nothing.
 export const REQUIRED_DIRS = ["web/src", "web/scripts", "web/public", "packages/virca-ui/src"];
-const CONFIG_FILES = ["web/vite.config.ts", "web/vitest.config.ts"];
+/** Checked when present: the VPILOT console sources. */
+const OPTIONAL_DIRS = ["web/pilot"];
+const CONFIG_FILES = ["web/vite.config.ts", "web/vite.pilot.config.ts", "web/vitest.config.ts"];
 
 /**
  * Source files to check, relative to the repository root (webDir/..). Inside a git checkout this
@@ -151,7 +153,7 @@ export function listSourceFiles(webDir) {
     if (fs.realpathSync(top) === fs.realpathSync(root)) {
       const out = execFileSync(
         "git",
-        ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...REQUIRED_DIRS, ...CONFIG_FILES],
+        ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...REQUIRED_DIRS, ...OPTIONAL_DIRS, ...CONFIG_FILES],
         { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
       );
       files = [...new Set(out.split("\0").filter(Boolean))].filter((f) => fs.existsSync(path.join(root, f)));
@@ -161,8 +163,9 @@ export function listSourceFiles(webDir) {
   }
   if (files === null) {
     files = [];
-    for (const d of REQUIRED_DIRS) {
-      if (!missing.includes(d)) files.push(...walkFiles(path.join(root, d)).map((f) => path.relative(root, f)));
+    for (const d of [...REQUIRED_DIRS, ...OPTIONAL_DIRS]) {
+      if (missing.includes(d) || !fs.existsSync(path.join(root, d))) continue;
+      files.push(...walkFiles(path.join(root, d)).map((f) => path.relative(root, f)));
     }
     files.push(...CONFIG_FILES.filter((f) => fs.existsSync(path.join(root, f))));
   }

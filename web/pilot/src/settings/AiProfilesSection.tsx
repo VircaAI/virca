@@ -3,13 +3,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { api } from "../../../api/client";
-import { Badge } from "../../../components/ui/Badge";
-import { Button } from "../../../components/ui/Button";
-import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
-import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
-import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
-import { useToast } from "../../../components/ui/Toast";
+import { api } from "../../../src/api/client";
+import { Badge } from "../../../src/components/ui/Badge";
+import { Button } from "../../../src/components/ui/Button";
+import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../src/components/ui/Card";
+import { ConfirmDialog, Dialog } from "../../../src/components/ui/Dialog";
+import { FieldError, Input, Label, Select } from "../../../src/components/ui/Input";
+import { useToast } from "../../../src/components/ui/Toast";
 import { ModelCombobox } from "./ModelCombobox";
 import { ConnectionFeedback, probeConnection, providers, type Provider, type ProviderDefaults, type ProbeResult } from "./aiConnection";
 
@@ -48,7 +48,7 @@ interface Profiles {
 }
 
 const profilesKey = ["settings", "ai-profiles"];
-const endpoint = "/api/ai/profiles";
+const endpoint = "/api/profiles";
 const tasks: Record<string, [label: string, description: string, reserved?: boolean]> = {
   book_ai: ["ActionBook ai_ask / ai_struct", 'Books can override per step with { tier = "strong" } or { profile = "..." }.'],
   schedule_readonly: ["AI schedules (read-only)", "Inspect hosts and summarize findings."],
@@ -263,7 +263,7 @@ function Routing({ data }: { data: Profiles }) {
     setBusy(true);
     setError("");
     try {
-      const updated = await api.put<Profiles>("/api/ai/routes", changes);
+      const updated = await api.put<Profiles>("/api/routes", changes);
       qc.setQueryData(profilesKey, updated);
       setOverrides({});
       toast.push("Routing saved.", "ok");

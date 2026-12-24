@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { api, ApiError } from "../../../api/client";
+import { api, ApiError } from "../../../src/api/client";
 
 export const providers = { anthropic: "Anthropic", openai: "OpenAI compatible", gemini: "Google Gemini" };
 export type Provider = keyof typeof providers;
@@ -20,7 +20,7 @@ export function failureReason(detail: string) {
 export async function probeConnection(target: Target & { model: string }, dirty: boolean): Promise<ProbeResult> {
   try {
     const result = await api.post<{ provider: string; model: string; latency_ms: number; reply?: string }>(
-      "/api/settings/llm/test", target,
+      "/api/settings/test", target,
     );
     return {
       ok: true,

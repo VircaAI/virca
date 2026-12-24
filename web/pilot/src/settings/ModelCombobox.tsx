@@ -3,9 +3,9 @@
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api } from "../../../api/client";
-import { Button } from "../../../components/ui/Button";
-import { FieldError, Input } from "../../../components/ui/Input";
+import { api } from "../../../src/api/client";
+import { Button } from "../../../src/components/ui/Button";
+import { FieldError, Input } from "../../../src/components/ui/Input";
 import { failureReason, type ProviderDefaults, type Target } from "./aiConnection";
 
 type Props = {
@@ -172,7 +172,7 @@ function ModelPicker({ id, value, onChange, defaults, target }: Props) {
     close();
     try {
       const { provider, base_url, profile, api_key } = target;
-      const result = await api.post<{ models: string[] }>("/api/settings/llm/models", {
+      const result = await api.post<{ models: string[] }>("/api/settings/models", {
         provider, base_url, profile, api_key,
       });
       setLive([...new Set(result.models)]);

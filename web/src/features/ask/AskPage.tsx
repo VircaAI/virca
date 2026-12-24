@@ -16,6 +16,7 @@ import type { RoutePageProps } from "../../router/routes";
 import { AskDetailPage, AskWaitingIndicator, type AskItem } from "./AskDetailPage";
 
 import { DailyBudget, type DailyBudgetStatus } from "./DailyBudget";
+import { canOpenPilot, pilotHref } from "../../lib/pilot";
 
 export interface AskRunnerStatus {
   budget?: DailyBudgetStatus;
@@ -49,10 +50,10 @@ export function AskPage({ me, route }: RoutePageProps) {
 }
 
 function AskListView({ me }: Pick<RoutePageProps, "me">) {
-  const canConfigure = me.permissions.includes("settings.manage");
+  const canConfigure = canOpenPilot(me.permissions);
   const settings = canConfigure
-    ? <a className="text-[var(--accent)] hover:underline" href="#settings/ai">Settings → AI</a>
-    : "Settings → AI";
+    ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")}>VPILOT console → AI settings</a>
+    : "VPILOT console → AI settings";
   const qc = useQueryClient();
   const toast = useToast();
 
@@ -99,7 +100,7 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
           <CardTitle className="text-base">Ask</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             Requests from Slack (<span className="font-mono">/virca ask</span>),{" "}
-            {canConfigure && me.permissions.includes("ask.manage") ? (
+            {me.permissions.includes("settings.manage") && me.permissions.includes("ask.manage") ? (
               <button
                 type="button"
                 className="text-[var(--accent)] hover:underline cursor-pointer"

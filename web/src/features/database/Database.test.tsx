@@ -170,7 +170,7 @@ describe("screenLabel", () => {
     const { screenLabel } = await import("./DatabasePage");
     expect(screenLabel("#books")).toBe("Host Books");
     expect(screenLabel("#settings/roles")).toBe("Settings › Roles and permissions");
-    expect(screenLabel("#settings/llm")).toBe("Settings › AI");
+    expect(screenLabel("#settings/alert")).toBe("Settings › Webhook - Event");
   });
 });
 

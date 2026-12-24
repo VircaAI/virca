@@ -19,5 +19,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["vitest/globals", "@testing-library/jest-dom", "node"]
   },
-  "include": ["src", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "pilot/src", "vite.config.ts", "vite.pilot.config.ts", "vitest.config.ts"]
 }

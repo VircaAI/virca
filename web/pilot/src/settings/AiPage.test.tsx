@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider } from "../../../components/ui/Toast";
+import { ToastProvider } from "../../../src/components/ui/Toast";
 import { AiPage } from "./AiPage";
 import { ModelCombobox } from "./ModelCombobox";
 
@@ -19,19 +19,20 @@ const provider_defaults = {
 const limits = {
   daily_max_tokens: 200, daily_max_cost_usd: 0.4, ask_max_turns: 20,
   ask_max_tokens: 100, ask_max_cost_usd: 0.15, max_calls_per_run: 50,
+  ask_wait_timeout_hours: 1, trace_retention_days: 14,
 };
 const settings = {
   ...limits, ...provider_defaults.openai, provider_defaults, provider: "openai",
   configured: true, can_edit: true, key_hint: "", ai_enabled: true, ask_configured: true, incident_configured: true,
   today_usage: { calls: 3, tokens: 125, cost_usd: 0.12, schedule_cost_usd: 0.03 },
   daily_schedule_share_pct: 10, price_input_per_1m: 1, price_output_per_1m: 2,
-  max_tool_output_bytes: 4096, ask_wait_timeout_hours: 1,
+  max_tool_output_bytes: 4096,
 };
 const change = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
-async function mount(overrides: Partial<typeof settings> & { shared_configured?: boolean; pilot_error?: string } = {}, schedules: unknown[] = []) {
+async function mount(overrides: Partial<typeof settings> & { shared_configured?: boolean } = {}, schedules: unknown[] = []) {
   let data = { ...settings, ...overrides };
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const invalidate = vi.spyOn(qc, "invalidateQueries");
@@ -39,21 +40,21 @@ async function mount(overrides: Partial<typeof settings> & { shared_configured?:
   const tests: Record<string, unknown>[] = [];
   const modelRequests: Record<string, unknown>[] = [];
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    if (url === "/api/settings/llm/models") {
+    if (url === "/api/settings/models") {
       modelRequests.push(JSON.parse(String(init?.body)));
       return modelRequests.length === 1
         ? Response.json({ models: ["live-mini", "local", "live-mini"] })
         : Response.json({ error: "LLM HTTP 401" }, { status: 502 });
     }
-    if (url === "/api/ai/profiles") return Response.json({ profiles: [], routes: {}, can_edit: true });
+    if (url === "/api/profiles") return Response.json({ profiles: [], routes: {}, can_edit: true });
     if (url === "/api/schedules") return Response.json({ schedules });
-    if (url === "/api/settings/llm/test" && init?.method === "POST") {
+    if (url === "/api/settings/test" && init?.method === "POST") {
       tests.push(JSON.parse(String(init.body)));
       return tests.length === 1
         ? Response.json({ provider: "anthropic", model: "custom", latency_ms: 81, reply: "OK" })
         : Response.json({ error: "LLM HTTP 401: upstream failed" }, { status: 502 });
     }
-    if (url !== "/api/settings/llm") throw new Error("unexpected URL");
+    if (url !== "/api/settings") throw new Error("unexpected URL");
     if (init?.method === "PUT") {
       const body = JSON.parse(String(init.body));
       puts.push(body);
@@ -71,8 +72,7 @@ async function mount(overrides: Partial<typeof settings> & { shared_configured?:
       <ToastProvider><main><AiPage me={me} /></main></ToastProvider>
     </QueryClientProvider>,
   );
-  if (overrides.pilot_error) await screen.findByRole("alert");
-  else await screen.findByLabelText("Provider");
+  await screen.findByLabelText("Provider");
   return {
     puts, tests, fetch, qc, invalidate, modelRequests,
     refresh: async () => {
@@ -89,12 +89,6 @@ afterEach(() => {
 });
 
 describe("AI settings", () => {
-  it("without a reachable VPILOT shows the switch and why the settings are missing", async () => {
-    await mount({ pilot_error: "ai unavailable: VPILOT is not reachable" });
-    expect(screen.getByText(/VPILOT, which keeps the AI settings and runs AI work, is not reachable/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Provider")).not.toBeInTheDocument();
-  });
-
   it("shows an unconfigured shared provider when only a custom profile is configured", async () => {
     await mount({ ...provider_defaults.anthropic, provider: "anthropic", configured: true, shared_configured: false });
     expect(screen.getByText("Saved · Anthropic · not configured")).toBeInTheDocument();

@@ -176,12 +176,15 @@ describe("Overview", () => {
     expect(setup.getByRole("heading").closest("details")).toBeNull();
   });
 
-  it("adds a sixth setup step for settings managers", () => {
-    mount({ permissions: ["view", "settings.manage"] });
+  it("adds a sixth setup step, opening the VPILOT console, for people who may open it", () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, hash: window.location.hash });
+    mount({ permissions: ["view", "pilot.view"] });
     const setup = within(screen.getByRole("region", { name: "Getting Started" }));
     expect(setup.getAllByRole("button", { name: /Completed|To do/ })).toHaveLength(6);
     fireEvent.click(setup.getByRole("button", { name: /Let ActionBooks ask AI/ }));
-    expect(window.location.hash).toBe("#settings/ai");
+    expect(assign).toHaveBeenCalledWith("/pilot/#settings");
+    vi.unstubAllGlobals();
     fireEvent.click(setup.getByRole("button", { name: "Guide" }));
     expect(window.location.hash).toBe("#help/start");
   });

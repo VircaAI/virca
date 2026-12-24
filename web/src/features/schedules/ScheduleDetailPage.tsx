@@ -14,6 +14,7 @@ import { FieldError } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import { canOpenPilot, pilotHref } from "../../lib/pilot";
 
 export interface ScheduleStage {
   step: string;
@@ -201,13 +202,13 @@ export function ScheduleApprovalPill({ schedule }: { schedule: ScheduleRecord })
 
 export function useRunnerWarning(enabled: boolean) {
   const { data, error } = useQuery({
-    queryKey: ["governance", "settings", "llm"],
+    queryKey: ["ai", "status"],
     queryFn: () => api.get<{
       ask_configured?: boolean;
       configured: boolean;
       schedule_read_only_configured?: boolean;
       schedule_propose_configured?: boolean;
-    }>("/api/settings/llm"),
+    }>("/api/ai/status"),
     enabled,
     refetchInterval: 30_000,
   });
@@ -226,8 +227,8 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   if (!reason) return null;
   return (
     <div className="my-1 w-fit max-w-xs whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
-      {reason} {me.permissions.includes("settings.manage")
-        ? <a className="font-medium underline" href="#settings/ai">AI settings</a>
+      {reason} {canOpenPilot(me.permissions)
+        ? <a className="font-medium underline" href={pilotHref("#settings")}>AI settings</a>
         : "Contact an administrator."}
     </div>
   );
