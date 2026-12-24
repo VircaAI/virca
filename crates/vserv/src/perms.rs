@@ -83,6 +83,13 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     ),
     ("settings.manage", "Admin", "Change Settings (approval level, log limits, host removal)", false, true),
     (
+        "ai.harness.view",
+        "AI",
+        "See the AI harness: built-in prompts, overlays and their history, tool policies, the context card (changing overlays needs settings.manage)",
+        false,
+        true,
+    ),
+    (
         "pilot.view",
         "AI",
         "Open the VPILOT console: see the AI settings (keys only as hints) and run traces",
@@ -250,6 +257,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "run.execute",
             "schedule.manage",
             "audit.read",
+            "ai.harness.view",
             "pilot.view",
             "settings.propose",
             "lines.manage",

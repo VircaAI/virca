@@ -606,7 +606,7 @@ async fn run_builtin_ai(
     let held = match crate::run_token::Held::issue(
         s,
         crate::run_token::RunRef::Incident { action_id: aid, incident_id, who },
-        crate::mcp::TaskToolPolicy::Incident,
+        crate::ai::harness::INCIDENT.policy,
     ) {
         Ok(h) => h,
         Err(e) => {

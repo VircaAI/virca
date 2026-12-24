@@ -781,7 +781,7 @@ main:
   ai_prompt_overlay:
     description: "Admin edits layered on built-in prompts"
     group: "AI"
-    screens: ["#ask"]
+    screens: ["#ai-harness"]
     columns:
       id: {"kind": "id", "label": "Id"}
       scope: {"kind": "text", "label": "Scope"}
@@ -791,6 +791,18 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
+  ai_prompt_hash:
+    description: "Hashes of composed AI system prompts and the prompt and overlay versions behind each"
+    group: "AI"
+    screens: ["#ai-harness"]
+    columns:
+      hash: {"kind": "readonly", "label": "Hash"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      builtin_ver: {"kind": "integer", "label": "Built-in version"}
+      site_policy_ver: {"kind": "integer", "label": "Site policy version"}
+      task_ver: {"kind": "integer", "label": "Task overlay version"}
+      first_ms: {"kind": "timestamp_ms", "label": "First composed"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last composed"}
   ai_profile:
     description: "LLM provider profiles"
     group: "AI"

@@ -66,6 +66,9 @@ pub struct RenderedPrompt {
     pub builtin_ver: u32,
     #[allow(dead_code)]
     pub overlay_ver: i64,
+    /// Versions of the `site_policy` and `task:<id>` overlays composed in (0: none).
+    pub site_policy_ver: i64,
+    pub task_ver: i64,
     #[allow(dead_code)]
     pub prompt_sha256: String,
 }
@@ -157,7 +160,19 @@ pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
         ta.as_ref().map(|o| o.content.as_str()),
     );
     let prompt_sha256 = sha256_hex(&system);
-    RenderedPrompt { system, prompt_id: prompt_id.to_string(), builtin_ver, overlay_ver, prompt_sha256 }
+    let site_policy_ver = sp.as_ref().map(|o| o.version).unwrap_or(0);
+    let task_ver = ta.as_ref().map(|o| o.version).unwrap_or(0);
+    // Traces carry only the hash; the harness page resolves it back to these versions.
+    crate::ai::harness::record(s, &prompt_sha256, prompt_id, builtin_ver, site_policy_ver, task_ver);
+    RenderedPrompt {
+        system,
+        prompt_id: prompt_id.to_string(),
+        builtin_ver,
+        overlay_ver,
+        prompt_sha256,
+        site_policy_ver,
+        task_ver,
+    }
 }
 
 pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
@@ -257,6 +272,12 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
         next
     };
     s.store.audit(&by, "ai.prompt_overlay.put", scope, &format!("v{version} ({note})"), now);
+    // Record every task's new composed hash now, so a trace's hash resolves even before a run.
+    for d in catalog().list() {
+        if d.id != "base" {
+            compose_for_task(s, &d.id);
+        }
+    }
     Ok(OverlayVersion {
         scope: scope.to_string(),
         version,

@@ -1374,15 +1374,15 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     // `none` (or anything that is not a severity) inspects only; a severity cap may run books.
     let may_run = is_schedule
         && ask.payload.get("ai_max_severity").and_then(Value::as_str).and_then(crate::schedules::ai_cap).is_some();
-    let (prompt_id, task_route, policy, consumer) = if is_schedule {
-        if may_run {
-            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Watch, "schedule")
-        } else {
-            ("schedule_readonly", "schedule_readonly", crate::mcp::TaskToolPolicy::ReadOnlyAsk, "schedule")
-        }
+    // The harness's run kinds (shown on the AI harness page) decide prompt, route and tool policy.
+    let kind = if !is_schedule {
+        crate::ai::harness::ASK
+    } else if may_run {
+        crate::ai::harness::SCHEDULE_PROPOSE
     } else {
-        ("work_ask", "ask_ticket", crate::mcp::TaskToolPolicy::Full, "ask")
+        crate::ai::harness::SCHEDULE_READONLY
     };
+    let (prompt_id, task_route, policy, consumer) = (kind.prompt_id, kind.task_route, kind.policy, kind.consumer);
     let token = match crate::run_token::issue(
         &s,
         crate::run_token::RunRef::Ask { ask_id: c.id, run_id: c.run_id, requester: &ask.requester },

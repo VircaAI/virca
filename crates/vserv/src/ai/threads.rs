@@ -63,7 +63,7 @@ async fn start_run(s: &Arc<State>, p: &Principal, m: &str, thread_id: &str, mut 
     let token = crate::run_token::issue(
         s,
         crate::run_token::RunRef::Thread { run_id: &run_id, owner: &owner },
-        crate::mcp::TaskToolPolicy::Full,
+        crate::ai::harness::INTERACTIVE.policy,
         crate::run_token::TTL_MS,
     )?;
     if let Some(o) = body.as_object_mut() {
@@ -156,7 +156,7 @@ pub async fn sweep_waiting(s: Arc<State>) -> usize {
         let Ok(token) = crate::run_token::issue(
             &s,
             crate::run_token::RunRef::Thread { run_id: &run_id, owner: &w.owner },
-            crate::mcp::TaskToolPolicy::Full,
+            crate::ai::harness::INTERACTIVE.policy,
             crate::run_token::TTL_MS,
         ) else {
             continue;

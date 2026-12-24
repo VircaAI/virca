@@ -71,6 +71,7 @@ pub fn status(s: &State, p: &Principal) -> ApiResult<Value> {
 pub fn routes() -> Router<Arc<State>> {
     type S = AxState<Arc<State>>;
     Router::new()
+        .merge(crate::ai::harness::routes())
         .route("/api/ai/status", get(|AxState(s): S, a: Auth| async move { status(&s, &(&a).into()).map(Json) }))
         .route(
             "/api/ai/prompts",

@@ -8,6 +8,7 @@
 pub mod book_ai;
 pub mod budget;
 pub mod context;
+pub mod harness;
 pub mod profiles;
 pub mod prompt_store;
 pub mod routes;
