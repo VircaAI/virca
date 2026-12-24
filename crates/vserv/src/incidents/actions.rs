@@ -791,6 +791,25 @@ async fn run_builtin_ai(
     }
 }
 
+/// What the context card of an incident handling shows: the incident's hosts, and the rule and guide
+/// of its current AI action.
+pub(crate) fn context_parts(incident_id: i64) -> Option<(Vec<String>, String, String)> {
+    let st = STORE.get()?;
+    let inc = load(&st.db.lock().unwrap(), incident_id)?;
+    let (rule, guide) = current_action(st, incident_id)
+        .map(|(_, r, spec)| {
+            (
+                r,
+                serde_json::from_str::<Value>(&spec)
+                    .ok()
+                    .and_then(|v| v["guide"].as_str().map(str::to_string))
+                    .unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    Some((hosts_of(&inc), rule, guide))
+}
+
 // ---- incident tools (the incident AI agent only) -------------------------------------------------------
 
 pub fn incident_tools() -> Vec<Value> {

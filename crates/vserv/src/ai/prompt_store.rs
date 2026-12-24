@@ -130,6 +130,15 @@ pub fn latest_overlay(s: &State, scope: &str) -> Option<OverlayVersion> {
     .flatten()
 }
 
+/// The full system prompt of a task prompt in the catalog (base, task, language rule, site and task
+/// overlays), or None for an unknown name or the base itself.
+pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
+    if prompt_id == "base" || catalog().get(prompt_id).is_none() {
+        return None;
+    }
+    Some(compose_for_task(s, prompt_id))
+}
+
 pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
     let cat = catalog();
     let base = cat.get("base").expect("embedded base prompt");

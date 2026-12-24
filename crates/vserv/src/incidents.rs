@@ -1987,6 +1987,8 @@ mod tests {
         let p = actions::incident_run_principal(&s, job.aid, "boss", job.incident_id).unwrap();
         assert_eq!(p.incident, Some(job.incident_id));
         assert_eq!(p.who(), "boss", "it acts as the processor's principal");
+        let card = crate::ai::context::card_for(&s, &p);
+        assert!(card.contains("Scope: incident (rule=look)"), "the card is scoped to this incident: {card}");
         let g = incident_call(&s, &p, "get_incident", &json!({})).unwrap();
         assert_eq!(g["guide"], json!("Check the CPU; restart nothing."));
         assert_eq!(g["alerts"][0]["name"], json!("CPU high"));

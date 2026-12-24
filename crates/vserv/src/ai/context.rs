@@ -58,6 +58,25 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> String {
     format!("{}{suffix}", &s[..end])
 }
 
+/// The context card of the run `p` acts in, from the server's own records (never from the caller):
+/// an ask request or AI schedule, an incident handling, or else an interactive conversation.
+pub fn card_for(s: &State, p: &Principal) -> String {
+    if let Some(ask) = p.ask.and_then(|id| crate::ask::load(s, id).ok().flatten()) {
+        let focus = match ask.source.strip_prefix("schedule:") {
+            Some(name) => ContextFocus::Schedule {
+                name,
+                ai_mode: ask.payload.get("ai_mode").and_then(|v| v.as_str()).unwrap_or("read_only"),
+            },
+            None => ContextFocus::Ask { source: &ask.source },
+        };
+        return build_turn0_context_card(s, p, focus);
+    }
+    if let Some((hosts, rule, guide)) = p.incident.and_then(crate::incidents::actions::context_parts) {
+        return build_turn0_context_card(s, p, ContextFocus::Incident { hosts: &hosts, rule: &rule, guide: &guide });
+    }
+    build_turn0_context_card(s, p, ContextFocus::Ask { source: "interactive" })
+}
+
 /// Builds a compact, bounded (<= 4 KB) Turn-0 Scoped Context Card for the initial User turn.
 /// Never placed in the `system` prompt.
 pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_>) -> String {

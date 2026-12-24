@@ -159,6 +159,15 @@ const fn rw(name: &'static str, rule: PermRule, category: ToolCategory) -> ToolM
 pub const TOOL_META: &[ToolMeta] = &[
     // Core tools (77)
     ro("list_hosts", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("get_context_card", PermRule::Need("view"), ToolCategory::FleetRead),
+    // Changes no VIRCA state (it writes one `ai.call` audit entry), so every task policy allows it.
+    ToolMeta {
+        name: "report_ai_call",
+        rule: PermRule::AnyAuth,
+        category: ToolCategory::FleetRead,
+        read_only: true,
+        audit_call: false,
+    },
     ro("get_host_info", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_action_groups", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_functions", PermRule::Need("view"), ToolCategory::FleetRead),
@@ -351,6 +360,21 @@ fn tools(language_rule: &str) -> Vec<Value> {
             &[],
         ),
         tool("get_host_info", "One host by id or hostname.", json!({"host": s}), &["host"]),
+        tool(
+            "get_context_card",
+            "A short summary (at most 4 KB) of what matters for the work this token was issued for: hosts, action groups and deployed functions, ActionBooks and ActionFlows you may use. For an ask request, AI schedule or incident it is scoped to that work. Read it first.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "report_ai_call",
+            "Records one model API call you made for this work in the VIRCA audit log (ai.call): provider, model, token counts, cost in micro-USD, and an error if it failed. run_id names the run (for an ask request: ask_<id>_<run>, AI schedule: sched_<id>_<run>, incident: inc_<id>_<action>). Prompts and answers are never sent.",
+            json!({
+                "run_id": s, "consumer": s, "provider": s, "model": s,
+                "input_tokens": n, "output_tokens": n, "cost_micros": n, "error": s
+            }),
+            &["run_id", "provider", "model"],
+        ),
         tool("list_action_groups", "Action groups: OS, description, labels (tags such as env=prod, team=order - each site splits groups its own way), hosts and deployed function files. Work happens inside one group: deploy functions to it and run ActionBooks on all or some of its hosts.", json!({}), &[]),
         tool(
             "list_functions",
@@ -582,9 +606,62 @@ fn params_arg(a: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// `report_ai_call`: one `ai.call` audit entry for a model call the caller made, as the caller. A run
+/// token may only report for its own run (`ask_<id>_`, `sched_<id>_`, `inc_<id>_`).
+fn report_ai_call(s: &State, p: &Principal, a: &Value) -> ApiResult<Value> {
+    let text = |k: &str, max: usize| -> ApiResult<String> {
+        let v = str_arg(a, k).trim().to_string();
+        if v.chars().count() > max {
+            return Err(err(StatusCode::BAD_REQUEST, format!("{k} is longer than {max} characters")));
+        }
+        Ok(v)
+    };
+    let run_id = text("run_id", 128)?;
+    if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')) {
+        return Err(err(StatusCode::BAD_REQUEST, "run_id: letters, digits and _ - : . only"));
+    }
+    let own: Vec<String> = match (p.ask, p.incident) {
+        (Some(id), _) => vec![format!("ask_{id}_"), format!("sched_{id}_")],
+        (None, Some(id)) => vec![format!("inc_{id}_")],
+        _ => Vec::new(),
+    };
+    if !own.is_empty() && !own.iter().any(|pre| run_id.starts_with(pre.as_str())) {
+        return Err(err(StatusCode::FORBIDDEN, format!("run_id {run_id} is not a run of this token's work")));
+    }
+    let consumer = text("consumer", 32)?;
+    let consumer = if consumer.is_empty() { "mcp".to_string() } else { consumer };
+    if !consumer.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ' ') {
+        return Err(err(StatusCode::BAD_REQUEST, "consumer: lowercase letters, _ and spaces only"));
+    }
+    let (provider, model) = (text("provider", 64)?, text("model", 128)?);
+    if provider.is_empty() || model.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "provider and model are required"));
+    }
+    let num = |k: &str| a.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let error = text("error", 2000)?;
+    crate::ai::trace_store::audit_ai_call(
+        s,
+        &p.mcp_audit_actor(),
+        &consumer,
+        &run_id,
+        &provider,
+        &model,
+        num("input_tokens"),
+        num("output_tokens"),
+        num("cost_micros"),
+        &error,
+    );
+    Ok(json!({"recorded": true}))
+}
+
 async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult<Value> {
     let ver = a.get("version").and_then(Value::as_i64);
     match name {
+        "get_context_card" => {
+            p.need("view")?;
+            Ok(json!({"card": crate::ai::context::card_for(s, p)}))
+        }
+        "report_ai_call" => report_ai_call(s, p, a),
         "list_hosts" => {
             p.need("view")?;
             let f = crate::exec::HostFilter {
@@ -1047,7 +1124,18 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
         }
         "prompts/get" => {
             let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            if name == "setup" {
+            let full = req.pointer("/params/arguments/full").and_then(Value::as_str) == Some("true");
+            if let Some(r) = full.then(|| crate::ai::prompt_store::composed_task(&s, name)).flatten() {
+                // The whole system prompt of a task (base, task, language rule, overlays), for a runner
+                // that drives its own model: the same text the built-in runner sends.
+                rpc_ok(
+                    &id,
+                    json!({"description": format!("System prompt for {name}"),
+                           "messages": [{"role": "user", "content": {"type": "text", "text": r.system}}],
+                           "_meta": {"prompt_id": r.prompt_id, "prompt_sha256": r.prompt_sha256,
+                                     "builtin_ver": r.builtin_ver, "overlay_ver": r.overlay_ver}}),
+                )
+            } else if name == "setup" {
                 rpc_ok(
                     &id,
                     json!({"description": "Set up VIRCA step by step",
@@ -1360,7 +1448,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 116);
+        assert_eq!(TOOL_META.len(), 118);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1527,7 +1615,7 @@ mod tests {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools (116 - 4 - 3 = 109).
+        // admin sees all non-AskOnly / non-IncidentOnly tools (118 - 4 - 3 = 111).
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
@@ -1537,7 +1625,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (44, 69, 80, 78, 65, 100, 109)
+            (46, 71, 82, 80, 67, 102, 111)
         );
     }
 

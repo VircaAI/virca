@@ -1470,6 +1470,71 @@ mod tests {
         assert!(gone.to_string().contains("run token not valid"), "{gone}");
     }
 
+    #[tokio::test]
+    async fn a_run_token_reads_its_context_card_reports_its_own_ai_calls_and_gets_full_prompts() {
+        let state = Arc::new(State::for_test());
+        state.store.create_user("alice", "h", "operator", 1).unwrap();
+        let (ask_id, _) = crate::ask::create(
+            &state,
+            crate::ask::NewRequest {
+                source: "web",
+                requester: "alice",
+                text: "check the disk",
+                payload: json!(null),
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
+        let c = crate::ask::claim(&state, "runner", None).unwrap().unwrap();
+        assert_eq!(c.id, ask_id);
+
+        let (ok, v) = mcp(&state, &c.token, "get_context_card", json!({})).await;
+        assert!(ok && v["card"].as_str().unwrap().contains("<context_card"), "{v}");
+
+        let own = format!("ask_{ask_id}_{}", c.run_id);
+        let call = json!({"run_id": own, "consumer": "ask", "provider": "anthropic", "model": "m1",
+                          "input_tokens": 120, "output_tokens": 30, "cost_micros": 900});
+        let (ok, v) = mcp(&state, &c.token, "report_ai_call", call).await;
+        assert!(ok, "{v}");
+        let audit = state.store.audit_recent(20).unwrap();
+        let e = audit.iter().find(|e| e.action == "ai.call").expect("ai.call recorded");
+        assert_eq!(
+            (e.actor.as_str(), e.target.as_str()),
+            (format!("alice (ask #{ask_id}, ai agent)").as_str(), own.as_str())
+        );
+        assert!(e.detail.contains("in=120") && e.detail.contains("out=30"), "{}", e.detail);
+        assert!(!audit.iter().any(|e| e.action == "mcp.call" && e.target == "report_ai_call"), "not audited twice");
+
+        let other = json!({"run_id": "ask_999_1", "provider": "anthropic", "model": "m1"});
+        let (ok, v) = mcp(&state, &c.token, "report_ai_call", other).await;
+        assert!(!ok && v.to_string().contains("not a run of this token"), "{v}");
+
+        // Both are allowed under the read-only policy of an AI schedule.
+        let ro = crate::run_token::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_ro2", owner: "alice" },
+            crate::mcp::TaskToolPolicy::ReadOnlyAsk,
+            60_000,
+        )
+        .unwrap();
+        assert!(mcp(&state, &ro, "get_context_card", json!({})).await.0);
+        assert!(
+            mcp(&state, &ro, "report_ai_call", json!({"run_id": "run_ro2", "provider": "p", "model": "m"})).await.0
+        );
+
+        // prompts/get with full=true: the same system prompt the built-in runner sends, and its hash.
+        let full =
+            rpc(&state, &c.token, "prompts/get", json!({"name": "work_ask", "arguments": {"full": "true"}})).await;
+        let want = crate::ai::prompt_store::compose_for_task(&state, "work_ask");
+        assert_eq!(full["result"]["messages"][0]["content"]["text"], json!(want.system));
+        assert_eq!(full["result"]["_meta"]["prompt_sha256"], json!(want.prompt_sha256));
+        let short = rpc(&state, &c.token, "prompts/get", json!({"name": "work_ask"})).await;
+        assert_ne!(short["result"]["messages"][0]["content"]["text"], json!(want.system), "unchanged without full");
+        let base = rpc(&state, &c.token, "prompts/get", json!({"name": "base", "arguments": {"full": "true"}})).await;
+        assert!(base["error"].is_object(), "base is not a task prompt: {base}");
+    }
+
     async fn rpc(state: &Arc<State>, token: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let mut req = Request::builder()
@@ -2623,7 +2688,7 @@ mod tests {
             admin.call("POST", "/api/ask-sources", Some(json!({"name":"ticket_hook","owner":"boss"}))).await;
         assert_eq!(st, StatusCode::OK, "{src}");
 
-        // Enqueue a webhook Ask and claim it to obtain its scoped `vask_` request token.
+        // Enqueue a webhook Ask and claim it to obtain its scoped run token.
         let (ask_id, _) = crate::ask::create(
             &state,
             crate::ask::NewRequest {
