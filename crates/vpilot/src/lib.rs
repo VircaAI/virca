@@ -13,6 +13,7 @@ pub mod client;
 pub mod executor;
 pub mod home;
 pub mod mcp;
+pub mod mcp_http;
 pub mod run;
 pub mod server;
 pub mod store;

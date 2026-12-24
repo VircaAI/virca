@@ -238,6 +238,31 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    #[tokio::test]
+    async fn vpilot_reaches_vserv_over_http_mcp_with_a_run_token() {
+        let s = Arc::new(State::for_test());
+        s.store.create_user("alice", "h", "operator", 1).unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", l.local_addr().unwrap());
+        let app = crate::api::router(s.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let held = crate::run_token::Held::issue(
+            &s,
+            crate::run_token::RunRef::Thread { run_id: "run_http", owner: "alice" },
+            crate::mcp::TaskToolPolicy::Full,
+        )
+        .unwrap();
+        let http = Arc::new(vpilot::mcp_http::HttpMcp::new(&url).unwrap());
+        let c = vpilot::mcp::McpClient::new(http.clone(), held.token.clone());
+        assert!(c.tools_list().await.unwrap().iter().any(|t| t.name == "list_hosts"));
+        assert!(!c.call_tool("list_hosts", &json!({})).await.unwrap().is_error);
+        assert!(c.context_card().await.unwrap().contains("<context_card"));
+        let token = held.token.clone();
+        drop(held);
+        let gone = vpilot::mcp::McpClient::new(http, token);
+        assert!(matches!(gone.tools_list().await, Err(McpError::Unauthorized(m)) if m.contains("has ended")));
+    }
+
     #[test]
     fn the_vpilot_of_this_home_is_found_without_settings_in_vserv_conf() {
         let dir = std::env::temp_dir().join(format!("vserv-pilot-home-{}", uuid::Uuid::new_v4()));

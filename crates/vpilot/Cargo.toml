@@ -36,6 +36,7 @@ rcgen.workspace = true
 sha2.workspace = true
 hyper-util.workspace = true
 tower.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
