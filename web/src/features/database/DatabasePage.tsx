@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Database as DbIcon, Folder, FolderOpen, Table2 as TableIcon, Lock, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LazyCodeEditor } from "../../components/editor/LazyCodeEditor";
+import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
 import { ConfirmDialog, Dialog } from "../../components/ui/Dialog";
@@ -334,8 +335,13 @@ function TableRows({ db, table, pageMax, browseOnly = false }: { db: string; tab
     <Card>
       <CardHeader className="flex-wrap">
         <div>
-          <CardTitle>
+          <CardTitle className="flex items-center gap-2">
             {db}.{table.name}
+            {readOnly && (
+              <Badge tone="neutral">
+                <Lock className="h-3 w-3" aria-hidden /> Read-only
+              </Badge>
+            )}
           </CardTitle>
           {(table.description || (table.screens?.length ?? 0) > 0) && (
             <p className="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
