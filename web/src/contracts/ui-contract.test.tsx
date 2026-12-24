@@ -19,20 +19,20 @@ describe("ui-contract completeness lock (PR9)", () => {
       ["overview", "hosts", "approvals", "requests"],
       ["ask", "incidents", "incident-pipeline", "pages"],
       ["runs", "schedules", "action-logs", "groups", "functions", "books", "flows"],
-      ["mcp", "users", "settings", "ai-harness", "audit", "server-log", "vgent-log", "database"],
+      ["mcp", "users", "settings", "audit", "server-log", "vgent-log", "database"],
     ]);
     const allViews = [...UI_CONTRACT.pillars.flatMap((p) => p.items.map((i) => i.view)), ...UI_CONTRACT.utilityViews];
-    expect(allViews).toHaveLength(26);
+    expect(allViews).toHaveLength(25);
     for (const view of allViews) {
       expect(Object.hasOwn(ROUTE_COMPONENTS, view), `Missing ROUTE_COMPONENTS entry for view "${view}"`).toBe(true);
       expect(VIEW_TITLES[view], `Missing VIEW_TITLES entry for view "${view}"`).toBeTruthy();
     }
   });
 
-  it("maps all 11 settings pages across 5 groups to real SettingsLayout page components", () => {
+  it("maps all 12 settings pages across 5 groups to real SettingsLayout page components", () => {
     expect(UI_CONTRACT.settingsPages).toHaveLength(5);
     const keys = UI_CONTRACT.settingsPages.flatMap((g) => g.items.map((i) => i.key));
-    expect(keys).toHaveLength(11);
+    expect(keys).toHaveLength(12);
     for (const key of keys) {
       expect(ALL_SETTINGS_PAGES[key], `Missing SettingsLayout component for settings page "${key}"`).toBeDefined();
     }

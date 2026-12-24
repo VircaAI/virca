@@ -780,7 +780,7 @@ main:
   ai_prompt_overlay:
     description: "Admin edits layered on built-in prompts"
     group: "AI"
-    screens: ["#ai-harness"]
+    screens: ["#settings/aiharness"]
     columns:
       id: {"kind": "id", "label": "Id"}
       scope: {"kind": "text", "label": "Scope"}
@@ -793,7 +793,7 @@ main:
   ai_prompt_hash:
     description: "Hashes of composed AI system prompts and the prompt and overlay versions behind each"
     group: "AI"
-    screens: ["#ai-harness"]
+    screens: ["#settings/aiharness"]
     columns:
       hash: {"kind": "readonly", "label": "Hash"}
       prompt_id: {"kind": "text", "label": "Prompt id"}

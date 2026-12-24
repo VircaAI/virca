@@ -646,7 +646,7 @@ function AskHelpView() {
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI harness is VIRCA's</h3>
         <p className="m-0">
           The system prompts (built-in prompts plus your overlays), the tools each kind of run may use and the
-          first-turn context card belong to VIRCA, not to the AI agent. Admin → AI harness shows them: run kinds,
+          first-turn context card belong to VIRCA, not to the AI agent. Settings → AI harness shows them: run kinds,
           built-in prompts, overlay editing with history, diffs and revert, the composed prompt and its hash, each
           what each kind of run may do and the context card. Any agent, VPILOT today or another one later, receives them
           only over MCP (prompts/get with the prompt VIRCA names, the run token's role, get_context_card). A trace's prompt hash opens

@@ -49,7 +49,6 @@
         { "view": "mcp", "label": "MCP", "permissions": ["tokens.manage"] },
         { "view": "users", "label": "Users", "permissions": ["users.manage"] },
         { "view": "settings", "label": "Settings", "derivedFromSettings": true, "permissions": [] },
-        { "view": "ai-harness", "label": "AI harness", "permissions": ["ai.harness.view"] },
         { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
         { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
         { "view": "vgent-log", "label": "VGENT Log", "group": "Logs", "permissions": ["log.read"] },
@@ -105,7 +104,13 @@
       "group": "System",
       "items": [
         { "key": "general", "label": "General", "permissions": ["settings.manage"] },
-        { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] }
+        { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] },
+        {
+          "key": "aiharness",
+          "label": "AI harness",
+          "permissions": ["ai.harness.view"],
+          "reads": ["/api/ai/harness", "/api/ai/harness/compose/work_ask", "/api/ai/prompts/overlays/site_policy/history"]
+        }
       ]
     }
   ],

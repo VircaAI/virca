@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { DiffView } from "../../components/common/DiffView";
-import { PageLayout } from "../../components/layout/PageLayout";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
@@ -13,7 +12,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { TabContent, Tabs } from "../../components/ui/Tabs";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
-import type { RoutePageProps } from "../../router/routes";
+import type { SettingsSubPageProps } from "../settings/SettingsLayout";
 
 interface Prompt {
   id: string;
@@ -605,16 +604,15 @@ function ContextTab({ h }: { h: Harness }) {
  * The AI harness: everything VIRCA gives an AI agent (prompts with overlays, tool policies, the context
  * card). It belongs to VIRCA, not to any one agent: VPILOT or another agent receives it over MCP.
  */
-export function AiHarnessPage({ me }: RoutePageProps) {
+export function AiHarnessPage({ me }: SettingsSubPageProps) {
   const [tab, setTab] = useState("prompts");
   const hash = hashParam();
   const q = useQuery({ queryKey: ["ai-harness"], queryFn: () => api.get<Harness>("/api/ai/harness") });
   if (!me.permissions.includes("ai.harness.view")) {
-    return <PageLayout archetype="fluid"><EmptyState title="Access denied" description="Needs ai.harness.view." /></PageLayout>;
+    return <EmptyState title="Access denied" description="Needs ai.harness.view." />;
   }
   return (
-    <PageLayout archetype="fluid">
-      <div className="virca-sections">
+    <div className="virca-sections">
         <Card>
           <CardHeader>
             <div>
@@ -652,6 +650,5 @@ export function AiHarnessPage({ me }: RoutePageProps) {
           </Tabs>
         )}
       </div>
-    </PageLayout>
   );
 }

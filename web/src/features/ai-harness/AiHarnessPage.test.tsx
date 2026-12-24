@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MeResponse } from "../../api/types";
 import { ToastProvider } from "../../components/ui/Toast";
 import { parseHash } from "../../router/hashRouter";
+import { SettingsLayout } from "../settings/SettingsLayout";
 import { AiHarnessPage, type Harness } from "./AiHarnessPage";
 
 const me = (permissions: string[]): MeResponse => ({
@@ -53,7 +54,7 @@ function mount(canEdit: boolean, perms = ["view", "ai.harness.view"]) {
     return Response.json({ error: `not mocked ${url}` }, { status: 404 });
   });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(<QueryClientProvider client={qc}><ToastProvider><AiHarnessPage me={me(perms)} route={parseHash(window.location.hash)} /></ToastProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><ToastProvider><AiHarnessPage me={me(perms)} /></ToastProvider></QueryClientProvider>);
   return fetch;
 }
 
@@ -106,7 +107,7 @@ describe("AI harness", () => {
   });
 
   it("is read-only without settings.manage and resolves a prompt hash from the address", async () => {
-    window.location.hash = `#ai-harness?hash=${"f".repeat(64)}`;
+    window.location.hash = `#settings/aiharness?hash=${"f".repeat(64)}`;
     mount(false);
     expect(await screen.findByTestId("hash-result")).toHaveTextContent("Prompt work_ask (built-in v2), site policy v1, task overlay none");
     expect(screen.getByText("no longer current")).toBeInTheDocument();
@@ -114,6 +115,21 @@ describe("AI harness", () => {
     expect(await screen.findByLabelText("Overlay text")).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: "Save as new version" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revert/ })).toBeNull();
+  });
+
+  it("opens under Settings at #settings/aiharness and keeps the hash query", async () => {
+    window.location.hash = `#settings/aiharness?hash=${"f".repeat(64)}`;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/ai/harness") return Response.json(harness(false));
+      if (url.startsWith("/api/ai/harness/hash/")) return Response.json({ hash: "f".repeat(64), prompt_id: "work_ask", builtin_ver: 2, site_policy_ver: 1, task_ver: 0, first_ms: 1, last_ms: 2, current: true });
+      return Response.json({ versions: [] });
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><SettingsLayout me={me(["ai.harness.view"])} route={parseHash(window.location.hash)} /></ToastProvider></QueryClientProvider>);
+    expect(await screen.findByTestId("hash-result")).toHaveTextContent("Prompt work_ask");
+    expect(screen.getByRole("button", { name: "AI harness" })).toBeInTheDocument();
+    expect(window.location.hash).toBe(`#settings/aiharness?hash=${"f".repeat(64)}`);
   });
 
   it("refuses people without ai.harness.view", () => {

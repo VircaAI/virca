@@ -327,8 +327,8 @@ function TraceDetailView({ id }: { id: string }) {
             <p className="mt-1 mb-0 text-xs text-[var(--ink-2)]">
               Prompt {t.prompt_id || "-"} ·{" "}
               <a
-                href={vservHref(`#ai-harness?hash=${t.prompt_hash}`)}
-                onClick={(e) => openInVirca(e, vservHref(`#ai-harness?hash=${t.prompt_hash}`))}
+                href={vservHref(`#settings/aiharness?hash=${t.prompt_hash}`)}
+                onClick={(e) => openInVirca(e, vservHref(`#settings/aiharness?hash=${t.prompt_hash}`))}
                 className="font-mono text-[var(--accent)] hover:underline"
                 title="Open in VIRCA's AI harness: the prompt and overlay versions behind this hash"
               >

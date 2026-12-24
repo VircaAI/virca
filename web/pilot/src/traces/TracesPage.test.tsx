@@ -83,7 +83,7 @@ describe("Traces", () => {
     expect(screen.getByText("[REDACTED] web-1")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "ask #12" })).toHaveAttribute("href", "/#ask/12");
     // The prompt hash opens VIRCA's AI harness, which resolves it.
-    expect(screen.getByRole("link", { name: /^abababababab/ })).toHaveAttribute("href", `/#ai-harness?hash=${"ab".repeat(32)}`);
+    expect(screen.getByRole("link", { name: /^abababababab/ })).toHaveAttribute("href", `/#settings/aiharness?hash=${"ab".repeat(32)}`);
   });
 
   it("opens VIRCA links in the VIRCA tab that opened the console", () => {
@@ -91,9 +91,9 @@ describe("Traces", () => {
     const focus = vi.fn();
     const opener = { closed: false, location: { origin: window.location.origin, assign }, focus } as unknown as Window;
     const e = { preventDefault: vi.fn() };
-    openInVirca(e, "/#ai-harness?hash=x", opener);
+    openInVirca(e, "/#settings/aiharness?hash=x", opener);
     expect(e.preventDefault).toHaveBeenCalled();
-    expect(assign).toHaveBeenCalledWith("/#ai-harness?hash=x");
+    expect(assign).toHaveBeenCalledWith("/#settings/aiharness?hash=x");
     expect(focus).toHaveBeenCalled();
     const plain = { preventDefault: vi.fn() };
     openInVirca(plain, "/#x", null);

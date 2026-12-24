@@ -179,8 +179,17 @@ pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
     }
 }
 
+/// Prompts and overlays are readable with `view` or with `ai.harness.view` (the AI harness page).
+fn need_read(p: &Principal) -> ApiResult<()> {
+    if p.has(crate::ai::harness::VIEW) {
+        Ok(())
+    } else {
+        p.need("view")
+    }
+}
+
 pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
-    p.need("view")?;
+    need_read(p)?;
     let cat = catalog();
     let builtins: Vec<Value> = cat
         .list()
@@ -222,7 +231,7 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 }
 
 pub fn history(s: &State, p: &Principal, scope: &str) -> ApiResult<Value> {
-    p.need("view")?;
+    need_read(p)?;
     validate_scope(scope)?;
     let db = s.store.db.lock().unwrap();
     let mut stmt = db
