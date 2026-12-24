@@ -9,6 +9,7 @@
 // Targets:
 //   vserv  Rust crates linked into vserv, plus the npm packages bundled into its embedded Web UI.
 //   vgent  Rust crates linked into vgent.
+//   vpilot Rust crates linked into vpilot.
 //   all    Every workspace crate's dependencies plus the Web UI packages (the repository notice).
 
 import { execFileSync } from "node:child_process";
@@ -18,7 +19,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const TARGETS = ["vserv", "vgent", "all"];
+export const TARGETS = ["vserv", "vgent", "vpilot", "all"];
+/** Programs whose package carries the embedded Web UI (and so its npm packages). */
+const WITH_WEB = new Set(["vserv", "all"]);
 const LICENSE_FILE = /^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$/i;
 
 /**
@@ -247,8 +250,8 @@ function sortPackages(pkgs) {
 export function collect(target, { root = ROOT, platform = null, meta = cargoMetadata(root, { platform }) } = {}) {
   if (!TARGETS.includes(target)) throw new Error(`unknown target ${target} (${TARGETS.join(", ")})`);
   const rust = rustPackages(meta, target);
-  const npm = target === "vgent" ? [] : npmPackages(root);
-  if (target !== "vgent" && npm.length === 0) throw new Error("web/package-lock.json lists no runtime packages");
+  const npm = WITH_WEB.has(target) ? npmPackages(root) : [];
+  if (WITH_WEB.has(target) && npm.length === 0) throw new Error("web/package-lock.json lists no runtime packages");
   return { target, rust, npm };
 }
 
@@ -404,7 +407,7 @@ export function renderNotices({ target, rust, npm }, root = ROOT) {
   const rustInfo = thirdRust.map((p) => [p, describe(p)]);
   const npmInfo = npm.map((p) => [p, describe(p)]);
 
-  const programs = { vserv: "vserv (VSERV, with its embedded Web UI)", vgent: "vgent (VGENT)", all: "vserv, vgent and the Web UI" };
+  const programs = { vserv: "vserv (VSERV, with its embedded Web UI)", vgent: "vgent (VGENT)", vpilot: "vpilot (VPILOT)", all: "vserv, vgent, vpilot and the Web UI" };
   const lines = [
     "THIRD-PARTY SOFTWARE NOTICES",
     "",
@@ -423,7 +426,7 @@ export function renderNotices({ target, rust, npm }, root = ROOT) {
     "web/package-lock.json. Do not edit by hand; regenerate it when dependencies change.",
     "",
     `Rust crates: ${thirdRust.length}`,
-    ...(target === "vgent" ? [] : [`npm packages in the Web UI: ${npm.length}`]),
+    ...(WITH_WEB.has(target) ? [`npm packages in the Web UI: ${npm.length}`] : []),
     "",
   ];
   const rule = "=".repeat(78);
@@ -441,7 +444,7 @@ export function renderNotices({ target, rust, npm }, root = ROOT) {
   };
   section("Rust crates");
   listing(rustInfo);
-  if (target !== "vgent") {
+  if (WITH_WEB.has(target)) {
     section("npm packages in the Web UI");
     listing(npmInfo);
   }

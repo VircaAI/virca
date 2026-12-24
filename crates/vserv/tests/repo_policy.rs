@@ -1055,16 +1055,14 @@ fn third_party_dependency_licenses_are_permissive() {
     assert!(license_expr_allowed("MIT OR GPL-3.0-only"));
 }
 
-/// The VPILOT boundary (M0): AI runs reach VSERV only over MCP. `vpilot` does not depend on vserv's
-/// server stack, and vserv starts AI runs only through `vpilot::run` (never `AgentRuntime` itself).
+/// The VPILOT boundary: AI runs reach VSERV only over MCP. `vpilot` does not depend on vserv, and
+/// vserv starts AI runs only through `vpilot::run` (never `AgentRuntime` itself).
 #[test]
 fn vpilot_keeps_its_boundary() {
     let root = repo_root();
     let manifest = std::fs::read_to_string(root.join("crates/vpilot/Cargo.toml")).expect("read vpilot Cargo.toml");
     let keys: Vec<&str> = manifest.lines().filter_map(|l| l.split(['=', '.']).next()).map(str::trim).collect();
-    for dep in ["vserv", "axum", "rusqlite"] {
-        assert!(!keys.contains(&dep), "crates/vpilot must not depend on {dep}");
-    }
+    assert!(!keys.contains(&"vserv"), "crates/vpilot must not depend on vserv");
     let mut offenders = Vec::new();
     let mut stack = vec![root.join("crates/vserv/src")];
     while let Some(dir) = stack.pop() {

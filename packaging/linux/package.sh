@@ -6,6 +6,7 @@
 # workspace version, architecture and source line (needs Node.js):
 #   virca-vserv-<ver>-linux-<arch>.tar.gz   VSERV (server)
 #   virca-vgent-<ver>-linux-<arch>.tar.gz   VGENT (runs functions on a host)
+#   virca-vpilot-<ver>-linux-<arch>.tar.gz  VPILOT (AI runner)
 # plus an SPDX 2.3 SBOM (<package>.spdx.json) per package and SHA256SUMS in the output directory
 # (not with --no-sha256sums: a release writes one SHA256SUMS over every platform's files).
 # Set the same VSERV_SOURCE_URL / VSERV_SOURCE_REV / VSERV_OFFICIAL_RELEASE as for build.sh, if any.
@@ -42,7 +43,7 @@ cpu_of() {
 
 for a in $ARCHES; do
   node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$ROOT/target/linux/$a/vserv" "$VER"
-  for p in vserv vgent; do
+  for p in vserv vgent vpilot; do
     release_check_version "$ROOT/target/linux/$a/$p" "$p" "$VER" "linux/$(cpu_of "$a")"
     release_check_source "$ROOT/target/linux/$a/$p"
   done
@@ -109,6 +110,11 @@ Next: install VGENT on each host (virca-vgent package).
   make "$a" vgent "VIRCA VGENT" "connects to VSERV and runs approved functions on this host" \
 "  (server elsewhere: vgent/bin/virca.sh start --vserv HOST:7800)
 Then the host appears in the Web UI (Hosts).
+"
+  make "$a" vpilot "VIRCA VPILOT" "AI runner: VSERV sends it AI work (pilot API port 7802)" \
+"  First start writes conf/vpilot.conf with a new pilot.secret. Put the same value in
+VSERV's conf/vserv.conf as pilot.secret, add pilot.addrs=127.0.0.1:7802, and restart VSERV.
+Then set the AI provider and key in the Web UI (Settings -> AI).
 "
 done
 [ -z "$SUMS" ] || release_sha256sums "$OUT"

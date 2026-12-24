@@ -5,10 +5,12 @@
 //! - **To VSERV only over MCP.** Every read and action goes through [`mcp::McpClient`] with the run
 //!   token VSERV issued for the run; there is no other way into VSERV's state. In M0 the transport
 //!   is in-process (VSERV implements [`mcp::McpTransport`]); in M1 it is HTTP.
-//! - **No VSERV dependency.** This crate does not depend on `vserv`, `axum` or `rusqlite`; cargo
-//!   keeps the boundary.
+//! - **No VSERV dependency.** This crate does not depend on `vserv`; it keeps its own database
+//!   (`pilot.db`) and never opens VSERV's.
 
 pub mod executor;
+pub mod home;
 pub mod mcp;
 pub mod run;
+pub mod store;
 pub mod ui_tools;

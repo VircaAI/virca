@@ -6,11 +6,28 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vpilot"
+path = "src/main.rs"
+
 [dependencies]
 virca-ai.workspace = true
+virca-conf.workspace = true
+virca-log.workspace = true
+virca-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+rand.workspace = true
+hex.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

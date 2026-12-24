@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Starts and stops this package's program (vserv or vgent) in the background with nohup, as the
+# Starts and stops this package's program (vserv, vgent or vpilot) in the background with nohup, as the
 # user who runs this script. No root, no service manager: the unpacked directory is the program's
 # home and nothing is written outside it. To start at boot or restart after a crash, register the
 # program with systemd or launchd yourself (doc/INSTALL.md shows how).
@@ -24,7 +24,8 @@ set -eu
 HOME_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 if [ -x "$HOME_DIR/bin/vserv" ]; then PROG=vserv; ROLE=VSERV
 elif [ -x "$HOME_DIR/bin/vgent" ]; then PROG=vgent; ROLE=VGENT
-else echo "no vserv or vgent next to this script in bin/" >&2; exit 1; fi
+elif [ -x "$HOME_DIR/bin/vpilot" ]; then PROG=vpilot; ROLE=VPILOT
+else echo "no vserv, vgent or vpilot next to this script in bin/" >&2; exit 1; fi
 EXE="$HOME_DIR/bin/$PROG"
 PIDFILE="$HOME_DIR/var/$PROG.pid"
 
@@ -57,6 +58,8 @@ elif [ -s "$CONF_SAVED" ]; then
   CONF_FILE="$(cat "$CONF_SAVED")"
 elif [ "$PROG" = vserv ]; then
   CONF_FILE="$HOME_DIR/conf/vserv.conf"
+elif [ "$PROG" = vpilot ]; then
+  CONF_FILE="$HOME_DIR/conf/vpilot.conf"
 else
   CONF_FILE="$HOME_DIR/vgent.conf"
 fi
@@ -247,6 +250,8 @@ do_start() {
   open_outfile || exit 1
   if [ "$PROG" = vserv ]; then
     VSERV_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
+  elif [ "$PROG" = vpilot ]; then
+    VPILOT_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
   else
     VGENT_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
   fi
@@ -268,6 +273,10 @@ do_start() {
     echo "  Web UI    http://$(conf_get http.host 127.0.0.1):$(conf_get http.port 7801)"
     echo "  Admin     the first one needs the setup code (the last one is current): $(setup_code_hint)"
     echo "  VGENT     hosts connect to port $(conf_get server.port 7800)"
+  elif [ "$PROG" = vpilot ]; then
+    echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV: pilot.addrs in vserv.conf)"
+    echo "  VSERV MCP $(conf_get vserv.mcp.url http://127.0.0.1:7801/mcp)"
+    echo "  Secret    pilot.secret in $CONF_FILE; put the same value in vserv.conf (pilot.secret)"
   else
     addr="$VSERV_ADDR"
     [ -n "$addr" ] || addr="$(conf_get server.address 127.0.0.1:7800)"

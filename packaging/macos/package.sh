@@ -5,6 +5,7 @@
 # of the current sources and that both carry the workspace version and source line (needs Node.js):
 #   virca-vserv-<ver>-darwin-arm64.tar.gz   VSERV (server)
 #   virca-vgent-<ver>-darwin-arm64.tar.gz   VGENT (runs functions on a host)
+#   virca-vpilot-<ver>-darwin-arm64.tar.gz  VPILOT (AI runner)
 # plus an SPDX 2.3 SBOM (<package>.spdx.json) per package and SHA256SUMS in the output directory
 # (not with --no-sha256sums: a release writes one SHA256SUMS over every platform's files).
 # Set the same VSERV_SOURCE_URL / VSERV_SOURCE_REV / VSERV_OFFICIAL_RELEASE as for the build, if any.
@@ -45,7 +46,7 @@ printf '%s\n' "$VSERV_VER_OUT" | grep -q '^web-ui: embedded$' || {
 node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$BIN/vserv" "$VER"
 # macOS packages are Apple silicon only.
 ARCH=arm64
-for p in vserv vgent; do
+for p in vserv vgent vpilot; do
   file "$BIN/$p" | grep -q arm64 || { echo "$BIN/$p is not an arm64 binary: build with the arm64 toolchain" >&2; exit 1; }
   release_check_version "$BIN/$p" "$p" "$VER" macos/aarch64
   release_check_source "$BIN/$p"
@@ -106,5 +107,10 @@ make vgent "VIRCA VGENT" "connects to VSERV and runs approved functions on this 
 "  (server elsewhere: vgent/bin/virca.sh start --vserv HOST:7800)
 New hosts are accepted automatically on connect by default (vgent.auto.register=true)
 and appear in the Web UI under Hosts.
+"
+make vpilot "VIRCA VPILOT" "AI runner: VSERV sends it AI work (pilot API port 7802)" \
+"  First start writes conf/vpilot.conf with a new pilot.secret. Put the same value in
+VSERV's conf/vserv.conf as pilot.secret, add pilot.addrs=127.0.0.1:7802, and restart VSERV.
+Then set the AI provider and key in the Web UI (Settings -> AI).
 "
 [ -z "$SUMS" ] || release_sha256sums "$OUT"

@@ -2975,11 +2975,20 @@ dependencies = [
 name = "vpilot"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "rand 0.8.8",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "uuid",
  "virca-ai",
+ "virca-conf",
+ "virca-log",
+ "virca-proto",
 ]
 
 [[package]]
