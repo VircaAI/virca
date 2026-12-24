@@ -44,4 +44,5 @@ serde_yaml.workspace = true
 axum.workspace = true
 
 [dev-dependencies]
+http-body-util = "0.1"
 tokio.workspace = true

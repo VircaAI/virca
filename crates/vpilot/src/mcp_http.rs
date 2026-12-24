@@ -11,6 +11,31 @@ use virca_ai::BoxFuture;
 
 use crate::mcp::{McpError, McpTransport};
 
+/// The last answer from VSERV's MCP (ms) and the last failure (ms, why), for the console's Health.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Contact {
+    pub ok_ms: i64,
+    pub error_ms: i64,
+    pub error: String,
+}
+
+static CONTACT: std::sync::Mutex<Contact> =
+    std::sync::Mutex::new(Contact { ok_ms: 0, error_ms: 0, error: String::new() });
+
+pub fn last_contact() -> Contact {
+    CONTACT.lock().unwrap().clone()
+}
+
+fn note(ok: bool, why: &str) {
+    let mut c = CONTACT.lock().unwrap();
+    if ok {
+        c.ok_ms = virca_proto::now_ms();
+    } else {
+        c.error_ms = virca_proto::now_ms();
+        c.error = why.chars().take(300).collect();
+    }
+}
+
 pub struct HttpMcp {
     url: String,
     http: reqwest::Client,
@@ -40,15 +65,12 @@ impl HttpMcp {
 impl McpTransport for HttpMcp {
     fn send<'a>(&'a self, token: &'a str, request: Value) -> BoxFuture<'a, Result<Value, McpError>> {
         Box::pin(async move {
-            let res = self
-                .http
-                .post(&self.url)
-                .bearer_auth(token)
-                .json(&request)
-                .send()
-                .await
-                .map_err(|e| McpError::Transport(format!("{}: {e}", self.url)))?;
+            let res = self.http.post(&self.url).bearer_auth(token).json(&request).send().await.map_err(|e| {
+                note(false, &e.to_string());
+                McpError::Transport(format!("{}: {e}", self.url))
+            })?;
             let status = res.status();
+            note(status.is_success() || status == reqwest::StatusCode::UNAUTHORIZED, &format!("HTTP {status}"));
             let body: Value = res.json().await.unwrap_or(Value::Null);
             if status == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(McpError::Unauthorized(

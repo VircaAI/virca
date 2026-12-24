@@ -10,6 +10,7 @@ pub mod complete;
 pub mod profiles;
 pub mod routes;
 pub mod trace_store;
+pub mod usage;
 
 use std::time::Duration;
 

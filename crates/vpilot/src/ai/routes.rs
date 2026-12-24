@@ -318,7 +318,11 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     }
     // A new profile or key may make queued requests runnable: VSERV wakes its queue after the call.
     if settings_changed {
-        s.store.audit(&who, "llm.settings", "llm", "", now);
+        // Key names only (never values): what the settings history shows.
+        let mut keys: Vec<&str> = writes.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        s.store.audit(&who, "llm.settings", "llm", &keys.join(","), now);
     }
     view(s, p)
 }

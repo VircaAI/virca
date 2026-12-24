@@ -378,7 +378,8 @@ fn run_canceled(s: &State, run_id: &str) -> bool {
 }
 
 impl RunHooks for ThreadRunHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> BoxFuture<'a, Result<(), String>> {
+    fn before_turn<'a>(&'a self, turn: u32) -> BoxFuture<'a, Result<(), String>> {
+        self.state.live.turn(&self.run_id, turn);
         Box::pin(async move {
             if run_canceled(&self.state, &self.run_id) {
                 return Err("run canceled".into());
@@ -390,6 +391,7 @@ impl RunHooks for ThreadRunHooks {
 
     fn on_turn_complete<'a>(&'a self, snap: TurnSnapshot<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.state.live.progress(&self.run_id, snap.model, snap.input_tokens, snap.output_tokens);
             crate::ai::trace_store::record_turn(&self.state, &self.trace_meta, &self.actor, &snap);
             if let Some(tr) = snap.trace.filter(|tr| crate::ai::trace_store::turn_made_a_call(tr)) {
                 let args = json!({
@@ -416,6 +418,7 @@ impl RunHooks for ThreadRunHooks {
     }
 
     fn on_event(&self, event: RunEvent) {
+        crate::runs::live_event(&self.state, &self.run_id, &event);
         stream::hub().publish(&self.run_id, event);
     }
 
@@ -480,7 +483,9 @@ fn spawn_thread_run(
         },
     );
 
+    let live = crate::live::Live::start_owned(&s, &run_id, &owner, &resolved.2);
     tokio::spawn(async move {
+        let _live = live;
         let client = McpClient::new(mcp, start.token.clone());
         let begin = match crate::run::start(&client, "work_interactive").await {
             Ok(b) => b,

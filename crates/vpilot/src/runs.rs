@@ -256,14 +256,20 @@ struct TurnHooks {
 }
 
 impl RunHooks for TurnHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> BoxFuture<'a, Result<(), String>> {
+    fn before_turn<'a>(&'a self, turn: u32) -> BoxFuture<'a, Result<(), String>> {
+        self.state.live.turn(&self.meta.run_id, turn);
         // A run whose token VSERV no longer accepts (request canceled, requester demoted) stops
         // before it spends another model call.
         Box::pin(async move { self.mcp.ping().await.map_err(|e| e.to_string()) })
     }
 
+    fn on_event(&self, event: virca_ai::RunEvent) {
+        live_event(&self.state, &self.meta.run_id, &event);
+    }
+
     fn on_turn_complete<'a>(&'a self, snap: TurnSnapshot<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.state.live.progress(&self.meta.run_id, snap.model, snap.input_tokens, snap.output_tokens);
             save_checkpoint(&self.state, &self.key, &snap);
             record_turn(&self.state, &self.meta, &self.actor, &snap);
             if let Some(tr) = snap.trace.filter(|tr| turn_made_a_call(tr)) {
@@ -281,8 +287,19 @@ impl RunHooks for TurnHooks {
     }
 }
 
+/// Tool calls shown on the console's Runs screen.
+pub(crate) fn live_event(state: &State, run_id: &str, event: &virca_ai::RunEvent) {
+    match event {
+        virca_ai::RunEvent::ToolStart { name, .. } => state.live.tool(run_id, Some(name)),
+        virca_ai::RunEvent::ToolDone { .. } => state.live.tool(run_id, None),
+        _ => {}
+    }
+}
+
 /// Runs an ask request or AI schedule to its next stop.
 pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp {
+    let live = state.clone();
+    let _live = live.live.start(&r.trace_run_id, &r.requester, "");
     let key = format!("ask:{}", r.ask_id);
     let failed = |reason: String, rejected: bool| RunResp {
         outcome: Outcome::Failed { reason, rejected },
@@ -430,6 +447,8 @@ pub struct RunIncidentReq {
 
 /// Runs an incident's AI handling until it completes or stops.
 pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) -> RunResp {
+    let live = state.clone();
+    let _live = live.live.start(&r.trace_run_id, &r.who, "");
     let key = format!("inc:{}", r.group_key);
     let begin = match crate::run::start(&mcp, "work_incident").await {
         Ok(b) => b,

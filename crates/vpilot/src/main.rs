@@ -67,6 +67,12 @@ fn main() -> anyhow::Result<()> {
     let state = std::sync::Arc::new(vpilot::state::State::new(store, data_dir));
     let app = std::sync::Arc::new(vpilot::app::App::new(state.clone(), max));
     app.set_log_files(virca_log::files());
+    app.set_meta(vpilot::app::NodeMeta {
+        listen: listen.clone(),
+        mcp_url: conf.get_or("vserv.mcp.url", "http://127.0.0.1:7801/mcp").trim().to_string(),
+        cert_pem: cert.cert_pem.clone(),
+        cert_fingerprint: cert.fingerprint.clone(),
+    });
     let mcp_url = conf.get_or("vserv.mcp.url", "http://127.0.0.1:7801/mcp").trim().to_string();
     let mcp_ca = conf.get_or("vserv.tls.ca", "").trim().to_string();
     let mcp_ca = (!mcp_ca.is_empty()).then(|| home::dir(&conf, &home, "vserv.tls.ca", ""));

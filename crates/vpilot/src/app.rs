@@ -26,6 +26,18 @@ pub struct App {
     mcp: std::sync::Mutex<Option<Arc<dyn crate::mcp::McpTransport>>>,
     /// Folder and stem of VPILOT's daily log files, for the console's log viewer (None: no file log).
     log_files: std::sync::Mutex<Option<(std::path::PathBuf, String)>>,
+    /// When this VPILOT started (ms), for the console's Health.
+    pub started_ms: i64,
+    meta: std::sync::Mutex<NodeMeta>,
+}
+
+/// What the console's Health shows about this node besides its state.
+#[derive(Debug, Clone, Default)]
+pub struct NodeMeta {
+    pub listen: String,
+    pub mcp_url: String,
+    pub cert_pem: String,
+    pub cert_fingerprint: String,
 }
 
 impl App {
@@ -36,11 +48,21 @@ impl App {
             running: AtomicU32::new(0),
             mcp: Default::default(),
             log_files: Default::default(),
+            started_ms: virca_proto::now_ms(),
+            meta: Default::default(),
         }
     }
 
     pub fn set_mcp(&self, t: Arc<dyn crate::mcp::McpTransport>) {
         *self.mcp.lock().unwrap() = Some(t);
+    }
+
+    pub fn set_meta(&self, meta: NodeMeta) {
+        *self.meta.lock().unwrap() = meta;
+    }
+
+    pub fn meta(&self) -> NodeMeta {
+        self.meta.lock().unwrap().clone()
     }
 
     pub fn set_log_files(&self, files: Option<(std::path::PathBuf, String)>) {
@@ -113,6 +135,7 @@ impl App {
         let n = self.running.fetch_add(1, Ordering::SeqCst);
         if n >= self.max_running {
             self.running.fetch_sub(1, Ordering::SeqCst);
+            self.state.live.busy();
             return Err(Status::resource_exhausted("VPILOT is at run.max.concurrent"));
         }
         Ok(Slot(&self.running))
@@ -247,6 +270,7 @@ impl Handler for Pilot {
                 method::CHAT => {
                     let req = chat_request(parse::<ChatReq>(body)?);
                     let _slot = app.slot()?;
+                    let _live = app.state.live.start_call(&req.consumer, &req.ref_id, &req.requester);
                     let s = app.state.clone();
                     let r = tokio::task::spawn_blocking(move || ai::chat(&s, &req))
                         .await
@@ -259,6 +283,7 @@ impl Handler for Pilot {
                 method::COMPLETE => {
                     let r: CompleteReq = parse(body)?;
                     let _slot = app.slot()?;
+                    let _live = app.state.live.start_call("ai_ask", &r.ref_id, &r.requester);
                     let s = app.state.clone();
                     let out = tokio::task::spawn_blocking(move || {
                         ai::call_for(&s, &r.kind, &r.prompt, &r.opts, &r.consumer, &r.ref_id, &r.requester)
@@ -366,6 +391,7 @@ impl Handler for Pilot {
             // Take the slot before answering, so a busy VPILOT says so instead of starting.
             if app.running.fetch_add(1, Ordering::SeqCst) >= app.max_running {
                 app.running.fetch_sub(1, Ordering::SeqCst);
+                app.state.live.busy();
                 return Err(Status::resource_exhausted("VPILOT is at run.max.concurrent"));
             }
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<virca_proto::pilot::pb::PilotMsg, Status>>(256);

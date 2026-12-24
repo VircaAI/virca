@@ -58,6 +58,11 @@ pub fn router(app: Arc<App>, secret: &str) -> Router {
         .route("/pilot/api/traces/:id", get(trace_get))
         .route("/pilot/api/admin/db", get(db_list))
         .route("/pilot/api/admin/db/:db/:table/rows", get(db_rows))
+        .route("/pilot/api/usage", get(usage))
+        .route("/pilot/api/runs", get(runs_now))
+        .route("/pilot/api/runs/live", get(runs_live))
+        .route("/pilot/api/health", get(health))
+        .route("/pilot/api/history", get(history))
         .route("/pilot/api/logs", get(logs_page))
         .route("/pilot/api/logs/follow", get(logs_follow))
         .route("/pilot/api/*rest", axum::routing::any(|| async { not_found() }))
@@ -259,6 +264,66 @@ async fn db_rows(
         return not_found();
     }
     api_result(crate::dbview::rows(&ctx.app.state, &caller(&h), &table, &q))
+}
+
+async fn usage(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<crate::ai::usage::UsageQuery>) -> Response {
+    api_result(crate::ai::usage::report(&ctx.app.state, &caller(&h), &q))
+}
+
+async fn health(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
+    api_result(crate::health::report(&ctx.app, &caller(&h)).await)
+}
+
+async fn history(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<crate::history::HistoryQuery>) -> Response {
+    api_result(crate::history::list(&ctx.app.state, &caller(&h), &q))
+}
+
+/// Runs in progress now, with the run limit.
+fn runs_snapshot(app: &App) -> Value {
+    let mut v = app.state.live.snapshot();
+    v["running_slots"] = json!(app.running());
+    v["max_running"] = json!(app.max_running);
+    v
+}
+
+async fn runs_now(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
+    if let Err(e) = caller(&h).need("view") {
+        return (e.0, Json(json!({"error": e.1}))).into_response();
+    }
+    Json(runs_snapshot(&ctx.app)).into_response()
+}
+
+/// Longest a Runs follow stays open; the page reconnects after it.
+const RUNS_FOLLOW_MAX: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Server-Sent Events of the Runs snapshot: one at once, then one whenever a run starts, moves
+/// (turn, tool, tokens) or ends, checked twice a second, with a refresh every 15 s for elapsed times.
+async fn runs_live(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    if let Err(e) = caller(&h).need("view") {
+        return (e.0, Json(json!({"error": e.1}))).into_response();
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, std::convert::Infallible>>(16);
+    let app = ctx.app.clone();
+    tokio::spawn(async move {
+        let started = std::time::Instant::now();
+        let mut last = (u64::MAX, std::time::Instant::now());
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+        while started.elapsed() < RUNS_FOLLOW_MAX && !tx.is_closed() {
+            tick.tick().await;
+            let v = app.state.live.version();
+            if v == last.0 && last.1.elapsed() < std::time::Duration::from_secs(15) {
+                continue;
+            }
+            last = (v, std::time::Instant::now());
+            let ev = Event::default().event("runs").data(runs_snapshot(&app).to_string());
+            if tx.send(Ok(ev)).await.is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Ok(Event::default().event("end").data("{}"))).await;
+    });
+    Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx)).keep_alive(KeepAlive::default()).into_response()
 }
 
 async fn logs_page(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<virca_log::reader::LogQuery>) -> Response {
@@ -490,6 +555,48 @@ mod tests {
         assert_eq!(window.len(), 7, "a custom period: {window:?}");
         let (st, _, _) = send(&r, "GET", "/pilot/api/traces?before=nope", Some(SECRET), Some(viewer), None).await;
         assert_eq!(st, StatusCode::BAD_REQUEST);
+    }
+
+    /// The next whole Server-Sent Event of a streaming body.
+    async fn next_event(b: &mut Body) -> String {
+        use http_body_util::BodyExt;
+        let mut seen = String::new();
+        while !seen.contains("\n\n") {
+            let f = tokio::time::timeout(std::time::Duration::from_secs(5), b.frame()).await.unwrap().unwrap().unwrap();
+            if let Ok(d) = f.into_data() {
+                seen.push_str(&String::from_utf8_lossy(&d));
+            }
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn runs_stream_sends_a_snapshot_and_each_change() {
+        crate::secrets::init_for_test();
+        let state = Arc::new(crate::state::State::for_test());
+        let r = router(Arc::new(App::new(state.clone(), 2)), SECRET);
+        assert_eq!(send(&r, "GET", "/pilot/api/runs/live", Some(SECRET), None, None).await.0, StatusCode::FORBIDDEN);
+        let req = axum::http::Request::get("/pilot/api/runs/live")
+            .header(SECRET_HEADER, SECRET)
+            .header(CALLER_HEADER, who("vee", &["view"]))
+            .body(Body::empty())
+            .unwrap();
+        let res = r.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let mut body = res.into_body();
+        let first = next_event(&mut body).await;
+        assert!(
+            first.contains("event: runs") && first.contains("\"running\":[]") && first.contains("\"max_running\":2"),
+            "{first}"
+        );
+        let g = state.live.start("ask_7_1", "kim", "m1");
+        let second = next_event(&mut body).await;
+        assert!(second.contains("ask_7_1") && second.contains("\"ref\":\"ask:7\""), "{second}");
+        state.live.tool("ask_7_1", Some("inspect_host"));
+        assert!(next_event(&mut body).await.contains("inspect_host"));
+        drop(g);
+        let done = next_event(&mut body).await;
+        assert!(done.contains("\"running\":[]") && done.contains("\"recent\":[{"), "{done}");
     }
 
     #[tokio::test]
