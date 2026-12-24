@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { bootThemeSync } from "../../src/lib/theme";
 import { ToastProvider } from "../../src/components/ui/Toast";
 import { PilotApp } from "./PilotApp";
-import "../../src/styles/tokens.css";
+import "./pilot.css";
 import "../../src/styles/app.css";
 
 bootThemeSync();

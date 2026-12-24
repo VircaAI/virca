@@ -52,7 +52,7 @@ export function AskPage({ me, route }: RoutePageProps) {
 function AskListView({ me }: Pick<RoutePageProps, "me">) {
   const canConfigure = canOpenPilot(me.permissions);
   const settings = canConfigure
-    ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")}>VPILOT console → AI settings</a>
+    ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")} target="_blank" rel="noopener noreferrer">VPILOT console → AI settings</a>
     : "VPILOT console → AI settings";
   const qc = useQueryClient();
   const toast = useToast();

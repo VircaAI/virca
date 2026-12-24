@@ -125,6 +125,15 @@ function TraceList({ query }: { query: URLSearchParams }) {
   return (
     <div className="virca-sections">
       <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Traces</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              Every AI run this VPILOT handled: Asks, AI schedules, incident AI and Web AI chat. Newest first; open a run
+              for its turns and tool calls.
+            </p>
+          </div>
+        </CardHeader>
         <CardBody>
           <form onSubmit={apply} className="flex flex-wrap items-end gap-3" aria-label="Trace filters">
             <div>
@@ -171,36 +180,36 @@ function TraceList({ query }: { query: URLSearchParams }) {
         <EmptyState title="No traces" description={`Run traces are kept ${list.data.retention_days} days.`} />
       ) : (
         <Card>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="text-left text-[var(--ink-3)]">
+          <CardBody className="p-0"><div className="overflow-x-auto">
+            <table className="virca-table">
+              <thead>
                 <tr>
                   {["Started", "Kind", "Reference", "Model", "Turns", "Tokens", "Cost", "Result", "Took"].map((h) => (
-                    <th key={h} className="px-3 py-2 font-medium">{h}</th>
+                    <th key={h}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {list.data.runs.map((r) => (
-                  <tr key={r.run_id} className="border-t border-[var(--line-default)]">
-                    <td className="px-3 py-2 whitespace-nowrap">
+                  <tr key={r.run_id}>
+                    <td className="whitespace-nowrap">
                       <a href={`#traces/${encodeURIComponent(r.run_id)}`} className="text-[var(--accent)] hover:underline">{when(r.started_ms)}</a>
                     </td>
-                    <td className="px-3 py-2">{r.kind}</td>
-                    <td className="px-3 py-2"><RefLink value={r.ref} /></td>
-                    <td className="px-3 py-2">{r.model}</td>
-                    <td className="px-3 py-2">{r.turns}</td>
-                    <td className="px-3 py-2">{(r.input_tokens + r.output_tokens).toLocaleString()}</td>
-                    <td className="px-3 py-2">${r.cost_usd.toFixed(4)}</td>
-                    <td className="px-3 py-2">
+                    <td>{r.kind}</td>
+                    <td><RefLink value={r.ref} /></td>
+                    <td>{r.model}</td>
+                    <td>{r.turns}</td>
+                    <td>{(r.input_tokens + r.output_tokens).toLocaleString()}</td>
+                    <td>${r.cost_usd.toFixed(4)}</td>
+                    <td>
                       <Badge tone={r.result === "ok" ? "ok" : "danger"}>{r.result}</Badge>
                     </td>
-                    <td className="px-3 py-2">{seconds(r.duration_ms)}</td>
+                    <td>{seconds(r.duration_ms)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </div></CardBody>
         </Card>
       )}
     </div>

@@ -647,11 +647,13 @@ function AskHelpView() {
         <p className="m-0">
           AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}
           <code className="font-mono">/pilot/</code> under this address (the "VPILOT console" link in the sidebar,
-          for people with <code className="font-mono">pilot.view</code>). It has two screens. AI settings: the AI
+          for people with <code className="font-mono">pilot.view</code>), in its own tab; Close shuts it. AI settings: the AI
           switch, the provider, model and API key (encrypted in <code className="font-mono">pilot-data/pilot.db</code>,
           shown only as its last four characters), profiles and routes, budgets and limits with today's usage, the
           Ask wait timeout and how long traces are kept. Traces: every AI run with its turns, tool calls, tokens and
-          cost; an Ask's "View trace" link opens its runs there.
+          cost; an Ask's "View trace" link opens its runs there. Admins (<code className="font-mono">pilot.manage</code>)
+          also get DB Explorer, a read-only view of VPILOT's own database with every secret masked, and VPILOT Log,
+          its program log with level and text filters, a day picker and Follow for new lines.
         </p>
         <p className="m-0">
           You still sign in only to VSERV: it checks your session and permissions and forwards the console to

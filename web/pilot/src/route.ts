@@ -2,24 +2,34 @@
 
 import { useEffect, useState } from "react";
 
-/** The console's hash route: `#settings`, `#traces`, `#traces/<run id>`, with `?key=value` filters. */
+export type PilotView = "settings" | "traces" | "database" | "logs";
+
+/** The console's hash route: `#settings`, `#traces`, `#traces/<run id>`, `#database/pilot/<table>`,
+ * `#logs`, with `?key=value` filters. */
 export interface PilotRoute {
-  view: "settings" | "traces";
+  view: PilotView;
+  /** The first segment after the view (a run id). */
   id: string;
+  segments: string[];
   query: URLSearchParams;
+  raw: string;
 }
+
+const VIEWS: PilotView[] = ["settings", "traces", "database", "logs"];
 
 export function parsePilotHash(hash: string): PilotRoute {
   const raw = hash.replace(/^#\/?/, "");
   const [path, q = ""] = raw.split("?", 2);
-  const [view, id = ""] = path.split("/").filter(Boolean);
-  let decoded = id;
-  try {
-    decoded = decodeURIComponent(id);
-  } catch {
-    // Keep the raw segment.
-  }
-  return { view: view === "traces" ? "traces" : "settings", id: decoded, query: new URLSearchParams(q) };
+  const [view = "", ...rest] = path.split("/").filter(Boolean);
+  const segments = rest.map((s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  });
+  const v = VIEWS.includes(view as PilotView) ? (view as PilotView) : "settings";
+  return { view: v, id: segments[0] ?? "", segments, query: new URLSearchParams(q), raw };
 }
 
 export function usePilotRoute(): PilotRoute {

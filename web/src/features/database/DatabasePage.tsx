@@ -194,7 +194,8 @@ function TableTree({ dbs, dbName, tableName }: { dbs: DatabaseInfo[]; dbName?: s
   );
 }
 
-export function DatabasePage({ route }: RoutePageProps) {
+/** `sqlConsole` false leaves out the SQL tab (the VPILOT console's read-only explorer reuses this page). */
+export function DatabasePage({ route, sqlConsole = true }: Pick<RoutePageProps, "route"> & Partial<Pick<RoutePageProps, "me">> & { sqlConsole?: boolean }) {
   const [dbName, tableName] = route.segments;
   const listQ = useQuery({ queryKey: ["admin", "db"], queryFn: dbApi.list });
   const [tab, setTab] = useState("rows");
@@ -220,40 +221,58 @@ export function DatabasePage({ route }: RoutePageProps) {
         </CardBody>
       </Card>
 
-      <Tabs
-        value={tab}
-        onValueChange={setTab}
-        items={[
-          { value: "rows", label: "Rows" },
-          { value: "sql", label: "SQL console" },
-        ]}
-      >
-        <TabContent value="rows" className="mt-3">
-          {db && table ? (
-            <TableRows key={`${db.name}/${table.name}`} db={db.name} table={table} pageMax={listQ.data?.page_max ?? 500} />
+      {sqlConsole ? (
+        <Tabs
+          value={tab}
+          onValueChange={setTab}
+          items={[
+            { value: "rows", label: "Rows" },
+            { value: "sql", label: "SQL console" },
+          ]}
+        >
+          <TabContent value="rows" className="mt-3">
+            {db && table ? (
+            <TableRows key={`${db.name}/${table.name}`} db={db.name} table={table} pageMax={listQ.data?.page_max ?? 500} browseOnly={!sqlConsole} />
           ) : (
             <EmptyState
               title="Choose a table"
-              description="Pick a table on the left to browse its rows. Locked tables are read-only here (accounts, sessions, roles, tokens, settings, the audit log)."
+              description={sqlConsole
+                ? "Pick a table on the left to browse its rows. Locked tables are read-only here (accounts, sessions, roles, tokens, settings, the audit log)."
+                : "Pick a table on the left to browse its rows. Everything is read-only here and secret values are masked."}
             />
           )}
-        </TabContent>
-        <TabContent value="sql" className="mt-3">
-          <SqlConsole
-            dbs={dbs.map((d) => d.name)}
-            initialDb={db?.name ?? dbs[0]?.name ?? "main"}
-            maxRows={listQ.data?.query_max_rows ?? 1000}
-            timeoutSec={listQ.data?.query_timeout_sec ?? 10}
-          />
-        </TabContent>
-      </Tabs>
+          </TabContent>
+          <TabContent value="sql" className="mt-3">
+            <SqlConsole
+              dbs={dbs.map((d) => d.name)}
+              initialDb={db?.name ?? dbs[0]?.name ?? "main"}
+              maxRows={listQ.data?.query_max_rows ?? 1000}
+              timeoutSec={listQ.data?.query_timeout_sec ?? 10}
+            />
+          </TabContent>
+        </Tabs>
+      ) : (
+        <div className="min-w-0">
+          {db && table ? (
+            <TableRows key={`${db.name}/${table.name}`} db={db.name} table={table} pageMax={listQ.data?.page_max ?? 500} browseOnly={!sqlConsole} />
+          ) : (
+            <EmptyState
+              title="Choose a table"
+              description={sqlConsole
+                ? "Pick a table on the left to browse its rows. Locked tables are read-only here (accounts, sessions, roles, tokens, settings, the audit log)."
+                : "Pick a table on the left to browse its rows. Everything is read-only here and secret values are masked."}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 // ---- rows -------------------------------------------------------------------
 
-function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageMax: number }) {
+/** `browseOnly`: no insert, delete or selection (a database that is read-only as a whole). */
+function TableRows({ db, table, pageMax, browseOnly = false }: { db: string; table: TableInfo; pageMax: number; browseOnly?: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [pageSize, setPageSize] = useState(() => Math.min(loadPageSize(), pageMax));
@@ -361,12 +380,16 @@ function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageM
               className="w-40"
             />
           </form>
-          <Button size="sm" onClick={() => setInserting(true)} disabled={readOnly}>
-            <Plus className="h-3.5 w-3.5" /> Insert row
-          </Button>
-          <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)} disabled={readOnly || selected.size === 0}>
-            <Trash2 className="h-3.5 w-3.5" /> Delete selected{selected.size ? ` (${selected.size})` : ""}
-          </Button>
+          {!browseOnly && (
+            <>
+              <Button size="sm" onClick={() => setInserting(true)} disabled={readOnly}>
+                <Plus className="h-3.5 w-3.5" /> Insert row
+              </Button>
+              <Button size="sm" variant="danger" onClick={() => setConfirmDelete(true)} disabled={readOnly || selected.size === 0}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete selected{selected.size ? ` (${selected.size})` : ""}
+              </Button>
+            </>
+          )}
         </div>
       </CardHeader>
       <CardBody className="p-0">
@@ -375,7 +398,7 @@ function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageM
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-[var(--border-default)] text-left">
-                <th className="w-8 px-2 py-1.5">
+                {!browseOnly && <th className="w-8 px-2 py-1.5">
                   <input
                     type="checkbox"
                     aria-label="Select all on this page"
@@ -383,7 +406,7 @@ function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageM
                     disabled={readOnly || rows.length === 0}
                     onChange={() => setSelected(allOnPage ? new Set() : new Set(rows.map((r) => r.hash)))}
                   />
-                </th>
+                </th>}
                 {columns.map((c) => (
                   <th key={c.name} className="whitespace-nowrap px-2 py-1.5 font-semibold">
                     <button
@@ -407,7 +430,7 @@ function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageM
                   className="cursor-pointer border-b border-[var(--border-default)] hover:bg-[var(--bg-subtle)]"
                   onClick={() => setEditing(r)}
                 >
-                  <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
+                  {!browseOnly && <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
                     <input
                       type="checkbox"
                       aria-label="Select row"
@@ -422,7 +445,7 @@ function TableRows({ db, table, pageMax }: { db: string; table: TableInfo; pageM
                         })
                       }
                     />
-                  </td>
+                  </td>}
                   {r.values.map((v, i) => (
                     <td
                       key={i}

@@ -279,7 +279,7 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
               </Button>
             )}
             {canOpenPilot(me.permissions) && (
-              <a className="text-xs text-[var(--accent)] hover:underline" href={pilotHref(`#traces?ref=ask:${item.id}`)}>
+              <a className="text-xs text-[var(--accent)] hover:underline" href={pilotHref(`#traces?ref=ask:${item.id}`)} target="_blank" rel="noopener noreferrer">
                 View trace
               </a>
             )}

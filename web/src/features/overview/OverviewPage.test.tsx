@@ -177,14 +177,12 @@ describe("Overview", () => {
   });
 
   it("adds a sixth setup step, opening the VPILOT console, for people who may open it", () => {
-    const assign = vi.fn();
-    vi.stubGlobal("location", { ...window.location, assign, hash: window.location.hash });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
     mount({ permissions: ["view", "pilot.view"] });
     const setup = within(screen.getByRole("region", { name: "Getting Started" }));
     expect(setup.getAllByRole("button", { name: /Completed|To do/ })).toHaveLength(6);
     fireEvent.click(setup.getByRole("button", { name: /Let ActionBooks ask AI/ }));
-    expect(assign).toHaveBeenCalledWith("/pilot/#settings");
-    vi.unstubAllGlobals();
+    expect(open).toHaveBeenCalledWith("/pilot/#settings", "_blank", "noopener,noreferrer");
     fireEvent.click(setup.getByRole("button", { name: "Guide" }));
     expect(window.location.hash).toBe("#help/start");
   });

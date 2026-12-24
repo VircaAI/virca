@@ -273,7 +273,7 @@ export function Sidebar({
       {canOpenPilot(me.permissions) && (
         <div className="shrink-0 px-3 pb-1">
           <a
-            href={pilotHref("#settings")}
+            href={pilotHref("#settings")} target="_blank" rel="noopener noreferrer"
             data-testid="pilot-link"
             className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
           >

@@ -90,6 +90,16 @@ describe("Sidebar & Topbar", () => {
     expect(screen.queryByTestId("sidebar-pending-requests")).toBeNull();
   });
 
+  it("opens the VPILOT console in its own tab, only for pilot.view", () => {
+    const { rerender } = render(<Sidebar me={makeMe("viewer", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByTestId("pilot-link")).toBeNull();
+    rerender(<Sidebar me={makeMe("admin", ["view", "pilot.view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    const link = screen.getByTestId("pilot-link");
+    expect(link).toHaveAttribute("href", "/pilot/#settings");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
   it("folds a section and opens it again for a page inside it", () => {
     window.localStorage.clear();
     const me = makeMe("admin", ["view", "log.read"]);

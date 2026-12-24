@@ -399,7 +399,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               <button
                 key={item.label}
                 type="button"
-                onClick={() => (item.target.startsWith("#") ? navigate(item.target) : window.location.assign(item.target))}
+                onClick={() => (item.target.startsWith("#") ? navigate(item.target) : window.open(item.target, "_blank", "noopener,noreferrer"))}
                 className="w-full flex items-center justify-between gap-3 py-2.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <span className="flex items-center gap-2.5 min-w-0">
