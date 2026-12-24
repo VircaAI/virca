@@ -1058,6 +1058,34 @@ fn request_text(ask: &Ask) -> String {
     virca_ai::wrap_untrusted_data(&format!("ask:{}", ask.id), &raw)
 }
 
+/// What a VPILOT taking over an Ask is told: its earlier conversation is on another VPILOT, and the
+/// Ask's own log (replies, notes, waits, results) as VSERV keeps it, newest last.
+pub(crate) fn handover_text(ask: &Ask) -> String {
+    let lines: Vec<String> = ask
+        .log
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .rev()
+                .take(20)
+                .rev()
+                .map(|e| {
+                    format!(
+                        "- {}: {}",
+                        e.get("kind").and_then(Value::as_str).unwrap_or("note"),
+                        e.get("text").and_then(Value::as_str).unwrap_or("").chars().take(600).collect::<String>()
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let log = if lines.is_empty() { "(nothing yet)".to_string() } else { lines.join("\n") };
+    virca_ai::wrap_untrusted_data(
+        &format!("ask:{}:handover", ask.id),
+        &format!("This request continues on another VPILOT: its earlier conversation is not available here. What VIRCA recorded so far:\n{log}"),
+    )
+}
+
 fn latest_resume_outcome(ask: &Ask, since_ms: i64) -> Option<String> {
     let entries = ask.log.as_array()?;
     for entry in entries.iter().rev() {
@@ -1428,7 +1456,23 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     };
     pool.ensure_local_mcp(&s);
     let body = serde_json::to_string(&req).unwrap_or_default();
-    let resp: vpilot::runs::RunResp = match pool.call(virca_proto::pilot::method::RUN_ASK, body, None).await {
+    // The same Ask goes to the VPILOT that keeps its conversation; moved, it gets what VSERV knows.
+    let handover = {
+        let mut moved = req.clone();
+        moved.request_text = format!("{}\n\n{}", req.request_text, handover_text(&ask));
+        serde_json::to_string(&moved).unwrap_or_default()
+    };
+    let routed = crate::vpilot_affinity::call_or_hand_over(
+        &s,
+        &format!("ask:{}", c.id),
+        0,
+        virca_proto::pilot::method::RUN_ASK,
+        body,
+        Some(handover),
+        None,
+    )
+    .await;
+    let resp: vpilot::runs::RunResp = match routed.answer {
         Ok(raw) => match serde_json::from_str(&raw) {
             Ok(r) => r,
             Err(e) => {
@@ -3491,5 +3535,40 @@ mod tests {
         assert!(run_holds(&s, id, run3.run_id), "run 3 is still open");
         let p3 = crate::run_token::principal(&s, &run3.token).expect("run 3's token is intact");
         assert_eq!(p3.ask_run(), Some(run3.run_id));
+    }
+
+    /// An Ask moving to another VPILOT carries its log (replies, waits, results) to the new one.
+    #[test]
+    fn a_moved_ask_hands_over_its_log() {
+        let s = State::for_test();
+        s.store.create_user("alice", "x", "operator", 0).unwrap();
+        let (id, _) = create(
+            &s,
+            NewRequest {
+                source: "web",
+                requester: "alice",
+                text: "check disk",
+                payload: Value::Null,
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE ask SET log=?2 WHERE id=?1",
+                params![id, json!([{"ms": 1, "kind": "reply", "text": "disk is 91% full"}, {"ms": 2, "kind": "waiting", "text": "approval:a1"}]).to_string()],
+            )
+            .unwrap();
+        let t = handover_text(&load(&s, id).unwrap().unwrap());
+        assert!(
+            t.contains("continues on another VPILOT")
+                && t.contains("- reply: disk is 91% full")
+                && t.contains("- waiting: approval:a1"),
+            "{t}"
+        );
     }
 }

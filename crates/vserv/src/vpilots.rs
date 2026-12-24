@@ -99,11 +99,11 @@ fn node_of(s: &Arc<State>, r: &Row) -> Result<Node, String> {
 
 /// Builds the pool from the enabled VPILOTs (at start and after every change).
 pub fn reload(s: &Arc<State>) {
-    let nodes: Vec<Node> = rows(s)
+    let nodes: Vec<(String, Node)> = rows(s)
         .iter()
         .filter(|r| r.enabled)
         .filter_map(|r| match node_of(s, r) {
-            Ok(n) => Some(n),
+            Ok(n) => Some((r.name.clone(), n)),
             Err(e) => {
                 tracing::warn!(target: "pilot", vpilot = %r.name, error = %e, "VPILOT left out");
                 None
@@ -157,12 +157,14 @@ fn ok_fingerprint(f: &str) -> bool {
 }
 
 fn view(s: &State, health: &[(String, Value)]) -> Value {
+    let sticky = crate::vpilot_affinity::counts(s);
     let list: Vec<Value> = rows(s)
         .iter()
         .map(|r| {
             let status = health.iter().find(|(n, _)| *n == r.name).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
             json!({"name": r.name, "addr": r.addr, "fingerprint": r.fingerprint, "ca_path": r.ca_path,
-                   "secret_set": !r.secret_sealed.is_empty(), "enabled": r.enabled, "status": status})
+                   "secret_set": !r.secret_sealed.is_empty(), "enabled": r.enabled, "status": status,
+                   "sticky": sticky.get(&r.name).copied().unwrap_or(0)})
         })
         .collect();
     json!({"ai_enabled": crate::ai::profiles::ai_enabled(s), "vpilots": list})

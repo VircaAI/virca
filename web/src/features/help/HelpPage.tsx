@@ -670,7 +670,9 @@ function AskHelpView() {
           Settings → VPILOTs (admins, <code className="font-mono">vpilot.manage</code>) lists where VIRCA sends AI work:
           each runner's address, its certificate trust (pinned on first contact, or a CA file), whether its shared secret is
           set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
-          more capacity or as a spare. The first runner, <code className="font-mono">local</code>, comes from this home's
+          more capacity or as a spare. A conversation (a chat thread, an Ask, an incident's AI session) stays on the VPILOT
+          that started it; only when that one is off or down does it move to another, carrying what VIRCA knows of it, and a
+          moved chat says so. The page shows each VPILOT's sticky sessions. The first runner, <code className="font-mono">local</code>, comes from this home's
           VPILOT. The AI switch at the top of the same page turns all AI off at once: Asks, AI schedules, incident AI actions,
           AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the editors are refused without
           contacting any runner until it is turned on again.

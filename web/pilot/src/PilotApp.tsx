@@ -114,7 +114,7 @@ export function PilotApp() {
   });
   const nodes = useQuery({
     queryKey: ["vserv", "pilot-nodes"],
-    queryFn: () => vservGet<{ nodes: { index: number; addr: string }[] }>("/api/pilot/nodes"),
+    queryFn: () => vservGet<{ nodes: { index: number; addr: string; name?: string; sticky?: number }[] }>("/api/pilot/nodes"),
     enabled: !!me.data,
   });
 
@@ -212,7 +212,7 @@ export function PilotApp() {
                 onChange={(e) => window.location.assign(nodeHref(Number(e.target.value)) + window.location.hash)}
                 className="h-[var(--control-h-sm)] w-auto text-xs"
               >
-                {nodes.data!.nodes.map((n) => <option key={n.index} value={n.index}>VPILOT #{n.index} · {n.addr}</option>)}
+                {nodes.data!.nodes.map((n) => <option key={n.index} value={n.index}>VPILOT #{n.index}{n.name ? ` ${n.name}` : ""} · {n.addr}{n.sticky ? ` · ${n.sticky} sticky` : ""}</option>)}
               </Select>
             ) : null}
             <span

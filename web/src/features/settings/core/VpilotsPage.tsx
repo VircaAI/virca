@@ -30,6 +30,8 @@ export interface Vpilot {
   secret_set: boolean;
   enabled: boolean;
   status: VpilotStatus | null;
+  /** Conversations kept on this VPILOT (chat threads, Asks, incident sessions). */
+  sticky?: number;
 }
 
 export interface VpilotsResponse {
@@ -202,8 +204,9 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
           <div>
             <CardTitle>VPILOTs</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-              Where VIRCA sends AI work (VPILOT). Enabled VPILOTs take turns; one that is down or busy is skipped.
-              Each one's VPILOT console is under the VPILOT console link.
+              Where VIRCA sends AI work. New conversations go to the enabled VPILOTs in turn (one that is down or busy
+              is skipped); a conversation then stays on its VPILOT (sticky sessions) and moves only when that one is
+              gone. Each one's VPILOT console is under the VPILOT console link.
             </p>
           </div>
           {canManage && (
@@ -219,7 +222,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
           ) : (
             <div className="overflow-x-auto" role="region" aria-label="VPILOTs" tabIndex={0}>
               <table className="virca-table">
-                <thead><tr><th>Name</th><th>Address</th><th>Trust</th><th>Secret</th><th>Enabled</th><th>Status</th><th /></tr></thead>
+                <thead><tr><th>Name</th><th>Address</th><th>Trust</th><th>Secret</th><th>Enabled</th><th>Status</th><th title="Conversations that always go to this VPILOT: chat threads, Asks and incident AI sessions">Sticky sessions</th><th /></tr></thead>
                 <tbody>
                   {q.data.vpilots.map((r) => (
                     <tr key={r.name}>
@@ -239,6 +242,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
                         />
                       </td>
                       <td className="text-xs"><StatusCell s={tests[r.name] ?? r.status} enabled={r.enabled || Boolean(tests[r.name])} /></td>
+                      <td className="text-xs" data-testid={`sticky-${r.name}`}>{r.sticky ?? 0}</td>
                       <td className="whitespace-nowrap text-right">
                         <Button size="sm" variant="ghost" onClick={() => void test(r.name)}><Zap className="h-3.5 w-3.5" /> Test</Button>
                         {canManage && (

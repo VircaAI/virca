@@ -666,6 +666,32 @@ fn capped_principal(p: Principal, rule: &str) -> Principal {
     p.with_ai_run(Some(crate::api_ops::AiRun { owner: "incident rule", name: rule.to_string() }))
 }
 
+/// What a VPILOT taking over a group key's session is told: the incident's timeline (AI notes,
+/// actions and outcomes) as VSERV keeps it.
+pub(super) fn incident_handover(st: &Store, incident_id: i64) -> String {
+    let lines: Vec<String> = {
+        let db = st.db.lock().unwrap();
+        let mut q =
+            match db.prepare("SELECT kind, text FROM incident_log WHERE incident_id=?1 ORDER BY id DESC LIMIT 30") {
+                Ok(q) => q,
+                Err(_) => return String::new(),
+            };
+        let mut v: Vec<String> = q
+            .query_map([incident_id], |r| Ok(format!("- {}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+        v.reverse();
+        v
+    };
+    virca_ai::wrap_untrusted_data(
+        &format!("incident:{incident_id}:handover"),
+        &format!(
+            "This incident's AI session continues on another VPILOT: the earlier conversation is not available here. get_incident shows the earlier incidents of this group key and what was done. The timeline so far:\n{}",
+            lines.join("\n")
+        ),
+    )
+}
+
 pub(super) async fn run_ai(s: &Arc<State>, j: AiJob) {
     let Some(st) = STORE.get() else { return };
     run_builtin_ai(s, st, j.aid, j.incident_id, &j.group_key, &j.who, j.continuing).await;
@@ -730,7 +756,25 @@ async fn run_builtin_ai(
     };
     pool.ensure_local_mcp(s);
     let body = serde_json::to_string(&req).unwrap_or_default();
-    let resp: vpilot::runs::RunResp = match pool.call(virca_proto::pilot::method::RUN_INCIDENT, body, None).await {
+    // A group key's AI session stays on one VPILOT for action.ai.session.hours; moved, the new one
+    // starts fresh with the incident's timeline (get_incident has the earlier incidents too).
+    let handover = {
+        let mut moved = req.clone();
+        moved.continuing = false;
+        moved.user_text = format!("{}\n\n{}", req.user_text, incident_handover(st, incident_id));
+        serde_json::to_string(&moved).unwrap_or_default()
+    };
+    let routed = crate::vpilot_affinity::call_or_hand_over(
+        s,
+        &format!("incident:{group_key}"),
+        st.conf.ai_session_hours * 3_600_000,
+        virca_proto::pilot::method::RUN_INCIDENT,
+        body,
+        Some(handover),
+        None,
+    )
+    .await;
+    let resp: vpilot::runs::RunResp = match routed.answer {
         Ok(raw) => match serde_json::from_str(&raw) {
             Ok(r) => r,
             Err(e) => {

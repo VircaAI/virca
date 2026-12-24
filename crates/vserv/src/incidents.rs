@@ -2511,6 +2511,19 @@ mod tests {
         assert_eq!(a[1], json!({"kind": "notify"}));
     }
 
+    /// A group key's AI session moving to another VPILOT carries the incident's timeline.
+    #[test]
+    fn a_moved_incident_session_hands_over_the_timeline() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_admin, t0) = fresh(&s, "- name: r\n  when: {}\n  do: [{record: {}}]\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let iid: i64 = st.db.lock().unwrap().query_row("SELECT MAX(id) FROM incident", [], |r| r.get(0)).unwrap();
+        let t = actions::incident_handover(st, iid);
+        assert!(t.contains("continues on another VPILOT") && t.contains("CPU high") && t.contains("- rule: r"), "{t}");
+    }
+
     /// Configures a local model (no call is made unless a test runs the job).
     fn builtin_on(s: &State) {
         s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();

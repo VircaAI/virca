@@ -17,12 +17,18 @@ use vpilot::mcp::{McpError, McpTransport};
 use crate::registry::State;
 
 pub struct Pool {
-    nodes: std::sync::RwLock<Vec<Arc<Node>>>,
+    nodes: std::sync::RwLock<Vec<Arc<Named>>>,
     next: std::sync::atomic::AtomicUsize,
     /// Calls that would reach a runner (not counting the AI summary and health), for tests that
     /// prove a path refused before contacting one.
     #[cfg(test)]
     pub work_calls: std::sync::atomic::AtomicUsize,
+}
+
+/// A VPILOT of the pool with its name in the VPILOTs table (conversation affinity uses it).
+pub(crate) struct Named {
+    pub name: String,
+    pub node: Node,
 }
 
 /// One VPILOT: over the pilot API, or in this process (tests; no network, same handler).
@@ -69,12 +75,14 @@ impl Pool {
     /// A pool of one VPILOT in this process (tests).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn local(app: Arc<vpilot::app::App>) -> Pool {
-        Pool::of(vec![Node::Local(app)])
+        Pool::of(vec![("local".to_string(), Node::Local(app))])
     }
 
-    pub(crate) fn of(nodes: Vec<Node>) -> Pool {
+    pub(crate) fn of(nodes: Vec<(String, Node)>) -> Pool {
         Pool {
-            nodes: std::sync::RwLock::new(nodes.into_iter().map(Arc::new).collect()),
+            nodes: std::sync::RwLock::new(
+                nodes.into_iter().map(|(name, node)| Arc::new(Named { name, node })).collect(),
+            ),
             next: Default::default(),
             #[cfg(test)]
             work_calls: Default::default(),
@@ -82,12 +90,79 @@ impl Pool {
     }
 
     /// Replaces the runners (after the `vpilot_node` table changed); calls already running finish.
-    pub(crate) fn replace(&self, nodes: Vec<Node>) {
-        *self.nodes.write().unwrap() = nodes.into_iter().map(Arc::new).collect();
+    pub(crate) fn replace(&self, nodes: Vec<(String, Node)>) {
+        *self.nodes.write().unwrap() = nodes.into_iter().map(|(name, node)| Arc::new(Named { name, node })).collect();
     }
 
-    fn snapshot(&self) -> Vec<Arc<Node>> {
+    pub(crate) fn snapshot(&self) -> Vec<Arc<Named>> {
         self.nodes.read().unwrap().clone()
+    }
+
+    /// The names of the VPILOTs in the pool, in order.
+    pub fn names(&self) -> Vec<String> {
+        self.snapshot().iter().map(|n| n.name.clone()).collect()
+    }
+
+    /// One call to the named VPILOT; None when it is not in the pool (disabled or removed).
+    pub async fn call_on(
+        &self,
+        name: &str,
+        method: &str,
+        body: String,
+        timeout: Option<std::time::Duration>,
+    ) -> Option<Result<String, vpilot::client::CallError>> {
+        let n = self.snapshot().into_iter().find(|n| n.name == name)?;
+        #[cfg(test)]
+        self.count(method);
+        Some(Self::call_node(&n.node, method, body, timeout).await)
+    }
+
+    /// One call to the next VPILOT that answers, skipping `exclude`: the answer and who gave it.
+    pub async fn call_pick(
+        &self,
+        exclude: Option<&str>,
+        method: &str,
+        body: String,
+        timeout: Option<std::time::Duration>,
+    ) -> (Result<String, vpilot::client::CallError>, String) {
+        use vpilot::client::CallError;
+        #[cfg(test)]
+        self.count(method);
+        let nodes: Vec<Arc<Named>> = self.snapshot().into_iter().filter(|n| Some(n.name.as_str()) != exclude).collect();
+        let n = nodes.len();
+        let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut last = (Err(CallError::Unavailable("no VPILOT is enabled".into())), String::new());
+        for k in 0..n {
+            let named = &nodes[(start + k) % n];
+            match Self::call_node(&named.node, method, body.clone(), timeout).await {
+                Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => last = (Err(e), named.name.clone()),
+                r => return (r, named.name.clone()),
+            }
+        }
+        last
+    }
+
+    /// A streaming call to the named VPILOT; None when it is not in the pool.
+    pub async fn stream_on(
+        &self,
+        name: &str,
+        method: &str,
+        body: String,
+    ) -> Option<Result<BodyStream, vpilot::client::CallError>> {
+        use tokio_stream::StreamExt;
+        use vpilot::server::Handler;
+        let n = self.snapshot().into_iter().find(|n| n.name == name)?;
+        Some(match &n.node {
+            Node::Remote(c) => c
+                .stream(method, body)
+                .await
+                .map(|s| Box::pin(s.map(|m| m.map(|m| m.body).map_err(|e| e.message().to_string()))) as BodyStream),
+            Node::Local(app) => vpilot::app::Pilot(app.clone())
+                .stream(method, &body)
+                .await
+                .map(|s| Box::pin(s.map(|m| m.map(|m| m.body).map_err(|e| e.message().to_string()))) as BodyStream)
+                .map_err(status_error),
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -95,14 +170,14 @@ impl Pool {
     }
 
     pub fn addrs(&self) -> Vec<String> {
-        self.snapshot().iter().map(|n| n.addr()).collect()
+        self.snapshot().iter().map(|n| n.node.addr()).collect()
     }
 
     /// Gives a VPILOT in this process the way back into this VSERV's MCP (a remote VPILOT has its
     /// own `vserv.mcp.url`). Weak, so the state and its pool do not keep each other alive.
     pub fn ensure_local_mcp(&self, s: &Arc<State>) {
         for n in self.snapshot() {
-            if let Node::Local(app) = n.as_ref() {
+            if let Node::Local(app) = &n.node {
                 if !app.has_mcp() {
                     app.set_mcp(Arc::new(WeakMcp(Arc::downgrade(s))));
                 }
@@ -112,7 +187,7 @@ impl Pool {
 
     /// The AI summary now, when the VPILOT is in this process (no cache needed).
     pub fn local_info(&self) -> Option<vpilot::wire::AiInfo> {
-        match self.snapshot().first().map(|n| n.as_ref()) {
+        match self.snapshot().first().map(|n| &n.node) {
             Some(Node::Local(app)) => Some(app.ai_info()),
             _ => None,
         }
@@ -151,7 +226,7 @@ impl Pool {
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut last = CallError::Unavailable("no VPILOT is enabled".into());
         for k in 0..n {
-            let r: Result<BodyStream, CallError> = match nodes[(start + k) % n].as_ref() {
+            let r: Result<BodyStream, CallError> = match &nodes[(start + k) % n].node {
                 Node::Remote(c) => c
                     .stream(method, body.clone())
                     .await
@@ -185,7 +260,7 @@ impl Pool {
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut last = CallError::Unavailable("no VPILOT is enabled".into());
         for k in 0..n {
-            let node = nodes[(start + k) % n].as_ref();
+            let node = &nodes[(start + k) % n].node;
             match Self::call_node(node, method, body.clone(), timeout).await {
                 Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => {
                     tracing::debug!(target: "pilot", addr = %node.addr(), error = %e, "trying the next VPILOT");
@@ -200,9 +275,10 @@ impl Pool {
     /// Health of every VPILOT, for the status screen.
     pub async fn health(&self) -> Vec<(String, Result<virca_proto::pilot::HealthResp, String>)> {
         let mut out = Vec::new();
-        for node in self.snapshot() {
+        for named in self.snapshot() {
+            let node = &named.node;
             let r = Self::call_node(
-                &node,
+                node,
                 virca_proto::pilot::method::HEALTH,
                 "{}".into(),
                 Some(std::time::Duration::from_secs(3)),
@@ -265,9 +341,17 @@ pub fn routes() -> axum::Router<Arc<State>> {
             "/api/pilot/nodes",
             axum::routing::get(|AxState(s): AxState<Arc<State>>, a: crate::api::Auth| async move {
                 a.need("pilot.view")?;
-                let addrs = pool(&s).map(|p| p.addrs()).unwrap_or_default();
-                let nodes: Vec<_> =
-                    addrs.iter().enumerate().map(|(i, a)| serde_json::json!({"index": i, "addr": a})).collect();
+                let sticky = crate::vpilot_affinity::counts(&s);
+                let nodes: Vec<_> = pool(&s)
+                    .map(|p| p.snapshot())
+                    .unwrap_or_default()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        serde_json::json!({"index": i, "addr": n.node.addr(), "name": n.name,
+                                                    "sticky": sticky.get(&n.name).copied().unwrap_or(0)})
+                    })
+                    .collect();
                 Ok::<_, crate::api::ApiError>(axum::Json(serde_json::json!({ "nodes": nodes })))
             }),
         )
@@ -368,7 +452,7 @@ async fn console(
     }
     let who = vpilot::caller::Principal { name: auth.user.username.clone(), perms };
     let caller = hex::encode(serde_json::to_vec(&who).unwrap_or_default());
-    let node_label = format!("{index} {}", node.addr());
+    let node_label = format!("{index} {}", node.node.addr());
     let body = match axum::body::to_bytes(body, MAX_CONSOLE_BODY).await {
         Ok(b) => b,
         Err(_) => return console_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
@@ -388,7 +472,7 @@ async fn console(
         headers.insert(NODE_HEADER, v);
     }
 
-    let res: axum::response::Response = match node.as_ref() {
+    let res: axum::response::Response = match &node.node {
         Node::Remote(c) => {
             let (http, base) = match c.http().await {
                 Ok(h) => h,
@@ -432,7 +516,7 @@ async fn console(
     let (mut rp, rb) = res.into_parts();
     if rp.status.is_success() {
         if let Some(names) = rp.headers.get(AUDIT_HEADER).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty()) {
-            s.store.audit(&auth.user.username, "pilot.setting", names, &node.addr(), virca_proto::now_ms());
+            s.store.audit(&auth.user.username, "pilot.setting", names, &node.node.addr(), virca_proto::now_ms());
             crate::ai::profiles::refresh(&s).await;
             crate::ask::wake();
         }

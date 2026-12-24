@@ -790,6 +790,16 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
+  vpilot_affinity:
+    description: "Which VPILOT keeps each conversation (chat thread and its runs, Ask, incident AI session), so it always goes there"
+    group: "AI"
+    screens: ["#settings/vpilots"]
+    columns:
+      key: {"kind": "text", "label": "Key", "description": "thread:<id> | run:<id> | ask:<id> | incident:<group key>"}
+      vpilot: {"kind": "text", "label": "VPILOT"}
+      alias: {"kind": "text", "label": "Alias", "description": "a moved chat thread's id on the VPILOT it moved to"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last used"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires", "description": "0 = until removed (an Ask a week after it closes)"}
   vpilot_node:
     description: "VPILOTs VSERV sends AI work to; the enabled ones make the round-robin pool"
     group: "AI"

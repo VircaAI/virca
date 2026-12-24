@@ -63,6 +63,7 @@ mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;
+mod vpilot_affinity;
 mod vpilots;
 mod watch;
 
@@ -249,6 +250,7 @@ fn main() -> anyhow::Result<()> {
             Err(_) => tracing::info!(target: "boot", "no VPILOT is enabled: AI features are unavailable (Settings -> VPILOTs)"),
         }
         crate::ai::profiles::spawn_refresh(state.clone());
+        crate::vpilot_affinity::spawn(state.clone());
         crate::schedules::spawn(state.clone());
         crate::chat::spawn(state.clone());
         crate::chat_socket::spawn(state.clone());

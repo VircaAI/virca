@@ -27,7 +27,30 @@ const SETTINGS_PERMS: &[&str] = &["view", "settings.manage"];
 /// A run's trace (or eval export): traces are VPILOT's.
 async fn trace(s: &State, p: &Principal, id: &str, export: bool) -> ApiResult<Value> {
     let m = if export { method::TRACE_EXPORT } else { method::TRACE_GET };
-    forward(s, p, m, id, Value::Null).await
+    // A run's trace is kept by the VPILOT that ran it: ask each until one has it.
+    let pool = crate::pilot_host::pool(s).map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, e))?.clone();
+    let names = pool.names();
+    if names.len() <= 1 {
+        return forward(s, p, m, id, Value::Null).await;
+    }
+    let caller = vpilot::caller::Principal {
+        name: p.who(),
+        perms: SETTINGS_PERMS.iter().filter(|x| p.has(x)).map(|x| x.to_string()).collect(),
+    };
+    let body = serde_json::to_string(&vpilot::wire::Caller { caller, name: id.to_string(), body: Value::Null })
+        .unwrap_or_default();
+    let mut last = err(StatusCode::NOT_FOUND, format!("no trace {id}"));
+    for n in names {
+        let Some(Ok(raw)) = pool.call_on(&n, m, body.clone(), Some(Duration::from_secs(30))).await else { continue };
+        match serde_json::from_str::<vpilot::wire::Answer>(&raw) {
+            Ok(a) if a.status == 200 => return Ok(a.body),
+            Ok(a) if a.status != 404 => {
+                last = err(StatusCode::from_u16(a.status).unwrap_or(StatusCode::BAD_GATEWAY), a.error)
+            }
+            _ => {}
+        }
+    }
+    Err(last)
 }
 
 /// Sends a settings call to VPILOT for `p`; VPILOT's HTTP status becomes the answer's.

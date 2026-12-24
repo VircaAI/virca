@@ -14,7 +14,7 @@ const me = (permissions: string[]): MeResponse => ({
 const data = (on = true): VpilotsResponse => ({
   ai_enabled: on,
   vpilots: [
-    { name: "local", addr: "127.0.0.1:7802", fingerprint: "ab".repeat(32), ca_path: "", secret_set: true, enabled: true,
+    { name: "local", addr: "127.0.0.1:7802", fingerprint: "ab".repeat(32), ca_path: "", secret_set: true, enabled: true, sticky: 3,
       status: { ok: true, version: "0.1.0", running: 1, max_running: 8, ai_configured: true } },
     { name: "spare", addr: "https://10.0.0.5:7802", fingerprint: "", ca_path: "", secret_set: true, enabled: false, status: null },
   ],
@@ -50,6 +50,8 @@ describe("VPILOTs", () => {
     expect(screen.getByText("pinned on first contact")).toBeInTheDocument();
     expect(screen.getAllByText("set")).toHaveLength(2);
     expect(screen.getByText("disabled")).toBeInTheDocument();
+    expect(screen.getByTestId("sticky-local")).toHaveTextContent("3");
+    expect(screen.getByTestId("sticky-spare")).toHaveTextContent("0");
   });
 
   it("turns AI off only after a confirm", async () => {
