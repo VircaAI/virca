@@ -300,9 +300,9 @@ do_start() {
     echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV sends AI work here)"
     echo "  VSERV MCP $(conf_get vserv.mcp.url http://127.0.0.1:7801/mcp)"
     if [ -x "$HOME_DIR/bin/vserv" ]; then
-      echo "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $CONF_FILE) as AI runner local on first start"
+      echo "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $CONF_FILE) as VPILOT local on first start"
     else
-      echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> AI runners"
+      echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOTs"
     fi
   else
     addr="$VSERV_ADDR"

@@ -224,7 +224,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::inspect::routes())
         .merge(crate::llm::routes())
         .merge(crate::pilot_host::routes())
-        .merge(crate::ai_runners::routes())
+        .merge(crate::vpilots::routes())
         .merge(crate::overview::routes())
         .merge(crate::action_logs::routes())
         .merge(crate::server_log::routes())

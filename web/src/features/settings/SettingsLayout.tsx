@@ -27,7 +27,7 @@ const CORE_PAGES: Record<string, ComponentType<SettingsSubPageProps>> = {
   general: page(() => import("./core/GeneralPage"), (m) => m.GeneralPage),
   limits: page(() => import("./core/LimitsPage"), (m) => m.LimitsPage),
   aiharness: page(() => import("../ai-harness/AiHarnessPage"), (m) => m.AiHarnessPage),
-  airunners: page(() => import("./core/AiRunnersPage"), (m) => m.AiRunnersPage),
+  vpilots: page(() => import("./core/VpilotsPage"), (m) => m.VpilotsPage),
 };
 
 export const INTEGRATION_PAGES: Record<string, ComponentType<SettingsSubPageProps>> = {
@@ -48,7 +48,7 @@ const SETTINGS_KEY_ALIASES: Record<string, string> = {
 };
 
 const SETTINGS_DENSITY: Record<string, "form" | "table"> = {
-  general: "form", limits: "form", aiharness: "table", airunners: "table",
+  general: "form", limits: "form", aiharness: "table", vpilots: "table",
   roles: "table", chain: "table", lines: "table", proposals: "table",
   notifications: "table", chat: "table", ask: "table", event: "table", incidentrules: "table",
 };

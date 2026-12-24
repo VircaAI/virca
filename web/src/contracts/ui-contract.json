@@ -110,7 +110,7 @@
     {
       "group": "AI",
       "items": [
-        { "key": "airunners", "label": "AI runners", "permissions": ["ai.runners.manage"], "reads": ["/api/ai/runners"] },
+        { "key": "vpilots", "label": "VPILOTs", "permissions": ["vpilot.manage"], "reads": ["/api/vpilots"] },
         {
           "key": "aiharness",
           "label": "AI harness",

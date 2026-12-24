@@ -5,15 +5,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MeResponse } from "../../../api/types";
 import { ToastProvider } from "../../../components/ui/Toast";
-import { AiRunnersPage, type RunnersResponse } from "./AiRunnersPage";
+import { VpilotsPage, type VpilotsResponse } from "./VpilotsPage";
 
 const me = (permissions: string[]): MeResponse => ({
   username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 });
 
-const data = (on = true): RunnersResponse => ({
+const data = (on = true): VpilotsResponse => ({
   ai_enabled: on,
-  runners: [
+  vpilots: [
     { name: "local", addr: "127.0.0.1:7802", fingerprint: "ab".repeat(32), ca_path: "", secret_set: true, enabled: true,
       status: { ok: true, version: "0.1.0", running: 1, max_running: 8, ai_configured: true } },
     { name: "spare", addr: "https://10.0.0.5:7802", fingerprint: "", ca_path: "", secret_set: true, enabled: false, status: null },
@@ -26,13 +26,13 @@ function mount(perms: string[], on = true) {
     const url = String(input);
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (url === "/api/ai/runners") return Response.json(data(on));
+    if (url === "/api/vpilots") return Response.json(data(on));
     if (url === "/api/ai/enabled") return Response.json({ ai_enabled: false });
     if (url.endsWith("/test")) return Response.json({ ok: false, error: "connection refused" });
     return Response.json(data(on));
   });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  render(<QueryClientProvider client={qc}><ToastProvider><AiRunnersPage me={me(perms)} /></ToastProvider></QueryClientProvider>);
+  render(<QueryClientProvider client={qc}><ToastProvider><VpilotsPage me={me(perms)} /></ToastProvider></QueryClientProvider>);
   return calls;
 }
 
@@ -41,9 +41,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("AI runners", () => {
-  it("lists runners with trust, secret state and live status, never a secret value", async () => {
-    mount(["ai.runners.manage"]);
+describe("VPILOTs", () => {
+  it("lists VPILOTs with trust, secret state and live status, never a secret value", async () => {
+    mount(["vpilot.manage"]);
     expect(await screen.findByText("127.0.0.1:7802")).toBeInTheDocument();
     expect(screen.getByText("v0.1.0")).toBeInTheDocument();
     expect(screen.getByText(/pinned abababab/)).toBeInTheDocument();
@@ -53,7 +53,7 @@ describe("AI runners", () => {
   });
 
   it("turns AI off only after a confirm", async () => {
-    const calls = mount(["ai.runners.manage"]);
+    const calls = mount(["vpilot.manage"]);
     fireEvent.click(await screen.findByRole("button", { name: "Turn AI off" }));
     const dialog = await screen.findByRole("dialog");
     expect(calls.some((c) => c.url === "/api/ai/enabled")).toBe(false);
@@ -61,25 +61,25 @@ describe("AI runners", () => {
     await waitFor(() => expect(calls.find((c) => c.url === "/api/ai/enabled")?.body).toEqual({ enabled: false }));
   });
 
-  it("adds a runner with a write-only secret, disables one and tests one", async () => {
-    const calls = mount(["ai.runners.manage"]);
-    fireEvent.click(await screen.findByRole("button", { name: /Add runner/ }));
+  it("adds a VPILOT with a write-only secret, disables one and tests one", async () => {
+    const calls = mount(["vpilot.manage"]);
+    fireEvent.click(await screen.findByRole("button", { name: /Add VPILOT/ }));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "gpu" } });
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "10.0.0.9:7802" } });
     fireEvent.change(screen.getByLabelText("Shared secret"), { target: { value: "s3cret-value-123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.some((c) => c.url === "/api/ai/runners/gpu" && c.method === "PUT")).toBe(true));
-    expect(calls.find((c) => c.url === "/api/ai/runners/gpu")?.body).toMatchObject({ addr: "10.0.0.9:7802", secret: "s3cret-value-123456" });
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/vpilots/gpu" && c.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.url === "/api/vpilots/gpu")?.body).toMatchObject({ addr: "10.0.0.9:7802", secret: "s3cret-value-123456" });
     fireEvent.click(screen.getByRole("checkbox", { name: "Enable local" }));
-    await waitFor(() => expect(calls.find((c) => c.url === "/api/ai/runners/local")?.body).toEqual({ addr: "127.0.0.1:7802", enabled: false }));
+    await waitFor(() => expect(calls.find((c) => c.url === "/api/vpilots/local")?.body).toEqual({ addr: "127.0.0.1:7802", enabled: false }));
     fireEvent.click(screen.getAllByRole("button", { name: /Test/ })[1]);
     expect(await screen.findByText(/unreachable: connection refused/)).toBeInTheDocument();
   });
 
-  it("shows read-only state without ai.runners.manage", async () => {
+  it("shows read-only state without vpilot.manage", async () => {
     mount(["ai.harness.view"], false);
     expect(await screen.findByText("AI off")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Turn AI/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Add runner/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add VPILOT/ })).toBeNull();
   });
 });

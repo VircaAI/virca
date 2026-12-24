@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! VSERV's side of the VPILOT boundary (M0: same process).
 //!
-//! - [`Pool`]: the AI runners (VPILOTs) VSERV sends AI work to over the pilot API, the enabled rows
-//!   of the `ai_runner` table ([`crate::ai_runners`]), round robin, the next one when one is down or
+//! - [`Pool`]: the VPILOTs VSERV sends AI work to over the pilot API, the enabled rows
+//!   of the `vpilot_node` table ([`crate::vpilots`]), round robin, the next one when one is down or
 //!   busy. Reloaded when the table changes, without a restart.
 //! - [`InProcessMcp`]: the MCP transport VPILOT code uses inside vserv. It answers through the same
 //!   function as `POST /mcp` ([`crate::mcp::rpc`]), so tokens, tool policies and audit are exactly
@@ -81,7 +81,7 @@ impl Pool {
         }
     }
 
-    /// Replaces the runners (after the `ai_runner` table changed); calls already running finish.
+    /// Replaces the runners (after the `vpilot_node` table changed); calls already running finish.
     pub(crate) fn replace(&self, nodes: Vec<Node>) {
         *self.nodes.write().unwrap() = nodes.into_iter().map(Arc::new).collect();
     }
@@ -149,7 +149,7 @@ impl Pool {
         let nodes = self.snapshot();
         let n = nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut last = CallError::Unavailable("no AI runner is enabled".into());
+        let mut last = CallError::Unavailable("no VPILOT is enabled".into());
         for k in 0..n {
             let r: Result<BodyStream, CallError> = match nodes[(start + k) % n].as_ref() {
                 Node::Remote(c) => c
@@ -183,7 +183,7 @@ impl Pool {
         let nodes = self.snapshot();
         let n = nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut last = CallError::Unavailable("no AI runner is enabled".into());
+        let mut last = CallError::Unavailable("no VPILOT is enabled".into());
         for k in 0..n {
             let node = nodes[(start + k) % n].as_ref();
             match Self::call_node(node, method, body.clone(), timeout).await {
@@ -221,7 +221,7 @@ pub fn pool(s: &State) -> Result<&Arc<Pool>, String> {
     s.pilot
         .get()
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| "ai_unavailable: no AI runner is enabled (Settings -> AI runners)".into())
+        .ok_or_else(|| "ai_unavailable: no VPILOT is enabled (Settings -> VPILOTs)".into())
 }
 
 /// Health of one node (the runners page's Test button).
@@ -359,7 +359,7 @@ async fn console(
     let Some(node) = nodes.get(index).cloned() else {
         return console_error(
             StatusCode::NOT_FOUND,
-            format!("no AI runner #{index} (Settings -> AI runners has {} enabled)", nodes.len()),
+            format!("no VPILOT #{index} (Settings -> VPILOTs has {} enabled)", nodes.len()),
         );
     };
     let mut perms: Vec<String> = vec!["view".into(), "trace.all".into()];
@@ -518,13 +518,10 @@ mod tests {
         let s = Arc::new(State::for_test());
         let _ = s.store.create_user("boss", "x", "admin", 0);
         let admin = crate::api_ops::Principal::for_test(&s, "boss", "admin", false);
-        let body = |a: &str| crate::ai_runners::RunnerBody {
-            addr: a.into(),
-            secret: Some(secret.into()),
-            ..Default::default()
-        };
-        crate::ai_runners::put_runner(&s, &admin, "dead", &body("127.0.0.1:1")).unwrap();
-        crate::ai_runners::put_runner(&s, &admin, "live", &body(&addr)).unwrap();
+        let body =
+            |a: &str| crate::vpilots::VpilotBody { addr: a.into(), secret: Some(secret.into()), ..Default::default() };
+        crate::vpilots::put_vpilot(&s, &admin, "dead", &body("127.0.0.1:1")).unwrap();
+        crate::vpilots::put_vpilot(&s, &admin, "live", &body(&addr)).unwrap();
         let pool = s.pilot.get().unwrap().clone();
         for _ in 0..2 {
             let r = pool.call(virca_proto::pilot::method::HEALTH, "{}".into(), None).await.unwrap();
@@ -536,7 +533,7 @@ mod tests {
             .db
             .lock()
             .unwrap()
-            .query_row("SELECT fingerprint FROM ai_runner WHERE name='live'", [], |r| r.get(0))
+            .query_row("SELECT fingerprint FROM vpilot_node WHERE name='live'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(pinned, fp, "pinned on first contact, in the runner table");
         let health = pool.health().await;
@@ -571,8 +568,8 @@ mod tests {
         let _ = s.store.create_user("root", "x", "admin", 0);
         let admin = crate::api_ops::Principal::for_test(&s, "root", "admin", false);
         for (name, a) in [("dead", "127.0.0.1:1".to_string()), ("live", format!("https://{addr}"))] {
-            let b = crate::ai_runners::RunnerBody { addr: a, secret: Some(secret.into()), ..Default::default() };
-            crate::ai_runners::put_runner(&s, &admin, name, &b).unwrap();
+            let b = crate::vpilots::VpilotBody { addr: a, secret: Some(secret.into()), ..Default::default() };
+            crate::vpilots::put_vpilot(&s, &admin, name, &b).unwrap();
         }
         let app = crate::api::router(s.clone());
         (s, app, addr, logs)

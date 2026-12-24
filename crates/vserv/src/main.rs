@@ -4,7 +4,6 @@ mod action_logs;
 mod admin;
 mod admin_db_schema;
 mod ai;
-mod ai_runners;
 mod api;
 mod api_ops;
 mod approval;
@@ -64,6 +63,7 @@ mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;
+mod vpilots;
 mod watch;
 
 use std::net::SocketAddr;
@@ -241,12 +241,12 @@ fn main() -> anyhow::Result<()> {
                 crate::chat::purge_seen_events(&purge, now - 24 * 3_600_000);
             }
         });
-        // AI runners: the table (seeded once from this home's conf/vpilot.conf) makes the pool.
-        crate::ai_runners::seed_local(&state, &home);
-        crate::ai_runners::reload(&state);
+        // VPILOTs: the table (seeded once from this home's conf/vpilot.conf) makes the pool.
+        crate::vpilots::seed_local(&state, &home);
+        crate::vpilots::reload(&state);
         match crate::pilot_host::pool(&state) {
-            Ok(p) => tracing::info!(target: "boot", runners = ?p.addrs(), "AI work goes to the enabled AI runners"),
-            Err(_) => tracing::info!(target: "boot", "no AI runner is enabled: AI features are unavailable (Settings -> AI runners)"),
+            Ok(p) => tracing::info!(target: "boot", runners = ?p.addrs(), "AI work goes to the enabled VPILOTs"),
+            Err(_) => tracing::info!(target: "boot", "no VPILOT is enabled: AI features are unavailable (Settings -> VPILOTs)"),
         }
         crate::ai::profiles::spawn_refresh(state.clone());
         crate::schedules::spawn(state.clone());

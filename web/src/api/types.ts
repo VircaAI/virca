@@ -88,7 +88,7 @@ export interface OverviewResponse {
     ai_supervisor_tokens: number;
   };
   ai_configured: boolean;
-  /** The one AI switch (Settings → AI runners). */
+  /** The one AI switch (Settings → VPILOTs). */
   ai_enabled?: boolean;
   approval_free_max: string;
   me: {

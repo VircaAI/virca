@@ -142,7 +142,7 @@ https://virca.ai
   } elseif ($Prog -eq "vpilot") {
     Write-Host "  Pilot API $(Get-Conf 'listen' '127.0.0.1:7802')  (VSERV sends AI work here)"
     Write-Host "  VSERV MCP $(Get-Conf 'vserv.mcp.url' 'http://127.0.0.1:7801/mcp')"
-    Write-Host "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $ConfFile) as AI runner local on first start"
+    Write-Host "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $ConfFile) as VPILOT local on first start"
   } else {
     $addr = $Vserv
     if (-not $addr) { $addr = Get-Conf 'server.address' '127.0.0.1:7800' }

@@ -665,9 +665,9 @@ function AskHelpView() {
           VIRCA validates its proposal before you see it (valid ✓ or the errors). Apply only fills the editor; you still
           validate, run and save. It needs page.write and counts against the daily AI budget (Usage: page).
         </p>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">AI runners and the AI switch</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">VPILOTs and the AI switch</h3>
         <p className="m-0">
-          Settings → AI runners (admins, <code className="font-mono">ai.runners.manage</code>) lists where VIRCA sends AI work:
+          Settings → VPILOTs (admins, <code className="font-mono">vpilot.manage</code>) lists where VIRCA sends AI work:
           each runner's address, its certificate trust (pinned on first contact, or a CA file), whether its shared secret is
           set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
           more capacity or as a spare. The first runner, <code className="font-mono">local</code>, comes from this home's

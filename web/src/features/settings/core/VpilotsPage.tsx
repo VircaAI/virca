@@ -13,7 +13,7 @@ import { FieldError, Input, Label } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import type { SettingsSubPageProps } from "../SettingsLayout";
 
-interface RunnerStatus {
+interface VpilotStatus {
   ok: boolean;
   version?: string;
   running?: number;
@@ -22,24 +22,24 @@ interface RunnerStatus {
   error?: string;
 }
 
-export interface Runner {
+export interface Vpilot {
   name: string;
   addr: string;
   fingerprint: string;
   ca_path: string;
   secret_set: boolean;
   enabled: boolean;
-  status: RunnerStatus | null;
+  status: VpilotStatus | null;
 }
 
-export interface RunnersResponse {
+export interface VpilotsResponse {
   ai_enabled: boolean;
-  runners: Runner[];
+  vpilots: Vpilot[];
 }
 
-const KEY = ["settings", "ai-runners"];
+const KEY = ["settings", "vpilots"];
 
-function StatusCell({ s, enabled }: { s: RunnerStatus | null; enabled: boolean }) {
+function StatusCell({ s, enabled }: { s: VpilotStatus | null; enabled: boolean }) {
   if (!enabled) return <span className="text-[var(--text-muted)]">disabled</span>;
   if (!s) return <span className="text-[var(--text-muted)]">-</span>;
   if (!s.ok) return <span className="text-[var(--major-ink)] [overflow-wrap:anywhere]">unreachable: {s.error}</span>;
@@ -54,11 +54,11 @@ function StatusCell({ s, enabled }: { s: RunnerStatus | null; enabled: boolean }
   );
 }
 
-function RunnerDialog({ open, onOpenChange, editing, onSaved }: {
+function VpilotDialog({ open, onOpenChange, editing, onSaved }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  editing: Runner | null;
-  onSaved: (r: RunnersResponse) => void;
+  editing: Vpilot | null;
+  onSaved: (r: VpilotsResponse) => void;
 }) {
   const [name, setName] = useState(editing?.name ?? "");
   const [addr, setAddr] = useState(editing?.addr ?? "");
@@ -73,7 +73,7 @@ function RunnerDialog({ open, onOpenChange, editing, onSaved }: {
     try {
       const body: Record<string, unknown> = { addr: addr.trim(), fingerprint: fingerprint.trim(), ca_path: caPath.trim() };
       if (secret.trim()) body.secret = secret.trim();
-      onSaved(await api.put<RunnersResponse>(`/api/ai/runners/${encodeURIComponent(name.trim())}`, body));
+      onSaved(await api.put<VpilotsResponse>(`/api/vpilots/${encodeURIComponent(name.trim())}`, body));
       onOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -85,7 +85,7 @@ function RunnerDialog({ open, onOpenChange, editing, onSaved }: {
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={editing ? `Edit ${editing.name}` : "Add AI runner"}
+      title={editing ? `Edit ${editing.name}` : "Add VPILOT"}
       maxWidth="max-w-lg"
       footer={
         <>
@@ -99,33 +99,33 @@ function RunnerDialog({ open, onOpenChange, editing, onSaved }: {
       <div className="space-y-3">
         {!editing && (
           <div>
-            <Label htmlFor="runner-name">Name</Label>
-            <Input id="runner-name" value={name} placeholder="a-z 0-9 - _" onChange={(e) => setName(e.target.value)} />
+            <Label htmlFor="vpilot-name">Name</Label>
+            <Input id="vpilot-name" value={name} placeholder="a-z 0-9 - _" onChange={(e) => setName(e.target.value)} />
           </div>
         )}
         <div>
-          <Label htmlFor="runner-addr">Address</Label>
-          <Input id="runner-addr" value={addr} placeholder="10.0.0.5:7802 or https://ai.example.com:7802" onChange={(e) => setAddr(e.target.value)} />
+          <Label htmlFor="vpilot-addr">Address</Label>
+          <Input id="vpilot-addr" value={addr} placeholder="10.0.0.5:7802 or https://ai.example.com:7802" onChange={(e) => setAddr(e.target.value)} />
         </div>
         <div>
-          <Label htmlFor="runner-secret">Shared secret</Label>
+          <Label htmlFor="vpilot-secret">Shared secret</Label>
           <Input
-            id="runner-secret"
+            id="vpilot-secret"
             type="password"
             autoComplete="new-password"
             value={secret}
-            placeholder={editing?.secret_set ? "set (leave empty to keep it)" : "the runner's pilot.secret"}
+            placeholder={editing?.secret_set ? "set (leave empty to keep it)" : "the VPILOT's pilot.secret"}
             onChange={(e) => setSecret(e.target.value)}
           />
           <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">Sealed with VIRCA's key and never shown again.</p>
         </div>
         <div>
-          <Label htmlFor="runner-fp">Pinned certificate (SHA-256)</Label>
-          <Input id="runner-fp" className="font-mono" value={fingerprint} placeholder="empty: pinned on first contact" onChange={(e) => setFingerprint(e.target.value)} />
+          <Label htmlFor="vpilot-fp">Pinned certificate (SHA-256)</Label>
+          <Input id="vpilot-fp" className="font-mono" value={fingerprint} placeholder="empty: pinned on first contact" onChange={(e) => setFingerprint(e.target.value)} />
         </div>
         <div>
-          <Label htmlFor="runner-ca">CA file (instead of a pinned certificate)</Label>
-          <Input id="runner-ca" value={caPath} placeholder="/etc/virca/ai-ca.pem" onChange={(e) => setCaPath(e.target.value)} />
+          <Label htmlFor="vpilot-ca">CA file (instead of a pinned certificate)</Label>
+          <Input id="vpilot-ca" value={caPath} placeholder="/etc/virca/ai-ca.pem" onChange={(e) => setCaPath(e.target.value)} />
         </div>
         <FieldError message={error} />
       </div>
@@ -133,20 +133,20 @@ function RunnerDialog({ open, onOpenChange, editing, onSaved }: {
   );
 }
 
-/** Settings → AI runners: where VIRCA sends AI work, and the one AI switch. */
-export function AiRunnersPage({ me }: SettingsSubPageProps) {
+/** Settings → VPILOTs: where VIRCA sends AI work, and the one AI switch. */
+export function VpilotsPage({ me }: SettingsSubPageProps) {
   const qc = useQueryClient();
   const toast = useToast();
-  const q = useQuery({ queryKey: KEY, queryFn: () => api.get<RunnersResponse>("/api/ai/runners") });
-  const [dialog, setDialog] = useState<{ editing: Runner | null } | null>(null);
-  const [remove, setRemove] = useState<Runner | null>(null);
+  const q = useQuery({ queryKey: KEY, queryFn: () => api.get<VpilotsResponse>("/api/vpilots") });
+  const [dialog, setDialog] = useState<{ editing: Vpilot | null } | null>(null);
+  const [remove, setRemove] = useState<Vpilot | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [tests, setTests] = useState<Record<string, RunnerStatus>>({});
-  const canManage = me.permissions.includes("ai.runners.manage");
+  const [tests, setTests] = useState<Record<string, VpilotStatus>>({});
+  const canManage = me.permissions.includes("vpilot.manage");
 
-  async function run(fn: () => Promise<RunnersResponse | void>, done: string) {
+  async function run(fn: () => Promise<VpilotsResponse | void>, done: string) {
     setBusy(true);
     setError("");
     try {
@@ -162,7 +162,7 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
   }
   async function test(name: string) {
     try {
-      const s = await api.post<RunnerStatus>(`/api/ai/runners/${encodeURIComponent(name)}/test`, {});
+      const s = await api.post<VpilotStatus>(`/api/vpilots/${encodeURIComponent(name)}/test`, {});
       setTests((t) => ({ ...t, [name]: s }));
     } catch (e) {
       setTests((t) => ({ ...t, [name]: { ok: false, error: e instanceof Error ? e.message : String(e) } }));
@@ -180,7 +180,7 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
             <CardTitle>AI</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
               The one switch for all AI in VIRCA. Off: Ask requests, AI schedules, incident AI actions, AI chat, ai_ask in
-              ActionBooks and ActionFlows and the editors' Ask AI are refused at once, without contacting any runner.
+              ActionBooks and ActionFlows and the editors' Ask AI are refused at once, without contacting any VPILOT.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -200,28 +200,28 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>AI runners</CardTitle>
+            <CardTitle>VPILOTs</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-              Where VIRCA sends AI work (VPILOT). Enabled runners take turns; a runner that is down or busy is skipped.
+              Where VIRCA sends AI work (VPILOT). Enabled VPILOTs take turns; one that is down or busy is skipped.
               Each one's VPILOT console is under the VPILOT console link.
             </p>
           </div>
           {canManage && (
             <Button size="sm" variant="primary" onClick={() => setDialog({ editing: null })}>
-              <Plus className="h-3.5 w-3.5" /> Add runner
+              <Plus className="h-3.5 w-3.5" /> Add VPILOT
             </Button>
           )}
         </CardHeader>
         <CardBody className="p-0">
           <FieldError message={error} />
-          {q.data.runners.length === 0 ? (
-            <p className="m-4 text-xs text-[var(--text-muted)]">No AI runner. AI features are unavailable until one is added.</p>
+          {q.data.vpilots.length === 0 ? (
+            <p className="m-4 text-xs text-[var(--text-muted)]">No VPILOT. AI features are unavailable until one is added.</p>
           ) : (
-            <div className="overflow-x-auto" role="region" aria-label="AI runners" tabIndex={0}>
+            <div className="overflow-x-auto" role="region" aria-label="VPILOTs" tabIndex={0}>
               <table className="virca-table">
                 <thead><tr><th>Name</th><th>Address</th><th>Trust</th><th>Secret</th><th>Enabled</th><th>Status</th><th /></tr></thead>
                 <tbody>
-                  {q.data.runners.map((r) => (
+                  {q.data.vpilots.map((r) => (
                     <tr key={r.name}>
                       <td className="font-mono text-xs">{r.name}</td>
                       <td className="font-mono text-xs">{r.addr}</td>
@@ -235,7 +235,7 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
                           aria-label={`Enable ${r.name}`}
                           checked={r.enabled}
                           disabled={!canManage || busy}
-                          onChange={(e) => void run(() => api.put<RunnersResponse>(`/api/ai/runners/${encodeURIComponent(r.name)}`, { addr: r.addr, enabled: e.target.checked }), e.target.checked ? `${r.name} enabled.` : `${r.name} disabled.`)}
+                          onChange={(e) => void run(() => api.put<VpilotsResponse>(`/api/vpilots/${encodeURIComponent(r.name)}`, { addr: r.addr, enabled: e.target.checked }), e.target.checked ? `${r.name} enabled.` : `${r.name} disabled.`)}
                         />
                       </td>
                       <td className="text-xs"><StatusCell s={tests[r.name] ?? r.status} enabled={r.enabled || Boolean(tests[r.name])} /></td>
@@ -257,14 +257,14 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
         </CardBody>
       </Card>
       {dialog && (
-        <RunnerDialog
+        <VpilotDialog
           key={dialog.editing?.name ?? "new"}
           open
           onOpenChange={(o) => !o && setDialog(null)}
           editing={dialog.editing}
           onSaved={(r) => {
             qc.setQueryData(KEY, r);
-            toast.push("AI runner saved.", "ok");
+            toast.push("VPILOT saved.", "ok");
             void q.refetch();
           }}
         />
@@ -280,7 +280,7 @@ export function AiRunnersPage({ me }: SettingsSubPageProps) {
         onConfirm={() => {
           const r = remove;
           setRemove(null);
-          if (r) void run(() => api.del<RunnersResponse>(`/api/ai/runners/${encodeURIComponent(r.name)}`), `${r.name} removed.`);
+          if (r) void run(() => api.del<VpilotsResponse>(`/api/vpilots/${encodeURIComponent(r.name)}`), `${r.name} removed.`);
         }}
       />
       <ConfirmDialog

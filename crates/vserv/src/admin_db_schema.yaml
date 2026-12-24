@@ -790,11 +790,11 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
-  ai_runner:
-    description: "AI runners (VPILOTs) VSERV sends AI work to; the enabled ones make the round-robin pool"
+  vpilot_node:
+    description: "VPILOTs VSERV sends AI work to; the enabled ones make the round-robin pool"
     group: "AI"
-    screens: ["#settings/airunners"]
-    protected: "AI runners: use Settings > AI runners (secrets are sealed)"
+    screens: ["#settings/vpilots"]
+    protected: "VPILOTs: use Settings > VPILOTs (secrets are sealed)"
     columns:
       name: {"kind": "text", "label": "Name"}
       addr: {"kind": "text", "label": "Address", "description": "host:port or https://host:port"}

@@ -104,9 +104,9 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         true,
     ),
     (
-        "ai.runners.manage",
+        "vpilot.manage",
         "AI",
-        "Register and change the AI runners VIRCA sends AI work to (addresses, trust, secrets) and turn all AI on or off",
+        "Register and change the VPILOTs VIRCA sends AI work to (addresses, trust, secrets) and turn all AI on or off",
         false,
         true,
     ),
