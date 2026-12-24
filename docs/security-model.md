@@ -16,7 +16,7 @@
 | Passwords | argon2id with a per-user salt and a per-install pepper. Reset only, never recovered. Lockout after repeated failures; minimum length and common-password checks are configurable. |
 | Sessions | stored as hashes; state-changing requests need a CSRF token; idle and maximum lifetimes. |
 | MCP tokens | stored as hashes; role, upper approver, expiry (temporary tokens up to 90 days). |
-| Stored secrets | Slack, LLM (shared and per-profile), SMTP and webhook secrets are encrypted with ChaCha20-Poly1305 under a per-install data key (`keys/data.key`, mode 0600). The UI shows only the last characters. Stored LLM keys are bound to their saved `base_url` origin, outbound LLM clients reject HTTP redirects, and non-loopback `base_url` values require HTTPS. |
+| Stored secrets | Slack, SMTP and webhook secrets are encrypted with ChaCha20-Poly1305 under a per-install data key (`keys/data.key`, mode 0600); LLM keys (shared and per-profile) are kept by VPILOT in `pilot-data/pilot.db`, encrypted the same way under `keys/pilot-data.key`. The UI shows only the last characters. Stored LLM keys are bound to their saved `base_url` origin, outbound LLM clients reject HTTP redirects, and non-loopback `base_url` values require HTTPS. |
 | Keys | signing key, pepper, data key and gRPC certificate are generated on first run. No secret is compiled into the binary. |
 | Users | disabled, never deleted, so names stay in approval and audit history. |
 

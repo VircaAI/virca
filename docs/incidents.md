@@ -132,13 +132,13 @@ Closing stops nothing that is running. The same problem firing again after the i
 
 ## The AI agent
 
-When a rule says `ai`, VIRCA Action Server (VSERV) runs the AI agent using the processor's role. VSERV runs the agent in-process with the model of the `incident_remediate` route (Settings → AI). If that route has no usable AI profile, the action fails at once with "ai not configured" on the incident timeline and as an `incident.handled` warning; if an admin turned AI off (Settings → AI), it fails the same way with "ai disabled":
+When a rule says `ai`, VIRCA Action Server (VSERV) runs the AI agent using the processor's role. VSERV hands the run to VPILOT (the AI runner), which uses the model of the `incident_remediate` route (Settings → AI) and acts through VSERV's MCP with a token for this incident; without a running VPILOT the action fails with "ai unavailable". If that route has no usable AI profile, the action fails at once with "ai not configured" on the incident timeline and as an `incident.handled` warning; if an admin turned AI off (Settings → AI), it fails the same way with "ai disabled":
 
 1. `get_incident`: alerts (as data), matched hosts, the rule's guide, and previous incidents with the same key and how they ended.
 2. Investigation with approved tools: `inspect_host`, deployed functions, and existing ActionBooks or ActionFlows. `TaskToolPolicy::Incident` restricts tools to fleet inspection, executing existing books/flows, and incident lifecycle calls (authoring and schedule administration tools are blocked). Changes follow the approval line.
 3. `note_incident` for progress (posted to the thread), then `complete_incident` with a summary, the actions taken, an outcome (`recovered`, `unchanged`, `unknown`) and recommendations.
 
-Incidents with the same group key continue the same conversation for `action.ai.session.hours` (24 hours), kept in the incident database, so the agent remembers what it found last time. The agent acts as the processor principal only while the action runs; it fails after `action.ai.timeout` (default 15 minutes). The daily AI budget and the per-run turn, token and cost limits of Settings → AI apply.
+Incidents with the same group key continue the same conversation for `action.ai.session.hours` (24 hours), kept by VPILOT, so the agent remembers what it found last time. The agent acts as the processor principal only while the action runs; it fails after `action.ai.timeout` (default 15 minutes). The daily AI budget and the per-run turn, token and cost limits of Settings → AI apply.
 
 ## The Incidents page
 

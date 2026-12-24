@@ -643,6 +643,28 @@ function AskHelpView() {
           VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
           "ai not configured", and without a running VPILOT with "ai unavailable".
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live</h3>
+        <p className="m-0">
+          Settings → AI is saved in VPILOT: the provider, model, API keys (encrypted in{" "}
+          <code className="font-mono">pilot-data/pilot.db</code>), profiles, routes, limits and the daily budget. The
+          page talks to VSERV, which checks your permissions and passes the change on; VSERV keeps only the
+          "Turn AI off" switch and prompt overlays and never calls a model provider. Check VPILOT with{" "}
+          <code className="font-mono">bin/virca.sh status vpilot</code>.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">AI schedules (watchers)</h3>
+        <p className="m-0">
+          A schedule runs either an ActionBook/ActionFlow (VSERV runs it) or a prompt (an Ask that VPILOT runs). A
+          prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
+          recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
+          source, so they join incidents.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
+        <p className="m-0">
+          An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}
+          (Resolve on the incident page), by a check that found it resolved (the AI agent's outcome{" "}
+          <code className="font-mono">recovered</code>, or a rule's ActionFlow ending with{" "}
+          <code className="font-mono">resolved: true</code>), or by its sender's resolved events. It can be reopened.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
         <p className="m-0">
           <code className="font-mono">POST /api/hook/ask/&lt;source&gt;</code> with{" "}

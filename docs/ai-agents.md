@@ -76,7 +76,7 @@ Asks, incidents and AI schedules always run on the built-in runner against the A
 
 Configure server-side AI under **Settings → AI**:
 
-- **Shared default provider**: Anthropic, OpenAI-compatible (HTTPS, or HTTP on loopback without an API key), or Gemini. API keys are encrypted at rest and never exposed after save.
+- **Shared default provider**: Anthropic, OpenAI-compatible (HTTPS, or HTTP on loopback without an API key), or Gemini. API keys are kept by VPILOT (`pilot-data/pilot.db`), encrypted at rest and never exposed after save. The Web UI still talks only to VSERV, which checks the person's permissions and passes the change to VPILOT; only the "Turn AI off" switch and prompt overlays are kept by VSERV.
 - **Named model profiles and task routing**: admins can define named profiles (`fast`, `strong`, or custom names; `default` is reserved for the shared provider) with optional fallback profiles and per-task routes (`ai.route.<task>`) across Ask tickets, interactive threads, incidents, AI schedules and ActionBooks.
 - **Budgets and limits**: daily token and USD caps (`llm.daily.*`, including schedule budget share `llm.daily.schedule_share_pct`), per-Ask turn/token/USD limits (`llm.ask.*`), tool output truncation (`llm.max_tool_output_bytes`) and Ask wait timeout (`ask.wait_timeout_hours`).
 
@@ -102,4 +102,4 @@ VIRCA adds no fee for AI. Usage is billed directly by your configured provider (
 
 ## LLM inside ActionBooks
 
-`ai_ask` and `ai_struct` let an ActionBook or ActionFlow ask a model a question, such as "summarize this log". They are optional, go through VSERV using the provider and model profiles configured in **Settings → AI**, and accept `opts.tier` (`"fast"` or `"strong"`) or an admin-defined `opts.profile` while ignoring raw model IDs (`opts.model`).
+`ai_ask` and `ai_struct` let an ActionBook or ActionFlow ask a model a question, such as "summarize this log". They are optional, go through VSERV to VPILOT using the provider and model profiles configured in **Settings → AI**, and accept `opts.tier` (`"fast"` or `"strong"`) or an admin-defined `opts.profile` while ignoring raw model IDs (`opts.model`).

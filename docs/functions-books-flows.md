@@ -87,7 +87,7 @@ ACTION "Kong check" {
 
 - **Severity** is the highest severity of the functions it calls.
 - Saving validates the book against the catalog of approved functions. A book that imports a file deployed to no group is refused, with a hint to file a function request.
-- Built-ins cover strings, JSON, time, HTTP, read-only host inspection (`inspect`) and optional LLM calls (`ai_ask`, `ai_struct`) that go through VSERV with the admin's API key.
+- Built-ins cover strings, JSON, time, HTTP, read-only host inspection (`inspect`) and optional LLM calls (`ai_ask`, `ai_struct`) that go through VSERV to VPILOT, which holds the admin's API key.
 - Each run produces three things: a **result** (ok or failed with a message), a **log** (step by step) and a **report** (structured data the AI and the Web UI read).
 
 ## ActionFlows (Workflows)
