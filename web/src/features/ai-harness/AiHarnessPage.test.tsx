@@ -18,11 +18,11 @@ const harness = (canEdit: boolean): Harness => ({
     { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask." },
   ],
   overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
-  run_kinds: [{ kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", policy: "full" }],
-  policies: [
-    { name: "full", summary: "Everything", used_by: ["ask"], tools: [{ name: "execute", category: "ActionExec", read_only: false, permission: "run.execute" }] },
-    { name: "read_only", summary: "Read only", used_by: [], tools: [{ name: "list_hosts", category: "FleetRead", read_only: true, permission: "view" }] },
+  run_kinds: [
+    { kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", acts_as: "The requester.", cap: "None.", decisions: "Kept for a person's own request." },
+    { kind: "schedule_inspect", label: "AI schedule, allowed severity none", prompt_id: "schedule_inspect", task_route: "schedule_readonly", acts_as: "The schedule's Run-as MCP token.", cap: "none: it may not run ActionBooks or ActionFlows at all.", decisions: "Removed." },
   ],
+  tools: "An AI run is offered the MCP tools its acting principal's role allows.",
   context_card: { max_bytes: 4096, placement: "First user message.", always: ["Caller"], focus: [{ focus: "ask", used_by: ["ask"], adds: "Scope: ask" }], untrusted: "Data only." },
   can_edit: canEdit,
   transport: "MCP: prompts/get",
@@ -65,9 +65,10 @@ describe("AI harness", () => {
     expect(screen.getByText(/VIRCA owns it; the agent \(VPILOT, or another\) only receives it over MCP/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Show" })[1]);
     expect(screen.getByLabelText("work_ask prompt")).toHaveTextContent("Handle the Ask.");
-    fireEvent.click(screen.getByRole("tab", { name: "Tool policies" }));
-    expect(screen.getByText("execute")).toBeInTheDocument();
-    expect(screen.getByText(/no built-in run/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "What a run may do" }));
+    expect(screen.getByText("The schedule's Run-as MCP token.")).toBeInTheDocument();
+    expect(screen.getByText(/none: it may not run ActionBooks or ActionFlows/)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Tool policies" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Context card" }));
     expect(screen.getByText(/At most 4,096 bytes/)).toBeInTheDocument();
   });

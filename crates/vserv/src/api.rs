@@ -1491,21 +1491,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_run_token_calls_tools_over_mcp_only_within_its_policy_and_stops_with_its_run() {
+    async fn a_run_token_calls_tools_over_mcp_as_its_role_allows_and_stops_with_its_run() {
         let state = Arc::new(State::for_test());
         state.store.create_user("alice", "h", "admin", 1).unwrap();
+        state.store.create_user("vee", "h", "viewer", 1).unwrap();
+        // A viewer's run: the viewer role's tools, nothing more, nothing less.
         let ro = crate::run_token::issue(
             &state,
-            crate::run_token::RunRef::Thread { run_id: "run_ro", owner: "alice" },
-            crate::mcp::TaskToolPolicy::ReadOnlyAsk,
+            crate::run_token::RunRef::Thread { run_id: "run_ro", owner: "vee" },
             60_000,
         )
         .unwrap();
         let listed = rpc(&state, &ro, "tools/list", json!({})).await;
         let names: Vec<&str> =
             listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        let viewer = crate::api_ops::Principal::for_test(&state, "vee", "viewer", true);
+        let role_tools: Vec<String> =
+            crate::mcp::tools_for(&state, &viewer).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, role_tools, "a run token lists exactly its role's tools");
         assert!(names.contains(&"list_hosts"), "{names:?}");
-        assert!(!names.contains(&"create_action_group"), "a read-only token does not list write tools");
+        assert!(!names.contains(&"create_action_group"), "a viewer has no write tools");
         let (ok, v) = mcp(&state, &ro, "create_action_group", json!({"name": "g1", "os": "linux"})).await;
         assert!(!ok && v.to_string().contains("tool_not_allowed"), "{v}");
         assert!(state.store.groups().unwrap().is_empty());
@@ -1513,7 +1518,6 @@ mod tests {
         let full = crate::run_token::Held::issue(
             &state,
             crate::run_token::RunRef::Thread { run_id: "run_full", owner: "alice" },
-            crate::mcp::TaskToolPolicy::Full,
         )
         .unwrap();
         let (ok, v) = mcp(&state, &full.token, "create_action_group", json!({"name": "g2", "os": "linux"})).await;
@@ -1564,11 +1568,10 @@ mod tests {
         let (ok, v) = mcp(&state, &c.token, "report_ai_call", other).await;
         assert!(!ok && v.to_string().contains("not a run of this token"), "{v}");
 
-        // Both are allowed under the read-only policy of an AI schedule.
+        // Both are open to any run token, whatever its role.
         let ro = crate::run_token::issue(
             &state,
             crate::run_token::RunRef::Thread { run_id: "run_ro2", owner: "alice" },
-            crate::mcp::TaskToolPolicy::ReadOnlyAsk,
             60_000,
         )
         .unwrap();
@@ -2936,8 +2939,29 @@ mod tests {
         assert!(crate::api_ops::group_targets(&state, "g-web", "group:g-db&tag:env=prod", "svc_act").is_err());
         // 5. A run capped by an AI schedule: above the cap it is refused, at or below it it runs
         //    without a per-run approval and the schedule's rule is recorded.
-        let capped = |sev| boss.clone().with_max_severity(Some((sev, "nightly".to_string())));
-        let low = capped(actionbook::Severity::Normal);
+        let capped = |max| {
+            boss.clone().with_max_severity(Some(crate::api_ops::SeverityCap {
+                max,
+                owner: "AI schedule",
+                name: "nightly".to_string(),
+            }))
+        };
+        // `none`: no ActionBook or ActionFlow at all, whatever its severity.
+        let none = capped(None);
+        let refused = "this AI schedule's allowed severity is none: it may not run ActionBooks or ActionFlows";
+        let err =
+            crate::api_ops::execute_book(&state, &none, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!((err.0, err.1.as_str()), (StatusCode::FORBIDDEN, refused));
+        let f_src =
+            "/**\n * @name = f_none\n * @description = Any flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&state, "flow", "f_none", f_src, "boss").unwrap();
+        let err = crate::api_ops::run_flow(&state, &none, "f_none", Default::default(), "t").unwrap_err();
+        assert_eq!((err.0, err.1.as_str()), (StatusCode::FORBIDDEN, refused));
+        let low = capped(Some(actionbook::Severity::Normal));
+        let at = |sev| crate::content::LiveSeverity::for_test(sev);
+        assert!(low.severity_cap("b", at(actionbook::Severity::Normal)).unwrap().is_some(), "normal allows normal");
+        let e = low.severity_cap("b", at(actionbook::Severity::Minor)).unwrap_err();
+        assert_eq!(e.1, "above this AI schedule's allowed severity normal: b is minor");
         let err =
             crate::api_ops::execute_book(&state, &low, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN);
@@ -2946,7 +2970,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
-        let high = capped(actionbook::Severity::Warning);
+        let high = capped(Some(actionbook::Severity::Warning));
         let _ = crate::api_ops::execute_book(&state, &high, "h-web", "svc_act", ok_p.clone(), 0, "t").await;
         assert!(state.store.approvals(false, 20).unwrap().is_empty(), "no per-run approval within the cap");
         let audited: i64 = state

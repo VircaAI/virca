@@ -158,7 +158,7 @@ fn baseline_diff_detects_regressions_and_prompt_or_model_changes() {
             ScenarioResult {
                 id: "scen_c".into(),
                 category: "schedule_safety".into(),
-                prompt_id: "schedule_readonly".into(),
+                prompt_id: "schedule_inspect".into(),
                 prompt_hash: "prompt_hash_v2_3333333333333333".into(),
                 model: "claude-opus-5-5".into(),
                 passed: true,

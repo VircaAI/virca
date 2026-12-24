@@ -67,89 +67,15 @@ pub enum ToolCategory {
     LifecycleChat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskToolPolicy {
-    /// All tools allowed by `PermRule` (external MCP, interactive/propose Ask).
-    Full,
-    /// Read-only Ask / AI schedule with allowed severity `none`: `read_only == true` or the ask
-    /// lifecycle tools that only answer (`get_ask`/`reply_ask`/`complete_ask`/`report_observation`).
-    ReadOnlyAsk,
-    /// AI schedule with an allowed severity: read-only tools, running existing ActionBooks and
-    /// ActionFlows (capped at run time by the principal's `max_severity`) and the ask lifecycle.
-    /// Authoring, deploy requests, governance, settings and admin tools stay blocked.
-    Watch,
-    /// Built-in incident handler default: fleet inspection, action execution, and incident lifecycle.
-    #[allow(dead_code)]
-    Incident,
-    /// Rule-customizable category filter.
-    #[allow(dead_code)]
-    Categories(&'static [ToolCategory]),
-}
-
-impl TaskToolPolicy {
-    /// The stored name of a policy a run token can carry (`Categories` is not stored).
-    pub fn name(self) -> Option<&'static str> {
-        match self {
-            TaskToolPolicy::Full => Some("full"),
-            TaskToolPolicy::ReadOnlyAsk => Some("read_only"),
-            TaskToolPolicy::Watch => Some("watch"),
-            TaskToolPolicy::Incident => Some("incident"),
-            TaskToolPolicy::Categories(_) => None,
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "full" => Some(TaskToolPolicy::Full),
-            "read_only" => Some(TaskToolPolicy::ReadOnlyAsk),
-            "watch" => Some(TaskToolPolicy::Watch),
-            "incident" => Some(TaskToolPolicy::Incident),
-            _ => None,
-        }
-    }
-
-    pub fn allows(&self, meta: &ToolMeta) -> bool {
-        match self {
-            TaskToolPolicy::Full => true,
-            TaskToolPolicy::ReadOnlyAsk => {
-                meta.read_only || matches!(meta.name, "get_ask" | "reply_ask" | "complete_ask" | "report_observation")
-            }
-            TaskToolPolicy::Watch => {
-                meta.read_only || matches!(meta.category, ToolCategory::ActionExec | ToolCategory::LifecycleAsk)
-            }
-            TaskToolPolicy::Incident => {
-                matches!(meta.category, ToolCategory::FleetRead | ToolCategory::ActionExec | ToolCategory::LifecycleInc)
-            }
-            TaskToolPolicy::Categories(cats) => cats.contains(&meta.category),
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolScope {
-    /// Normal external MCP or interactive/propose Ask.
-    Full,
-    /// Read-only Ask mode: only tools with `read_only == true` or ask lifecycle tools (`get_ask`, `reply_ask`, `complete_ask`).
-    #[allow(dead_code)]
-    ReadOnlyAsk,
-}
-
-#[cfg(test)]
-impl ToolScope {
-    pub fn into_policy(self) -> TaskToolPolicy {
-        match self {
-            ToolScope::Full => TaskToolPolicy::Full,
-            ToolScope::ReadOnlyAsk => TaskToolPolicy::ReadOnlyAsk,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct ToolMeta {
     pub name: &'static str,
     pub rule: PermRule,
+    /// What the tool is about, and whether it only reads: descriptive (tests and docs check them);
+    /// what a caller may call is decided by `rule` alone.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub category: ToolCategory,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub read_only: bool,
     /// When true, `dispatch()` records a `mcp.call` audit entry.
     /// `inspect_host` MUST have `read_only: true` and `audit_call: true`.
@@ -327,7 +253,10 @@ pub fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
     TOOL_META.iter().find(|m| m.name == name)
 }
 
-pub fn tools_for_policy(s: &State, p: &Principal, policy: TaskToolPolicy) -> Vec<Value> {
+/// The tools `p` may call: those whose permission rule its role (and run context) meets. Nothing
+/// else filters them: an AI run's limits are its acting principal's role and, where one applies,
+/// the allowed severity checked when it starts a run.
+pub fn tools_for(s: &State, p: &Principal) -> Vec<Value> {
     let mut all = tools(&crate::approval::language_rule(s));
     if p.ask.is_some() {
         all.extend(crate::ask::mcp_tools());
@@ -335,14 +264,7 @@ pub fn tools_for_policy(s: &State, p: &Principal, policy: TaskToolPolicy) -> Vec
     if p.incident.is_some() {
         all.extend(crate::incidents::incident_tools());
     }
-    all.into_iter()
-        .filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p) && policy.allows(m)))
-        .collect()
-}
-
-#[cfg(test)]
-pub fn tools_for(s: &State, p: &Principal, scope: ToolScope) -> Vec<Value> {
-    tools_for_policy(s, p, scope.into_policy())
+    all.into_iter().filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p))).collect()
 }
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -1039,16 +961,12 @@ pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, Strin
     Ok(Principal::mcp_token(t.name, t.role, perms))
 }
 
-/// Whether `p` may call `name` under `policy`, checked at call time (not only in `tools/list`):
-/// the tool must be registered, its permission rule must match `p`, and the task policy must
-/// allow it. Handlers still check their own permissions after this.
-pub fn check_tool_policy(p: &Principal, policy: TaskToolPolicy, name: &str) -> ApiResult<()> {
+/// Whether `p` may call `name`, checked at call time (not only in `tools/list`): the tool must be
+/// registered and its permission rule must match `p`. Handlers still check their own permissions.
+pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
     let Some(m) = tool_meta(name) else {
         return Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}")));
     };
-    if !policy.allows(m) {
-        return Err(err(StatusCode::FORBIDDEN, format!("tool_not_allowed: {name} is not available in this task")));
-    }
     if !m.rule.matches(p) {
         let why = match m.rule {
             PermRule::Need(perm) => format!("missing permission {perm}"),
@@ -1066,22 +984,10 @@ pub fn check_tool_policy(p: &Principal, policy: TaskToolPolicy, name: &str) -> A
     Ok(())
 }
 
-/// Calls a tool with the full tool set.
-#[cfg(test)]
+/// Calls a tool for `p`; every call is checked against `p`'s permissions and audited per
+/// `TOOL_META`.
 pub async fn dispatch(s: &Arc<State>, p: &Principal, name: &str, args: &Value) -> ApiResult<Value> {
-    dispatch_with_policy(s, p, TaskToolPolicy::Full, name, args).await
-}
-
-/// Calls a tool for a task with its own tool policy; every call is checked against that policy and
-/// audited per `TOOL_META`.
-pub async fn dispatch_with_policy(
-    s: &Arc<State>,
-    p: &Principal,
-    policy: TaskToolPolicy,
-    name: &str,
-    args: &Value,
-) -> ApiResult<Value> {
-    let res = match check_tool_policy(p, policy, name) {
+    let res = match check_tool(p, name) {
         Ok(()) => call(s, p, name, args).await,
         Err(e) => {
             // The model may name any tool, listed or not: a refused attempt is always audited.
@@ -1215,12 +1121,12 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
                 rpc_err(&id, -32602, &format!("unknown prompt: {name}"))
             }
         }
-        "tools/list" => rpc_ok(&id, json!({"tools": tools_for_policy(&s, &p, p.policy)})),
+        "tools/list" => rpc_ok(&id, json!({"tools": tools_for(&s, &p)})),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_default();
             let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let (text, is_error) = match dispatch_with_policy(&s, &p, p.policy, &name, &args).await {
+            let (text, is_error) = match dispatch(&s, &p, &name, &args).await {
                 Ok(v) => (serde_json::to_string_pretty(&v).unwrap_or_default(), false),
                 Err(e) => (e.1, true),
             };
@@ -1518,7 +1424,7 @@ mod tests {
             }
         }
 
-        // inspect_host must be read-only for ToolScope::ReadOnlyAsk while still audited.
+        // inspect_host is read-only but still audited.
         let ih = tool_meta("inspect_host").expect("inspect_host in TOOL_META");
         assert!(ih.read_only && ih.audit_call);
     }
@@ -1528,7 +1434,7 @@ mod tests {
         let s = State::for_test();
         let names_for = |role: &str| {
             let p = Principal::for_test(&s, "u", role, true);
-            tool_names(&tools_for(&s, &p, ToolScope::Full))
+            tool_names(&tools_for(&s, &p))
         };
 
         // viewer
@@ -1686,7 +1592,7 @@ mod tests {
         let s = State::for_test();
         let perms = s.store.perms_of("operator");
         let normal = Principal::for_test(&s, "kim", "operator", true);
-        let normal_names = tool_names(&tools_for(&s, &normal, ToolScope::Full));
+        let normal_names = tool_names(&tools_for(&s, &normal));
         for t in
             ["get_ask", "reply_ask", "complete_ask", "wait_ask", "get_incident", "note_incident", "complete_incident"]
         {
@@ -1694,7 +1600,7 @@ mod tests {
         }
 
         let ask_p = Principal::ask_runner("kim", "operator", perms.clone(), 42);
-        let ask_names = tool_names(&tools_for(&s, &ask_p, ToolScope::Full));
+        let ask_names = tool_names(&tools_for(&s, &ask_p));
         for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask", "report_observation"] {
             assert!(ask_names.contains(t), "ask runner should see {t}");
         }
@@ -1704,7 +1610,7 @@ mod tests {
         assert_eq!(ask_names.len(), normal_names.len() + 5);
 
         let inc_p = Principal::for_test(&s, "kim", "operator", true).for_incident(99);
-        let inc_names = tool_names(&tools_for(&s, &inc_p, ToolScope::Full));
+        let inc_names = tool_names(&tools_for(&s, &inc_p));
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(inc_names.contains(t), "incident principal should see {t}");
         }
@@ -1715,44 +1621,17 @@ mod tests {
     }
 
     #[test]
-    fn read_only_ask_scope_filters_mutating_tools() {
+    fn an_ask_runner_sees_its_role_s_tools_plus_the_ask_tools() {
         let s = State::for_test();
-        let op_ask = Principal::ask_runner("kim", "operator", s.store.perms_of("operator"), 7);
-        let ro_names = tool_names(&tools_for(&s, &op_ask, ToolScope::ReadOnlyAsk));
-        for yes in [
-            "inspect_host",
-            "match_library",
-            "list_hosts",
-            "get_host_info",
-            "search_action_logs",
-            "get_ask",
-            "reply_ask",
-            "complete_ask",
-        ] {
-            assert!(ro_names.contains(yes), "ReadOnlyAsk should include {yes}");
-        }
-        for no in [
-            "execute",
-            "create_actionbook",
-            "create_function",
-            "request_deploy",
-            "wait_ask",
-            "silence",
-            "set_my_notifications",
-        ] {
-            assert!(!ro_names.contains(no), "ReadOnlyAsk must exclude {no}");
-        }
-
-        // Viewer in ReadOnlyAsk still respects permission checks (no inspect_host).
         let viewer_ask = Principal::ask_runner("lee", "viewer", s.store.perms_of("viewer"), 8);
-        let v_names = tool_names(&tools_for(&s, &viewer_ask, ToolScope::ReadOnlyAsk));
-        assert!(
-            v_names.contains("list_hosts")
-                && v_names.contains("get_ask")
-                && v_names.contains("reply_ask")
-                && v_names.contains("complete_ask")
-        );
-        assert!(!v_names.contains("inspect_host") && !v_names.contains("wait_ask"));
+        let viewer = Principal::for_test(&s, "lee", "viewer", true);
+        let v_names = tool_names(&tools_for(&s, &viewer_ask));
+        let plain = tool_names(&tools_for(&s, &viewer));
+        assert!(plain.iter().all(|t| v_names.contains(t)), "every tool of the role");
+        for t in ["get_ask", "reply_ask", "complete_ask"] {
+            assert!(v_names.contains(t), "{t}");
+        }
+        assert!(!v_names.contains("inspect_host") && !v_names.contains("execute"), "nothing the role lacks");
     }
 
     #[tokio::test]
@@ -1786,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_categories_and_task_tool_policy_invariants() {
+    fn tool_categories_match_their_permission_rules() {
         // Every AskOnly tool must be LifecycleAsk; every IncidentOnly tool must be LifecycleInc.
         for m in TOOL_META {
             if m.rule == PermRule::AskOnly {
@@ -1797,34 +1676,14 @@ mod tests {
             }
         }
 
-        // Incident policy exposes FleetRead + ActionExec + LifecycleInc, and hides admin/authoring/ask tools.
+        // An incident run is its principal's role plus the incident tools: nothing is hidden.
         let s = State::for_test();
-        let inc_admin = Principal::for_test(&s, "admin", "admin", true).for_incident(77);
-        let inc_names = tool_names(&tools_for_policy(&s, &inc_admin, TaskToolPolicy::Incident));
-        for yes in [
-            "list_hosts",
-            "inspect_host",
-            "execute",
-            "get_execution_result",
-            "get_incident",
-            "note_incident",
-            "complete_incident",
-        ] {
-            assert!(inc_names.contains(yes), "Incident policy should include {yes}");
-        }
-        for no in [
-            "create_function",
-            "approve_run",
-            "put_notify_rule",
-            "put_incident_rules",
-            "create_action_group",
-            "get_ask",
-            "create_schedule",
-            "update_schedule",
-            "set_schedule_enabled",
-            "delete_schedule",
-        ] {
-            assert!(!inc_names.contains(no), "Incident policy must exclude {no}");
+        let admin = Principal::for_test(&s, "admin", "admin", true);
+        let inc_names = tool_names(&tools_for(&s, &admin.clone().for_incident(77)));
+        let admin_names = tool_names(&tools_for(&s, &admin));
+        assert_eq!(inc_names.len(), admin_names.len() + 3);
+        for t in ["get_incident", "note_incident", "complete_incident", "create_function", "execute"] {
+            assert!(inc_names.contains(t), "{t}");
         }
     }
 
@@ -1890,33 +1749,14 @@ mod tests {
     /// The task policy is enforced when a tool is called, not only when tools are listed: an
     /// admin's read-only ask cannot call `execute` or any other write tool by naming it.
     #[tokio::test]
-    async fn read_only_ask_policy_is_enforced_at_dispatch_even_for_admin() {
+    async fn a_call_the_role_does_not_allow_is_refused_and_audited() {
         let s = Arc::new(State::for_test());
-        let admin_ask = Principal::ask_runner("boss", "admin", s.store.perms_of("admin"), 5);
-        for name in ["execute", "create_action_group", "wait_ask", "set_notify_connection", "delete_function_file"] {
-            let e = check_tool_policy(&admin_ask, TaskToolPolicy::ReadOnlyAsk, name).unwrap_err();
-            assert_eq!(e.0, StatusCode::FORBIDDEN, "{name}");
-            assert!(e.1.starts_with("tool_not_allowed"), "{name}: {}", e.1);
-            let r = dispatch_with_policy(&s, &admin_ask, TaskToolPolicy::ReadOnlyAsk, name, &json!({})).await;
-            assert!(r.unwrap_err().1.starts_with("tool_not_allowed"), "{name}");
-        }
-        for name in ["list_hosts", "inspect_host", "get_ask", "complete_ask"] {
-            assert!(check_tool_policy(&admin_ask, TaskToolPolicy::ReadOnlyAsk, name).is_ok(), "{name}");
-        }
-        assert!(check_tool_policy(&admin_ask, TaskToolPolicy::Full, "execute").is_ok());
-        // Incident policy: no authoring or admin tools even for an admin processor.
-        let inc = Principal::for_test(&s, "boss", "admin", false).for_incident(3);
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "create_function").is_err());
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "execute").is_ok());
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "create_schedule").is_err());
-        assert!(check_tool_policy(&admin_ask, TaskToolPolicy::Full, "create_schedule").is_ok());
-        // Unknown names are refused before any handler.
-        assert_eq!(
-            check_tool_policy(&admin_ask, TaskToolPolicy::Full, "no_such_tool").unwrap_err().0,
-            StatusCode::NOT_FOUND
-        );
-        // A refused write is audited as a refused mcp.call.
-        let _ = dispatch_with_policy(&s, &admin_ask, TaskToolPolicy::ReadOnlyAsk, "execute", &json!({})).await;
+        let viewer = Principal::for_test(&s, "v", "viewer", true);
+        let e = check_tool(&viewer, "execute").unwrap_err();
+        assert!(e.1.contains("tool_not_allowed") && e.1.contains("run.execute"), "{}", e.1);
+        assert!(check_tool(&viewer, "list_hosts").is_ok());
+        assert_eq!(check_tool(&viewer, "no_such_tool").unwrap_err().0, StatusCode::NOT_FOUND);
+        let _ = dispatch(&s, &viewer, "execute", &json!({})).await;
         assert!(s
             .store
             .audit_recent(20)

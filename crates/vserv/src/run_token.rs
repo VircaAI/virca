@@ -6,8 +6,9 @@
 //!   the incident processor's principal, the chat's owner. Every use re-checks that the run still
 //!   holds its work and that this principal may still act (roles, disabled accounts, AI schedule
 //!   editor bounds), so a demotion or a canceled run takes effect on the next call.
-//! - **What:** the token carries the tool policy of its run (`full`, `read_only`, `incident`), and the
-//!   MCP handler calls tools only within it.
+//! - **What:** whatever that principal's role allows (decision permissions removed for runs no
+//!   person asked for), and, for an AI schedule or incident rule, only ActionBooks and ActionFlows
+//!   up to its allowed severity. Nothing else filters the tools.
 //! - **How long:** a token lives `ttl_ms` past its last use and ends with its run (kept as ended until
 //!   the sweep, so a late call is still refused and audited as the run's actor).
 //!
@@ -16,7 +17,6 @@
 use rusqlite::{params, OptionalExtension};
 
 use crate::api_ops::Principal;
-use crate::mcp::TaskToolPolicy;
 use crate::registry::State;
 use virca_proto::now_ms;
 
@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS run_token (
   ref         TEXT NOT NULL DEFAULT '',     -- incident: incident_action id; thread: ai_run id
   subject     INTEGER NOT NULL DEFAULT 0,   -- incident: the incident id
   username    TEXT NOT NULL,                -- requester, incident processor principal, chat owner
-  policy      TEXT NOT NULL,
   ttl_ms      INTEGER NOT NULL,
   expires_ms  INTEGER NOT NULL
 );
@@ -48,9 +47,8 @@ pub enum RunRef<'a> {
     Thread { run_id: &'a str, owner: &'a str },
 }
 
-/// Issues a token for `run` with `policy`, living `ttl_ms` past its last use.
-pub fn issue(s: &State, run: RunRef<'_>, policy: TaskToolPolicy, ttl_ms: i64) -> anyhow::Result<String> {
-    let name = policy.name().ok_or_else(|| anyhow::anyhow!("this tool policy cannot be carried by a run token"))?;
+/// Issues a token for `run`, living `ttl_ms` past its last use.
+pub fn issue(s: &State, run: RunRef<'_>, ttl_ms: i64) -> anyhow::Result<String> {
     let token = format!("{TOKEN_PREFIX}{}", crate::auth::token(24));
     let (kind, ask_id, run_id, rf, subject, username) = match run {
         RunRef::Ask { ask_id, run_id, requester } => ("ask", ask_id, run_id, String::new(), 0, requester),
@@ -59,20 +57,9 @@ pub fn issue(s: &State, run: RunRef<'_>, policy: TaskToolPolicy, ttl_ms: i64) ->
     };
     let now = now_ms();
     s.store.db.lock().unwrap().execute(
-        "INSERT INTO run_token (token_hash, kind, ask_id, run_id, ref, subject, username, policy, ttl_ms, expires_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![
-            crate::auth::token_hash(&token),
-            kind,
-            ask_id,
-            run_id,
-            rf,
-            subject,
-            username,
-            name,
-            ttl_ms,
-            now + ttl_ms
-        ],
+        "INSERT INTO run_token (token_hash, kind, ask_id, run_id, ref, subject, username, ttl_ms, expires_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![crate::auth::token_hash(&token), kind, ask_id, run_id, rf, subject, username, ttl_ms, now + ttl_ms],
     )?;
     Ok(token)
 }
@@ -84,12 +71,11 @@ struct Row {
     rf: String,
     subject: i64,
     username: String,
-    policy: String,
     ttl_ms: i64,
     expires_ms: i64,
 }
 
-/// The principal a run token acts as right now, with its run's tool policy, or why it may not act.
+/// The principal a run token acts as right now, or why it may not act.
 /// A successful use renews the token.
 pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
     let hash = crate::auth::token_hash(token);
@@ -99,7 +85,7 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
         .lock()
         .unwrap()
         .query_row(
-            "SELECT kind, ask_id, run_id, ref, subject, username, policy, ttl_ms, expires_ms FROM run_token WHERE token_hash=?1",
+            "SELECT kind, ask_id, run_id, ref, subject, username, ttl_ms, expires_ms FROM run_token WHERE token_hash=?1",
             [&hash],
             |r| {
                 Ok(Row {
@@ -109,9 +95,8 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
                     rf: r.get(3)?,
                     subject: r.get(4)?,
                     username: r.get(5)?,
-                    policy: r.get(6)?,
-                    ttl_ms: r.get(7)?,
-                    expires_ms: r.get(8)?,
+                    ttl_ms: r.get(6)?,
+                    expires_ms: r.get(7)?,
                 })
             },
         )
@@ -129,7 +114,6 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
     if !crate::ai::profiles::ai_enabled(s) {
         return Err(crate::ai::profiles::AI_DISABLED.into());
     }
-    let policy = TaskToolPolicy::parse(&row.policy).ok_or("run token has an unknown tool policy")?;
     let p = match row.kind.as_str() {
         "ask" => crate::ask::run_principal(s, row.ask_id, row.run_id)?,
         "incident" => {
@@ -156,7 +140,7 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
         .lock()
         .unwrap()
         .execute("UPDATE run_token SET expires_ms=?2 WHERE token_hash=?1", params![hash, now + row.ttl_ms]);
-    Ok(p.with_policy(policy))
+    Ok(p)
 }
 
 /// Ends the tokens of an ask (all its runs, or one run) on `db` (callers hold the store lock).
@@ -226,8 +210,8 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn issue(state: &std::sync::Arc<State>, run: RunRef<'_>, policy: TaskToolPolicy) -> anyhow::Result<Self> {
-        let token = issue(state, run, policy, TTL_MS)?;
+    pub fn issue(state: &std::sync::Arc<State>, run: RunRef<'_>) -> anyhow::Result<Self> {
+        let token = issue(state, run, TTL_MS)?;
         Ok(Held { state: state.clone(), token })
     }
 }
@@ -252,11 +236,18 @@ mod tests {
     #[test]
     fn a_thread_token_acts_as_the_owner_until_its_run_is_canceled_or_the_token_dropped() {
         let s = state();
-        let held = Held::issue(&s, RunRef::Thread { run_id: "run_t1", owner: "alice" }, TaskToolPolicy::Full).unwrap();
+        let held = Held::issue(&s, RunRef::Thread { run_id: "run_t1", owner: "alice" }).unwrap();
         assert!(held.token.starts_with(TOKEN_PREFIX));
         let p = principal(&s, &held.token).unwrap();
         assert_eq!(p.who(), "alice");
-        assert_eq!(p.policy, TaskToolPolicy::Full);
+        let tools: Vec<String> =
+            crate::mcp::tools_for(&s, &p).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let own: Vec<String> =
+            crate::mcp::tools_for(&s, &Principal::user("alice", "operator", s.store.perms_of("operator")))
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect();
+        assert_eq!(tools, own, "a run token offers exactly its role's tools");
 
         // Demoted: the next use carries the new roles.
         s.store.update_user("alice", None, Some("viewer"), None).unwrap();
@@ -274,11 +265,10 @@ mod tests {
     }
 
     #[test]
-    fn a_token_carries_its_policy_expires_idle_and_is_renewed_by_use() {
+    fn a_token_expires_idle_and_is_renewed_by_use() {
         let s = state();
-        let t = issue(&s, RunRef::Thread { run_id: "run_t2", owner: "alice" }, TaskToolPolicy::ReadOnlyAsk, 60_000)
-            .unwrap();
-        assert_eq!(principal(&s, &t).unwrap().policy, TaskToolPolicy::ReadOnlyAsk);
+        let t = issue(&s, RunRef::Thread { run_id: "run_t2", owner: "alice" }, 60_000).unwrap();
+        assert!(principal(&s, &t).is_ok());
         let exp = |s: &State| -> i64 {
             s.store.db.lock().unwrap().query_row("SELECT expires_ms FROM run_token", [], |r| r.get(0)).unwrap()
         };
@@ -289,12 +279,5 @@ mod tests {
         assert!(principal(&s, &t).err().unwrap().contains("expired"));
         sweep(&s.store.db.lock().unwrap(), now_ms());
         assert!(principal(&s, &t).err().unwrap().contains("not valid"));
-    }
-
-    #[test]
-    fn a_policy_a_token_cannot_carry_is_refused_at_issue() {
-        let s = state();
-        let r = issue(&s, RunRef::Thread { run_id: "x", owner: "alice" }, TaskToolPolicy::Categories(&[]), 1_000);
-        assert!(r.is_err());
     }
 }

@@ -308,7 +308,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
     expect(await screen.findByText("Check disk space")).toBeInTheDocument();
-    for (const label of ["Check disk space", "mcp:kim_ai", "Inspect only", "4 turns · 550 tokens · $0.125",
+    for (const label of ["Check disk space", "mcp:kim_ai", "No runs (allowed severity none)", "4 turns · 550 tokens · $0.125",
       "owner inactive", "approval expired"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }

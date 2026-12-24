@@ -14,23 +14,8 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import type { McpTokenRecord } from "../users/ApproverDialog";
+import { AllowedSeverityField, RunAsField, useRunAsTokens } from "./AiRunFields";
 import type { ScheduleDetailResponse, ScheduleRecord } from "./ScheduleDetailPage";
-
-/** Allowed severity choices for an AI schedule; `none` only inspects. */
-const AI_SEVERITIES: readonly { value: string; label: string }[] = [
-  { value: "none", label: "Inspect only (no runs)" },
-  { value: "normal", label: "Normal" },
-  { value: "minor", label: "Minor" },
-  { value: "warning", label: "Warning" },
-  { value: "major", label: "Major" },
-  { value: "critical", label: "Critical" },
-];
-
-/** A token that has not been revoked, is not past its end, and whose owner can still act. */
-function tokenLive(t: McpTokenRecord, now: number): boolean {
-  return !t.revoked && !t.owner_inactive && (t.expires_ms === 0 || now < t.expires_ms);
-}
 
 export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
   ["0 * * * *", "Every hour"],
@@ -137,27 +122,7 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
   const groupsQ = useQuery(actionGroupsQueryOptions);
 
   // MCP tokens the editor may run an AI schedule as: their own, plus admin-issued ones with tokens.manage.
-  const canOwnTokens = me.permissions.includes("tokens.own");
-  const canManageTokens = me.permissions.includes("tokens.manage");
-  const myTokensQ = useQuery({
-    queryKey: ["schedules", "options", "my-tokens"],
-    queryFn: () => api.get<{ tokens: McpTokenRecord[] }>("/api/me/tokens"),
-    enabled: canOwnTokens,
-  });
-  const allTokensQ = useQuery({
-    queryKey: ["schedules", "options", "mcp-tokens"],
-    queryFn: () => api.get<{ tokens: McpTokenRecord[] }>("/api/mcp-tokens"),
-    enabled: canManageTokens,
-  });
-  const runAsTokens = useMemo(() => {
-    const now = Date.now();
-    const out = new Map<string, McpTokenRecord>();
-    for (const t of myTokensQ.data?.tokens ?? []) if (t.owner === me.username) out.set(t.name, t);
-    for (const t of allTokensQ.data?.tokens ?? []) {
-      if (t.owner === me.username || t.owner === "") out.set(t.name, t);
-    }
-    return [...out.values()].filter((t) => tokenLive(t, now));
-  }, [myTokensQ.data, allTokensQ.data, me.username]);
+  const { tokens: runAsTokens, canManageTokens } = useRunAsTokens(me);
 
   const books = booksQ.data?.items ?? [];
   const flows = flowsQ.data?.items ?? [];
@@ -331,47 +296,8 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
                     saw; you are notified only when that changes.
                   </p>
                 </div>
-                <div>
-                  <Label htmlFor="sched-run-as">Run as (MCP token)</Label>
-                  {runAsTokens.length === 0 && !runAs ? (
-                    <p className="text-xs text-[var(--text-muted)] m-0">
-                      No MCP token you may choose. Create one on the{" "}
-                      <a className="font-medium underline" href={canManageTokens ? "#mcp" : "#account"}>
-                        {canManageTokens ? "MCP Tokens" : "Account"}
-                      </a>{" "}
-                      page first.
-                    </p>
-                  ) : (
-                    <Select id="sched-run-as" value={runAs} onChange={(e) => setRunAs(e.target.value)}>
-                      {runAs && !runAsTokens.some((t) => t.name === runAs) ? (
-                        <option value={runAs}>{runAs}</option>
-                      ) : null}
-                      {runAsTokens.map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {t.name} ({t.role})
-                        </option>
-                      ))}
-                    </Select>
-                  )}
-                </div>
-                <div>
-                  <Label htmlFor="sched-ai-max-severity">Allowed severity</Label>
-                  <Select
-                    id="sched-ai-max-severity"
-                    value={aiMaxSeverity}
-                    onChange={(e) => setAiMaxSeverity(e.target.value)}
-                  >
-                    {AI_SEVERITIES.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </Select>
-                  <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                    Runs existing ActionBooks/ActionFlows up to this severity; anything above is refused. Above the
-                    approval-free level the schedule needs approval once.
-                  </p>
-                </div>
+                <RunAsField id="sched-run-as" value={runAs} onChange={setRunAs} tokens={runAsTokens} canManageTokens={canManageTokens} />
+                <AllowedSeverityField id="sched-ai-max-severity" value={aiMaxSeverity} onChange={setAiMaxSeverity} what="schedule" />
               </div>
             ) : kind === "book" ? (
               <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3">

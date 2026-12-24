@@ -29,6 +29,7 @@ use virca_incident::{rules, Alert, Severity};
 use virca_proto::now_ms;
 
 pub(crate) mod actions;
+pub(crate) mod ai_approval;
 pub(crate) mod intake;
 pub(crate) mod lifecycle;
 pub(crate) mod views;
@@ -107,6 +108,21 @@ CREATE TABLE IF NOT EXISTS event_adapter (
   by          TEXT NOT NULL DEFAULT '',
   ms          INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (name, version)
+);
+CREATE TABLE IF NOT EXISTS incident_ai_approval (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule            TEXT NOT NULL,
+  sha256          TEXT NOT NULL,
+  guide           TEXT NOT NULL,
+  run_as          TEXT NOT NULL,
+  ai_max_severity TEXT NOT NULL,
+  status          TEXT NOT NULL,             -- pending | approved | rejected
+  requested_by    TEXT NOT NULL,
+  requested_ms    INTEGER NOT NULL,
+  decided_by      TEXT NOT NULL DEFAULT '',
+  decided_ms      INTEGER NOT NULL DEFAULT 0,
+  note            TEXT NOT NULL DEFAULT '',
+  UNIQUE(rule, sha256)
 );
 CREATE TABLE IF NOT EXISTS incident_rules (
   version     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -763,6 +779,8 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
                 .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{}: notify.to: {}", r.name, e.1)))?;
         }
     }
+    // An AI action's Run-as is a token the editor may choose, as for an AI schedule.
+    ai_approval::check_actions(s, p, &parsed)?;
     let st = store()?;
     let db = st.db.lock().unwrap();
     db.execute(
@@ -771,8 +789,9 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
     )
     .map_err(db_err)?;
     let v = db.last_insert_rowid();
+    let waiting = ai_approval::request_missing(s, &db, p, &parsed);
     s.store.audit(&p.who(), "incident.rules.save", &format!("v{v}"), note, now_ms());
-    Ok(json!({"version": v}))
+    Ok(json!({"version": v, "approvals_requested": waiting}))
 }
 
 fn rules_history(p: &Principal) -> ApiResult<Value> {
@@ -806,6 +825,13 @@ fn revert_rules(s: &State, p: &Principal, version: i64) -> ApiResult<Value> {
 }
 
 // ---- processor setting -------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct DecideBody {
+    approve: bool,
+    #[serde(default)]
+    note: String,
+}
 
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 struct ProcessorSetting {
@@ -1654,6 +1680,13 @@ pub fn routes() -> Router<Arc<State>> {
             }),
         )
         .route("/api/incident-rules/history", get(|a: Auth| async move { rules_history(&(&a).into()).map(Json) }))
+        .route("/api/incident-ai-approvals", get(|a: Auth| async move { ai_approval::list(&(&a).into()).map(Json) }))
+        .route(
+            "/api/incident-ai-approvals/:id/decide",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, Json(b): Json<DecideBody>| async move {
+                ai_approval::decide(&s, &(&a).into(), id, b.approve, &b.note).map(Json)
+            }),
+        )
         .route(
             "/api/incident-rules/revert/:version",
             post(|AxState(s): S, a: Auth, Path(v): Path<i64>| async move { revert_rules(&s, &(&a).into(), v).map(Json) }),
@@ -1953,6 +1986,83 @@ mod tests {
     }
 
     #[test]
+    fn an_ai_action_acts_as_its_run_as_token_within_its_allowed_severity_once_approved() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "[]\n");
+        let tok = |name: &str, owner: &str| {
+            assert!(s.store.add_mcp_token(name, &format!("h_{name}"), "ai-operator", "boss", now_ms()).unwrap());
+            let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == name).unwrap().id;
+            s.store.set_token_owner(id, owner).unwrap();
+        };
+        tok("inc_ai", "boss");
+        let _ = s.store.create_user("someone", "x", "operator", 0);
+        tok("not_mine", "someone");
+        let rule = |run_as: &str, cap: &str| {
+            format!("- name: disk\n  when: {{}}\n  do:\n    - ai: {{guide: \"fix disk\", run_as: {run_as}, ai_max_severity: {cap}}}\n")
+        };
+        // Run-as follows the schedule rules: your own token, or an admin-issued one with tokens.manage.
+        let e = put_rules(&s, &admin, &rule("not_mine", "normal"), "").unwrap_err();
+        assert!(e.1.contains("disk") && e.1.contains("your own MCP tokens"), "{}", e.1);
+        assert!(put_rules(&s, &admin, &rule("inc_ai", "extreme"), "").is_err(), "bad severity");
+
+        // Above the no-approval level: approval asked on save, the action refused until then.
+        let v = put_rules(&s, &admin, &rule("inc_ai", "warning"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["rule"], "disk");
+        let st = STORE.get().unwrap();
+        let spec = r#"{"guide":"fix disk","run_as":"inc_ai","ai_max_severity":"warning"}"#;
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (9,'disk',0,'ai',?1,'g','running',0)",
+                [spec],
+            )
+            .unwrap();
+        let aid = st.db.lock().unwrap().last_insert_rowid();
+        let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
+        assert!(e.contains("waiting for approval"), "{e}");
+        let id = ai_approval::list(&admin).unwrap()["approvals"][0]["id"].as_i64().unwrap();
+        // A viewer cannot decide; boss (admin, self.decide) can.
+        let viewer = Principal::for_test(&s, "vee", "viewer", false);
+        assert_eq!(ai_approval::decide(&s, &viewer, id, true, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        ai_approval::decide(&s, &admin, id, true, "").unwrap();
+
+        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
+        assert_eq!(p.mcp_audit_actor(), "mcp:inc_ai (incident #9, ai agent)");
+        assert_eq!(p.role, "ai-operator", "the token's role");
+        assert!(!p.has("run.approve") && p.perms.decide_max.is_none(), "an incident run never decides");
+        let sev = |x| crate::content::LiveSeverity::for_test(x);
+        assert!(p
+            .severity_cap("b", sev(actionbook::Severity::Warning))
+            .unwrap()
+            .unwrap()
+            .contains("incident rule disk approved up to warning"));
+        let e = p.severity_cap("b", sev(actionbook::Severity::Major)).unwrap_err();
+        assert!(e.1.contains("above this incident rule's allowed severity warning"), "{}", e.1);
+        // Acting as anyone else is refused.
+        assert!(actions::incident_run_principal(&s, aid, "boss", 9).err().unwrap().contains("principal changed"));
+
+        // Changing the cap (or run_as) asks again; the old approval does not cover it.
+        let v = put_rules(&s, &admin, &rule("inc_ai", "major"), "").unwrap();
+        assert_eq!(v["approvals_requested"].as_array().unwrap().len(), 1);
+        // At or below the no-approval level nothing is asked, and `none` starts no runs at all.
+        let v = put_rules(&s, &admin, &rule("inc_ai", "none"), "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty());
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE incident_action SET spec=?2 WHERE id=?1",
+                params![aid, r#"{"guide":"fix disk","run_as":"inc_ai","ai_max_severity":"none"}"#],
+            )
+            .unwrap();
+        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
+        let e = p.severity_cap("b", sev(actionbook::Severity::Normal)).unwrap_err();
+        assert_eq!(e.1, "this incident rule's allowed severity is none: it may not run ActionBooks or ActionFlows");
+    }
+
+    #[test]
     fn the_builtin_agent_rechecks_action_processor_and_principal_before_each_tool() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
@@ -1962,7 +2072,7 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{}','g','running',0)",
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{\"guide\":\"g\"}','g','running',0)",
                 [],
             )
             .unwrap();
@@ -2420,11 +2530,16 @@ mod tests {
         let s = setup();
         let (admin, t0) = fresh(
             &s,
-            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\"}\n",
+            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", ai_max_severity: major}\n",
         );
+        // Allowed severity major is above the no-approval level: approved once, by a person.
+        let pending = ai_approval::list(&admin).unwrap();
+        let id = pending["approvals"][0]["id"].as_i64().expect("approval requested on save");
+        assert_eq!(pending["approvals"][0]["status"], "pending");
+        ai_approval::decide(&s, &admin, id, true, "ok").unwrap();
 
-        // Register a host + actionbook requiring approval (Major > default approval_free_max=Minor)
-        // so `execute` returns `approval_id` and triggers `link_run` into `incident_log`.
+        // Register a host + an actionbook of severity major (above the default no-approval level):
+        // within the rule's cap it starts without a per-run approval, and `link_run` records it.
         let _ = s.store.put_group(
             &crate::groups::ActionGroup {
                 name: "web".into(),
@@ -2526,7 +2641,19 @@ mod tests {
         let rec1 = incident_one(&s, &admin, rows[0].0).unwrap();
         let tl1 = rec1["timeline"].to_string();
         assert!(tl1.contains("ai agent started as boss"), "expected start log: {tl1}");
-        assert!(tl1.contains("execute by the ai agent: approval_id"), "expected link_run in timeline: {tl1}");
+        assert!(tl1.contains("execute by the ai agent: web1 not started"), "expected link_run in timeline: {tl1}");
+        let no_approval: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%incident rule ai_fix approved up to major%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(no_approval, 1, "the cap's rule is recorded");
 
         // Incident #2 for the same group_key (bypass rerun window by advancing created_ms of action 1)
         STORE.get().unwrap().db.lock().unwrap().execute("UPDATE incident_action SET created_ms=0", []).unwrap();
@@ -2545,8 +2672,10 @@ mod tests {
         assert!(tools0.contains(&"get_incident"));
         assert!(tools0.contains(&"execute"));
         assert!(tools0.contains(&"complete_incident"));
-        assert!(!tools0.contains(&"create_function"), "TaskToolPolicy::Incident must exclude ActionAuthor tools");
-        assert!(!tools0.contains(&"get_ask"), "TaskToolPolicy::Incident must exclude Ask tools");
+        // The acting principal's role decides the rest: boss is an admin, so authoring tools are offered too.
+        assert!(tools0.contains(&"create_function"), "the role's tools, no hidden policy");
+        assert!(!tools0.contains(&"get_ask"), "Ask tools need an Ask run");
+        assert!(!tools0.contains(&"approve_run"), "an incident run never decides");
 
         let msgs2 = reqs[2]["messages"].as_array().unwrap();
         assert!(msgs2.len() >= 6, "expected continued group_key history in Incident #2, got {} msgs", msgs2.len());

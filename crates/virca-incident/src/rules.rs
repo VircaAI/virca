@@ -150,11 +150,42 @@ impl NotifyAction {
     }
 }
 
-/// `ai: {guide}`: what the agent should look at and may do, written by a person.
+/// `ai: {guide, run_as?, ai_max_severity?}`: what the agent should look at and may do, written by a
+/// person; the MCP token it acts as (`run_as`, else the incident processor's principal); and the
+/// highest severity of ActionBooks and ActionFlows it may start (`ai_max_severity`, default
+/// `normal`; `none` starts none).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiAction {
     pub guide: String,
+    #[serde(default)]
+    pub run_as: String,
+    #[serde(default)]
+    pub ai_max_severity: String,
+}
+
+/// The allowed severities of an AI action (and an AI schedule).
+pub const AI_SEVERITIES: &[&str] = &["none", "normal", "minor", "warning", "major", "critical"];
+
+impl AiAction {
+    /// `ai_max_severity`, `normal` when not set.
+    pub fn cap(&self) -> String {
+        match self.ai_max_severity.trim() {
+            "" => "normal".into(),
+            v => v.to_ascii_lowercase(),
+        }
+    }
+
+    /// `run_as` as `mcp:<name>`, or "" for the incident processor's principal.
+    pub fn run_as(&self) -> String {
+        let raw = self.run_as.trim();
+        let name = raw.strip_prefix("mcp:").unwrap_or(raw).trim();
+        if name.is_empty() {
+            String::new()
+        } else {
+            format!("mcp:{name}")
+        }
+    }
 }
 
 impl Action {
@@ -272,6 +303,9 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                     serde_json::from_value(v.clone()).map_err(|e| format!("{}: ai needs {{guide}}: {e}", r.name))?;
                 if g.guide.trim().is_empty() {
                     return Err(format!("{}: ai needs a guide: what to look at and what it may do", r.name));
+                }
+                if !AI_SEVERITIES.contains(&g.cap().as_str()) {
+                    return Err(format!("{}: ai_max_severity is one of {}", r.name, AI_SEVERITIES.join(", ")));
                 }
             }
         }

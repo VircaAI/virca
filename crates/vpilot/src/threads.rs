@@ -352,6 +352,8 @@ pub struct RunStart {
     pub run_id: String,
     pub token: String,
     pub actor: String,
+    /// The task prompt VSERV chose for this run (`prompts/get` with exactly this name).
+    pub prompt_id: String,
 }
 
 struct ThreadRunHooks {
@@ -487,7 +489,7 @@ fn spawn_thread_run(
     tokio::spawn(async move {
         let _live = live;
         let client = McpClient::new(mcp, start.token.clone());
-        let begin = match crate::run::start(&client, "work_interactive").await {
+        let begin = match crate::run::start(&client, &start.prompt_id).await {
             Ok(b) => b,
             Err(e) => return fail_run(&s, &run_id, &e.to_string()),
         };

@@ -739,12 +739,9 @@ mod tests {
         let url = format!("http://{}/mcp", l.local_addr().unwrap());
         let app = crate::api::router(s.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-        let held = crate::run_token::Held::issue(
-            &s,
-            crate::run_token::RunRef::Thread { run_id: "run_http", owner: "alice" },
-            crate::mcp::TaskToolPolicy::Full,
-        )
-        .unwrap();
+        let held =
+            crate::run_token::Held::issue(&s, crate::run_token::RunRef::Thread { run_id: "run_http", owner: "alice" })
+                .unwrap();
         let http = Arc::new(vpilot::mcp_http::HttpMcp::new(&url).unwrap());
         let c = vpilot::mcp::McpClient::new(http.clone(), held.token.clone());
         assert!(c.tools_list().await.unwrap().iter().any(|t| t.name == "list_hosts"));
@@ -774,17 +771,14 @@ mod tests {
     #[tokio::test]
     async fn vpilot_reaches_vserv_in_process_with_the_same_checks_as_http() {
         let s = Arc::new(State::for_test());
-        s.store.create_user("alice", "h", "operator", 1).unwrap();
-        let held = crate::run_token::Held::issue(
-            &s,
-            crate::run_token::RunRef::Thread { run_id: "run_ip", owner: "alice" },
-            crate::mcp::TaskToolPolicy::ReadOnlyAsk,
-        )
-        .unwrap();
+        s.store.create_user("vee", "h", "viewer", 1).unwrap();
+        let held =
+            crate::run_token::Held::issue(&s, crate::run_token::RunRef::Thread { run_id: "run_ip", owner: "vee" })
+                .unwrap();
         let c = mcp_client(&s, &held.token);
         let tools = c.tools_list().await.unwrap();
         assert!(tools.iter().any(|t| t.name == "list_hosts"));
-        assert!(!tools.iter().any(|t| t.name == "create_action_group"), "the token's policy applies");
+        assert!(!tools.iter().any(|t| t.name == "create_action_group"), "the run's role applies");
         assert!(!c.call_tool("list_hosts", &json!({})).await.unwrap().is_error);
         let refused = c.call_tool("create_action_group", &json!({"name": "g", "os": "linux"})).await.unwrap();
         assert!(refused.is_error && refused.text.contains("tool_not_allowed"));

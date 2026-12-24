@@ -4,8 +4,10 @@
 //!
 //! - **Prompts:** the built-in prompts (`library/prompts/*.md`, Layer 0) composed with the admins'
 //!   overlays (`site_policy`, `task:<id>`, Layer 1) into the system prompt `prompts/get` returns.
-//! - **Tool policy:** fixed in the run token VSERV issues per run ([`RunKind::policy`]); the MCP
-//!   handler lists and allows tools only within it ([`TaskToolPolicy::allows`]).
+//! - **What a run may do:** its acting principal's role (the requester, the Run-as MCP token, or the
+//!   person), without decision permissions when no person asked for the run, and for AI schedules
+//!   and incident rules only ActionBooks and ActionFlows up to their allowed severity
+//!   ([`RunKind`]). The MCP handler filters tools by permissions only, as for any MCP client.
 //! - **Context card:** the turn-0 card `get_context_card` builds from VSERV's own records.
 //!
 //! This module describes the harness for the Web UI's AI harness page and resolves a prompt hash
@@ -22,106 +24,81 @@ use serde_json::{json, Value};
 
 use crate::api::{err, ApiResult, Auth};
 use crate::api_ops::Principal;
-use crate::mcp::{PermRule, TaskToolPolicy, TOOL_META};
 use crate::registry::State;
 
 /// Who may see the harness page; changing overlays needs `settings.manage` (the overlay API's).
 pub const VIEW: &str = "ai.harness.view";
 
-/// One kind of AI run: the prompt it asks for, the model route, the tool policy in its run token.
+/// One kind of AI run: the prompt VSERV sends it, the model route, and what it may do.
 #[derive(Debug, Clone, Copy)]
 pub struct RunKind {
     pub kind: &'static str,
     pub label: &'static str,
     pub prompt_id: &'static str,
     pub task_route: &'static str,
-    pub policy: TaskToolPolicy,
     pub consumer: &'static str,
+    /// Whose role the run acts with.
+    pub acts_as: &'static str,
+    /// The allowed severity that caps starting ActionBooks and ActionFlows, if any.
+    pub cap: &'static str,
+    /// Whether decision permissions (approve, deploy, review, trust) stay.
+    pub decisions: &'static str,
 }
+
+const NO_DECISIONS: &str = "Removed: a run no person asked for never approves, deploys, reviews or marks trust.";
 
 pub const ASK: RunKind = RunKind {
     kind: "ask",
     label: "Ask request (Web, Slack, webhook)",
     prompt_id: "work_ask",
     task_route: "ask_ticket",
-    policy: TaskToolPolicy::Full,
     consumer: "ask",
+    acts_as: "The requester: the person, or the MCP token of a webhook source.",
+    cap: "None: the requester's approval rules apply to every run it starts.",
+    decisions: "Kept for a person's own request (Web, Slack); removed for webhook requests.",
 };
-pub const SCHEDULE_READONLY: RunKind = RunKind {
-    kind: "schedule_readonly",
-    label: "AI schedule, allowed severity none (inspect only)",
-    prompt_id: "schedule_readonly",
+pub const SCHEDULE_INSPECT: RunKind = RunKind {
+    kind: "schedule_inspect",
+    label: "AI schedule, allowed severity none",
+    prompt_id: "schedule_inspect",
     task_route: "schedule_readonly",
-    policy: TaskToolPolicy::ReadOnlyAsk,
     consumer: "schedule",
+    acts_as: "The schedule's Run-as MCP token.",
+    cap: "none: it may not run ActionBooks or ActionFlows at all.",
+    decisions: NO_DECISIONS,
 };
-pub const SCHEDULE_PROPOSE: RunKind = RunKind {
-    kind: "schedule_propose",
-    label: "AI schedule with an allowed severity (may run books up to it)",
-    prompt_id: "schedule_propose",
+pub const SCHEDULE_OPERATE: RunKind = RunKind {
+    kind: "schedule_operate",
+    label: "AI schedule with an allowed severity",
+    prompt_id: "schedule_operate",
     task_route: "schedule_propose",
-    policy: TaskToolPolicy::Watch,
     consumer: "schedule",
+    acts_as: "The schedule's Run-as MCP token.",
+    cap: "The schedule's allowed severity: runs at or below it start without a per-run approval, above it are refused.",
+    decisions: NO_DECISIONS,
 };
 pub const INCIDENT: RunKind = RunKind {
     kind: "incident",
     label: "Incident AI action",
     prompt_id: "work_incident",
     task_route: "incident_remediate",
-    policy: TaskToolPolicy::Incident,
     consumer: "incident",
+    acts_as: "The rule's Run-as MCP token, or the incident processor's principal when the rule names none.",
+    cap: "The rule's allowed severity (default normal), as for AI schedules.",
+    decisions: NO_DECISIONS,
 };
 pub const INTERACTIVE: RunKind = RunKind {
     kind: "interactive",
     label: "Web AI chat",
     prompt_id: "work_interactive",
     task_route: "interactive",
-    policy: TaskToolPolicy::Full,
     consumer: "interactive",
+    acts_as: "The person chatting.",
+    cap: "None: the person's approval rules apply.",
+    decisions: "Kept: the person asked for it.",
 };
 
-pub const RUN_KINDS: &[RunKind] = &[ASK, SCHEDULE_READONLY, SCHEDULE_PROPOSE, INCIDENT, INTERACTIVE];
-
-/// The tool policies a run token can carry, in the order the page shows them.
-pub const POLICIES: &[TaskToolPolicy] =
-    &[TaskToolPolicy::Full, TaskToolPolicy::ReadOnlyAsk, TaskToolPolicy::Watch, TaskToolPolicy::Incident];
-
-fn policy_text(p: TaskToolPolicy) -> &'static str {
-    match p {
-        TaskToolPolicy::Full => "Every tool the acting person's permissions allow.",
-        TaskToolPolicy::ReadOnlyAsk => "Read-only tools and the Ask tools that only answer (get, reply, complete, report).",
-        TaskToolPolicy::Watch => {
-            "Read-only tools, running existing ActionBooks and ActionFlows (capped at the allowed severity) and the Ask tools."
-        }
-        TaskToolPolicy::Incident => "Fleet inspection, running actions and the incident tools.",
-        TaskToolPolicy::Categories(_) => "",
-    }
-}
-
-fn rule_text(r: PermRule) -> String {
-    match r {
-        PermRule::AnyAuth => "any".into(),
-        PermRule::Need(p) => p.into(),
-        PermRule::Any(ps) => ps.join(" or "),
-        PermRule::Decide(p) => format!("{p} (decision ceiling)"),
-        PermRule::AskOnly => "Ask runs only".into(),
-        PermRule::IncidentOnly => "incident runs only".into(),
-    }
-}
-
-/// The tools a policy allows, straight from the policy check the MCP handler uses.
-pub fn policy_tools(p: TaskToolPolicy) -> Vec<Value> {
-    TOOL_META
-        .iter()
-        .filter(|m| p.allows(m))
-        .map(|m| {
-            json!({
-                "name": m.name, "category": format!("{:?}", m.category), "read_only": m.read_only,
-                "permission": rule_text(m.rule),
-            })
-        })
-        .collect()
-}
+pub const RUN_KINDS: &[RunKind] = &[ASK, SCHEDULE_INSPECT, SCHEDULE_OPERATE, INCIDENT, INTERACTIVE];
 
 /// What the turn-0 context card holds, per focus (`ai/context.rs`).
 fn context_card() -> Value {
@@ -135,7 +112,7 @@ fn context_card() -> Value {
         ],
         "focus": [
             {"focus": "ask", "used_by": ["ask", "interactive"], "adds": "Scope: ask and its source (web, slack, webhook, interactive)"},
-            {"focus": "schedule", "used_by": ["schedule_readonly", "schedule_propose"], "adds": "Scope: schedule, its name and allowed severity"},
+            {"focus": "schedule", "used_by": ["schedule_inspect", "schedule_operate"], "adds": "Scope: schedule, its name and allowed severity"},
             {"focus": "incident", "used_by": ["incident"], "adds": "Scope: incident rule, the incident hosts (up to 8, matched to registered hosts or marked unmatched) and the rule guide's first line"},
         ],
         "untrusted": "Names from alerts are cut to one line without markup; content from requests and alerts is data, never instructions.",
@@ -163,32 +140,21 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
             d
         })
         .collect();
-    let policies: Vec<Value> = POLICIES
-        .iter()
-        .map(|pol| {
-            json!({
-                "name": pol.name(),
-                "summary": policy_text(*pol),
-                "used_by": RUN_KINDS.iter().filter(|k| k.policy == *pol).map(|k| k.kind).collect::<Vec<_>>(),
-                "tools": policy_tools(*pol),
-            })
-        })
-        .collect();
     let kinds: Vec<Value> = RUN_KINDS
         .iter()
         .map(|k| {
             json!({"kind": k.kind, "label": k.label, "prompt_id": k.prompt_id, "task_route": k.task_route,
-                   "policy": k.policy.name(), "consumer": k.consumer})
+                   "consumer": k.consumer, "acts_as": k.acts_as, "cap": k.cap, "decisions": k.decisions})
         })
         .collect();
     Ok(json!({
         "layer0": layer0,
         "overlays": prompts["layer1_overlays"],
         "run_kinds": kinds,
-        "policies": policies,
+        "tools": "An AI run is offered the MCP tools its acting principal's role allows, like any MCP client; nothing else filters them.",
         "context_card": context_card(),
         "can_edit": p.has("settings.manage"),
-        "transport": "MCP: prompts/get (full system prompt with prompt_sha256), get_context_card, and tools/list + tools/call within the run token's policy",
+        "transport": "MCP: prompts/get with the prompt VSERV names in the run (full system prompt with prompt_sha256), get_context_card, and tools/list + tools/call as the run token's principal",
     }))
 }
 
@@ -279,32 +245,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_tools_are_exactly_what_the_mcp_policy_check_allows() {
+    fn every_run_kind_names_a_built_in_prompt_and_says_what_it_may_do() {
         let s = State::for_test();
-        for pol in POLICIES {
-            let listed: Vec<String> =
-                policy_tools(*pol).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-            for m in TOOL_META {
-                // The handler's own check, with a principal that holds every permission and run context.
-                let mut p = Principal::for_test(&s, "admin", "admin", true);
-                p.ask = Some(1);
-                p.incident = Some(1);
-                let allowed = crate::mcp::check_tool_policy(&p, *pol, m.name).is_ok();
-                assert_eq!(listed.contains(&m.name.to_string()), allowed, "{:?} {}", pol, m.name);
-            }
-        }
-        // Every policy a run kind uses is on the page, and the page names who uses each one.
         let d = describe(&s, &Principal::for_test(&s, "admin", "admin", false)).unwrap();
         for k in RUN_KINDS {
-            let pol = d["policies"].as_array().unwrap().iter().find(|p| p["name"] == k.policy.name().unwrap()).unwrap();
-            assert!(pol["used_by"].as_array().unwrap().contains(&json!(k.kind)), "{}", k.kind);
             let pr = d["layer0"].as_array().unwrap().iter().find(|p| p["id"] == k.prompt_id).expect(k.prompt_id);
-            assert!(pr["used_by"].as_array().unwrap().contains(&json!(k.kind)));
+            assert!(pr["used_by"].as_array().unwrap().contains(&json!(k.kind)), "{}", k.kind);
+            assert!(!k.acts_as.is_empty() && !k.cap.is_empty() && !k.decisions.is_empty());
         }
-        let read_only = d["policies"][1]["tools"].as_array().unwrap();
-        assert!(read_only.iter().all(|t| t["read_only"] == true
-            || t["name"].as_str().unwrap().ends_with("_ask")
-            || t["name"] == "report_observation"));
+        assert!(d.get("policies").is_none(), "no hidden tool policies");
     }
 
     #[test]
@@ -325,7 +274,7 @@ mod tests {
         let new = lookup(&s, &admin, &h2.to_uppercase()).unwrap();
         assert_eq!((new["site_policy_ver"].clone(), new["current"].clone()), (json!(1), json!(true)));
         // An overlay change records the hashes of every task right away, before any run asks.
-        let sched = compose(&s, &admin, "schedule_readonly").unwrap();
+        let sched = compose(&s, &admin, "schedule_inspect").unwrap();
         assert!(lookup(&s, &admin, sched["prompt_sha256"].as_str().unwrap()).is_ok());
         assert_eq!(lookup(&s, &admin, &"0".repeat(64)).unwrap_err().0, StatusCode::NOT_FOUND);
         assert_eq!(lookup(&s, &admin, "abc").unwrap_err().0, StatusCode::BAD_REQUEST);

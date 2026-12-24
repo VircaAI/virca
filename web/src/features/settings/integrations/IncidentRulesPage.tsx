@@ -18,6 +18,131 @@ import { FieldError, Input, Label } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
+import { AllowedSeverityField, RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
+
+interface AiApproval {
+  id: number;
+  rule: string;
+  guide: string;
+  run_as: string;
+  ai_max_severity: string;
+  status: "pending" | "approved" | "rejected";
+  requested_by: string;
+  requested_ms: number;
+  decided_by: string;
+}
+
+/** The YAML of one AI action, ready to paste under a rule's `do:`. */
+export function aiActionYaml(guide: string, runAs: string, cap: string): string {
+  const parts = [`guide: ${JSON.stringify(guide.trim() || "What to look at and what it may do.")}`];
+  if (runAs.trim()) parts.push(`run_as: ${runAs.trim()}`);
+  parts.push(`ai_max_severity: ${cap}`);
+  return `    - ai: {${parts.join(", ")}}`;
+}
+
+/** Builds an AI action with the same Run as and Allowed severity choices as an AI schedule. */
+function AiActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: string) => void }) {
+  const { tokens, canManageTokens } = useRunAsTokens(me);
+  const [guide, setGuide] = useState("");
+  const [runAs, setRunAs] = useState("");
+  const [cap, setCap] = useState("normal");
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>AI action</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+            An <code className="font-mono">ai</code> action hands the incident to the AI agent. Like an AI schedule, it acts
+            as a Run-as MCP token (or the incident processor's principal) and may start ActionBooks and ActionFlows only up
+            to its allowed severity.
+          </p>
+        </div>
+      </CardHeader>
+      <CardBody className="grid gap-3 md:grid-cols-3">
+        <div>
+          <Label htmlFor="ai-guide">Guide</Label>
+          <Input id="ai-guide" value={guide} placeholder="Find what fills the disk; clean rotated logs only." onChange={(e) => setGuide(e.target.value)} />
+        </div>
+        <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens}
+          allowEmpty="The incident processor's principal" />
+        <AllowedSeverityField id="ai-max-severity" value={cap} onChange={setCap} what="rule's AI action" />
+        <div className="md:col-span-3 flex flex-wrap items-center gap-2">
+          <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{aiActionYaml(guide, runAs, cap)}</code>
+          <Button size="sm" onClick={() => onInsert(aiActionYaml(guide, runAs, cap))}>Add to the end of the rules</Button>
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
+
+/** AI actions waiting for approval (allowed severity above the approval-free level), and the last decided. */
+export function AiApprovals({ me }: { me: MeResponse }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({
+    queryKey: ["settings", "incident-ai-approvals"],
+    queryFn: () => api.get<{ approvals: AiApproval[] }>("/api/incident-ai-approvals"),
+  });
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const canDecide = me.permissions.includes("run.approve");
+  const rows = q.data?.approvals ?? [];
+  if (rows.length === 0) return null;
+  async function decide(id: number, approve: boolean) {
+    setBusy(id);
+    setError("");
+    try {
+      await api.post(`/api/incident-ai-approvals/${id}/decide`, { approve, note: "" });
+      toast.push(approve ? "AI action approved." : "AI action rejected.", "ok");
+      void qc.invalidateQueries({ queryKey: ["settings", "incident-ai-approvals"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>AI action approvals</CardTitle>
+          <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+            An AI action allowed above the approval-free level runs only once a person approves it; changing its guide,
+            Run as or allowed severity asks again.
+          </p>
+        </div>
+      </CardHeader>
+      <CardBody className="p-0">
+        <FieldError message={error} />
+        <div className="overflow-x-auto" role="region" aria-label="AI action approvals" tabIndex={0}>
+          <table className="virca-table">
+            <thead><tr><th>Rule</th><th>Run as</th><th>Allowed severity</th><th>Guide</th><th>Asked by</th><th>Status</th><th /></tr></thead>
+            <tbody>
+              {rows.map((a) => (
+                <tr key={a.id}>
+                  <td className="font-mono text-xs">{a.rule}</td>
+                  <td>{a.run_as || "incident processor"}</td>
+                  <td>{a.ai_max_severity}</td>
+                  <td className="[overflow-wrap:anywhere]">{a.guide}</td>
+                  <td>{a.requested_by} · {ago(a.requested_ms)}</td>
+                  <td><Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge></td>
+                  <td className="whitespace-nowrap text-right">
+                    {a.status === "pending" && canDecide && (
+                      <>
+                        <Button size="sm" variant="primary" disabled={busy === a.id} onClick={() => void decide(a.id, true)}>Approve</Button>{" "}
+                        <Button size="sm" variant="danger" disabled={busy === a.id} onClick={() => void decide(a.id, false)}>Reject</Button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
 
 interface IncidentRulesResponse {
   version: number;
@@ -67,7 +192,7 @@ const RULE_SYNTAX_EXAMPLE = `- name: disk-full-on-db
   do:
     - notify: {}
     - flow: {name: disk_triage, params: {mode: quick}}
-    - ai: {guide: "Find what fills the disk. Clean only rotated logs older than 7 days."}
+    - ai: {guide: "Find what fills the disk. Clean only rotated logs older than 7 days.", run_as: ops_ai, ai_max_severity: minor}
   continue: false`;
 
 export function IncidentRulesPage({ me }: { me: MeResponse }) {
@@ -195,12 +320,17 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
     setValidationOk(null);
     setDiagnostics([]);
     try {
-      const res = await api.put<{ version: number }>("/api/incident-rules", {
+      const res = await api.put<{ version: number; approvals_requested?: { rule: string }[] }>("/api/incident-rules", {
         yaml,
         note: note.trim(),
       });
       setNote("");
-      toast.push(`Saved incident rules v${res.version}.`, "ok");
+      const asked = res.approvals_requested ?? [];
+      toast.push(
+        `Saved incident rules v${res.version}.${asked.length ? ` Approval asked for the AI action of ${asked.map((a) => a.rule).join(", ")}.` : ""}`,
+        "ok",
+      );
+      void qc.invalidateQueries({ queryKey: ["settings", "incident-ai-approvals"] });
       refreshAll();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save incident rules";
@@ -318,6 +448,9 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
           <FieldError message={procErr} />
         </CardBody>
       </Card>
+
+      <AiApprovals me={me} />
+      {canEdit && <AiActionBuilder me={me} onInsert={(line) => setYaml((y) => `${y.replace(/\s*$/, "")}\n${line}\n`)} />}
 
       <Card>
         <CardHeader>

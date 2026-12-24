@@ -52,12 +52,19 @@ pub struct Principal {
     model: bool,
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
-    /// Tools this principal may call: `Full` for people and MCP tokens; a run token carries the
-    /// policy of the run it was issued for (read-only AI schedule, incident agent).
-    pub policy: crate::mcp::TaskToolPolicy,
-    /// Set for an AI schedule's run: the highest severity it may start (and the schedule's name).
-    /// Above it a run is refused; at or below it, it runs without a per-run approval.
-    pub max_severity: Option<(actionbook::Severity, String)>,
+    /// Set for an AI schedule's or incident rule's run: the highest severity it may start. Above it
+    /// a run is refused; at or below it, it runs without a per-run approval.
+    pub max_severity: Option<SeverityCap>,
+}
+
+/// The allowed severity of an AI schedule or incident rule (`max` None: `none`, no runs at all).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeverityCap {
+    pub max: Option<actionbook::Severity>,
+    /// "AI schedule" or "incident rule".
+    pub owner: &'static str,
+    /// The schedule's or rule's name, for the no-approval record.
+    pub name: String,
 }
 
 impl Principal {
@@ -102,7 +109,6 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            policy: crate::mcp::TaskToolPolicy::Full,
             max_severity: None,
         }
     }
@@ -118,7 +124,6 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            policy: crate::mcp::TaskToolPolicy::Full,
             max_severity: None,
         }
     }
@@ -139,7 +144,6 @@ impl Principal {
             incident: None,
             model: true,
             external_runner: false,
-            policy: crate::mcp::TaskToolPolicy::Full,
             max_severity: None,
         }
     }
@@ -151,8 +155,8 @@ impl Principal {
         self
     }
 
-    /// The same principal, capped at an AI schedule's allowed severity.
-    pub fn with_max_severity(mut self, cap: Option<(actionbook::Severity, String)>) -> Self {
+    /// The same principal, capped at an AI schedule's or incident rule's allowed severity.
+    pub fn with_max_severity(mut self, cap: Option<SeverityCap>) -> Self {
         self.max_severity = cap;
         self
     }
@@ -161,14 +165,20 @@ impl Principal {
     /// returns the rule to record for running it without a per-run approval. `None` when the
     /// principal has no cap (the normal approval rules apply).
     pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
-        let Some((cap, schedule)) = &self.max_severity else { return Ok(None) };
-        if sev.severity() > *cap {
+        let Some(c) = &self.max_severity else { return Ok(None) };
+        let Some(cap) = c.max else {
             return Err(crate::api::err(
                 StatusCode::FORBIDDEN,
-                format!("above this AI schedule's allowed severity {}: {what} is {}", cap.as_str(), sev.as_str()),
+                format!("this {}'s allowed severity is none: it may not run ActionBooks or ActionFlows", c.owner),
+            ));
+        };
+        if sev.severity() > cap {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("above this {}'s allowed severity {}: {what} is {}", c.owner, cap.as_str(), sev.as_str()),
             ));
         }
-        Ok(Some(format!("AI schedule {schedule} approved up to {}", cap.as_str())))
+        Ok(Some(format!("{} {} approved up to {}", c.owner, c.name, cap.as_str())))
     }
 
     /// The same principal, acting in one builtin `ask_run`.
@@ -178,11 +188,6 @@ impl Principal {
     }
 
     /// The same principal, marked as acting for an external runner rather than the built-in AI agent.
-    pub fn with_policy(mut self, policy: crate::mcp::TaskToolPolicy) -> Self {
-        self.policy = policy;
-        self
-    }
-
     pub fn by_external_runner(mut self, external: bool) -> Self {
         self.external_runner = external;
         self
@@ -217,7 +222,6 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            policy: crate::mcp::TaskToolPolicy::Full,
             max_severity: None,
         }
     }

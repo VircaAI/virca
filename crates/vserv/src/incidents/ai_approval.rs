@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Approval of incident AI actions, as for AI schedules: an `ai` action whose allowed severity
+//! (`ai_max_severity`) is above the no-approval level needs a person's approval once, bound to the
+//! SHA-256 of (rule, guide, run_as, ai_max_severity). Saving rules asks for it; changing any of the
+//! four asks again. Until it is approved the action fails with a clear reason; afterwards its runs
+//! up to the cap start without a per-run approval (recorded as `run.no_approval`).
+
+use super::*;
+
+/// The hash an approval is bound to.
+pub(crate) fn action_sha256(rule: &str, a: &rules::AiAction) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [rule, a.guide.trim(), &a.run_as(), &a.cap()] {
+        h.update(part.as_bytes());
+        h.update(b"\0");
+    }
+    hex::encode(h.finalize())
+}
+
+/// Whether the action's allowed severity is above the no-approval level (`none` never is).
+pub(crate) fn needs_approval(s: &State, a: &rules::AiAction) -> bool {
+    crate::schedules::ai_cap(&a.cap()).is_some_and(|c| c > crate::approval::free_max(s))
+}
+
+pub(crate) fn approved(db: &Connection, rule: &str, sha: &str) -> bool {
+    db.query_row(
+        "SELECT 1 FROM incident_ai_approval WHERE rule=?1 AND sha256=?2 AND status='approved'",
+        params![rule, sha],
+        |_| Ok(()),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// After rules are saved: checks each AI action's Run-as for `p` and asks for the approvals that
+/// are missing. Returns the actions waiting for one.
+pub(crate) fn check_actions(s: &State, p: &Principal, parsed: &[rules::Rule]) -> ApiResult<()> {
+    for r in parsed {
+        for a in r.actions.iter().filter_map(|a| a.ai_action()) {
+            let run_as = a.run_as();
+            if !run_as.is_empty() {
+                crate::schedules::check_run_as(s, p, &run_as, &a.cap())
+                    .map_err(|e| err(e.0, format!("{}: {}", r.name, e.1)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn request_missing(s: &State, db: &Connection, p: &Principal, parsed: &[rules::Rule]) -> Vec<Value> {
+    let now = now_ms();
+    let mut out = Vec::new();
+    for r in parsed {
+        for a in r.actions.iter().filter_map(|a| a.ai_action()) {
+            if !needs_approval(s, &a) {
+                continue;
+            }
+            let sha = action_sha256(&r.name, &a);
+            if approved(db, &r.name, &sha) {
+                continue;
+            }
+            let _ = db.execute(
+                "INSERT OR IGNORE INTO incident_ai_approval
+                   (rule, sha256, guide, run_as, ai_max_severity, status, requested_by, requested_ms)
+                 VALUES (?1,?2,?3,?4,?5,'pending',?6,?7)",
+                params![r.name, sha, a.guide.trim(), a.run_as(), a.cap(), p.who(), now],
+            );
+            out.push(json!({"rule": r.name, "ai_max_severity": a.cap(), "run_as": a.run_as()}));
+        }
+    }
+    out
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, i64>(0)?, "rule": r.get::<_, String>(1)?, "sha256": r.get::<_, String>(2)?,
+        "guide": r.get::<_, String>(3)?, "run_as": r.get::<_, String>(4)?, "ai_max_severity": r.get::<_, String>(5)?,
+        "status": r.get::<_, String>(6)?, "requested_by": r.get::<_, String>(7)?, "requested_ms": r.get::<_, i64>(8)?,
+        "decided_by": r.get::<_, String>(9)?, "decided_ms": r.get::<_, i64>(10)?, "note": r.get::<_, String>(11)?,
+    }))
+}
+
+const COLS: &str = "id, rule, sha256, guide, run_as, ai_max_severity, status, requested_by, requested_ms, decided_by, decided_ms, note";
+
+/// `GET /api/incident-ai-approvals`: pending ones first, then the last decided.
+pub(crate) fn list(p: &Principal) -> ApiResult<Value> {
+    p.need("incident.view")?;
+    let st = store()?;
+    let db = st.db.lock().unwrap();
+    let mut q = db
+        .prepare(&format!("SELECT {COLS} FROM incident_ai_approval ORDER BY status='pending' DESC, id DESC LIMIT 100"))
+        .map_err(db_err)?;
+    let rows = q.query_map([], row).map_err(db_err)?.flatten().collect::<Vec<_>>();
+    Ok(json!({"approvals": rows}))
+}
+
+/// `POST /api/incident-ai-approvals/:id/decide`: a person with `run.approve` up to the cap decides;
+/// their own request only with `self.decide`.
+pub(crate) fn decide(s: &State, p: &Principal, id: i64, approve: bool, note: &str) -> ApiResult<Value> {
+    if p.model_driven() {
+        return Err(err(StatusCode::FORBIDDEN, "an incident AI action is approved by a person in the Web UI"));
+    }
+    let st = store()?;
+    let db = st.db.lock().unwrap();
+    let cur = db
+        .query_row(&format!("SELECT {COLS} FROM incident_ai_approval WHERE id=?1"), [id], row)
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no approval {id}")))?;
+    if cur["status"] != "pending" {
+        return Err(err(StatusCode::CONFLICT, format!("already {}", cur["status"].as_str().unwrap_or(""))));
+    }
+    let cap = actionbook::Severity::parse(cur["ai_max_severity"].as_str().unwrap_or("")).unwrap_or_default();
+    if !p.perms.may_decide("run.approve", cap) {
+        return Err(err(StatusCode::FORBIDDEN, format!("deciding needs run.approve up to {}", cap.as_str())));
+    }
+    if cur["requested_by"] == p.who().as_str() && !p.has("self.decide") {
+        return Err(err(StatusCode::FORBIDDEN, "your own request needs self.decide"));
+    }
+    let status = if approve { "approved" } else { "rejected" };
+    db.execute(
+        "UPDATE incident_ai_approval SET status=?2, decided_by=?3, decided_ms=?4, note=?5 WHERE id=?1",
+        params![id, status, p.who(), now_ms(), note.trim()],
+    )
+    .map_err(db_err)?;
+    drop(db);
+    let rule = cur["rule"].as_str().unwrap_or("");
+    s.store.audit(
+        &p.who(),
+        &format!("incident.ai_action.{status}"),
+        rule,
+        &format!("up to {}", cap.as_str()),
+        now_ms(),
+    );
+    Ok(json!({"id": id, "status": status}))
+}

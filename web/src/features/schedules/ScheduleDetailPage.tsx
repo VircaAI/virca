@@ -234,9 +234,9 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   );
 }
 
-/** How an AI schedule's allowed severity reads: `none` only inspects. */
+/** How an AI schedule's allowed severity reads: `none` runs no ActionBook or ActionFlow. */
 export function severityCapLabel(cap: string) {
-  return cap === "none" ? "Inspect only" : `Up to ${cap}`;
+  return cap === "none" ? "No runs (allowed severity none)" : `Up to ${cap}`;
 }
 
 export function AskReference({ value, me }: {

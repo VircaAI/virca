@@ -63,13 +63,13 @@ async fn start_run(s: &Arc<State>, p: &Principal, m: &str, thread_id: &str, mut 
     let token = crate::run_token::issue(
         s,
         crate::run_token::RunRef::Thread { run_id: &run_id, owner: &owner },
-        crate::ai::harness::INTERACTIVE.policy,
         crate::run_token::TTL_MS,
     )?;
     if let Some(o) = body.as_object_mut() {
         o.insert("run_id".into(), json!(run_id));
         o.insert("token".into(), json!(token));
         o.insert("actor".into(), json!(owner));
+        o.insert("prompt_id".into(), json!(crate::ai::harness::INTERACTIVE.prompt_id));
     }
     let r = forward(s, p, m, thread_id, body).await;
     if r.is_err() {
@@ -156,12 +156,12 @@ pub async fn sweep_waiting(s: Arc<State>) -> usize {
         let Ok(token) = crate::run_token::issue(
             &s,
             crate::run_token::RunRef::Thread { run_id: &run_id, owner: &w.owner },
-            crate::ai::harness::INTERACTIVE.policy,
             crate::run_token::TTL_MS,
         ) else {
             continue;
         };
-        let body = json!({"outcome": outcome, "run_id": run_id, "token": token, "actor": w.owner});
+        let body = json!({"outcome": outcome, "run_id": run_id, "token": token, "actor": w.owner,
+                          "prompt_id": crate::ai::harness::INTERACTIVE.prompt_id});
         match call(method::THREAD_RESUME, w.run_id, body).await {
             Ok(raw) if serde_json::from_str::<vpilot::wire::Answer>(&raw).is_ok_and(|a| a.status == 200) => {
                 resumed += 1

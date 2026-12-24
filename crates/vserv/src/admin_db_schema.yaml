@@ -135,7 +135,6 @@ main:
       ref: {"kind": "text", "label": "Ref", "description": "incident_action id or ai_run id"}
       subject: {"kind": "integer", "label": "Incident id"}
       username: {"kind": "text", "label": "Username"}
-      policy: {"kind": "enum", "label": "Tool policy", "values": ["full", "read_only", "incident"]}
       ttl_ms: {"kind": "duration_ms", "label": "Idle lifetime"}
       expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
   ask_run:
@@ -919,6 +918,24 @@ incidents:
       builtin: {"kind": "bool", "label": "Builtin"}
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
+  incident_ai_approval:
+    description: "Approvals of incident AI actions whose allowed severity is above the no-approval level"
+    group: "Incidents"
+    screens: ["#settings/incidentrules"]
+    protected: "approvals: decide them on the Incident rules page"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      rule: {"kind": "text", "label": "Rule"}
+      sha256: {"kind": "readonly", "label": "Sha256", "description": "of rule, guide, run_as and ai_max_severity"}
+      guide: {"kind": "multiline", "label": "Guide"}
+      run_as: {"kind": "text", "label": "Run as"}
+      ai_max_severity: {"kind": "enum", "label": "Allowed severity", "values": ["none", "normal", "minor", "warning", "major", "critical"]}
+      status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
+      requested_by: {"kind": "text", "label": "Requested by"}
+      requested_ms: {"kind": "timestamp_ms", "label": "Requested"}
+      decided_by: {"kind": "text", "label": "Decided by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
+      note: {"kind": "multiline", "label": "Note"}
   incident_rules:
     description: "Incident rule versions (YAML)"
     group: "Incidents"

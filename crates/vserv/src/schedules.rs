@@ -570,7 +570,7 @@ pub(crate) fn ai_cap(v: &str) -> Option<actionbook::Severity> {
 
 /// Whether `p` may choose the MCP token `run_as` (`mcp:<name>`) for an AI schedule: it must be
 /// live, and either their own token or one an admin issued while they hold `tokens.manage`.
-fn check_run_as(s: &State, p: &Principal, run_as: &str, cap: &str) -> ApiResult<()> {
+pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, cap: &str) -> ApiResult<()> {
     let Some(name) = run_as.strip_prefix("mcp:") else {
         return Err(bad("run_as (an MCP token) is required for an AI (ask) schedule"));
     };
@@ -1545,7 +1545,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ask_schedule_overlap_owner_inactive_readonly_policy_fast_routing_and_budget_share() {
+    async fn ask_schedule_overlap_owner_inactive_role_tools_fast_routing_and_budget_share() {
         use std::io::{Read, Write};
 
         crate::secrets::init_for_test();
@@ -1654,16 +1654,14 @@ mod tests {
         crate::ask::run_builtin(s.clone(), claimed).await;
 
         let captured = srv.join().unwrap();
-        // 1. Routed to `fast` profile for `schedule_readonly`.
+        // 1. Routed to `fast` profile for the `schedule_readonly` route (prompt schedule_inspect).
         assert_eq!(captured["model"], "fast-haiku");
-        // 2. ReadOnlyAsk policy excluded mutating tools (`execute`, `create_function`, `wait_ask`).
+        // 2. The Run-as token's role decides the tools; decision tools are never offered to a schedule.
         let tool_names: Vec<&str> =
             captured["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
         assert!(tool_names.contains(&"list_hosts"));
         assert!(tool_names.contains(&"complete_ask"));
-        assert!(!tool_names.contains(&"execute"), "read_only schedule must block execute");
-        assert!(!tool_names.contains(&"create_function"), "read_only schedule must block create_function");
-        assert!(!tool_names.contains(&"wait_ask"), "read_only schedule must block wait_ask");
+        assert!(!tool_names.contains(&"approve_run"), "a schedule never decides");
         // 3. System prompt is static (no <context_card>), Turn-0 User carries <= 4KB <context_card>.
         let sys_content = captured["messages"][0]["content"].as_str().unwrap();
         let user_content = captured["messages"][1]["content"].as_str().unwrap();
@@ -1909,7 +1907,14 @@ mod tests {
         let p = crate::ask::run_principal(&s, ask_id, claim.run_id).unwrap();
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
-        assert_eq!(p.max_severity, Some((actionbook::Severity::Minor, "as_tok".to_string())));
+        assert_eq!(
+            p.max_severity,
+            Some(crate::api_ops::SeverityCap {
+                max: Some(actionbook::Severity::Minor),
+                owner: "AI schedule",
+                name: "as_tok".to_string()
+            })
+        );
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();
 

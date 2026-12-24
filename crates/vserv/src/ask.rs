@@ -430,9 +430,9 @@ pub fn enable_builtin_for_test(s: &State) {
 /// The runner name of the in-process API agent loop.
 pub const BUILTIN_RUNNER: &str = "builtin";
 
-/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry a
-/// server-side tool policy and limits that only the builtin runner enforces, so external runners never
-/// get them.
+/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry an
+/// allowed severity and limits that only the builtin runner enforces, so external runners never get
+/// them.
 fn runner_may_claim(runner: &str, source: &str) -> bool {
     runner == BUILTIN_RUNNER || !source.starts_with("schedule:")
 }
@@ -475,7 +475,7 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
                 continue;
             }
         }
-        // The builtin runner issues its own token with the run's tool policy (see run_builtin).
+        // The builtin runner issues its own token for each run (see run_builtin).
         let token = if runner == BUILTIN_RUNNER {
             String::new()
         } else {
@@ -493,8 +493,8 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
         let run_id = db.last_insert_rowid();
         if !token.is_empty() {
             db.execute(
-                "INSERT INTO run_token (token_hash, kind, ask_id, run_id, username, policy, ttl_ms, expires_ms)
-                 VALUES (?1,'ask',?2,?3,?4,'full',?5,?6)",
+                "INSERT INTO run_token (token_hash, kind, ask_id, run_id, username, ttl_ms, expires_ms)
+                 VALUES (?1,'ask',?2,?3,?4,?5,?6)",
                 params![crate::auth::token_hash(&token), id, run_id, requester, claim_ms, now + claim_ms],
             )?;
         }
@@ -522,14 +522,12 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
             format!("{} is not an active VIRCA user", i.requester)
         }
     })?;
-    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity.
+    // An AI schedule's run may start existing ActionBooks/ActionFlows up to its allowed severity,
+    // and none at all with `none`.
     let cap = if i.source.starts_with("schedule:") {
         let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
-        i.payload
-            .get("ai_max_severity")
-            .and_then(Value::as_str)
-            .and_then(crate::schedules::ai_cap)
-            .map(|c| (c, name.to_string()))
+        let max = i.payload.get("ai_max_severity").and_then(Value::as_str).and_then(crate::schedules::ai_cap);
+        Some(crate::api_ops::SeverityCap { max, owner: "AI schedule", name: name.to_string() })
     } else {
         None
     };
@@ -556,12 +554,18 @@ const DECISION_PERMS: &[&str] = &["run.approve", "deploy.decide", "flow.review",
 pub(crate) fn ask_principal_for_source(s: &State, who: &str, role: &str, source: &str, ask_id: i64) -> Principal {
     let mut perms = s.store.perms_of(role);
     if !RESERVED_SOURCES.contains(&source) {
-        for k in DECISION_PERMS {
-            perms.set.remove(*k);
-        }
-        perms.decide_max = None;
+        strip_decisions(&mut perms);
     }
     Principal::ask_runner(who, role, perms, ask_id)
+}
+
+/// Removes the decision permissions: for every AI run no person asked for (webhook Asks, AI
+/// schedules, incident AI actions).
+pub(crate) fn strip_decisions(perms: &mut crate::perms::Perms) {
+    for k in DECISION_PERMS {
+        perms.set.remove(*k);
+    }
+    perms.decide_max = None;
 }
 
 // ---- replies ---------------------------------------------------------------------
@@ -1378,15 +1382,14 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     let kind = if !is_schedule {
         crate::ai::harness::ASK
     } else if may_run {
-        crate::ai::harness::SCHEDULE_PROPOSE
+        crate::ai::harness::SCHEDULE_OPERATE
     } else {
-        crate::ai::harness::SCHEDULE_READONLY
+        crate::ai::harness::SCHEDULE_INSPECT
     };
-    let (prompt_id, task_route, policy, consumer) = (kind.prompt_id, kind.task_route, kind.policy, kind.consumer);
+    let (prompt_id, task_route, consumer) = (kind.prompt_id, kind.task_route, kind.consumer);
     let token = match crate::run_token::issue(
         &s,
         crate::run_token::RunRef::Ask { ask_id: c.id, run_id: c.run_id, requester: &ask.requester },
-        policy,
         crate::run_token::TTL_MS,
     ) {
         Ok(t) => t,
@@ -2993,7 +2996,7 @@ mod tests {
             let reqs = h.join().unwrap();
             assert_eq!(reqs.len(), 2, "{src}");
             let results = reqs[1].1.to_string();
-            // A schedule's tool policy already hides them; the stripped permissions back it up.
+            // Decision permissions are stripped for every run no person asked for.
             assert!(
                 results.contains("missing permission") || results.contains("tool_not_allowed"),
                 "{src}: decisions refused: {results}"
@@ -3005,10 +3008,11 @@ mod tests {
         }
     }
 
-    /// A read-only AI schedule run by an admin: a write tool the model names anyway (not in its
-    /// tool list) is refused when called, before the handler, and the refusal is audited.
+    /// An AI schedule with allowed severity none, run as an admin: it is offered its role's tools
+    /// (no hidden tool policy); what keeps it from running books is the severity cap, checked when a
+    /// run starts (see `api::tests::book_and_group_execution_preflight...`).
     #[tokio::test]
-    async fn read_only_schedule_ask_refuses_write_tools_at_call_time_even_for_admin() {
+    async fn a_severity_none_schedule_is_offered_its_role_s_tools() {
         use crate::llm::Provider;
         let (base, h) = spawn_mock_llm(2, |turn, _head, _body| {
             if turn == 0 {
@@ -3054,21 +3058,12 @@ mod tests {
         run_builtin(s.clone(), c).await;
         let reqs = h.join().unwrap();
         let listed = reqs[0].1["tools"].to_string();
-        assert!(!listed.contains("\"execute\""), "execute is not listed for a read-only schedule");
+        assert!(listed.contains("\"execute\""), "the admin role's tools are offered");
+        assert!(listed.contains("\"complete_ask\""));
         let results = reqs[1].1.to_string();
-        assert_eq!(results.matches("tool_not_allowed").count(), 3, "all three refused: {results}");
-        assert!(s.store.groups().unwrap().iter().all(|g| g.name != "evil"), "no group created");
-        let refused: Vec<_> = s
-            .store
-            .audit_recent(50)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.action == "mcp.call" && e.detail == "refused")
-            .map(|e| e.target)
-            .collect();
-        for t in ["execute", "create_action_group", "wait_ask"] {
-            assert!(refused.iter().any(|x| x == t), "{t} refusal audited: {refused:?}");
-        }
+        // Not an approval tool: decisions stay stripped for an AI schedule.
+        assert!(!listed.contains("\"approve_run\""), "no decision tools: {listed}");
+        let _ = results;
         assert_eq!(load(&s, ask_id).unwrap().unwrap().status, "done");
     }
 
@@ -3481,7 +3476,7 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO run_token (token_hash, kind, ask_id, username, policy, ttl_ms, expires_ms, run_id) VALUES (?1, 'ask', ?2, 'alice', 'full', 60000, ?3, ?4)",
+                "INSERT INTO run_token (token_hash, kind, ask_id, username, ttl_ms, expires_ms, run_id) VALUES (?1, 'ask', ?2, 'alice', 60000, ?3, ?4)",
                 params![crate::auth::token_hash(&run1.token), id, now_ms() + 60_000, run1.run_id],
             )
             .unwrap();

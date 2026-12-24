@@ -511,7 +511,41 @@ async fn start_ai(s: &Arc<State>) {
     }
 }
 
-pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob> {
+/// The rule, AI action and acting principal (`run_as`, else the incident processor's principal
+/// `processor`) of one queued or running AI action.
+fn ai_setup(st: &Store, aid: i64, processor: &str) -> Option<(String, rules::AiAction, String)> {
+    let (rule, spec): (String, String) = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT rule, spec FROM incident_action WHERE id=?1", [aid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .ok()
+        .flatten()?;
+    let a: rules::AiAction = serde_json::from_str(&spec).ok()?;
+    let who = match a.run_as() {
+        r if r.is_empty() => processor.to_string(),
+        r => r,
+    };
+    Some((rule, a, who))
+}
+
+/// Why the action may not run yet: an allowed severity above the no-approval level not approved.
+fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> Option<String> {
+    if !super::ai_approval::needs_approval(s, a) {
+        return None;
+    }
+    let sha = super::ai_approval::action_sha256(rule, a);
+    if super::ai_approval::approved(&st.db.lock().unwrap(), rule, &sha) {
+        return None;
+    }
+    Some(format!(
+        "waiting for approval: the AI action of rule {rule} may run up to {}, above the no-approval level; a person approves it under Settings > Incident rules",
+        a.cap()
+    ))
+}
+
+pub(super) fn claim_ai(s: &State, c: &Conf, processor: &str, now: i64) -> Option<AiJob> {
     let st = STORE.get()?;
     let (aid, iid, gk): (i64, i64, String) = st
         .db
@@ -524,7 +558,16 @@ pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob
         .ok()
         .flatten()?;
     let inc = load(&st.db.lock().unwrap(), iid)?;
+    let Some((rule, a, who)) = ai_setup(st, aid, processor) else {
+        fail(s, st, aid, &inc, "the AI action's settings cannot be read", now);
+        return None;
+    };
+    let who = who.as_str();
     if let Err(why) = acting(s, who) {
+        fail(s, st, aid, &inc, &why, now);
+        return None;
+    }
+    if let Some(why) = approval_missing(s, st, &rule, &a) {
         fail(s, st, aid, &inc, &why, now);
         return None;
     }
@@ -546,7 +589,8 @@ pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob
         iid,
         "ai",
         &format!(
-            "ai agent started as {who}{}",
+            "ai agent started as {who} (allowed severity {}){}",
+            a.cap(),
             if continuing { " (continuing this group key's conversation)" } else { " (new conversation)" }
         ),
         now,
@@ -574,10 +618,26 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     if !proc_cfg.enabled {
         return Err("the incident processor is off".into());
     }
-    if proc_cfg.principal != who {
-        return Err("the incident processor principal changed".into());
+    let (rule, a, expected) =
+        ai_setup(st, aid, &proc_cfg.principal).ok_or("the AI action's settings cannot be read")?;
+    if expected != who {
+        return Err(format!("the principal changed: this AI action now acts as {expected}, not {who}"));
     }
-    Ok(acting(s, who)?.for_incident(incident_id))
+    if let Some(why) = approval_missing(s, st, &rule, &a) {
+        return Err(why);
+    }
+    Ok(capped_principal(acting(s, who)?, &rule, &a).for_incident(incident_id))
+}
+
+/// An incident run's principal: no decision permissions (no person asked for it), and ActionBooks
+/// and ActionFlows only up to the rule's allowed severity.
+fn capped_principal(mut p: Principal, rule: &str, a: &rules::AiAction) -> Principal {
+    crate::ask::strip_decisions(&mut p.perms);
+    p.with_max_severity(Some(crate::api_ops::SeverityCap {
+        max: crate::schedules::ai_cap(&a.cap()),
+        owner: "incident rule",
+        name: rule.to_string(),
+    }))
 }
 
 pub(super) async fn run_ai(s: &Arc<State>, j: AiJob) {
@@ -595,7 +655,7 @@ async fn run_builtin_ai(
     continuing: bool,
 ) {
     let Some(inc) = load(&st.db.lock().unwrap(), incident_id) else { return };
-    let initial_p = match acting(s, who) {
+    let initial_p = match incident_run_principal(s, aid, who, incident_id) {
         Ok(p) => p.for_incident(incident_id),
         Err(why) => {
             fail(s, st, aid, &inc, &why, now_ms());
@@ -603,19 +663,18 @@ async fn run_builtin_ai(
         }
     };
 
-    let held = match crate::run_token::Held::issue(
-        s,
-        crate::run_token::RunRef::Incident { action_id: aid, incident_id, who },
-        crate::ai::harness::INCIDENT.policy,
-    ) {
-        Ok(h) => h,
-        Err(e) => {
-            fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
-            return;
-        }
-    };
+    let held =
+        match crate::run_token::Held::issue(s, crate::run_token::RunRef::Incident { action_id: aid, incident_id, who })
+        {
+            Ok(h) => h,
+            Err(e) => {
+                fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
+                return;
+            }
+        };
     let inc_data = serde_json::to_string_pretty(&incident_value(&inc)).unwrap_or_default();
     let req = vpilot::runs::RunIncidentReq {
+        prompt_id: crate::ai::harness::INCIDENT.prompt_id.into(),
         action_id: aid,
         incident_id,
         token: held.token.clone(),

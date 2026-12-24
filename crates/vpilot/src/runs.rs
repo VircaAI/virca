@@ -55,7 +55,7 @@ pub struct RunAskReq {
     pub token: String,
     /// The request as the model first sees it (untrusted data), without the context card.
     pub request_text: String,
-    /// Task prompt (`work_ask`, `schedule_readonly`, `schedule_propose`) and route (`ask_ticket`, ...).
+    /// Task prompt VSERV chose (`work_ask`, `schedule_inspect`, `schedule_operate`) and route (`ask_ticket`, ...).
     pub prompt_id: String,
     pub task_route: String,
     /// `ask` or `schedule` (usage and traces are filed under it).
@@ -424,6 +424,8 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
 /// `run.incident`: one AI handling of an incident.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunIncidentReq {
+    /// The task prompt VSERV chose for this run (`prompts/get` with exactly this name).
+    pub prompt_id: String,
     pub action_id: i64,
     pub incident_id: i64,
     pub token: String,
@@ -435,7 +437,7 @@ pub struct RunIncidentReq {
     /// What the model is told this time (start or continue prompt, the incident as untrusted data),
     /// without the context card.
     pub user_text: String,
-    /// The incident processor's principal, filed as requester.
+    /// The principal the handling acts as (the rule's Run-as token or the incident processor), filed as requester.
     pub who: String,
     pub actor: String,
     pub trace_run_id: String,
@@ -450,7 +452,7 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
     let live = state.clone();
     let _live = live.live.start(&r.trace_run_id, &r.who, "");
     let key = format!("inc:{}", r.group_key);
-    let begin = match crate::run::start(&mcp, "work_incident").await {
+    let begin = match crate::run::start(&mcp, &r.prompt_id).await {
         Ok(b) => b,
         Err(e) => {
             return RunResp {
@@ -539,5 +541,46 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
         output_tokens: st.output_tokens,
         cost_micros: st.cost_micros,
         unreported: hooks.unreported.into_inner().unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// An MCP transport that records the prompt names asked for and refuses everything.
+    struct Recorder(Arc<Mutex<Vec<String>>>);
+
+    impl crate::mcp::McpTransport for Recorder {
+        fn send<'a>(
+            &'a self,
+            _token: &'a str,
+            request: serde_json::Value,
+        ) -> virca_ai::BoxFuture<'a, Result<serde_json::Value, crate::mcp::McpError>> {
+            Box::pin(async move {
+                if request["method"] == "prompts/get" {
+                    self.0.lock().unwrap().push(request["params"]["name"].as_str().unwrap_or("").to_string());
+                }
+                Err(crate::mcp::McpError::Transport("recorder".into()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_prompt_vserv_names_is_the_prompt_asked_for() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mcp = McpClient::new(Arc::new(Recorder(seen.clone())), "t");
+        let state = Arc::new(State::for_test());
+        let r = RunIncidentReq {
+            prompt_id: "custom_incident".into(),
+            trace_run_id: "inc_1_1".into(),
+            ..Default::default()
+        };
+        let _ = run_incident(state.clone(), mcp.clone(), r).await;
+        let a =
+            RunAskReq { prompt_id: "schedule_inspect".into(), trace_run_id: "sched_1_1".into(), ..Default::default() };
+        let _ = run_ask(state, mcp, a).await;
+        assert_eq!(*seen.lock().unwrap(), vec!["custom_incident".to_string(), "schedule_inspect".to_string()]);
     }
 }

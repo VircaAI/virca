@@ -34,26 +34,21 @@ interface OverlayVersion {
   note: string;
 }
 
-interface Policy {
-  name: string;
-  summary: string;
-  used_by: string[];
-  tools: { name: string; category: string; read_only: boolean; permission: string }[];
-}
-
 interface RunKind {
   kind: string;
   label: string;
   prompt_id: string;
   task_route: string;
-  policy: string;
+  acts_as: string;
+  cap: string;
+  decisions: string;
 }
 
 export interface Harness {
   layer0: Prompt[];
   overlays: { scope: string; active: OverlayVersion | null }[];
   run_kinds: RunKind[];
-  policies: Policy[];
+  tools: string;
   context_card: {
     max_bytes: number;
     placement: string;
@@ -129,22 +124,20 @@ function PromptsTab({ h }: { h: Harness }) {
           <div>
             <CardTitle>Run kinds</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Which prompt and tool policy each kind of AI run gets. The policy is fixed in the run token VIRCA issues; the
-              agent cannot choose another one.
+              Which prompt VIRCA sends each kind of AI run, and its model route. The agent asks for exactly that prompt.
             </p>
           </div>
         </CardHeader>
         <CardBody className="p-0">
           <div className="overflow-x-auto" role="region" aria-label="Run kinds" tabIndex={0}>
           <table className="virca-table">
-            <thead><tr><th>Run</th><th>Prompt</th><th>Model route</th><th>Tool policy</th></tr></thead>
+            <thead><tr><th>Run</th><th>Prompt</th><th>Model route</th></tr></thead>
             <tbody>
               {h.run_kinds.map((k) => (
                 <tr key={k.kind}>
                   <td>{k.label}</td>
                   <td className="font-mono text-xs">{k.prompt_id}</td>
                   <td className="font-mono text-xs">{k.task_route}</td>
-                  <td><Badge tone="neutral">{k.policy}</Badge></td>
                 </tr>
               ))}
             </tbody>
@@ -372,45 +365,38 @@ function OverlaysTab({ h }: { h: Harness }) {
   );
 }
 
-function PoliciesTab({ h }: { h: Harness }) {
-  const label = (k: string) => h.run_kinds.find((r) => r.kind === k)?.label ?? k;
+function MayDoTab({ h }: { h: Harness }) {
   return (
     <div className="virca-sections">
-      {h.policies.map((p) => (
-        <Card key={p.name}>
-          <CardHeader>
-            <div>
-              <CardTitle className="font-mono">{p.name}</CardTitle>
-              <p className="mt-1 text-xs text-[var(--text-muted)] m-0">{p.summary}</p>
-              <p className="mt-1 text-xs text-[var(--ink-2)] m-0">Used by: {p.used_by.map(label).join("; ") || "no built-in run (external MCP tokens)"}</p>
-            </div>
-            <Badge tone="neutral">{p.tools.length} tools</Badge>
-          </CardHeader>
-          <CardBody className="p-0">
-            <details>
-              <summary className="cursor-pointer px-3 py-2 text-xs">Allowed tools</summary>
-              <div className="overflow-x-auto" role="region" aria-label="Allowed tools" tabIndex={0}>
-              <table className="virca-table">
-                <thead><tr><th>Tool</th><th>Category</th><th>Changes</th><th>Also needs</th></tr></thead>
-                <tbody>
-                  {p.tools.map((t) => (
-                    <tr key={t.name}>
-                      <td className="font-mono text-xs">{t.name}</td>
-                      <td>{t.category}</td>
-                      <td>{t.read_only ? "read-only" : <Badge tone="warn">changes</Badge>}</td>
-                      <td>{t.permission}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table></div>
-            </details>
-          </CardBody>
-        </Card>
-      ))}
-      <p className="m-0 text-xs text-[var(--text-muted)]">
-        A tool is offered only when the policy allows it and the acting person (or token) also holds its permission. The list
-        comes from the same check the MCP handler applies.
-      </p>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>What an AI run may do</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              {h.tools} Two things set the rest: whose role the run acts with, and for AI schedules and incident AI
+              actions the allowed severity of the ActionBooks and ActionFlows it may start.
+            </p>
+          </div>
+        </CardHeader>
+        <CardBody className="p-0">
+          <div className="overflow-x-auto" role="region" aria-label="What each AI run may do" tabIndex={0}>
+            <table className="virca-table">
+              <thead><tr><th>Run</th><th>Acts with the role of</th><th>Allowed severity</th><th>Decisions</th><th>Prompt</th></tr></thead>
+              <tbody>
+                {h.run_kinds.map((k) => (
+                  <tr key={k.kind}>
+                    <td>{k.label}</td>
+                    <td>{k.acts_as}</td>
+                    <td>{k.cap}</td>
+                    <td>{k.decisions}</td>
+                    <td className="font-mono text-xs">{k.prompt_id}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardBody>
+      </Card>
     </div>
   );
 }
@@ -467,8 +453,8 @@ export function AiHarnessPage({ me }: RoutePageProps) {
             <div>
               <CardTitle>AI harness</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                What VIRCA gives any AI agent that works for it: the system prompts, the tools each run may use, and the
-                first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
+                What VIRCA gives any AI agent that works for it: the system prompts, what each run may do (a role and an
+                allowed severity), and the first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
               </p>
             </div>
           </CardHeader>
@@ -486,13 +472,13 @@ export function AiHarnessPage({ me }: RoutePageProps) {
             items={[
               { value: "prompts", label: "Prompts" },
               { value: "overlays", label: "Overlays" },
-              { value: "policies", label: "Tool policies" },
+              { value: "maydo", label: "What a run may do" },
               { value: "context", label: "Context card" },
             ]}
           >
             <TabContent value="prompts" className="mt-3"><PromptsTab h={q.data} /></TabContent>
             <TabContent value="overlays" className="mt-3"><OverlaysTab h={q.data} /></TabContent>
-            <TabContent value="policies" className="mt-3"><PoliciesTab h={q.data} /></TabContent>
+            <TabContent value="maydo" className="mt-3"><MayDoTab h={q.data} /></TabContent>
             <TabContent value="context" className="mt-3"><ContextTab h={q.data} /></TabContent>
           </Tabs>
         )}
