@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if matches!(cli.cmd, Some(Cmd::Version)) {
         println!("{}", virca_proto::about::notice(VERSION_LINE));
+        println!("console-web: {}", if vpilot::console::WEB_EMBEDDED { "embedded" } else { "missing" });
         return Ok(());
     }
     let home = virca_proto::about::default_home("VPILOT_HOME");
@@ -42,7 +43,7 @@ fn main() -> anyhow::Result<()> {
         "VPILOT (vpilot)",
         VERSION,
         &[
-            format!("Pilot API    {listen}"),
+            format!("Pilot API    {listen} (gRPC + console /pilot/ through VSERV)"),
             format!("VSERV MCP    {}", conf.get_or("vserv.mcp.url", "")),
             format!("Home         {}", home.display()),
         ],
@@ -51,7 +52,13 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(target: "boot", version = VERSION, conf = %conf_path.display(), "vpilot starting");
     let keys = home::dir(&conf, &home, "keys.dir", "./keys");
     vpilot::secrets::init(&keys)?;
-    let cert = vpilot::tls::load_or_create(&keys)?;
+    let cert = match (conf.get_or("tls.cert", "").trim(), conf.get_or("tls.key", "").trim()) {
+        ("", "") => vpilot::tls::load_or_create(&keys)?,
+        (c, k) if !c.is_empty() && !k.is_empty() => {
+            vpilot::tls::load_files(&home::dir(&conf, &home, "tls.cert", ""), &home::dir(&conf, &home, "tls.key", ""))?
+        }
+        _ => anyhow::bail!("set both tls.cert and tls.key in {} (or neither)", conf_path.display()),
+    };
     let data_dir = home::dir(&conf, &home, "data.dir", "./pilot-data");
     let store = vpilot::store::Store::open(&data_dir)?;
     let secret = conf.get_or("pilot.secret", "").trim().to_string();
@@ -60,7 +67,9 @@ fn main() -> anyhow::Result<()> {
     let state = std::sync::Arc::new(vpilot::state::State::new(store, data_dir));
     let app = std::sync::Arc::new(vpilot::app::App::new(state.clone(), max));
     let mcp_url = conf.get_or("vserv.mcp.url", "http://127.0.0.1:7801/mcp").trim().to_string();
-    app.set_mcp(std::sync::Arc::new(vpilot::mcp_http::HttpMcp::new(&mcp_url)?));
+    let mcp_ca = conf.get_or("vserv.tls.ca", "").trim().to_string();
+    let mcp_ca = (!mcp_ca.is_empty()).then(|| home::dir(&conf, &home, "vserv.tls.ca", ""));
+    app.set_mcp(std::sync::Arc::new(vpilot::mcp_http::HttpMcp::with_ca(&mcp_url, mcp_ca.as_deref())?));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
         // Budget reservations of calls that died with a previous run of VPILOT, then the stale ones.
@@ -78,7 +87,16 @@ fn main() -> anyhow::Result<()> {
         });
         let listener = tokio::net::TcpListener::bind(&listen).await?;
         tracing::info!(target: "boot", %listen, fingerprint = %cert.fingerprint, "pilot API ready (VSERV pins this certificate)");
-        vpilot::server::serve(listener, &cert, &secret, std::sync::Arc::new(vpilot::app::Pilot(app)), wait_for_stop()).await?;
+        let console = vpilot::console::router(app.clone(), &secret);
+        vpilot::server::serve(
+            listener,
+            &cert,
+            &secret,
+            std::sync::Arc::new(vpilot::app::Pilot(app)),
+            console,
+            wait_for_stop(),
+        )
+        .await?;
         tracing::info!(target: "boot", "vpilot stopped");
         anyhow::Ok(())
     })

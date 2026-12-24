@@ -225,21 +225,10 @@ impl Store {
         Self { db: Mutex::new(db) }
     }
 
-    /// Tests: an AI setting goes to the test VPILOT too (see `test_pilot`).
+    /// Tests: AI settings are VPILOT's; this writes one into the test VPILOT (see `test_pilot`).
     #[cfg(test)]
-    pub(crate) fn mirror_ai_setting(&self, key: &str, value: &str, by: &str, now: i64) {
-        if key.starts_with("llm.")
-            || key.starts_with("ai.route.")
-            || key == "ai.enabled"
-            || key == "ask.wait_timeout_hours"
-        {
-            // A sealed value (an LLM key) is VSERV's sealing; VPILOT seals with its own key.
-            let resealed = value
-                .starts_with("v1:")
-                .then(|| crate::secrets::open(value).ok().and_then(|plain| vpilot::secrets::seal(&plain).ok()))
-                .flatten();
-            let _ = self.test_pilot.store.set_setting(key, resealed.as_deref().unwrap_or(value), by, now);
-        }
+    pub(crate) fn set_pilot_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
+        self.test_pilot.store.set_setting(key, value, by, now)
     }
 
     /// Fingerprint stored for a host ("" when none yet).

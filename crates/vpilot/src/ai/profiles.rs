@@ -83,13 +83,13 @@ pub fn default_tier_for_task(task: &str) -> &'static str {
 
 /// The one "no usable AI API profile" reason, for every AI entry point: Ask, the incident AI,
 /// AI schedules, and ai_ask/ai_struct from ActionBooks (through VGENT) and ActionFlows.
-pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in Settings -> AI";
+pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in VPILOT console -> AI settings";
 /// The one "an admin turned AI off" reason, checked before profiles and budgets everywhere.
-pub const AI_DISABLED: &str = "ai disabled: an admin turned AI off in Settings -> AI";
+pub const AI_DISABLED: &str = "ai disabled: an admin turned AI off in VPILOT console -> AI settings";
 /// Admin switch for every AI entry point (default on).
 pub(crate) const AI_ENABLED: &str = "ai.enabled";
 
-/// Whether an admin left AI on (Settings -> AI).
+/// Whether an admin left AI on (VPILOT console -> AI settings).
 pub fn ai_enabled(s: &State) -> bool {
     setting(s, AI_ENABLED).as_deref() != Some("false")
 }

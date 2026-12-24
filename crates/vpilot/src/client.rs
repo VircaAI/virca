@@ -39,7 +39,10 @@ pub struct Client {
     pub addr: String,
     secret: String,
     pinned: Mutex<Option<String>>,
+    trust: crate::tls::Trust,
     channel: tokio::sync::Mutex<Option<Channel>>,
+    /// Console HTTP client and base URL, made after the certificate is pinned.
+    http: Mutex<Option<(reqwest::Client, String)>>,
     /// Called once with the fingerprint seen on the first connection when none was pinned.
     on_pin: OnPin,
 }
@@ -50,9 +53,37 @@ impl Client {
             addr: addr.to_string(),
             secret: secret.to_string(),
             pinned: Mutex::new(pinned.filter(|p| !p.is_empty())),
+            trust: crate::tls::Trust::Pin,
             channel: tokio::sync::Mutex::new(None),
+            http: Mutex::new(None),
             on_pin,
         }
+    }
+
+    /// Checks VPILOT's certificate against a CA (`pilot.tls.ca`) instead of a pinned fingerprint.
+    pub fn with_trust(mut self, trust: crate::tls::Trust) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    /// The console HTTP client and its base URL (`https://<host>:<port>`). The first use makes a
+    /// pilot API call when nothing is pinned yet, so the certificate is pinned the usual way.
+    pub async fn http(&self) -> Result<(reqwest::Client, String), CallError> {
+        if let Some(h) = self.http.lock().unwrap().clone() {
+            return Ok(h);
+        }
+        if matches!(self.trust, crate::tls::Trust::Pin) && self.pinned().is_none() {
+            self.grpc().await?;
+        }
+        let h = crate::tls::http_client(&self.addr, &self.trust, self.pinned())
+            .map_err(|e| CallError::Unavailable(format!("{}: {e:#}", self.addr)))?;
+        *self.http.lock().unwrap() = Some(h.clone());
+        Ok(h)
+    }
+
+    /// The shared secret, for the console requests VSERV forwards.
+    pub fn secret(&self) -> &str {
+        &self.secret
     }
 
     pub fn pinned(&self) -> Option<String> {
@@ -66,10 +97,10 @@ impl Client {
         }
         let expected = self.pinned();
         let seen = crate::tls::Seen::default();
-        let c = crate::tls::channel(&self.addr, expected.clone(), seen.clone())
+        let c = crate::tls::channel(&self.addr, &self.trust, expected.clone(), seen.clone())
             .await
             .map_err(|e| CallError::Unavailable(format!("{}: {e:#}", self.addr)))?;
-        if expected.is_none() {
+        if expected.is_none() && matches!(self.trust, crate::tls::Trust::Pin) {
             if let Some(fp) = seen.lock().unwrap().clone() {
                 *self.pinned.lock().unwrap() = Some(fp.clone());
                 (self.on_pin)(&self.addr, &fp);

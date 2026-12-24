@@ -1120,7 +1120,7 @@ mod host_builtin_tests {
                     // Default Host::ai answers exactly "ai not configured"; ours names the setting.
                     "ai_ask" | "ai_struct" => {
                         let e = host.ai("ask", "q", &Value::Null).unwrap_err();
-                        assert!(e.starts_with("ai not configured: ") && e.contains("Settings"), "{name}: {e}");
+                        assert!(e.starts_with("ai not configured: ") && e.contains("VPILOT console"), "{name}: {e}");
                     }
                     _ => {
                         let args = vec![Value::str("nohost"), Value::str("nobook")];
@@ -1293,8 +1293,8 @@ mod durable_tests {
         let (base, mock) =
             spawn_mock_llm(1, |_, _, _| (200, provider_text_resp(Provider::OpenAi, "disk is fine", 7, 3)));
         let s = Arc::new(State::for_test());
-        s.store.set_setting("llm.provider", "openai", "t", 1).unwrap();
-        s.store.set_setting("llm.base_url", &base, "t", 1).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "t", 1).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "t", 1).unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ext =
             LiveExt { state: s.clone(), rt: rt.handle().clone(), fw_exid: "fw-ai-1".into(), requester: "alice".into() };

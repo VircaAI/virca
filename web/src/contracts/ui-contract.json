@@ -103,14 +103,12 @@
       "group": "System",
       "items": [
         { "key": "general", "label": "General", "permissions": ["settings.manage"] },
-        { "key": "ai", "label": "AI", "permissions": ["settings.manage"] },
         { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] }
       ]
     }
   ],
   "routeAliases": {
-    "settings/alert": "settings/event",
-    "settings/llm": "settings/ai"
+    "settings/alert": "settings/event"
   },
   "serverDeepLinks": [
     { "link": "approvals", "view": "approvals" },
@@ -161,6 +159,8 @@
     "approvers.manage",
     "settings.propose",
     "settings.manage",
+    "pilot.view",
+    "pilot.manage",
     "lines.manage",
     "notify.self",
     "notify.silence",

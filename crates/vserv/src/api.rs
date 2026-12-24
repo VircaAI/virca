@@ -1239,8 +1239,8 @@ mod tests {
             _ => (200, provider_text_resp(Provider::OpenAi, "you have no hosts yet", 12, 6)),
         });
         let state = Arc::new(State::for_test());
-        state.store.set_setting("llm.provider", "openai", "t", 1).unwrap();
-        state.store.set_setting("llm.base_url", &base, "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.provider", "openai", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.base_url", &base, "t", 1).unwrap();
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
         assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
@@ -1413,10 +1413,11 @@ mod tests {
         assert_eq!(viewer.call("GET", "/api/audit/actions", None).await.0, StatusCode::FORBIDDEN);
     }
 
-    /// Model pickers: the suggested catalog comes with the settings, the live list from the provider,
-    /// both for admins only where a key is involved, and no key ever comes back.
+    /// Model pickers in the VPILOT console (forwarded by VSERV): the suggested catalog comes with the
+    /// settings, the live list from the provider, both for pilot.view / pilot.manage only, and no key
+    /// ever comes back.
     #[tokio::test]
-    async fn llm_model_catalog_and_live_list_over_http() {
+    async fn llm_model_catalog_and_live_list_through_the_vpilot_console() {
         use std::io::{Read, Write};
         crate::secrets::init_for_test();
         let state = Arc::new(State::for_test());
@@ -1428,7 +1429,8 @@ mod tests {
         let mut viewer = Client::new(state.clone(), "127.0.0.1:5001");
         assert_eq!(viewer.login("vee", "password1").await, StatusCode::OK);
 
-        let (st, v) = viewer.call("GET", "/api/settings/llm", None).await;
+        assert_eq!(viewer.call("GET", "/pilot/api/settings", None).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = admin.call("GET", "/pilot/api/settings", None).await;
         assert_eq!(st, StatusCode::OK);
         let defaults = &v["provider_defaults"];
         assert_eq!(defaults["anthropic"]["models"][0], "claude-opus-5-5");
@@ -1450,17 +1452,17 @@ mod tests {
             String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
         });
         let prof = json!({"provider":"openai","model":"gpt-5","base_url": base,"api_key":"sk-http-profile-4242","tier":"strong"});
-        assert_eq!(admin.call("PUT", "/api/ai/profiles/oa", Some(prof)).await.0, StatusCode::OK);
+        assert_eq!(admin.call("PUT", "/pilot/api/profiles/oa", Some(prof)).await.0, StatusCode::OK);
 
         let ask = json!({"profile":"oa"});
-        assert_eq!(viewer.call("POST", "/api/settings/llm/models", Some(ask.clone())).await.0, StatusCode::FORBIDDEN);
-        let (st, v) = admin.call("POST", "/api/settings/llm/models", Some(ask)).await;
+        assert_eq!(viewer.call("POST", "/pilot/api/settings/models", Some(ask.clone())).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = admin.call("POST", "/pilot/api/settings/models", Some(ask)).await;
         assert_eq!(st, StatusCode::OK, "{v}");
         assert_eq!(v, json!({"provider":"openai","models":["gpt-5","gpt-5-mini"],"source":"live"}));
         let req = srv.join().unwrap();
         assert!(req.starts_with("get /v1/models ") && req.contains("authorization: bearer sk-http-profile-4242"));
 
-        let (_, profiles) = admin.call("GET", "/api/ai/profiles", None).await;
+        let (_, profiles) = admin.call("GET", "/pilot/api/profiles", None).await;
         assert!(!profiles.to_string().contains("sk-http-profile"));
         assert_eq!(profiles["profiles"][0]["inherits_default_key"], false);
         assert_eq!(profiles["routes"]["ask_ticket"]["effective_profile"], "oa");
@@ -2356,9 +2358,9 @@ mod tests {
         crate::secrets::init_for_test();
         let state = Arc::new(State::for_test());
         let key = "sk-ant-test-budget-0000000000009876";
-        state.store.set_setting("llm.api_key", &crate::secrets::seal(key).unwrap(), "t", 1).unwrap();
-        state.store.set_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
-        state.store.set_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.api_key", &vpilot::secrets::seal(key).unwrap(), "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
         // Budgets are VPILOT's (here: the one in this process).
         let pilot = &state.store.test_pilot;
         let id = vpilot::ai::reserve_budget(pilot, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
@@ -2538,7 +2540,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
+        assert_eq!(settings_count, 11, "ui-contract.json must declare all 11 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -3875,6 +3877,10 @@ mod tests {
             exc("GET", "/legal/:name", S::OK),
             exc("GET", "/legal/LICENSES/:name", S::OK),
             exc("GET", "/api/health", S::OK),
+            // The VPILOT console: a page load without a session goes to the login page.
+            exc("GET", "/pilot", S::SEE_OTHER),
+            exc("GET", "/pilot/", S::SEE_OTHER),
+            exc("GET", "/pilot/*rest", S::SEE_OTHER),
             exc("GET", "/api/setup", S::OK),
             Exception {
                 body: Some(|| json!({"username": "admin", "password": "password", "code": "wrong-code"})),

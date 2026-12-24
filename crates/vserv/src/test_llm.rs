@@ -76,10 +76,12 @@ where
 }
 
 pub(crate) fn configure_provider(s: &State, prov: crate::llm::Provider, base_url: &str) {
-    s.store.set_setting("llm.provider", prov.as_str(), "admin", 1).unwrap();
-    s.store.set_setting("llm.model", prov.default_model(), "admin", 1).unwrap();
-    s.store.set_setting("llm.base_url", base_url, "admin", 1).unwrap();
-    s.store.set_setting("llm.api_key", &crate::secrets::seal("sk-test-0000000000001234").unwrap(), "admin", 1).unwrap();
+    s.store.set_pilot_setting("llm.provider", prov.as_str(), "admin", 1).unwrap();
+    s.store.set_pilot_setting("llm.model", prov.default_model(), "admin", 1).unwrap();
+    s.store.set_pilot_setting("llm.base_url", base_url, "admin", 1).unwrap();
+    s.store
+        .set_pilot_setting("llm.api_key", &vpilot::secrets::seal("sk-test-0000000000001234").unwrap(), "admin", 1)
+        .unwrap();
 }
 
 pub(crate) fn provider_tool_calls_resp(

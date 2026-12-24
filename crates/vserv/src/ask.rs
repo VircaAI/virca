@@ -423,7 +423,7 @@ pub fn enable_builtin_for_test(s: &State) {
         ..Default::default()
     };
     crate::ai::profiles::upsert_profile(s, &admin, "local", &b).unwrap();
-    s.store.set_setting("ai.route.ask_ticket", "local", "t", 1).unwrap();
+    s.store.set_pilot_setting("ai.route.ask_ticket", "local", "t", 1).unwrap();
     assert!(runner_available(s));
 }
 
@@ -2067,7 +2067,7 @@ mod tests {
         let v = runner_view(&s).await;
         assert_eq!((v["configured"].as_bool(), v["provider"].as_str()), (Some(false), Some("anthropic")));
         assert!(!runner_available(&s), "requests are not taken (nor claimed) for a route that cannot run");
-        s.store.set_setting("ai.route.ask_ticket", "quick", "t", 1).unwrap();
+        s.store.set_pilot_setting("ai.route.ask_ticket", "quick", "t", 1).unwrap();
         let v = runner_view(&s).await;
         assert_eq!(v["configured"], true);
         assert!(runner_available(&s));
@@ -2080,7 +2080,7 @@ mod tests {
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let e = require_ai(&s).unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(e.1.contains("Settings -> AI"), "{}", e.1);
+        assert!(e.1.contains("VPILOT console -> AI settings"), "{}", e.1);
         assert_eq!(runner_view(&s).await["error"], json!(crate::ai::profiles::AI_NOT_CONFIGURED));
         // A request queued before the profile went away fails with the reason instead of waiting.
         let (id, _) = create(
@@ -2121,7 +2121,7 @@ mod tests {
             },
         )
         .unwrap();
-        s.store.set_setting("ai.enabled", "false", "t", 1).unwrap();
+        s.store.set_pilot_setting("ai.enabled", "false", "t", 1).unwrap();
         let e = require_ai(&s).unwrap_err();
         assert_eq!((e.0, e.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, crate::ai::profiles::AI_DISABLED));
         assert!(!runner_available(&s));
@@ -2593,7 +2593,7 @@ mod tests {
     fn sweep_enforces_wait_timeout_hours_and_checkpoint_retention() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 1).unwrap();
-        s.store.set_setting("ask.wait_timeout_hours", "1", "admin", 1).unwrap();
+        s.store.set_pilot_setting("ask.wait_timeout_hours", "1", "admin", 1).unwrap();
 
         let (id1, _) = create(
             &s,
@@ -2678,7 +2678,7 @@ mod tests {
         });
 
         let s = setup_builtin_state(Provider::Anthropic, &base);
-        s.store.set_setting("llm.ask.max_turns", "1", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.ask.max_turns", "1", "admin", 1).unwrap();
         let (ask_id, _) = create(
             &s,
             NewRequest {
@@ -2736,7 +2736,7 @@ mod tests {
 
         let s = setup_builtin_state(Provider::Anthropic, &base);
         // Allow Turn 1 (~6k estimated tokens), block Turn 2 once Turn 1 settles at 15,000 tokens.
-        s.store.set_setting("llm.daily.max_tokens", "20000", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.daily.max_tokens", "20000", "admin", 1).unwrap();
         let (ask_id, _) = create(
             &s,
             NewRequest {
@@ -2760,7 +2760,7 @@ mod tests {
         assert_eq!(ck.turns, 1);
 
         // Raise budget and reopen -> checkpoint must be preserved for failed asks.
-        s.store.set_setting("llm.daily.max_tokens", "2000000", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.daily.max_tokens", "2000000", "admin", 1).unwrap();
         let admin_p = Principal::for_test(&s, "admin", "admin", false);
         reopen(&s, &admin_p, ask_id).unwrap();
         assert!(load_checkpoint(&s, ask_id).unwrap().is_some());

@@ -69,6 +69,7 @@ impl App {
             })
             .collect();
         AiInfo {
+            ai_enabled: profiles::ai_enabled(s),
             configured: ai::configured(s),
             shared_configured: profiles::shared_configured(s),
             routes,
@@ -101,7 +102,8 @@ impl App {
         Ok(Slot(&self.running))
     }
 
-    async fn settings(&self, m: &str, c: Caller) -> Answer {
+    /// Settings, profiles, routes, traces and Web AI chat calls for a person (pilot API and console).
+    pub(crate) async fn settings(&self, m: &str, c: Caller) -> Answer {
         let s = self.state.clone();
         let p = c.caller;
         let r: ApiResult<Value> = match m {
@@ -158,6 +160,10 @@ impl App {
             }
             method::TRACE_GET => ai::trace_store::get_run_trace(&s, &p, &c.name),
             method::TRACE_EXPORT => ai::trace_store::export_run_eval(&s, &p, &c.name),
+            method::TRACE_LIST => match serde_json::from_value(c.body) {
+                Ok(q) => ai::trace_store::list_runs(&s, &p, &q),
+                Err(e) => return bad(e),
+            },
             _ => return Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") },
         };
         match r {

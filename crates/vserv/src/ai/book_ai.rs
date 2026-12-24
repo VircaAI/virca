@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(r.error, crate::ai::profiles::AI_NOT_CONFIGURED, "the same reason as Ask and the incident AI");
         // With AI turned off the switch answers first, even once a profile exists.
         crate::ask::enable_builtin_for_test(&s);
-        s.store.set_setting("ai.enabled", "false", "t", 1).unwrap();
+        s.store.set_pilot_setting("ai.enabled", "false", "t", 1).unwrap();
         let req = virca_proto::msg::AiRequest {
             br_exid: "br-ai-1".into(),
             kind: "struct".into(),
@@ -139,10 +139,12 @@ mod tests {
             c.write_all(resp.as_bytes()).unwrap();
         });
         let s = Arc::new(State::for_test());
-        s.store.set_setting("llm.provider", "anthropic", "t", 1).unwrap();
-        s.store.set_setting("llm.model", "claude-opus-5-5", "t", 1).unwrap();
-        s.store.set_setting("llm.base_url", &base, "t", 1).unwrap();
-        s.store.set_setting("llm.api_key", &crate::secrets::seal("sk-test-0000000000001234").unwrap(), "t", 1).unwrap();
+        s.store.set_pilot_setting("llm.provider", "anthropic", "t", 1).unwrap();
+        s.store.set_pilot_setting("llm.model", "claude-opus-5-5", "t", 1).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "t", 1).unwrap();
+        s.store
+            .set_pilot_setting("llm.api_key", &vpilot::secrets::seal("sk-test-0000000000001234").unwrap(), "t", 1)
+            .unwrap();
         let nb = crate::repo::NewBook {
             kind: "book",
             name: "ai_book",

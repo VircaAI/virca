@@ -31,20 +31,11 @@ struct Service {
     handler: Arc<dyn Handler>,
 }
 
-/// Constant-time comparison, so the secret is not guessed byte by byte from timing.
-fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 impl Service {
     #[allow(clippy::result_large_err)] // tonic::Status is what the gRPC handlers answer
     fn check<T>(&self, req: &Request<T>) -> Result<(), Status> {
         let sent = req.metadata().get(SECRET_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("");
-        if self.secret.is_empty() || !same(sent, &self.secret) {
+        if self.secret.is_empty() || !crate::console::same(sent, &self.secret) {
             return Err(Status::unauthenticated("pilot.secret does not match"));
         }
         Ok(())
@@ -69,21 +60,26 @@ impl Pilot for Service {
     }
 }
 
-/// Serves the pilot API on `listener` over TLS until `stop` resolves.
+/// Serves the pilot API (gRPC) and the console (`console`, plain HTTP/1.1 or HTTP/2: every request
+/// that is not a pilot API call) on `listener` over TLS until `stop` resolves.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     cert: &crate::tls::Cert,
     secret: &str,
     handler: Arc<dyn Handler>,
+    console: axum::Router,
     stop: impl std::future::Future<Output = ()> + Send,
 ) -> anyhow::Result<()> {
     let incoming = crate::tls::incoming(listener, cert)?;
     let svc = PilotServer::new(Service { secret: secret.to_string(), handler })
         .max_decoding_message_size(32 << 20)
         .max_encoding_message_size(32 << 20);
+    // gRPC answers its own paths; everything else goes to the console, which checks the secret too.
+    let routes = tonic::service::Routes::new(svc).into_axum_router().fallback_service(console);
     tonic::transport::Server::builder()
+        .accept_http1(true)
         .http2_keepalive_interval(Some(std::time::Duration::from_secs(15)))
-        .add_service(svc)
+        .add_routes(tonic::service::Routes::from(routes))
         .serve_with_incoming_shutdown(incoming, stop)
         .await?;
     Ok(())

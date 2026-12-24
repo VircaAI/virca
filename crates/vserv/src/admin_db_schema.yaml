@@ -759,7 +759,7 @@ main:
   llm_usage:
     description: "LLM token and cost usage and reservations"
     group: "AI"
-    screens: ["#settings/llm"]
+    screens: ["#ask"]
     columns:
       id: {"kind": "id", "label": "Id"}
       day: {"kind": "text", "label": "Day"}
@@ -781,7 +781,7 @@ main:
   ai_prompt_overlay:
     description: "Admin edits layered on built-in prompts"
     group: "AI"
-    screens: ["#settings/ai"]
+    screens: ["#ask"]
     columns:
       id: {"kind": "id", "label": "Id"}
       scope: {"kind": "text", "label": "Scope"}
@@ -794,7 +794,7 @@ main:
   ai_profile:
     description: "LLM provider profiles"
     group: "AI"
-    screens: ["#settings/llm", "#settings/ai"]
+    screens: ["#ask"]
     columns:
       name: {"kind": "text", "label": "Name"}
       provider: {"kind": "text", "label": "Provider"}

@@ -24,8 +24,16 @@ const CONF_TEMPLATE: &str = r#"# ===============================================
 # To serve a VSERV on another host, use an interface address and keep the port closed to others.
 listen=127.0.0.1:7802
 
-# VSERV's MCP endpoint (its Web UI address + /mcp).
+# VSERV's MCP endpoint (its Web UI address + /mcp). For an https:// address (a proxy in front of
+# VSERV) signed by a private CA, name the CA file (PEM) in vserv.tls.ca.
 vserv.mcp.url=http://127.0.0.1:7801/mcp
+vserv.tls.ca=
+
+# The port above always speaks TLS: the pilot API (gRPC) and the VPILOT console VSERV forwards at
+# /pilot/. Empty: a self-signed certificate is made in keys/pilot-grpc.* on first start and VSERV pins
+# its fingerprint. To use your own certificate (VSERV then checks it with pilot.tls.ca), set both.
+tls.cert=
+tls.key=
 
 # Shared secret VSERV sends with every pilot API call. Generated on first start. A VSERV in the same
 # home reads it from here; a VSERV elsewhere needs the same value as pilot.secret in its vserv.conf.

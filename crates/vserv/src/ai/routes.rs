@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! AI HTTP API of the Web UI.
 //!
-//! - **Settings** (`/api/settings/llm*`, `/api/ai/profiles*`, `/api/ai/routes`): VPILOT keeps them.
-//!   VSERV authenticates the person, passes their name and permissions to VPILOT (which checks them
-//!   again) and records the change in its audit log. Only the admin switch `ai_enabled` is VSERV's.
+//! - **AI settings** (keys, profiles, routes, budgets, the AI switch) are VPILOT's and changed in the
+//!   VPILOT console (`/pilot/`, forwarded by [`crate::pilot_host`]); VSERV has no endpoint for them.
 //! - Prompts are VSERV's. Web AI chat ([`crate::ai::threads`]) and run traces are VPILOT's, served
 //!   through VSERV.
 
@@ -16,7 +15,6 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use virca_proto::now_ms;
 use virca_proto::pilot::method;
 
 use crate::api::{err, ApiResult, Auth};
@@ -53,96 +51,27 @@ async fn forward(s: &State, p: &Principal, m: &str, name: &str, body: Value) -> 
     }
 }
 
-/// After a change: fresh summary, and queued requests may now run.
-async fn changed(s: &State, p: &Principal, what: &str) {
-    crate::ai::profiles::refresh(s).await;
-    s.store.audit(&p.who(), "ai.settings", what, "", now_ms());
-    crate::ask::wake();
-}
-
-/// Settings as shown to people (never a key), with VSERV's own `ai_enabled`.
-pub async fn view(s: &State, p: &Principal) -> ApiResult<Value> {
+/// `GET /api/ai/status`: what VSERV's screens show about AI (the switch, which kinds of work can
+/// run), from the cached VPILOT summary. Settings themselves are in the VPILOT console.
+pub fn status(s: &State, p: &Principal) -> ApiResult<Value> {
     p.need("view")?;
-    let mut v = match forward(s, p, method::SETTINGS_VIEW, "", Value::Null).await {
-        Ok(v) => v,
-        Err(e) if e.0 == StatusCode::SERVICE_UNAVAILABLE => json!({"configured": false, "pilot_error": e.1}),
-        Err(e) => return Err(e),
-    };
-    v["ai_enabled"] = json!(crate::ai::profiles::ai_enabled(s));
-    Ok(v)
-}
-
-/// Changes settings: `ai_enabled` here, the rest in VPILOT.
-pub async fn update(s: &State, p: &Principal, mut body: Value) -> ApiResult<Value> {
-    p.need("settings.manage")?;
-    if let Some(on) = body.as_object_mut().and_then(|o| o.remove("ai_enabled")) {
-        let on = on.as_bool().ok_or_else(|| err(StatusCode::BAD_REQUEST, "ai_enabled must be true or false"))?;
-        s.store.set_setting(crate::ai::profiles::AI_ENABLED, &on.to_string(), &p.who(), now_ms())?;
-        s.store.audit(&p.who(), "ai.enabled", "llm", if on { "on" } else { "off" }, now_ms());
-    }
-    if body.as_object().is_some_and(|o| !o.is_empty()) {
-        forward(s, p, method::SETTINGS_UPDATE, "", body).await?;
-    }
-    changed(s, p, "llm").await;
-    view(s, p).await
+    let info = crate::ai::profiles::info(s);
+    let ready = |task: &str| info.as_ref().is_some_and(|i| i.routes.get(task).is_some_and(|r| r.ready));
+    Ok(json!({
+        "reachable": info.is_some(),
+        "ai_enabled": crate::ai::profiles::ai_enabled(s),
+        "configured": info.as_ref().is_some_and(|i| i.configured),
+        "ask_configured": ready("ask_ticket"),
+        "incident_configured": ready("incident_remediate"),
+        "schedule_read_only_configured": ready("schedule_readonly"),
+        "schedule_propose_configured": ready("schedule_propose"),
+    }))
 }
 
 pub fn routes() -> Router<Arc<State>> {
     type S = AxState<Arc<State>>;
     Router::new()
-        .route(
-            "/api/settings/llm",
-            get(|AxState(s): S, a: Auth| async move { view(&s, &(&a).into()).await.map(Json) })
-                .put(|AxState(s): S, a: Auth, Json(b): Json<Value>| async move {
-                    update(&s, &(&a).into(), b).await.map(Json)
-                }),
-        )
-        .route(
-            "/api/settings/llm/test",
-            post(|AxState(s): S, a: Auth, b: Option<Json<Value>>| async move {
-                let p: Principal = (&a).into();
-                let body = b.map(|j| j.0).unwrap_or_else(|| json!({}));
-                forward(&s, &p, method::SETTINGS_TEST, "", body).await.map(Json)
-            }),
-        )
-        .route(
-            "/api/settings/llm/models",
-            post(|AxState(s): S, a: Auth, b: Option<Json<Value>>| async move {
-                let p: Principal = (&a).into();
-                let body = b.map(|j| j.0).unwrap_or_else(|| json!({}));
-                forward(&s, &p, method::SETTINGS_MODELS, "", body).await.map(Json)
-            }),
-        )
-        .route(
-            "/api/ai/profiles",
-            get(|AxState(s): S, a: Auth| async move {
-                forward(&s, &(&a).into(), method::PROFILES_LIST, "", Value::Null).await.map(Json)
-            }),
-        )
-        .route(
-            "/api/ai/profiles/:name",
-            put(|AxState(s): S, a: Auth, Path(name): Path<String>, Json(b): Json<Value>| async move {
-                let p: Principal = (&a).into();
-                let v = forward(&s, &p, method::PROFILES_UPSERT, &name, b).await?;
-                changed(&s, &p, &format!("profile:{name}")).await;
-                Ok::<_, crate::api::ApiError>(Json(v))
-            })
-            .delete(|AxState(s): S, a: Auth, Path(name): Path<String>| async move {
-                let p: Principal = (&a).into();
-                let v = forward(&s, &p, method::PROFILES_DELETE, &name, Value::Null).await?;
-                changed(&s, &p, &format!("profile:{name}")).await;
-                Ok::<_, crate::api::ApiError>(Json(v))
-            }),
-        )
-        .route(
-            "/api/ai/routes",
-            put(|AxState(s): S, a: Auth, Json(b): Json<Value>| async move {
-                let p: Principal = (&a).into();
-                let v = forward(&s, &p, method::ROUTES_UPDATE, "", b).await?;
-                changed(&s, &p, "routes").await;
-                Ok::<_, crate::api::ApiError>(Json(v))
-            }),
-        )
+        .route("/api/ai/status", get(|AxState(s): S, a: Auth| async move { status(&s, &(&a).into()).map(Json) }))
         .route(
             "/api/ai/prompts",
             get(|AxState(s): S, a: Auth| async move {

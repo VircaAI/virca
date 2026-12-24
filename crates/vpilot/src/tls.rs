@@ -63,6 +63,17 @@ pub fn load_or_create(keys_dir: &Path) -> anyhow::Result<Cert> {
     Ok(Cert { cert_pem, key_pem, fingerprint })
 }
 
+/// A certificate and key the operator gave (`tls.cert` / `tls.key` in vpilot.conf), for VSERVs that
+/// check it against a CA (`pilot.tls.ca`) instead of pinning the fingerprint.
+pub fn load_files(cert: &Path, key: &Path) -> anyhow::Result<Cert> {
+    let cert_pem = std::fs::read_to_string(cert).map_err(|e| anyhow::anyhow!("tls.cert {}: {e}", cert.display()))?;
+    let key_pem = std::fs::read_to_string(key).map_err(|e| anyhow::anyhow!("tls.key {}: {e}", key.display()))?;
+    let der = CertificateDer::from_pem_slice(cert_pem.as_bytes())?;
+    PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
+    let fingerprint = hex::encode(Sha256::digest(der.as_ref()));
+    Ok(Cert { cert_pem, key_pem, fingerprint })
+}
+
 fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
@@ -117,7 +128,8 @@ pub fn incoming(listener: TcpListener, cert: &Cert) -> anyhow::Result<ReceiverSt
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
-    cfg.alpn_protocols = vec![b"h2".to_vec()];
+    // h2 for the pilot API, http/1.1 for the console VSERV forwards.
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
     let (tx, rx) = tokio::sync::mpsc::channel(64);
     tokio::spawn(async move {
@@ -201,32 +213,116 @@ impl ServerCertVerifier for PinVerifier {
     }
 }
 
-/// A gRPC channel to VPILOT at `addr` over TLS with `expected` pinned (None: accept and report the
-/// fingerprint in `seen`, for the first connection).
-pub async fn channel(addr: &str, expected: Option<String>, seen: Seen) -> anyhow::Result<tonic::transport::Channel> {
+/// How VSERV trusts a VPILOT's certificate.
+#[derive(Clone, Default)]
+pub enum Trust {
+    /// By SHA-256 fingerprint (`pilot.tls.fingerprint`); None accepts the first one and reports it.
+    #[default]
+    Pin,
+    /// By a CA (`pilot.tls.ca`): the certificate must chain to it and name the address's host.
+    Ca(Arc<rustls::RootCertStore>),
+}
+
+/// Reads a PEM CA file for [`Trust::Ca`].
+pub fn load_ca(path: &Path) -> anyhow::Result<Trust> {
+    let pem = std::fs::read(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    let mut roots = rustls::RootCertStore::empty();
+    for c in CertificateDer::pem_slice_iter(&pem) {
+        roots.add(c?)?;
+    }
+    anyhow::ensure!(!roots.is_empty(), "{} holds no certificate", path.display());
+    Ok(Trust::Ca(Arc::new(roots)))
+}
+
+/// `host:port` without an `https://` prefix (pilot.addrs may carry one).
+pub fn bare_addr(addr: &str) -> &str {
+    addr.trim().trim_start_matches("https://").trim_end_matches('/')
+}
+
+fn client_config(
+    addr: &str,
+    trust: &Trust,
+    expected: Option<String>,
+    seen: Seen,
+    alpn: &[u8],
+) -> anyhow::Result<(rustls::ClientConfig, ServerName<'static>)> {
     let provider = Arc::new(ring_provider());
-    let mut cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinVerifier { expected, seen, provider }))
-        .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"h2".to_vec()];
+    let builder =
+        rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions()?;
+    let (mut cfg, name) = match trust {
+        Trust::Pin => (
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinVerifier { expected, seen, provider }))
+                .with_no_client_auth(),
+            ServerName::try_from("vpilot").expect("static name").to_owned(),
+        ),
+        Trust::Ca(roots) => {
+            let host = bare_addr(addr).rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
+            let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+            (
+                builder.with_root_certificates(roots.clone()).with_no_client_auth(),
+                ServerName::try_from(host).map_err(|e| anyhow::anyhow!("{addr}: {e}"))?,
+            )
+        }
+    };
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    Ok((cfg, name))
+}
+
+/// A gRPC channel to VPILOT at `addr` over TLS with `expected` pinned (None: accept and report the
+/// fingerprint in `seen`, for the first connection), or checked against a CA.
+pub async fn channel(
+    addr: &str,
+    trust: &Trust,
+    expected: Option<String>,
+    seen: Seen,
+) -> anyhow::Result<tonic::transport::Channel> {
+    let (cfg, name) = client_config(addr, trust, expected, seen, b"h2")?;
     let tls = tokio_rustls::TlsConnector::from(Arc::new(cfg));
-    let target = addr.to_string();
+    let target = bare_addr(addr).to_string();
     let connector = tower::service_fn(move |_uri: tonic::transport::Uri| {
-        let (tls, target) = (tls.clone(), target.clone());
+        let (tls, target, name) = (tls.clone(), target.clone(), name.clone());
         async move {
             let tcp = TcpStream::connect(&target).await?;
             tcp.set_nodelay(true)?;
-            let name = ServerName::try_from("vpilot").expect("static name").to_owned();
             let stream = tls.connect(name, tcp).await?;
             Ok::<_, io::Error>(hyper_util::rt::TokioIo::new(stream))
         }
     });
-    let endpoint = tonic::transport::Endpoint::from_shared(format!("https://{addr}"))?
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("https://{}", bare_addr(addr)))?
         .connect_timeout(Duration::from_secs(5))
         .http2_keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(10))
         .keep_alive_while_idle(true);
     Ok(endpoint.connect_with_connector(connector).await?)
+}
+
+/// An HTTP/1.1 client for the console on VPILOT at `addr`, with the same certificate check as the
+/// pilot API (the fingerprint must already be pinned in [`Trust::Pin`]), and the base URL to use.
+/// The URL always names `vpilot` (or the CA host) as host and is resolved to `addr`, so the
+/// certificate check sees the name it expects.
+pub fn http_client(addr: &str, trust: &Trust, expected: Option<String>) -> anyhow::Result<(reqwest::Client, String)> {
+    if matches!(trust, Trust::Pin) {
+        anyhow::ensure!(expected.is_some(), "{addr}: the VPILOT certificate is not pinned yet");
+    }
+    let (cfg, name) = client_config(addr, trust, expected, Seen::default(), b"http/1.1")?;
+    let target: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(bare_addr(addr))?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("{addr}: no address"))?;
+    let host = match &name {
+        ServerName::DnsName(d) => d.as_ref().to_string(),
+        ServerName::IpAddress(_) => bare_addr(addr).rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_default(),
+        _ => "vpilot".into(),
+    };
+    let mut b = reqwest::Client::builder()
+        .use_preconfigured_tls(cfg)
+        .http1_only()
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    if matches!(name, ServerName::DnsName(_)) {
+        b = b.resolve(&host, target);
+    }
+    Ok((b.build()?, format!("https://{host}:{}", target.port())))
 }

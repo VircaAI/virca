@@ -50,7 +50,8 @@ fn status_error(s: tonic::Status) -> vpilot::client::CallError {
 /// fingerprint per address, same order) in vserv.conf, or, when `pilot.addrs` is empty, the VPILOT
 /// of this home (`conf/vpilot.conf`: `listen`, `pilot.secret`). None: no VPILOT, AI is unavailable.
 pub fn pool_from_conf(conf: &virca_conf::Conf, home: &std::path::Path, conf_path: &std::path::Path) -> Option<Pool> {
-    let mut addrs = conf.get_list("pilot.addrs");
+    let mut addrs: Vec<String> =
+        conf.get_list("pilot.addrs").iter().map(|a| vpilot::tls::bare_addr(a).to_string()).collect();
     let mut secret = conf.get_or("pilot.secret", "").trim().to_string();
     if addrs.is_empty() {
         let local = virca_conf::Conf::load(home.join("conf").join("vpilot.conf")).ok()?;
@@ -63,6 +64,20 @@ pub fn pool_from_conf(conf: &virca_conf::Conf, home: &std::path::Path, conf_path
         return None;
     }
     let pins = conf.get_list("pilot.tls.fingerprint");
+    // A CA (pilot.tls.ca) instead of pinned fingerprints, for VPILOTs with their own certificates.
+    let ca = conf.get_or("pilot.tls.ca", "").trim().to_string();
+    let trust = if ca.is_empty() {
+        vpilot::tls::Trust::Pin
+    } else {
+        let path = if std::path::Path::new(&ca).is_absolute() { ca.clone().into() } else { home.join(&ca) };
+        match vpilot::tls::load_ca(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::error!(target: "pilot", error = %format!("{e:#}"), "pilot.tls.ca cannot be read: no VPILOT is used");
+                return None;
+            }
+        }
+    };
     let n = addrs.len();
     let nodes = addrs
         .iter()
@@ -70,12 +85,15 @@ pub fn pool_from_conf(conf: &virca_conf::Conf, home: &std::path::Path, conf_path
         .map(|(i, a)| {
             let path = conf_path.to_path_buf();
             let all = addrs.clone();
-            Node::Remote(Box::new(vpilot::client::Client::new(
-                a,
-                &secret,
-                pins.get(i).cloned(),
-                Box::new(move |addr, fp| save_pin(&path, &all, n, addr, fp)),
-            )))
+            Node::Remote(Box::new(
+                vpilot::client::Client::new(
+                    a,
+                    &secret,
+                    pins.get(i).cloned(),
+                    Box::new(move |addr, fp| save_pin(&path, &all, n, addr, fp)),
+                )
+                .with_trust(trust.clone()),
+            ))
         })
         .collect();
     Some(Pool { nodes, next: Default::default() })
@@ -243,12 +261,193 @@ async fn status(s: Arc<State>, p: crate::api_ops::Principal) -> crate::api::ApiR
 
 pub fn routes() -> axum::Router<Arc<State>> {
     use axum::extract::State as AxState;
-    axum::Router::new().route(
-        "/api/pilot/status",
-        axum::routing::get(|AxState(s): AxState<Arc<State>>, a: crate::api::Auth| async move {
-            status(s, (&a).into()).await.map(axum::Json)
-        }),
-    )
+    use axum::routing::get;
+    axum::Router::new()
+        .route(
+            "/api/pilot/status",
+            axum::routing::get(|AxState(s): AxState<Arc<State>>, a: crate::api::Auth| async move {
+                status(s, (&a).into()).await.map(axum::Json)
+            }),
+        )
+        .route(
+            "/api/pilot/nodes",
+            axum::routing::get(|AxState(s): AxState<Arc<State>>, a: crate::api::Auth| async move {
+                a.need("pilot.view")?;
+                let addrs = pool(&s).map(|p| p.addrs()).unwrap_or_default();
+                let nodes: Vec<_> =
+                    addrs.iter().enumerate().map(|(i, a)| serde_json::json!({"index": i, "addr": a})).collect();
+                Ok::<_, crate::api::ApiError>(axum::Json(serde_json::json!({ "nodes": nodes })))
+            }),
+        )
+        .route("/pilot", get(console).post(console).put(console).delete(console))
+        .route("/pilot/", get(console).post(console).put(console).delete(console))
+        .route("/pilot/*rest", get(console).post(console).put(console).delete(console))
+}
+
+// ---- VPILOT console (/pilot/*) ---------------------------------------------------------------
+
+/// Request headers passed on to VPILOT; everything else (Cookie, Authorization, any `x-pilot-*`
+/// the browser sent) is dropped, and VSERV sets the secret and the caller itself.
+const FORWARD_REQUEST: &[&str] = &[
+    "accept",
+    "accept-language",
+    "cache-control",
+    "content-type",
+    "if-modified-since",
+    "if-none-match",
+    "last-event-id",
+];
+/// Answer headers VSERV does not pass back to the browser.
+const DROP_RESPONSE: &[&str] =
+    &["connection", "keep-alive", "transfer-encoding", "set-cookie", virca_proto::pilot::AUDIT_HEADER];
+/// Largest request body forwarded (settings and profiles are small JSON).
+const MAX_CONSOLE_BODY: usize = 2 << 20;
+/// The console secret of a VPILOT in this process (tests): never leaves the process.
+const LOCAL_SECRET: &str = "in-process-console-secret";
+
+/// The path after `/pilot`: which VPILOT (`/pilot/<n>/…`, else the first) and the path to ask it.
+/// None: the address needs a trailing slash first (`/pilot` and `/pilot/<n>`).
+fn console_target(rest: &str) -> Option<(usize, String)> {
+    let rest = rest.strip_prefix('/')?;
+    let (first, tail) = rest.split_once('/').map(|(a, b)| (a, Some(b))).unwrap_or((rest, None));
+    if !first.is_empty() && first.len() <= 3 && first.bytes().all(|b| b.is_ascii_digit()) {
+        let tail = tail?;
+        return Some((first.parse().ok()?, format!("/pilot/{tail}")));
+    }
+    Some((0, format!("/pilot/{rest}")))
+}
+
+fn console_error(code: axum::http::StatusCode, msg: impl Into<String>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (code, axum::Json(serde_json::json!({"error": msg.into()}))).into_response()
+}
+
+/// `/pilot/*`: the VPILOT console. VSERV checks the session (the browser is sent to the login page
+/// without one), `pilot.view` (and `pilot.manage` plus the CSRF token for changes), then streams the
+/// request to VPILOT with the secret and the person, and the answer back unbuffered (SSE works).
+async fn console(
+    axum::extract::State(s): axum::extract::State<Arc<State>>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderValue, Method, StatusCode};
+    use axum::response::IntoResponse;
+    use virca_proto::pilot::{AUDIT_HEADER, CALLER_HEADER, NODE_HEADER, SECRET_HEADER};
+
+    let (mut parts, body) = req.into_parts();
+    let path = parts.uri.path().to_string();
+    let rest = path.strip_prefix("/pilot").unwrap_or("");
+    let read = parts.method == Method::GET || parts.method == Method::HEAD;
+    let auth =
+        match <crate::api::Auth as axum::extract::FromRequestParts<Arc<State>>>::from_request_parts(&mut parts, &s)
+            .await
+        {
+            Ok(a) => a,
+            Err(e) if e.0 == StatusCode::UNAUTHORIZED && read && !rest.starts_with("/api/") => {
+                // A page load without a session: to VSERV's login, relative so a path proxy works.
+                let up = "../".repeat(path.matches('/').count().saturating_sub(1));
+                let to = if up.is_empty() { "./".to_string() } else { up };
+                return (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response();
+            }
+            Err(e) => return e.into_response(),
+        };
+    if !auth.has("pilot.view") {
+        return console_error(StatusCode::FORBIDDEN, "missing permission pilot.view");
+    }
+    if !read && !auth.has("pilot.manage") {
+        return console_error(StatusCode::FORBIDDEN, "missing permission pilot.manage");
+    }
+    let Some((index, target)) = console_target(rest) else {
+        let last = path.rsplit('/').next().unwrap_or("pilot");
+        return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, format!("{last}/"))]).into_response();
+    };
+    let Ok(pool) = pool(&s) else {
+        return console_error(StatusCode::SERVICE_UNAVAILABLE, "no VPILOT is configured");
+    };
+    let Some(node) = pool.nodes.get(index) else {
+        return console_error(
+            StatusCode::NOT_FOUND,
+            format!("no VPILOT #{index} (pilot.addrs has {})", pool.nodes.len()),
+        );
+    };
+    let mut perms: Vec<String> = vec!["view".into(), "trace.all".into()];
+    if auth.has("pilot.manage") {
+        perms.push("settings.manage".into());
+    }
+    let who = vpilot::caller::Principal { name: auth.user.username.clone(), perms };
+    let caller = hex::encode(serde_json::to_vec(&who).unwrap_or_default());
+    let node_label = format!("{index} {}", node.addr());
+    let body = match axum::body::to_bytes(body, MAX_CONSOLE_BODY).await {
+        Ok(b) => b,
+        Err(_) => return console_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+    };
+    let path_q = match parts.uri.query() {
+        Some(q) => format!("{target}?{q}"),
+        None => target,
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    for name in FORWARD_REQUEST {
+        if let Some(v) = parts.headers.get(*name) {
+            headers.insert(*name, v.clone());
+        }
+    }
+    headers.insert(CALLER_HEADER, HeaderValue::from_str(&caller).expect("hex"));
+    if let Ok(v) = HeaderValue::from_str(&node_label) {
+        headers.insert(NODE_HEADER, v);
+    }
+
+    let res: axum::response::Response = match node {
+        Node::Remote(c) => {
+            let (http, base) = match c.http().await {
+                Ok(h) => h,
+                Err(e) => return console_error(StatusCode::BAD_GATEWAY, e.to_string()),
+            };
+            let Ok(secret) = HeaderValue::from_str(c.secret()) else {
+                return console_error(StatusCode::INTERNAL_SERVER_ERROR, "pilot.secret is not a header value");
+            };
+            headers.insert(SECRET_HEADER, secret);
+            let sent =
+                http.request(parts.method.clone(), format!("{base}{path_q}")).headers(headers).body(body).send().await;
+            let r = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(target: "pilot", addr = %c.addr, error = %e, "VPILOT console request failed");
+                    return console_error(StatusCode::BAD_GATEWAY, format!("VPILOT {} did not answer", c.addr));
+                }
+            };
+            let mut out = axum::response::Response::builder().status(r.status());
+            for (k, v) in r.headers() {
+                out = out.header(k, v);
+            }
+            out.body(axum::body::Body::from_stream(r.bytes_stream()))
+                .unwrap_or_else(|_| console_error(StatusCode::BAD_GATEWAY, "bad VPILOT answer"))
+        }
+        Node::Local(app) => {
+            use tower::ServiceExt;
+            headers.insert(SECRET_HEADER, HeaderValue::from_static(LOCAL_SECRET));
+            let mut fwd = axum::http::Request::builder().method(parts.method.clone()).uri(path_q);
+            if let Some(h) = fwd.headers_mut() {
+                *h = headers;
+            }
+            let fwd = fwd.body(axum::body::Body::from(body)).expect("request");
+            match vpilot::console::router(app.clone(), LOCAL_SECRET).oneshot(fwd).await {
+                Ok(r) => r,
+                Err(e) => match e {},
+            }
+        }
+    };
+
+    let (mut rp, rb) = res.into_parts();
+    if rp.status.is_success() {
+        if let Some(names) = rp.headers.get(AUDIT_HEADER).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty()) {
+            s.store.audit(&auth.user.username, "pilot.setting", names, &node.addr(), virca_proto::now_ms());
+            crate::ai::profiles::refresh(&s).await;
+            crate::ask::wake();
+        }
+    }
+    for h in DROP_RESPONSE {
+        rp.headers.remove(*h);
+    }
+    axum::response::Response::from_parts(rp, rb)
 }
 
 /// The in-process MCP transport through a weak handle (see `Pool::ensure_local_mcp`).
@@ -299,14 +498,13 @@ mod tests {
         let fp = cert.fingerprint.clone();
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap().to_string();
-        let app = Arc::new(vpilot::app::Pilot(Arc::new(vpilot::app::App::new(
-            Arc::new(vpilot::state::State::for_test()),
-            4,
-        ))));
+        let inner = Arc::new(vpilot::app::App::new(Arc::new(vpilot::state::State::for_test()), 4));
+        let app = Arc::new(vpilot::app::Pilot(inner.clone()));
+        let console = vpilot::console::router(inner, secret);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let secret = secret.to_string();
         tokio::spawn(async move {
-            vpilot::server::serve(l, &cert, &secret, app, async {
+            vpilot::server::serve(l, &cert, &secret, app, console, async {
                 let _ = rx.await;
             })
             .await
@@ -347,6 +545,135 @@ mod tests {
         let e = other.call(virca_proto::pilot::method::HEALTH, "{}".into(), None).await.unwrap_err();
         assert!(matches!(e, vpilot::client::CallError::Unavailable(ref m) if m.contains("pinned")), "{e:?}");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn console_paths_pick_the_vpilot_by_index() {
+        assert_eq!(console_target("/"), Some((0, "/pilot/".into())));
+        assert_eq!(console_target("/api/settings"), Some((0, "/pilot/api/settings".into())));
+        assert_eq!(console_target("/1/"), Some((1, "/pilot/".into())));
+        assert_eq!(console_target("/2/api/traces"), Some((2, "/pilot/api/traces".into())));
+        assert_eq!(console_target("/1"), None, "needs a trailing slash");
+        assert_eq!(console_target(""), None);
+    }
+
+    /// VSERV with a pool of a dead VPILOT and a live one over the network, and its router.
+    async fn console_setup(secret: &str) -> (Arc<State>, axum::Router, String) {
+        crate::secrets::init_for_test();
+        let (addr, _fp, stop) = start_vpilot(secret).await;
+        std::mem::forget(stop);
+        let dir = std::env::temp_dir().join(format!("vserv-console-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("conf")).unwrap();
+        let conf_path = dir.join("conf/vserv.conf");
+        std::fs::write(&conf_path, format!("pilot.addrs=127.0.0.1:1,https://{addr}\npilot.secret={secret}\n")).unwrap();
+        let conf = virca_conf::Conf::load(&conf_path).unwrap();
+        let mut st = State::for_test();
+        st.pilot.take();
+        let _ = st.pilot.set(Arc::new(pool_from_conf(&conf, &dir, &conf_path).unwrap()));
+        let s = Arc::new(st);
+        let app = crate::api::router(s.clone());
+        (s, app, addr)
+    }
+
+    /// A session for a new user with `role`: (cookie, CSRF token).
+    async fn login(_app: &axum::Router, s: &State, user: &str, role: &str) -> (String, String) {
+        s.store.create_user(user, "h", role, 1).unwrap();
+        let token = crate::auth::token(16);
+        let csrf = crate::auth::token(16);
+        s.store.create_session(&crate::auth::token_hash(&token), user, &csrf, virca_proto::now_ms()).unwrap();
+        (format!("vserv_session={token}"), csrf)
+    }
+
+    async fn send(
+        app: &axum::Router,
+        m: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        extra: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (axum::http::StatusCode, axum::http::HeaderMap, Value) {
+        use tower::ServiceExt;
+        let mut b = axum::http::Request::builder()
+            .method(m)
+            .uri(uri)
+            .extension(axum::extract::ConnectInfo("127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap()));
+        if let Some(c) = cookie {
+            b = b.header("cookie", c);
+        }
+        for (k, v) in extra {
+            b = b.header(*k, *v);
+        }
+        let req = match body {
+            Some(v) => b.header("content-type", "application/json").body(axum::body::Body::from(v.to_string())),
+            None => b.body(axum::body::Body::empty()),
+        }
+        .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let (st, h) = (res.status(), res.headers().clone());
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (st, h, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_vpilot_console_is_forwarded_only_for_pilot_permissions_with_csrf_and_audited_by_key_name() {
+        let secret = "0123456789abcdef0123";
+        let (s, app, addr) = console_setup(secret).await;
+        let (admin, csrf) = login(&app, &s, "ada", "admin").await;
+        let (viewer, _) = login(&app, &s, "vee", "viewer").await;
+        let (setup, setup_csrf) = login(&app, &s, "sam", "ai-setup").await;
+
+        // No session: a page load goes to the login page, an API call is 401.
+        let (st, h, _) = send(&app, "GET", "/pilot/", None, &[], None).await;
+        assert_eq!((st, h["location"].to_str().unwrap()), (axum::http::StatusCode::SEE_OTHER, "../"));
+        assert_eq!(send(&app, "GET", "/pilot/api/info", None, &[], None).await.0, axum::http::StatusCode::UNAUTHORIZED);
+        // A viewer has no pilot.view.
+        assert_eq!(
+            send(&app, "GET", "/pilot/1/api/info", Some(&viewer), &[], None).await.0,
+            axum::http::StatusCode::FORBIDDEN
+        );
+
+        // An admin reaches VPILOT #1 over TLS; the browser's own x-pilot-* headers do not get through.
+        let spoof = [("x-pilot-caller", "7b7d"), ("x-pilot-secret", "nope"), ("authorization", "Bearer x")];
+        let (st, _, v) = send(&app, "GET", "/pilot/1/api/info", Some(&admin), &spoof, None).await;
+        assert_eq!(st, axum::http::StatusCode::OK, "{v}");
+        assert_eq!(v["name"], "ada");
+        assert_eq!(v["node"], format!("1 {addr}"));
+        let (st, _, v) = send(&app, "GET", "/pilot/1/healthz", Some(&admin), &[], None).await;
+        assert_eq!((st, v["ok"].clone()), (axum::http::StatusCode::OK, json!(true)));
+        // VPILOT #0 is down: a clear 502, not a hang.
+        assert_eq!(
+            send(&app, "GET", "/pilot/api/info", Some(&admin), &[], None).await.0,
+            axum::http::StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(
+            send(&app, "GET", "/pilot/7/api/info", Some(&admin), &[], None).await.0,
+            axum::http::StatusCode::NOT_FOUND
+        );
+        let (st, h, _) = send(&app, "GET", "/pilot/1", Some(&admin), &[], None).await;
+        assert_eq!((st, h["location"].to_str().unwrap()), (axum::http::StatusCode::TEMPORARY_REDIRECT, "1/"));
+
+        // ai-setup may look but not change; a change needs the CSRF token.
+        let (st, _, v) = send(&app, "GET", "/pilot/1/api/settings", Some(&setup), &[], None).await;
+        assert_eq!((st, v["can_edit"].clone()), (axum::http::StatusCode::OK, json!(false)));
+        let change = json!({"ask_wait_timeout_hours": 5, "api_key": "sk-test-never-in-vserv-9876"});
+        let put = |c: &'static str| [("x-csrf-token", c)];
+        let setup_csrf: &'static str = Box::leak(setup_csrf.into_boxed_str());
+        let st =
+            send(&app, "PUT", "/pilot/1/api/settings", Some(&setup), &put(setup_csrf), Some(change.clone())).await.0;
+        assert_eq!(st, axum::http::StatusCode::FORBIDDEN);
+        let st = send(&app, "PUT", "/pilot/1/api/settings", Some(&admin), &[], Some(change.clone())).await.0;
+        assert_eq!(st, axum::http::StatusCode::FORBIDDEN, "no CSRF token");
+        let csrf: &'static str = Box::leak(csrf.into_boxed_str());
+        let (st, h, v) = send(&app, "PUT", "/pilot/1/api/settings", Some(&admin), &put(csrf), Some(change)).await;
+        assert_eq!(st, axum::http::StatusCode::OK, "{v}");
+        assert_eq!((v["ask_wait_timeout_hours"].clone(), v["key_hint"].clone()), (json!(5), json!("9876")));
+        assert!(h.get(virca_proto::pilot::AUDIT_HEADER).is_none(), "the audit header stays in VSERV");
+        let audit = s.store.audit_recent(20).unwrap();
+        let line = audit.iter().find(|e| e.action == "pilot.setting").expect("audited");
+        assert_eq!(line.actor, "ada");
+        assert!(line.target.contains("api_key") && line.target.contains("ask_wait_timeout_hours"), "{line:?}");
+        assert!(!format!("{audit:?}").contains("sk-test-never"), "no value in VSERV's audit");
+        assert!(s.store.setting("llm.api_key").unwrap().is_none(), "VSERV keeps no LLM key");
     }
 
     #[tokio::test]

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The MCP transport over HTTP: VPILOT's way into VSERV (`vserv.mcp.url`, VSERV's `POST /mcp`), with
-//! the run token as the bearer. A refused token (401) is [`McpError::Unauthorized`].
+//! the run token as the bearer. A refused token (401) is [`McpError::Unauthorized`]. VSERV serves
+//! plain HTTP; for an `https://` URL (a proxy in front of VSERV) with a private CA, `vserv.tls.ca`
+//! names the CA file to trust in addition to the public roots.
 
 use std::time::Duration;
 
@@ -16,12 +18,22 @@ pub struct HttpMcp {
 
 impl HttpMcp {
     pub fn new(url: &str) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
+        Self::with_ca(url, None)
+    }
+
+    /// Like [`HttpMcp::new`], also trusting the PEM CA certificates in `ca` (`vserv.tls.ca`).
+    pub fn with_ca(url: &str, ca: Option<&std::path::Path>) -> anyhow::Result<Self> {
+        let mut b = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             // A tool call may wait on a host (inspect, execute): bounded, not forever.
-            .timeout(Duration::from_secs(300))
-            .build()?;
-        Ok(HttpMcp { url: url.to_string(), http })
+            .timeout(Duration::from_secs(300));
+        if let Some(path) = ca {
+            let pem = std::fs::read(path).map_err(|e| anyhow::anyhow!("vserv.tls.ca {}: {e}", path.display()))?;
+            for c in reqwest::Certificate::from_pem_bundle(&pem)? {
+                b = b.add_root_certificate(c);
+            }
+        }
+        Ok(HttpMcp { url: url.to_string(), http: b.build()? })
     }
 }
 

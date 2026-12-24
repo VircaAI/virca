@@ -2045,8 +2045,8 @@ mod tests {
 
     /// Configures a local model (no call is made unless a test runs the job).
     fn builtin_on(s: &State) {
-        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
-        s.store.set_setting("llm.base_url", "http://127.0.0.1:9", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", "http://127.0.0.1:9", "boss", now_ms()).unwrap();
     }
 
     #[test]
@@ -2117,8 +2117,8 @@ mod tests {
                 ),
             ),
         });
-        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
-        s.store.set_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
         let job = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("an AI action to claim");
         let iid = job.incident_id;
@@ -2225,7 +2225,7 @@ mod tests {
         let s = setup();
         let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\"}\n");
         builtin_on(&s);
-        s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
         assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none());
         let rows = action_rows();
@@ -2512,8 +2512,8 @@ mod tests {
             captured
         });
 
-        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
-        s.store.set_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
 
         // Incident #1
         incident_at(&s, t0, "Critical");

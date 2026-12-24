@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! AI settings as VSERV sees them. VPILOT owns the model settings, keys, profiles, routes and
-//! budgets; VSERV keeps only the admin switch (`ai.enabled`) and a summary of VPILOT's settings
-//! (`ai.info`): limits, which task routes can run, the shared provider and model, the profiles.
+//! AI settings as VSERV sees them. VPILOT owns them all, the admin switch (`ai.enabled`) included,
+//! and people change them in the VPILOT console (`/pilot/`). VSERV keeps a summary of them
+//! (`ai.info`): the switch, limits, which task routes can run, the shared provider and model, the
+//! profiles.
 //!
 //! The summary is refreshed in the background ([`spawn_refresh`]) and right after a settings change,
 //! so the many places that decide before starting AI work read it without waiting on VPILOT. With
@@ -17,17 +18,15 @@ use vpilot::wire::AiInfo;
 use crate::registry::State;
 
 /// The one "no key" reason, everywhere AI is refused for it.
-pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in Settings -> AI";
+pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in VPILOT console -> AI settings";
 /// The one "an admin turned AI off" reason, checked before profiles and budgets everywhere.
-pub const AI_DISABLED: &str = "ai disabled: an admin turned AI off in Settings -> AI";
+pub const AI_DISABLED: &str = "ai disabled: an admin turned AI off in VPILOT console -> AI settings";
 /// VSERV cannot reach a VPILOT, so no AI work can run.
 pub const AI_UNAVAILABLE: &str = "ai unavailable: VPILOT is not reachable (bin/virca.sh status vpilot)";
-/// Admin switch for every AI entry point (default on). Kept by VSERV.
-pub(crate) const AI_ENABLED: &str = "ai.enabled";
-
-/// Whether an admin left AI on (Settings -> AI).
+/// Whether an admin left AI on (VPILOT console). Read from VPILOT's summary, refreshed every few
+/// seconds; while VPILOT has not answered, on (the next check, [`ai_gate`], says unavailable).
 pub fn ai_enabled(s: &State) -> bool {
-    s.store.setting(AI_ENABLED).ok().flatten().as_deref() != Some("false")
+    info(s).is_none_or(|i| i.ai_enabled)
 }
 
 /// VPILOT's AI summary now: fresh from a VPILOT in this process, else the last one fetched (None:

@@ -14,6 +14,16 @@ pub mod pb {
 pub const API_VERSION: u32 = 1;
 /// gRPC metadata key carrying `pilot.secret`.
 pub const SECRET_HEADER: &str = "x-pilot-secret";
+/// VPILOT console requests VSERV forwards (`/pilot/*`): the person, as the hex of the JSON
+/// `{"name": .., "perms": [..]}` (hex keeps any name inside a header value).
+pub const CALLER_HEADER: &str = "x-pilot-caller";
+/// Which VPILOT of VSERV's pool answers: `<index> <address>`, shown in the console header.
+pub const NODE_HEADER: &str = "x-pilot-node";
+/// Set by VPILOT on a console answer that changed settings: the names of what changed (never
+/// values), comma separated. VSERV writes them to its audit log and removes the header.
+pub const AUDIT_HEADER: &str = "x-pilot-audit";
+/// Path prefix of the VPILOT console, at VSERV and at VPILOT alike.
+pub const CONSOLE_PREFIX: &str = "/pilot";
 
 pub mod method {
     pub const HEALTH: &str = "health";
@@ -43,6 +53,8 @@ pub mod method {
     /// A run's trace and its anonymized eval export (forwarded with the person).
     pub const TRACE_GET: &str = "trace.get";
     pub const TRACE_EXPORT: &str = "trace.export";
+    /// Recorded runs for the VPILOT console's trace list (filters in the body).
+    pub const TRACE_LIST: &str = "trace.list";
     /// Web AI chat (forwarded with the person; runs carry the run id and token VSERV issued).
     pub const THREAD_LIST: &str = "thread.list";
     pub const THREAD_CREATE: &str = "thread.create";

@@ -13,6 +13,7 @@ pub mod api;
 pub mod app;
 pub mod caller;
 pub mod client;
+pub mod console;
 pub mod executor;
 pub mod home;
 pub mod mcp;

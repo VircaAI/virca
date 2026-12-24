@@ -63,6 +63,9 @@ pub enum CompleteResult {
 /// What VSERV needs to know about AI to decide before calling (cached there).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AiInfo {
+    /// The admin switch for every AI entry point (`ai.enabled`, set in the VPILOT console).
+    #[serde(default = "yes")]
+    pub ai_enabled: bool,
     /// A key (or keyless loopback endpoint) is set for the shared provider or some profile.
     pub configured: bool,
     pub shared_configured: bool,
@@ -79,6 +82,10 @@ pub struct AiInfo {
     /// Profiles a caller may pick by name (Web AI chat), and whether each can run.
     #[serde(default)]
     pub profiles: Vec<ProfileInfo>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

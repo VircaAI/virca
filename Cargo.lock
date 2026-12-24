@@ -2976,6 +2976,7 @@ name = "vpilot"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chacha20poly1305",
  "chrono",
  "clap",
@@ -3025,6 +3026,7 @@ dependencies = [
  "rand 0.8.8",
  "rcgen",
  "regex",
+ "reqwest",
  "rpassword",
  "rusqlite",
  "rustls",

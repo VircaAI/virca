@@ -509,10 +509,171 @@ fn private_append(path: &Path) -> std::io::Result<fs::File> {
     }
 }
 
-/// Purges trace rows and JSONL files older than `TRACE_RETENTION_DAYS` (14 days).
+/// Setting key of the days traces are kept (VPILOT console -> AI settings).
+pub const RETENTION_KEY: &str = "trace.retention_days";
+
+/// Days traces are kept: `trace.retention_days`, else `TRACE_RETENTION_DAYS` (14).
+pub fn retention_days(s: &State) -> i64 {
+    s.store
+        .setting(RETENTION_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|d| (1..=3650).contains(d))
+        .unwrap_or(TRACE_RETENTION_DAYS)
+}
+
+/// Purges trace rows and JSONL files older than the retention ([`retention_days`]).
 pub fn purge_expired_traces(s: &State) -> usize {
-    let cutoff = now_ms().saturating_sub(TRACE_RETENTION_MS);
+    let cutoff = now_ms().saturating_sub(retention_days(s) * 86_400_000);
     purge_expired_traces_before(s, cutoff)
+}
+
+/// Filters of the console's trace list (all optional).
+#[derive(Debug, Default, Deserialize)]
+pub struct TraceQuery {
+    /// Runs that started at or after / before these times (ms).
+    #[serde(default)]
+    pub since_ms: Option<i64>,
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    /// ask, schedule, incident, chat or other (see [`run_kind`]).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub model: String,
+    /// "ok" or "error".
+    #[serde(default)]
+    pub result: String,
+    /// A source reference: `ask:12`, `schedule:3`, `incident:7`, or a run id.
+    #[serde(rename = "ref", default)]
+    pub reference: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// What started a run and its source reference, from the run id VSERV gave it:
+/// `ask_<id>_<run>`, `sched_<id>_<run>`, `inc_<incident>_<action>`, else a Web AI chat run.
+pub fn run_kind(run_id: &str) -> (&'static str, String) {
+    let id_after = |prefix: &str| {
+        run_id.strip_prefix(prefix).and_then(|rest| rest.split('_').next()).filter(|n| !n.is_empty()).map(String::from)
+    };
+    if let Some(n) = id_after("ask_") {
+        ("ask", format!("ask:{n}"))
+    } else if let Some(n) = id_after("sched_") {
+        ("schedule", format!("schedule:{n}"))
+    } else if let Some(n) = id_after("inc_") {
+        ("incident", format!("incident:{n}"))
+    } else if run_id.starts_with("run_") || run_id.starts_with("thr_") {
+        ("chat", String::new())
+    } else {
+        ("other", String::new())
+    }
+}
+
+/// The run id prefix a source reference matches (`ask:12` -> `ask_12_`), or None for a run id.
+fn ref_prefix(reference: &str) -> Option<String> {
+    let (kind, n) = reference.split_once(':')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let p = match kind {
+        "ask" => "ask",
+        "schedule" => "sched",
+        "incident" => "inc",
+        _ => return None,
+    };
+    Some(format!("{p}_{n}_"))
+}
+
+/// Recorded runs, newest first, for the VPILOT console: one row per run with its turns summed.
+/// Everyone with `trace.all` (console viewers) or `settings.manage` sees every run; others only
+/// their own.
+pub fn list_runs(s: &State, p: &Principal, q: &TraceQuery) -> ApiResult<Value> {
+    p.need("view")?;
+    let all = p.has("trace.all") || p.has("settings.manage");
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000) as i64;
+    let keep_days = retention_days(s);
+    let mut sql = String::from(
+        "SELECT run_id, MIN(created_ms), MAX(created_ms), MIN(consumer), MIN(owner),
+                (SELECT model FROM ai_turn t2 WHERE t2.run_id=t.run_id ORDER BY turn_no DESC, id DESC LIMIT 1),
+                COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cost_micros), SUM(latency_ms + tool_ms),
+                SUM(tool_count), MAX(CASE WHEN error != '' THEN error ELSE '' END)
+         FROM ai_turn t WHERE 1=1",
+    );
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    let mut arg = |sql: &mut String, cond: &str, v: rusqlite::types::Value| {
+        args.push(v);
+        sql.push_str(&cond.replace('?', &format!("?{}", args.len())));
+    };
+    if !all {
+        arg(&mut sql, " AND owner=?", p.who().into());
+    }
+    if !q.model.is_empty() {
+        arg(&mut sql, " AND model=?", q.model.clone().into());
+    }
+    if !q.reference.is_empty() {
+        match ref_prefix(&q.reference) {
+            Some(prefix) => {
+                arg(&mut sql, " AND run_id LIKE ? ESCAPE '\\'", format!("{}%", prefix.replace('_', "\\_")).into())
+            }
+            None => arg(&mut sql, " AND run_id=?", q.reference.clone().into()),
+        }
+    }
+    sql.push_str(" GROUP BY run_id");
+    let mut having = Vec::new();
+    if let Some(v) = q.since_ms {
+        having.push(format!("MIN(created_ms) >= {v}"));
+    }
+    if let Some(v) = q.until_ms {
+        having.push(format!("MIN(created_ms) < {v}"));
+    }
+    match q.result.as_str() {
+        "ok" => having.push("MAX(error != '') = 0".into()),
+        "error" => having.push("MAX(error != '') = 1".into()),
+        _ => {}
+    }
+    if !having.is_empty() {
+        sql.push_str(" HAVING ");
+        sql.push_str(&having.join(" AND "));
+    }
+    sql.push_str(" ORDER BY MIN(created_ms) DESC");
+    let db = s.store.db.lock().unwrap();
+    let mut st = db.prepare(&sql).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rows = st
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            let run_id: String = r.get(0)?;
+            let started: i64 = r.get(1)?;
+            let last: i64 = r.get(2)?;
+            let cost = r.get::<_, i64>(9)?.max(0) as u64;
+            let error: String = r.get(12)?;
+            let (kind, reference) = run_kind(&run_id);
+            Ok(json!({
+                "run_id": run_id,
+                "kind": kind,
+                "ref": reference,
+                "started_ms": started,
+                "last_ms": last,
+                "consumer": r.get::<_, String>(3)?,
+                "owner": r.get::<_, String>(4)?,
+                "model": r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                "turns": r.get::<_, i64>(6)?,
+                "input_tokens": r.get::<_, i64>(7)?,
+                "output_tokens": r.get::<_, i64>(8)?,
+                "cost_micros": cost,
+                "cost_usd": virca_ai::micros_to_usd(cost),
+                "duration_ms": r.get::<_, i64>(10)?,
+                "tool_calls": r.get::<_, i64>(11)?,
+                "result": if error.is_empty() { "ok" } else { "error" },
+                "error": error,
+            }))
+        })
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .flatten()
+        .filter(|v| q.kind.is_empty() || v["kind"] == q.kind.as_str())
+        .take(limit as usize)
+        .collect::<Vec<_>>();
+    Ok(json!({"runs": rows, "retention_days": keep_days}))
 }
 
 /// Purges trace rows (`created_ms < cutoff_ms`) and JSONL files whose mtime is older than
@@ -674,7 +835,7 @@ fn ensure_trace_access(_s: &State, p: &Principal, run_id: &str, turns: &[AiTurnR
     if !is_safe_run_id(run_id) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid run_id"));
     }
-    if p.has("settings.manage") {
+    if p.has("settings.manage") || p.has("trace.all") {
         return Ok(());
     }
     if let Some(first) = turns.first() {

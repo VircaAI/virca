@@ -1889,12 +1889,12 @@ mod tests {
 
         crate::ask::enable_builtin_for_test(&s);
         // Turned off by an admin: refused with the off reason before anything else.
-        s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         fire(&s, cur, now_ms() + 1).await;
         let cur = s.store.schedule("as_tok").unwrap().unwrap();
         assert_eq!(cur.last_status, "failed");
         assert!(cur.last_detail.contains("ai disabled"), "{}", cur.last_detail);
-        s.store.set_setting("ai.enabled", "true", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("ai.enabled", "true", "boss", now_ms()).unwrap();
 
         // The Ask is requested by the token; its runner acts as the token, capped at minor.
         fire(&s, cur, now_ms() + 2).await;

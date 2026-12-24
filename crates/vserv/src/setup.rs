@@ -413,7 +413,7 @@ Then come back to this step."
             facts: format!("AI API for /virca ask {}", if runner { "configured" } else { "not configured" }),
             next: if !runner {
                 "/virca ask needs an AI API profile: VSERV calls the AI model itself, acting with the asker's own permissions, so no personal token is needed. \
-Steps for an admin, in the Web UI: Settings -> AI: add an AI profile (provider, model, API key) and make sure the ask_ticket route resolves to it. \
+Steps for an admin, in the Web UI: VPILOT console -> AI settings: add an AI profile (provider, model, API key) and make sure the ask_ticket route resolves to it. \
 Until then new requests are refused with \"ai not configured\". \
 If a request fails, the Ask page shows why and logs/vserv.log has the details."
                     .into()
@@ -421,7 +421,7 @@ If a request fails, the Ask page shows why and logs/vserv.log has the details."
                 "Done. Try /virca ask <request> in Slack as a plain message: the answer comes in the thread. If it fails, open Web UI -> Ask for the reason.".into()
             },
             tools: &[],
-            person: "In Settings -> AI, add an AI profile (provider, model, API key).",
+            person: "In VPILOT console -> AI settings, add an AI profile (provider, model, API key).",
             perms: &[],
         },
         Step {
@@ -430,9 +430,9 @@ If a request fails, the Ask page shows why and logs/vserv.log has the details."
             required: false,
             state: state(crate::llm::configured(s), false),
             facts: if crate::llm::configured(s) { "set".into() } else { "not set".into() },
-            next: "Only if ActionBooks should call ai_ask / ai_struct: the admin sets an LLM provider key (Anthropic, OpenAI or Gemini) in Settings -> AI.".into(),
+            next: "Only if ActionBooks should call ai_ask / ai_struct: the admin sets an LLM provider key (Anthropic, OpenAI or Gemini) in VPILOT console -> AI settings.".into(),
             tools: &[],
-            person: "Set the provider and key in Settings -> AI.",
+            person: "Set the provider and key in VPILOT console -> AI settings.",
             perms: &[],
         },
     ])

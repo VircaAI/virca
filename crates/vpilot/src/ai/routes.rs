@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! HTTP settings API for LLM configuration (`/api/settings/llm`, `/api/settings/llm/test`,
-//! `/api/settings/llm/models`).
+//! LLM settings: view, change, connection test and model list (pilot API `settings.*`, and the
+//! VPILOT console's `/pilot/api/settings*`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         "price_input_per_1m": price_input_per_1m(s),
         "price_output_per_1m": price_output_per_1m(s),
         "ask_wait_timeout_hours": ask_wait_timeout_hours(s),
+        "trace_retention_days": crate::ai::trace_store::retention_days(s),
         "today_usage": today_usage(s),
         "provider_defaults": {
             "anthropic": {
@@ -130,6 +131,9 @@ pub struct Update {
     pub price_output_per_1m: Option<Option<f64>>,
     #[serde(default)]
     pub ask_wait_timeout_hours: Option<u64>,
+    /// Days run traces are kept (1-3650).
+    #[serde(default)]
+    pub trace_retention_days: Option<i64>,
 }
 
 pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
@@ -189,6 +193,11 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     if let Some(bytes) = b.max_tool_output_bytes {
         if !(512..=262_144).contains(&bytes) {
             return Err(err(StatusCode::BAD_REQUEST, "max_tool_output_bytes must be 512-262144"));
+        }
+    }
+    if let Some(d) = b.trace_retention_days {
+        if !(1..=3650).contains(&d) {
+            return Err(err(StatusCode::BAD_REQUEST, "trace_retention_days must be 1-3650"));
         }
     }
     if let Some(Some(v)) = b.price_input_per_1m {
@@ -286,6 +295,7 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
             put(PRICE_INPUT_PER_1M, b.price_input_per_1m.map(|v| v.map(|v| v.to_string()).unwrap_or_default()));
             put(PRICE_OUTPUT_PER_1M, b.price_output_per_1m.map(|v| v.map(|v| v.to_string()).unwrap_or_default()));
             put(ASK_WAIT_TIMEOUT_HOURS, b.ask_wait_timeout_hours.map(|h| h.to_string()));
+            put(crate::ai::trace_store::RETENTION_KEY, b.trace_retention_days.map(|d| d.to_string()));
 
             for (k, v) in &writes {
                 db.execute(
