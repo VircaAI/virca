@@ -45,13 +45,15 @@
 
 ## Data sent to an AI model provider
 
-Self-hosting keeps VIRCA's own data on your server; it does not by itself keep data off a model provider. VSERV talks to a provider in these cases:
+Self-hosting keeps VIRCA's own data on your server; it does not by itself keep data off a model provider. Only VPILOT (the AI runner in the vserv package) talks to a provider; VSERV holds no LLM key and calls no provider. VPILOT does in these cases:
 
 - **A configured model.** An AI profile in **Settings → AI**, or, without one, the older shared LLM settings (`llm.*`) that an earlier version saved: these still act as the default profile. They are stored apart from the profiles, so check both, or turn all AI off in **Settings → AI**.
 - **An admin's test.** "Test connection" and the model list in **Settings → AI** send a short request to the provider and address the admin entered, before anything is saved (audited as `llm.test` and `llm.models`).
 - **MCP clients.** Your people's AI tools (Claude Code, Codex) send what they read from VSERV to their own providers under those tools' terms. VSERV does not control that.
 
-With a model, every built-in AI feature (Asks, AI schedules, AI threads, incident AI actions, and `ai_ask` / `ai_struct` in ActionBooks and ActionFlows) sends the provider its prompt, the conversation so far, and the results of the tools it calls. Those results can include host inspection output (processes, usage, filesystems, network, packages), run results and reports, run logs, function and ActionBook source, alerts and incident data. VGENT masks secrets on process command lines, but VSERV does not redact this traffic as a whole; only the traces it stores are redacted. To keep this data on your network, point every profile (and any `llm.*` settings) at a model served on loopback or inside your network, test only such addresses, and hold your MCP clients to the same rule.
+API keys are stored in VPILOT's database (`pilot-data/pilot.db`), encrypted with `keys/pilot-data.key`; the Settings screen can set a key but never read it back. VPILOT reaches VSERV only over MCP with a run token VSERV issued for one run (its tool policy and the requester's current roles apply on every call), and VSERV reaches VPILOT over the pilot API (TLS with a pinned certificate and a shared secret, loopback by default).
+
+With a model, every built-in AI feature (Asks, AI schedules, AI threads, incident AI actions, and `ai_ask` / `ai_struct` in ActionBooks and ActionFlows) sends the provider its prompt, the conversation so far, and the results of the tools it calls. Those results can include host inspection output (processes, usage, filesystems, network, packages), run results and reports, run logs, function and ActionBook source, alerts and incident data. VGENT masks secrets on process command lines, but VPILOT does not redact this traffic as a whole; only the traces it stores are redacted. To keep this data on your network, point every profile (and any `llm.*` settings) at a model served on loopback or inside your network, test only such addresses, and hold your MCP clients to the same rule.
 
 ## Audit log
 

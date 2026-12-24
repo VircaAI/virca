@@ -15,6 +15,11 @@ flowchart LR
     CORE["Review · Approval · Deploy · Runs<br/>Schedules · Flows · Incidents · Notifications"]
     DB[("SQLite (main, incidents, runlog)<br/>+ Parquet run logs")]
   end
+  subgraph PILOT["VPILOT (AI runner, same package)"]
+    RUN["Asks · AI schedules · incident AI<br/>Web AI chat · ai_ask"]
+    PDB[("pilot.db: AI settings, keys,<br/>usage, traces, conversations")]
+  end
+  LLM["Model provider"]
   subgraph Hosts
     G1["VGENT<br/>host A"]
     G2["VGENT<br/>host B"]
@@ -26,9 +31,15 @@ flowchart LR
   API --> CORE --> DB
   CORE -- "gRPC :7800 (TLS, signed)" --> G1
   CORE -- "gRPC :7800" --> G2
+  CORE -- "pilot API :7802 (TLS, secret)" --> RUN
+  RUN -- "MCP (run token)" --> API
+  RUN --> PDB
+  RUN --> LLM
 ```
 
 VIRCA Action Agent (VGENT) connects out to VIRCA Action Server (VSERV). Hosts need no inbound port.
+
+VPILOT runs every AI task and holds the model settings and API keys; VSERV holds none. VSERV starts each AI run over the pilot API with a run token it issued for that run, and VPILOT acts only through VSERV's MCP endpoint with that token, the same tools, permissions, approval lines and audit as any MCP client. It ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts it with vserv.
 
 ![Hosts page: three hosts, their groups and library sync state](images/hosts.png)
 

@@ -31,7 +31,7 @@ const change = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
-async function mount(overrides: Partial<typeof settings> & { shared_configured?: boolean } = {}, schedules: unknown[] = []) {
+async function mount(overrides: Partial<typeof settings> & { shared_configured?: boolean; pilot_error?: string } = {}, schedules: unknown[] = []) {
   let data = { ...settings, ...overrides };
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const invalidate = vi.spyOn(qc, "invalidateQueries");
@@ -71,7 +71,8 @@ async function mount(overrides: Partial<typeof settings> & { shared_configured?:
       <ToastProvider><main><AiPage me={me} /></main></ToastProvider>
     </QueryClientProvider>,
   );
-  await screen.findByLabelText("Provider");
+  if (overrides.pilot_error) await screen.findByRole("alert");
+  else await screen.findByLabelText("Provider");
   return {
     puts, tests, fetch, qc, invalidate, modelRequests,
     refresh: async () => {
@@ -88,6 +89,12 @@ afterEach(() => {
 });
 
 describe("AI settings", () => {
+  it("without a reachable VPILOT shows the switch and why the settings are missing", async () => {
+    await mount({ pilot_error: "ai unavailable: VPILOT is not reachable" });
+    expect(screen.getByText(/VPILOT, which keeps the AI settings and runs AI work, is not reachable/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Provider")).not.toBeInTheDocument();
+  });
+
   it("shows an unconfigured shared provider when only a custom profile is configured", async () => {
     await mount({ ...provider_defaults.anthropic, provider: "anthropic", configured: true, shared_configured: false });
     expect(screen.getByText("Saved · Anthropic · not configured")).toBeInTheDocument();

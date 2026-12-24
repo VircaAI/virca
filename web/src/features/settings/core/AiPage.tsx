@@ -41,6 +41,8 @@ type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
   incident_configured: boolean;
   today_usage: { tokens: number; cost_usd: number; calls: number; schedule_cost_usd: number };
   can_edit: boolean;
+  /** Set when VSERV cannot reach VPILOT, which keeps the AI settings: only the switch is shown. */
+  pilot_error?: string;
 };
 
 
@@ -63,8 +65,14 @@ export function AiPage({ me }: { me: MeResponse }) {
   return (
     <div className="virca-sections">
       <AiSwitch settings={data} affected={affected} />
-      <AiForm key={revision} settings={data} affected={affected} onSaved={() => setRevision((n) => n + 1)} />
-      <AiProfilesSection shared={data} />
+      {data.pilot_error ? (
+        <FieldError message={`VPILOT, which keeps the AI settings and runs AI work, is not reachable: ${data.pilot_error}. Check it with bin/virca.sh status vpilot.`} />
+      ) : (
+        <>
+          <AiForm key={revision} settings={data} affected={affected} onSaved={() => setRevision((n) => n + 1)} />
+          <AiProfilesSection shared={data} />
+        </>
+      )}
     </div>
   );
 }

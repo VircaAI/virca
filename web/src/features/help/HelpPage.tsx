@@ -638,9 +638,10 @@ function AskHelpView() {
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Overview</h3>
         <p className="m-0">
           Ask takes requests from outside VIRCA (Slack <code className="font-mono">/virca ask</code>, webhooks, or the
-          Ask page) and lets an AI handle them with the requester's permissions. VSERV calls the AI API of the
-          profile routed for Ask requests (Settings → AI); without one, new requests are refused with
-          "ai not configured".
+          Ask page) and lets an AI handle them with the requester's permissions. VPILOT, the AI runner that ships
+          with VSERV, calls the AI API of the profile routed for Ask requests (Settings → AI) and acts through
+          VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
+          "ai not configured", and without a running VPILOT with "ai unavailable".
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
         <p className="m-0">
