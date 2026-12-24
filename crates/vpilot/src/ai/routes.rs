@@ -326,6 +326,39 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     view(s, p)
 }
 
+impl Update {
+    /// The settings this update changes, by name (for the audit; never values).
+    pub fn named_fields(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        macro_rules! named {
+            ($($f:ident),*) => { $( if self.$f.is_some() { v.push(stringify!($f)); } )* };
+        }
+        named!(
+            provider,
+            api_key,
+            model,
+            base_url,
+            max_calls_per_run,
+            ai_enabled,
+            daily_max_tokens,
+            daily_max_cost_usd,
+            daily_schedule_share_pct,
+            ask_max_turns,
+            ask_max_tokens,
+            ask_max_cost_usd,
+            max_tool_output_bytes,
+            price_input_per_1m,
+            price_output_per_1m,
+            ask_wait_timeout_hours,
+            trace_retention_days
+        );
+        if self.remove_key {
+            v.push("remove_key");
+        }
+        v
+    }
+}
+
 #[derive(Default, Deserialize)]
 pub struct TestRequest {
     #[serde(default)]

@@ -141,74 +141,92 @@ impl App {
         Ok(Slot(&self.running))
     }
 
-    /// Settings, profiles, routes, traces and Web AI chat calls for a person (pilot API and console).
-    pub(crate) async fn settings(&self, m: &str, c: Caller) -> Answer {
+    /// Settings, profiles, routes, traces and Web AI chat calls for a person: the pilot API decodes
+    /// them with [`Call::decode`], the console with typed request extractors.
+    pub(crate) async fn settings(&self, p: crate::caller::Principal, call: Call) -> Answer {
         let s = self.state.clone();
-        let p = c.caller;
-        let r: ApiResult<Value> = match m {
-            method::SETTINGS_VIEW => ai::view(&s, &p),
-            method::SETTINGS_UPDATE => match serde_json::from_value(c.body) {
-                Ok(b) => ai::update(&s, &p, &b),
-                Err(e) => return bad(e),
-            },
-            method::SETTINGS_TEST => match serde_json::from_value(c.body) {
-                Ok(b) => ai::test_connection(s.clone(), p, b).await,
-                Err(e) => return bad(e),
-            },
-            method::SETTINGS_MODELS => match serde_json::from_value(c.body) {
-                Ok(b) => ai::list_models(s.clone(), p, b).await,
-                Err(e) => return bad(e),
-            },
-            method::PROFILES_LIST => profiles::list_profiles(&s, &p),
-            method::PROFILES_UPSERT => match serde_json::from_value(c.body) {
-                Ok(b) => profiles::upsert_profile(&s, &p, &c.name, &b)
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null)),
-                Err(e) => return bad(e),
-            },
-            method::PROFILES_DELETE => profiles::delete_profile(&s, &p, &c.name),
-            method::ROUTES_UPDATE => match serde_json::from_value(c.body) {
-                Ok(b) => profiles::update_routes(&s, &p, &b),
-                Err(e) => return bad(e),
-            },
-            method::THREAD_LIST => crate::threads::list_threads(&s, &p),
-            method::THREAD_CREATE => match serde_json::from_value(c.body) {
-                Ok(b) => crate::threads::create_thread(&s, &p, &b),
-                Err(e) => return bad(e),
-            },
-            method::THREAD_GET => crate::threads::get_thread(&s, &p, &c.name),
-            method::THREAD_CANCEL => crate::threads::cancel_run(&s, &p, &c.name),
-            method::THREAD_POST | method::THREAD_REPLY => {
-                let Some(mcp) = self.mcp.lock().unwrap().clone() else {
-                    return Answer { status: 503, body: Value::Null, error: "no VSERV MCP address".into() };
-                };
-                let start: crate::threads::RunStart = match serde_json::from_value(c.body.clone()) {
-                    Ok(v) => v,
-                    Err(e) => return bad(e),
-                };
-                if m == method::THREAD_POST {
-                    match serde_json::from_value(c.body) {
-                        Ok(b) => crate::threads::post_message(&s, mcp, &p, &c.name, &b, start),
-                        Err(e) => return bad(e),
-                    }
-                } else {
-                    match serde_json::from_value(c.body) {
-                        Ok(b) => crate::threads::reply_interrupt(&s, mcp, &p, &c.name, &b, start),
-                        Err(e) => return bad(e),
-                    }
-                }
+        let r: ApiResult<Value> = match call {
+            Call::View => ai::view(&s, &p),
+            Call::Update(b) => ai::update(&s, &p, &b),
+            Call::Test(b) => ai::test_connection(s.clone(), p, b).await,
+            Call::Models(b) => ai::list_models(s.clone(), p, b).await,
+            Call::ProfilesList => profiles::list_profiles(&s, &p),
+            Call::ProfileUpsert(name, b) => {
+                profiles::upsert_profile(&s, &p, &name, &b).map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
             }
-            method::TRACE_GET => ai::trace_store::get_run_trace(&s, &p, &c.name),
-            method::TRACE_EXPORT => ai::trace_store::export_run_eval(&s, &p, &c.name),
-            method::TRACE_LIST => match serde_json::from_value(c.body) {
-                Ok(q) => ai::trace_store::list_runs(&s, &p, &q),
-                Err(e) => return bad(e),
-            },
-            _ => return Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") },
+            Call::ProfileDelete(name) => profiles::delete_profile(&s, &p, &name),
+            Call::RoutesUpdate(b) => profiles::update_routes(&s, &p, &b),
+            Call::ThreadList => crate::threads::list_threads(&s, &p),
+            Call::ThreadCreate(b) => crate::threads::create_thread(&s, &p, &b),
+            Call::ThreadGet(name) => crate::threads::get_thread(&s, &p, &name),
+            Call::ThreadCancel(name) => crate::threads::cancel_run(&s, &p, &name),
+            Call::ThreadPost(name, b, start) => {
+                let Some(mcp) = self.mcp.lock().unwrap().clone() else { return no_mcp() };
+                crate::threads::post_message(&s, mcp, &p, &name, &b, start)
+            }
+            Call::ThreadReply(name, b, start) => {
+                let Some(mcp) = self.mcp.lock().unwrap().clone() else { return no_mcp() };
+                crate::threads::reply_interrupt(&s, mcp, &p, &name, &b, start)
+            }
+            Call::TraceGet(name) => ai::trace_store::get_run_trace(&s, &p, &name),
+            Call::TraceExport(name) => ai::trace_store::export_run_eval(&s, &p, &name),
+            Call::TraceList(q) => ai::trace_store::list_runs(&s, &p, &q),
         };
         match r {
             Ok(body) => Answer { status: 200, body, error: String::new() },
             Err(e) => Answer { status: e.0.as_u16(), body: Value::Null, error: e.1 },
         }
+    }
+}
+
+/// One settings, profiles, routes, traces or Web AI chat call, already decoded into its typed body.
+pub(crate) enum Call {
+    View,
+    Update(ai::routes::Update),
+    Test(ai::routes::TestRequest),
+    Models(ai::routes::ModelsRequest),
+    ProfilesList,
+    ProfileUpsert(String, profiles::ProfileUpsert),
+    ProfileDelete(String),
+    RoutesUpdate(std::collections::BTreeMap<String, String>),
+    ThreadList,
+    ThreadCreate(crate::threads::CreateThreadReq),
+    ThreadGet(String),
+    ThreadCancel(String),
+    ThreadPost(String, crate::threads::PostMessageReq, crate::threads::RunStart),
+    ThreadReply(String, crate::threads::InterruptReplyReq, crate::threads::RunStart),
+    TraceGet(String),
+    TraceExport(String),
+    TraceList(ai::trace_store::TraceQuery),
+}
+
+impl Call {
+    /// Decodes a pilot API call (method, name, JSON body) into its typed form.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn decode(m: &str, name: String, body: Value) -> Result<Call, Answer> {
+        fn typed<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, Answer> {
+            serde_json::from_value(v).map_err(bad)
+        }
+        Ok(match m {
+            method::SETTINGS_VIEW => Call::View,
+            method::SETTINGS_UPDATE => Call::Update(typed(body)?),
+            method::SETTINGS_TEST => Call::Test(typed(body)?),
+            method::SETTINGS_MODELS => Call::Models(typed(body)?),
+            method::PROFILES_LIST => Call::ProfilesList,
+            method::PROFILES_UPSERT => Call::ProfileUpsert(name, typed(body)?),
+            method::PROFILES_DELETE => Call::ProfileDelete(name),
+            method::ROUTES_UPDATE => Call::RoutesUpdate(typed(body)?),
+            method::THREAD_LIST => Call::ThreadList,
+            method::THREAD_CREATE => Call::ThreadCreate(typed(body)?),
+            method::THREAD_GET => Call::ThreadGet(name),
+            method::THREAD_CANCEL => Call::ThreadCancel(name),
+            method::THREAD_POST => Call::ThreadPost(name, typed(body.clone())?, typed(body)?),
+            method::THREAD_REPLY => Call::ThreadReply(name, typed(body.clone())?, typed(body)?),
+            method::TRACE_GET => Call::TraceGet(name),
+            method::TRACE_EXPORT => Call::TraceExport(name),
+            method::TRACE_LIST => Call::TraceList(typed(body)?),
+            _ => return Err(Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") }),
+        })
     }
 }
 
@@ -224,6 +242,10 @@ impl Drop for OwnedSlot {
     fn drop(&mut self) {
         self.0.running.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+fn no_mcp() -> Answer {
+    Answer { status: 503, body: Value::Null, error: "no VSERV MCP address".into() }
 }
 
 fn bad(e: serde_json::Error) -> Answer {
@@ -351,7 +373,10 @@ impl Handler for Pilot {
                     ) =>
                 {
                     let c: Caller = parse(body)?;
-                    json(&app.settings(m, c).await)
+                    match Call::decode(m, c.name, c.body) {
+                        Ok(call) => json(&app.settings(c.caller, call).await),
+                        Err(a) => json(&a),
+                    }
                 }
                 other => Err(Status::unimplemented(format!("unknown pilot method {other}"))),
             }

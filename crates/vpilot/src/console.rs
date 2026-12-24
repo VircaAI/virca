@@ -23,11 +23,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use virca_proto::pilot::{method, AUDIT_HEADER, CALLER_HEADER, NODE_HEADER, SECRET_HEADER};
+use virca_proto::pilot::{AUDIT_HEADER, CALLER_HEADER, NODE_HEADER, SECRET_HEADER};
 
+use crate::ai;
 use crate::app::App;
+use crate::app::Call;
 use crate::caller::Principal;
-use crate::wire::{Answer, Caller};
+use crate::wire::Answer;
 
 mod web_assets {
     include!(concat!(env!("OUT_DIR"), "/pilot_web_assets.rs"));
@@ -35,6 +37,9 @@ mod web_assets {
 
 /// Whether this binary carries the console web app (`vpilot version` says so).
 pub const WEB_EMBEDDED: bool = web_assets::WEB_EMBEDDED;
+
+/// The largest console request body.
+const BODY_MAX: usize = 256 * 1024;
 
 #[derive(Clone)]
 struct Ctx {
@@ -70,6 +75,8 @@ pub fn router(app: Arc<App>, secret: &str) -> Router {
         .route("/pilot/", get(index))
         .route("/pilot/*path", get(asset))
         .fallback(|| async { not_found() })
+        // Console request bodies are small settings forms; anything larger is refused before decoding.
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_MAX))
         .layer(axum::middleware::from_fn_with_state(ctx.clone(), require_secret))
         .with_state(ctx)
 }
@@ -119,9 +126,10 @@ fn node(h: &HeaderMap) -> String {
 }
 
 /// One handler call for the forwarded person; `audit` names what a successful change touched.
-async fn call(ctx: &Ctx, h: &HeaderMap, m: &str, name: &str, body: Value, audit: Option<String>) -> Response {
-    let c = Caller { caller: caller(h), name: name.to_string(), body };
-    answer(ctx.app.settings(m, c).await, audit)
+/// Runs one typed call as the forwarded person. Request bodies arrive through typed extractors
+/// (`Json<T>` with the router's body limit), so no handler turns raw request JSON into a value here.
+async fn call(ctx: &Ctx, h: &HeaderMap, c: Call, audit: Option<String>) -> Response {
+    answer(ctx.app.settings(caller(h), c).await, audit)
 }
 
 fn answer(a: Answer, audit: Option<String>) -> Response {
@@ -177,46 +185,49 @@ async fn info(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
 }
 
 async fn settings_view(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
-    call(&ctx, &h, method::SETTINGS_VIEW, "", Value::Null, None).await
+    call(&ctx, &h, Call::View, None).await
 }
 
-async fn settings_update(AxState(ctx): AxState<Ctx>, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let names = audit_names(b.as_object().into_iter().flat_map(|o| o.keys().map(|k| k.as_str())));
-    call(&ctx, &h, method::SETTINGS_UPDATE, "", b, Some(names)).await
+async fn settings_update(AxState(ctx): AxState<Ctx>, h: HeaderMap, Json(b): Json<ai::Update>) -> Response {
+    let names = audit_names(b.named_fields());
+    call(&ctx, &h, Call::Update(b), Some(names)).await
 }
 
-async fn settings_test(AxState(ctx): AxState<Ctx>, h: HeaderMap, b: Option<Json<Value>>) -> Response {
-    call(&ctx, &h, method::SETTINGS_TEST, "", b.map(|j| j.0).unwrap_or_else(|| json!({})), None).await
+async fn settings_test(AxState(ctx): AxState<Ctx>, h: HeaderMap, b: Option<Json<ai::TestRequest>>) -> Response {
+    call(&ctx, &h, Call::Test(b.map(|j| j.0).unwrap_or_default()), None).await
 }
 
-async fn settings_models(AxState(ctx): AxState<Ctx>, h: HeaderMap, b: Option<Json<Value>>) -> Response {
-    call(&ctx, &h, method::SETTINGS_MODELS, "", b.map(|j| j.0).unwrap_or_else(|| json!({})), None).await
+async fn settings_models(AxState(ctx): AxState<Ctx>, h: HeaderMap, b: Option<Json<ai::ModelsRequest>>) -> Response {
+    call(&ctx, &h, Call::Models(b.map(|j| j.0).unwrap_or_default()), None).await
 }
 
 async fn profiles_list(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
-    call(&ctx, &h, method::PROFILES_LIST, "", Value::Null, None).await
+    call(&ctx, &h, Call::ProfilesList, None).await
 }
 
 async fn profile_upsert(
     AxState(ctx): AxState<Ctx>,
     h: HeaderMap,
     Path(name): Path<String>,
-    Json(b): Json<Value>,
+    Json(b): Json<ai::profiles::ProfileUpsert>,
 ) -> Response {
     let audit = audit_names([format!("profile:{name}").as_str()]);
-    call(&ctx, &h, method::PROFILES_UPSERT, &name, b, Some(audit)).await
+    call(&ctx, &h, Call::ProfileUpsert(name, b), Some(audit)).await
 }
 
 async fn profile_delete(AxState(ctx): AxState<Ctx>, h: HeaderMap, Path(name): Path<String>) -> Response {
     let audit = audit_names([format!("profile:{name}").as_str()]);
-    call(&ctx, &h, method::PROFILES_DELETE, &name, Value::Null, Some(audit)).await
+    call(&ctx, &h, Call::ProfileDelete(name), Some(audit)).await
 }
 
-async fn routes_update(AxState(ctx): AxState<Ctx>, h: HeaderMap, Json(b): Json<Value>) -> Response {
-    let names =
-        audit_names(b.get("routes").and_then(|r| r.as_object()).into_iter().flat_map(|o| o.keys().map(|k| k.as_str())));
+async fn routes_update(
+    AxState(ctx): AxState<Ctx>,
+    h: HeaderMap,
+    Json(b): Json<std::collections::BTreeMap<String, String>>,
+) -> Response {
+    let names = audit_names(b.keys().map(String::as_str));
     let audit = if names.is_empty() { "routes".to_string() } else { format!("routes,{names}") };
-    call(&ctx, &h, method::ROUTES_UPDATE, "", b, Some(audit)).await
+    call(&ctx, &h, Call::RoutesUpdate(b), Some(audit)).await
 }
 
 async fn traces_list(
@@ -226,21 +237,21 @@ async fn traces_list(
 ) -> Response {
     let num = |k: &str| q.get(k).and_then(|v| v.parse::<i64>().ok());
     let text = |k: &str| q.get(k).cloned().unwrap_or_default();
-    let body = json!({
-        "since_ms": num("since_ms"),
-        "until_ms": num("until_ms"),
-        "kind": text("kind"),
-        "model": text("model"),
-        "result": text("result"),
-        "ref": text("ref"),
-        "limit": num("limit"),
-        "before": text("before"),
-    });
-    call(&ctx, &h, method::TRACE_LIST, "", body, None).await
+    let query = ai::trace_store::TraceQuery {
+        since_ms: num("since_ms"),
+        until_ms: num("until_ms"),
+        kind: text("kind"),
+        model: text("model"),
+        result: text("result"),
+        reference: text("ref"),
+        limit: q.get("limit").and_then(|v| v.parse::<u32>().ok()),
+        before: text("before"),
+    };
+    call(&ctx, &h, Call::TraceList(query), None).await
 }
 
 async fn trace_get(AxState(ctx): AxState<Ctx>, h: HeaderMap, Path(id): Path<String>) -> Response {
-    call(&ctx, &h, method::TRACE_GET, &id, Value::Null, None).await
+    call(&ctx, &h, Call::TraceGet(id), None).await
 }
 
 fn api_result(r: crate::api::ApiResult<Value>) -> Response {
@@ -488,6 +499,24 @@ mod tests {
         assert!(audit.contains("ai_enabled") && audit.contains("api_key") && !audit.contains("sk-test"), "{audit}");
         let (_, _, info) = send(&r, "GET", "/pilot/api/info", Some(SECRET), Some(admin), None).await;
         assert_eq!((info["name"].clone(), info["can_manage"].clone()), (json!("ada"), json!(true)));
+    }
+
+    /// Console bodies are decoded by typed extractors: a wrong type or an oversized body is refused
+    /// before any handler runs, and route changes are named in the audit.
+    #[tokio::test]
+    async fn console_bodies_are_typed_and_bounded() {
+        let r = app();
+        let admin = who("ada", &["view", "settings.manage"]);
+        let wrong = json!({"ai_enabled": "yes"});
+        let (st, _, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(wrong)).await;
+        assert!(st.is_client_error(), "{st}");
+        let big = json!({"model": "x".repeat(BODY_MAX)});
+        let (st, _, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(big)).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        let (st, h, v) =
+            send(&r, "PUT", "/pilot/api/routes", Some(SECRET), Some(admin), Some(json!({"schedule": ""}))).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(h.get(AUDIT_HEADER).unwrap().to_str().unwrap(), "routes,schedule");
     }
 
     #[tokio::test]
