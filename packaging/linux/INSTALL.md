@@ -115,7 +115,7 @@ To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data` and `vs
 |---|---|---|---|
 | 7801 | `127.0.0.1` | Web UI, REST API, MCP (`/mcp`) | `http.host`, `http.port` |
 | 7800 | `0.0.0.0` | VGENTs connect here (gRPC over TLS) | `server.host`, `server.port` |
-| 7802 | `127.0.0.1` | VPILOT pilot API: VSERV sends AI work (gRPC over TLS, shared secret) | `listen` in `conf/vpilot.conf` |
+| 7802 | `127.0.0.1` | VPILOT pilot API and console: VSERV sends AI work (gRPC) and forwards the VPILOT console at `/pilot/` (HTTPS), both TLS with a shared secret | `listen` in `conf/vpilot.conf` |
 
 - VPILOT ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts and stops it with vserv. VSERV finds it through `conf/vpilot.conf` in the same home (address and `pilot.secret`) and pins its certificate in `pilot.tls.fingerprint` on first contact; nothing to copy. Admins see it at `GET /api/pilot/status`. A VPILOT on another host: set `pilot.addrs` and `pilot.secret` in vserv.conf.
 - The Web UI is reachable from the server only. To open it to others, put a TLS reverse proxy (nginx, Caddy) in front of `127.0.0.1:7801` and set `http.secure_cookie=true` so the login cookie is marked Secure. vserv does not serve TLS itself.
@@ -176,7 +176,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `action.ai.max` / `action.ai.timeout` | 2 / 900 | Built-in incident AI agents at once, seconds per handling |
 | `action.ai.session.hours` | 24 | Within the hours an incident with the same group key continues the AI agent's conversation |
 
-AI itself (model profiles, API keys, routes, budgets) is set in the Web UI under Settings → AI, not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in Settings → AI reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: `docs/security-model.md` in the VIRCA source repository.
+AI itself (model profiles, API keys, routes, budgets) is set in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in VPILOT console → AI settings reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: `docs/security-model.md` in the VIRCA source repository.
 
 Settings changed in the Web UI (mail, Slack, notification rules, roles) are stored in the database, not in this file.
 

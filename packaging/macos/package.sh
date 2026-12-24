@@ -43,6 +43,12 @@ printf '%s\n' "$VSERV_VER_OUT" | grep -q '^web-ui: embedded$' || {
   exit 1
 }
 node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$BIN/vserv" "$VER"
+# The VPILOT console (web/dist-pilot) is embedded in vpilot; a release build refuses to build without it.
+VPILOT_VER_OUT="$("$BIN/vpilot" version)"
+printf '%s\n' "$VPILOT_VER_OUT" | grep -q '^console-web: embedded$' || {
+  echo "$BIN/vpilot was built without the VPILOT console: run 'npm --prefix web run build' and rebuild with 'cargo build --release --locked -p vpilot'" >&2
+  exit 1
+}
 # macOS packages are Apple silicon only.
 ARCH=arm64
 for p in vserv vgent vpilot; do

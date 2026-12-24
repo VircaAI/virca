@@ -56,15 +56,15 @@ After installation, the admin creates an **ai-setup** token from Help → Gettin
 | notify | at least one notification rule exists |
 | daily | an operator token exists and every token has an upper approver |
 
-Optional steps cover automation (flows and schedules), adding hosts, people, incidents, security checks (vulnerability scans with the security add-on), Slack and AI settings (`Settings → AI`). Each has its own command (`/mcp__virca__setup_<step>`). Keep using the ai-setup token for later configuration work; daily operations use operator tokens.
+Optional steps cover automation (flows and schedules), adding hosts, people, incidents, security checks (vulnerability scans with the security add-on), Slack and AI settings (`VPILOT console → AI settings`). Each has its own command (`/mcp__virca__setup_<step>`). Keep using the ai-setup token for later configuration work; daily operations use operator tokens.
 
 ## Runners: VIRCA starts the AI
 
-Asks, incidents and AI schedules always run on the built-in runner against the AI API configured in Settings → AI. With no usable profile for their route, new Asks are refused, queued Asks fail and incident AI actions fail, each with "ai not configured":
+Asks, incidents and AI schedules always run on the built-in runner against the AI API configured in VPILOT console → AI settings. With no usable profile for their route, new Asks are refused, queued Asks fail and incident AI actions fail, each with "ai not configured":
 
-- **Admin switch.** Settings → AI → "Turn AI off" (`ai.enabled`, default on, `settings.manage`, audited as `ai.enabled`) stops every AI entry point at once with "ai disabled: an admin turned AI off in Settings -> AI": Asks (web/webhook 503, Slack reply, queued Asks fail), AI schedules, incident AI actions, AI threads, and `ai_ask`/`ai_struct` in ActionBooks (through VGENT) and ActionFlows. It is checked before profiles and budgets; a model call already running finishes, and no turn or tool call runs after it.
+- **Admin switch.** VPILOT console → AI settings → "Turn AI off" (`ai.enabled`, default on, `pilot.manage`, kept by VPILOT and audited in its `pilot_audit` and in VSERV's audit log as `pilot.setting`) stops every AI entry point at once with "ai disabled: an admin turned AI off in VPILOT console -> AI settings": Asks (web/webhook 503, Slack reply, queued Asks fail), AI schedules, incident AI actions, AI threads, and `ai_ask`/`ai_struct` in ActionBooks (through VGENT) and ActionFlows. It is checked before profiles and budgets; a model call already running finishes, and no turn or tool call runs after it.
 
-- **Built-in runner: VPILOT.** VPILOT, the AI runner that ships in the vserv package (`bin/vpilot`, started with vserv), runs the agent loop against a configured provider (`anthropic`, `openai`, including keyless loopback endpoints such as Ollama/vLLM, or `gemini`) using `Settings → AI`; it holds the keys, profiles, routes, budgets, conversations and traces in its own database (`pilot-data/pilot.db`). VSERV starts every run over the pilot API with a run token, and VPILOT reaches VSERV only over MCP with that token, exactly like an external MCP client: its system prompt (`prompts/get` full), context card (`get_context_card`) and every tool call go through the MCP handler, with the requester's (or the incident processor's) own permissions, approval lines and audit log. A call refused by the token's policy, or made after the run ended, is audited as `mcp.call … refused`. Asks checkpoint conversation state in SQLite across `wait_ask` approvals and resume automatically.
+- **Built-in runner: VPILOT.** VPILOT, the AI runner that ships in the vserv package (`bin/vpilot`, started with vserv), runs the agent loop against a configured provider (`anthropic`, `openai`, including keyless loopback endpoints such as Ollama/vLLM, or `gemini`) using `VPILOT console → AI settings`; it holds the keys, profiles, routes, budgets, conversations and traces in its own database (`pilot-data/pilot.db`). VSERV starts every run over the pilot API with a run token, and VPILOT reaches VSERV only over MCP with that token, exactly like an external MCP client: its system prompt (`prompts/get` full), context card (`get_context_card`) and every tool call go through the MCP handler, with the requester's (or the incident processor's) own permissions, approval lines and audit log. A call refused by the token's policy, or made after the run ended, is audited as `mcp.call … refused`. Asks checkpoint conversation state in SQLite across `wait_ask` approvals and resume automatically.
 - **AI schedules are watchers.** The scheduler runs two kinds of job: an ActionBook/ActionFlow job runs in VSERV; a prompt job (`kind = "ask"`) fires in VSERV as one Ask request (`schedule:<name>`) that VPILOT runs. Each run gets the last three observations of its schedule (`previous_observations` in `get_ask` data, untrusted) and reports what it saw once with `report_observation`: a status (`ok`, `notice`, `warning`, `critical`), a summary and findings with stable keys (`kind:target:host`). VSERV compares this with the previous run: new or worse findings send the notification `schedule.observation` "changed", fewer "improved", none left "recovered", and the same keys and severities send nothing. A run that finishes without reporting sends "no_report" once. Warning and critical changes also become alerts of the built-in event source `watcher` (fingerprint `watcher|<schedule>|<key>`, gone findings sent as resolved), so they group into incidents with other alerts of the same host. The schedule page shows the observations. A prompt schedule runs as an MCP token (`run_as = mcp:<token>`) and has an allowed severity (`ai_max_severity`): `none` only inspects; a severity lets the run start existing ActionBooks/ActionFlows up to it without a per-run approval, and refuses anything above it (the run lists those for people).
 - **Audit of AI calls.** Every model API call (Ask, AI schedules, interactive AI threads, incident AI, and book/flow `ai_ask`/`ai_struct`) writes one `ai.call` audit entry: the actor is who the call runs for (`kim (ask #12, ai agent)`, `kim (ask #12, external agent)` for tool calls of an external runner, `admin (incident #3, ai agent)`, `system` for books and flows), the target is the run id, and the detail is `consumer=ask provider=anthropic model=… in=… out=… cost=$… ok` or `error=…`. Prompts, answers and keys are never recorded. Calls refused before reaching the provider (AI off, not configured, limits) are not calls and are not audited as `ai.call`.
 - Incident agents continue the same conversation for the same group key for `action.ai.session.hours` (24 hours).
@@ -74,11 +74,22 @@ Asks, incidents and AI schedules always run on the built-in runner against the A
 
 ### Providers, model profiles, routing and budgets
 
-Configure server-side AI under **Settings → AI**:
+Configure server-side AI under **VPILOT console → AI settings**:
 
-- **Shared default provider**: Anthropic, OpenAI-compatible (HTTPS, or HTTP on loopback without an API key), or Gemini. API keys are kept by VPILOT (`pilot-data/pilot.db`), encrypted at rest and never exposed after save. The Web UI still talks only to VSERV, which checks the person's permissions and passes the change to VPILOT; only the "Turn AI off" switch and prompt overlays are kept by VSERV.
+- **Shared default provider**: Anthropic, OpenAI-compatible (HTTPS, or HTTP on loopback without an API key), or Gemini. API keys are kept by VPILOT (`pilot-data/pilot.db`), encrypted at rest with VPILOT's own key and never exposed after save; VSERV never sees them. Only prompt overlays stay in VSERV.
 - **Named model profiles and task routing**: admins can define named profiles (`fast`, `strong`, or custom names; `default` is reserved for the shared provider) with optional fallback profiles and per-task routes (`ai.route.<task>`) across Ask tickets, interactive threads, incidents, AI schedules and ActionBooks.
-- **Budgets and limits**: daily token and USD caps (`llm.daily.*`, including schedule budget share `llm.daily.schedule_share_pct`), per-Ask turn/token/USD limits (`llm.ask.*`), tool output truncation (`llm.max_tool_output_bytes`) and Ask wait timeout (`ask.wait_timeout_hours`).
+- **Budgets and limits**: daily token and USD caps (`llm.daily.*`, including schedule budget share `llm.daily.schedule_share_pct`), per-Ask turn/token/USD limits (`llm.ask.*`), tool output truncation (`llm.max_tool_output_bytes`), Ask wait timeout (`ask.wait_timeout_hours`) and how long run traces are kept (`trace.retention_days`, default 14).
+
+### The VPILOT console
+
+VPILOT serves its own screens at **`<VSERV address>/pilot/`**; the Web UI links to it ("VPILOT console" in the sidebar) for people with `pilot.view`. The browser only ever talks to VSERV:
+
+- **Who may open it.** `pilot.view` (built in for admin and ai-setup) opens the console, shows the AI settings (keys only as their last four characters) and every run's trace. `pilot.manage` (admin) changes settings: keys, profiles, routes, budgets, the AI switch. VPILOT has no accounts: VSERV checks the session, the permission and, for changes, the CSRF token, then forwards the request to VPILOT's port (7802) with `pilot.secret` and the person's name and permissions (as VPILOT's `view` / `trace.all` / `settings.manage`). VPILOT checks them again and refuses any request, its static files included, without the secret. VSERV removes the browser's cookies, `Authorization` and any `x-pilot-*` headers before forwarding, and streams answers back without buffering.
+- **Several VPILOTs.** Each keeps its own `pilot.db`. `/pilot/` is the first address in `pilot.addrs`, `/pilot/<n>/` the n-th (from 0); the console header names the VPILOT it shows and switches between them.
+- **AI settings** (`#settings`): the AI switch, the shared provider with a connection test, profiles and routing, budgets and limits with today's usage, the Ask wait timeout and trace retention.
+- **Traces** (`#traces`): runs newest first (start, kind: ask, schedule, incident, chat; source reference, model, turns, tokens, cost, result, duration), filtered by period, kind, model, result and reference (`ask:12`). A run shows each turn's input, answer, tool calls and results as they were recorded (masked when written). The Ask page in the Web UI links to its traces ("View trace" opens `/pilot/#traces?ref=ask:<id>`), and a trace's reference links back.
+- **Audit.** Every change is recorded in VPILOT's `pilot_audit` with the person's name, and in VSERV's audit log as `pilot.setting` with the names of the changed keys only (never values).
+- **TLS between VSERV and VPILOT.** Port 7802 always speaks TLS, for the pilot API (gRPC) and the console alike. By default VPILOT makes a self-signed certificate (`keys/pilot-grpc.*`) and VSERV pins its fingerprint on first contact (`pilot.tls.fingerprint`, one per address). To use your own certificate, set `tls.cert` and `tls.key` in vpilot.conf and `pilot.tls.ca` (a PEM CA file) in vserv.conf; addresses in `pilot.addrs` may then be written `https://host:7802` and must match the certificate's name. For the way back (VPILOT to VSERV's MCP), `vserv.mcp.url` may be an `https://` address of a proxy in front of VSERV; `vserv.tls.ca` in vpilot.conf names a private CA to trust for it.
 
 ### AI schedules
 
@@ -90,16 +101,18 @@ Schedules support `kind: "ask"` alongside `book` and `flow` (requires a configur
 
 ### Operational AI endpoints
 
-VSERV exposes authenticated endpoints for AI administration and runtime inspection:
+VSERV exposes authenticated endpoints for AI runtime inspection:
 
-- `/api/settings/llm`, `/api/settings/llm/test`, `/api/settings/llm/models`
-- `/api/ai/prompts`, `/api/ai/profiles`, `/api/ai/routes`
+- `/api/ai/status` (the AI switch and which kinds of work can run, from VPILOT's cached summary)
+- `/api/ai/prompts`, `/api/pilot/status`, `/api/pilot/nodes`
 - `/api/ai/threads`, `/api/ai/runs/:id/{stream,cancel,trace,export-eval}`
+
+AI settings have no VSERV endpoint: the VPILOT console's own API (`/pilot/api/settings`, `/pilot/api/settings/{test,models}`, `/pilot/api/profiles[/:name]`, `/pilot/api/routes`, `/pilot/api/traces[/:id]`, `/pilot/healthz`) is reached through VSERV's `/pilot/` forwarding with the checks above.
 
 ### Cost and accounts
 
-VIRCA adds no fee for AI. Usage is billed directly by your configured provider (or runs locally on loopback), within the daily budget set in Settings → AI.
+VIRCA adds no fee for AI. Usage is billed directly by your configured provider (or runs locally on loopback), within the daily budget set in VPILOT console → AI settings.
 
 ## LLM inside ActionBooks
 
-`ai_ask` and `ai_struct` let an ActionBook or ActionFlow ask a model a question, such as "summarize this log". They are optional, go through VSERV to VPILOT using the provider and model profiles configured in **Settings → AI**, and accept `opts.tier` (`"fast"` or `"strong"`) or an admin-defined `opts.profile` while ignoring raw model IDs (`opts.model`).
+`ai_ask` and `ai_struct` let an ActionBook or ActionFlow ask a model a question, such as "summarize this log". They are optional, go through VSERV to VPILOT using the provider and model profiles configured in **VPILOT console → AI settings**, and accept `opts.tier` (`"fast"` or `"strong"`) or an admin-defined `opts.profile` while ignoring raw model IDs (`opts.model`).

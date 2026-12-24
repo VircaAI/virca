@@ -639,17 +639,28 @@ function AskHelpView() {
         <p className="m-0">
           Ask takes requests from outside VIRCA (Slack <code className="font-mono">/virca ask</code>, webhooks, or the
           Ask page) and lets an AI handle them with the requester's permissions. VPILOT, the AI runner that ships
-          with VSERV, calls the AI API of the profile routed for Ask requests (Settings → AI) and acts through
+          with VSERV, calls the AI API of the profile routed for Ask requests (VPILOT console → AI settings) and acts through
           VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
           "ai not configured", and without a running VPILOT with "ai unavailable".
         </p>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">
-          Settings → AI is saved in VPILOT: the provider, model, API keys (encrypted in{" "}
-          <code className="font-mono">pilot-data/pilot.db</code>), profiles, routes, limits and the daily budget. The
-          page talks to VSERV, which checks your permissions and passes the change on; VSERV keeps only the
-          "Turn AI off" switch and prompt overlays and never calls a model provider. Check VPILOT with{" "}
-          <code className="font-mono">bin/virca.sh status vpilot</code>.
+          AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}
+          <code className="font-mono">/pilot/</code> under this address (the "VPILOT console" link in the sidebar,
+          for people with <code className="font-mono">pilot.view</code>). It has two screens. AI settings: the AI
+          switch, the provider, model and API key (encrypted in <code className="font-mono">pilot-data/pilot.db</code>,
+          shown only as its last four characters), profiles and routes, budgets and limits with today's usage, the
+          Ask wait timeout and how long traces are kept. Traces: every AI run with its turns, tool calls, tokens and
+          cost; an Ask's "View trace" link opens its runs there.
+        </p>
+        <p className="m-0">
+          You still sign in only to VSERV: it checks your session and permissions and forwards the console to
+          VPILOT, so keys never pass through VSERV and VPILOT is never opened directly.{" "}
+          <code className="font-mono">pilot.view</code> (admin, ai-setup) may look;{" "}
+          <code className="font-mono">pilot.manage</code> (admin) may change settings. Changes are recorded in
+          VPILOT with your name and in VSERV's audit log as <code className="font-mono">pilot.setting</code> (key
+          names only). With several VPILOTs, each has its own settings; <code className="font-mono">/pilot/1/</code>{" "}
+          opens the second. Check VPILOT with <code className="font-mono">bin/virca.sh status vpilot</code>.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">AI schedules (watchers)</h3>
         <p className="m-0">
