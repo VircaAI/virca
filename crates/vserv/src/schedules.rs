@@ -1145,6 +1145,8 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
             "ai_mode": sch.ai_mode,
             "ai_limits": ai_bounds(&sch.ai_limits),
             "delegated_by": delegator,
+            // What the last runs reported (report_observation), to compare against: data, not instructions.
+            "previous_observations": crate::watch::previous_for_run(s, &sch.id),
         });
         return match crate::ask::create(
             s,
@@ -1860,6 +1862,74 @@ mod tests {
         let cur = s.store.schedule("as_vic").unwrap().unwrap();
         assert_eq!(cur.last_status, "role_exceeded", "{}", cur.last_detail);
         assert!(cur.last_ref.is_empty(), "no ask created");
+    }
+
+    #[tokio::test]
+    async fn an_ai_schedule_run_reports_its_observation_and_the_next_run_is_given_it() {
+        let s = Arc::new(State::for_test());
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        let boss = Principal::for_test(&s, "boss", "admin", false);
+        crate::ask::enable_builtin_for_test(&s);
+        let body = Body {
+            name: "disk_watch".into(),
+            kind: "ask".into(),
+            prompt: "watch disks".into(),
+            run_as: "boss".into(),
+            cron: "*/15 * * * *".into(),
+            ..Default::default()
+        };
+        create(&s, &boss, &body).unwrap();
+        let sch = s.store.schedule("disk_watch").unwrap().unwrap();
+        fire(&s, sch, now_ms()).await;
+        let cur = s.store.schedule("disk_watch").unwrap().unwrap();
+        assert_eq!(cur.last_status, "started", "{}", cur.last_detail);
+        let first: i64 = cur.last_ref.trim_start_matches("ask:").parse().unwrap();
+        let ask = crate::ask::load(&s, first).unwrap().unwrap();
+        assert_eq!(ask.payload["previous_observations"], json!([]));
+
+        let runner = Principal::ask_runner("boss", "admin", boss.perms.clone(), first);
+        let got = crate::mcp::dispatch(
+            &s,
+            &runner,
+            "report_observation",
+            &json!({
+                "status": "notice", "summary": "/var is filling",
+                "findings": [{"key": "disk:/var:web-1", "severity": "warning", "host": "web-1", "text": "/var 92%"}]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got["status"], "warning", "raised to the worst finding");
+
+        // A request that no schedule fired cannot report.
+        let (other, _) = crate::ask::create(
+            &s,
+            crate::ask::NewRequest {
+                source: "web",
+                requester: "boss",
+                text: "hi",
+                payload: json!({"schedule_id": cur.id}),
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
+        let p2 = Principal::ask_runner("boss", "admin", boss.perms.clone(), other);
+        let e = crate::mcp::dispatch(&s, &p2, "report_observation", &json!({"status": "ok", "summary": "x"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, axum::http::StatusCode::FORBIDDEN);
+
+        s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [first]).unwrap();
+        fire(&s, cur, now_ms() + 900_000).await;
+        let cur = s.store.schedule("disk_watch").unwrap().unwrap();
+        assert_eq!(cur.last_status, "started", "{}", cur.last_detail);
+        let second: i64 = cur.last_ref.trim_start_matches("ask:").parse().unwrap();
+        assert_ne!(first, second);
+        let prev = &crate::ask::load(&s, second).unwrap().unwrap().payload["previous_observations"];
+        assert_eq!(prev.as_array().unwrap().len(), 1, "{prev}");
+        assert_eq!(prev[0]["status"], "warning");
+        assert_eq!(prev[0]["findings"][0]["key"], "disk:/var:web-1");
     }
 
     #[tokio::test]

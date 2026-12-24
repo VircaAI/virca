@@ -184,6 +184,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::requests::SCHEMA)?;
     db.execute_batch(crate::groups::SCHEMA)?;
     db.execute_batch(crate::schedules::SCHEMA)?;
+    db.execute_batch(crate::watch::SCHEMA)?;
     db.execute_batch(crate::lines::SCHEMA)?;
     db.execute_batch(crate::proposals::SCHEMA)?;
     db.execute_batch(crate::chat::SCHEMA)?;

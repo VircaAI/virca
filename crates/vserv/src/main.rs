@@ -62,6 +62,7 @@ mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;
+mod watch;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

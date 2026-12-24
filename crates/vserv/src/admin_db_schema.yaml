@@ -307,6 +307,19 @@ main:
       status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "failed"]}
       ref: {"kind": "text", "label": "Ref"}
       detail: {"kind": "multiline", "label": "Detail"}
+  schedule_observation:
+    description: "What each run of an AI schedule (prompt job) reported with report_observation"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      id: {"kind": "integer", "label": "Id"}
+      schedule_id: {"kind": "text", "label": "Schedule id"}
+      ask_id: {"kind": "integer", "label": "Ask id"}
+      at_ms: {"kind": "timestamp_ms", "label": "Reported ms"}
+      status: {"kind": "enum", "label": "Status", "values": ["ok", "notice", "warning", "critical"]}
+      summary: {"kind": "multiline", "label": "Summary"}
+      findings: {"kind": "json", "label": "Findings", "description": "key, severity, host, text per problem"}
+      fingerprint: {"kind": "text", "label": "Fingerprint", "description": "sha256 of the sorted key:severity list"}
   proposal:
     description: "Changes proposed by AI tokens, waiting for a person"
     group: "Approvals"

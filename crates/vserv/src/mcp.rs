@@ -105,7 +105,7 @@ impl TaskToolPolicy {
         match self {
             TaskToolPolicy::Full => true,
             TaskToolPolicy::ReadOnlyAsk => {
-                meta.read_only || matches!(meta.name, "get_ask" | "reply_ask" | "complete_ask")
+                meta.read_only || matches!(meta.name, "get_ask" | "reply_ask" | "complete_ask" | "report_observation")
             }
             TaskToolPolicy::Incident => {
                 matches!(meta.category, ToolCategory::FleetRead | ToolCategory::ActionExec | ToolCategory::LifecycleInc)
@@ -304,6 +304,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("reply_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     rw("complete_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     rw("wait_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
+    rw("report_observation", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     // Incident handling tools (3)
     ro("get_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
     rw("note_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
@@ -970,6 +971,7 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         }
         "cancel_approval" => crate::approval::cancel(s, p, str_arg(a, "approval_id")),
         n if n.ends_with("_ask") => crate::ask::mcp_call(s, p, n, a),
+        "report_observation" => crate::watch::mcp_call(s, p, a),
         n if crate::incidents::INCIDENT_TOOLS.contains(&n) => crate::incidents::incident_call(s, p, n, a),
         n if crate::incidents::MCP_TOOLS.contains(&n) => crate::incidents::mcp_call(s, p, n, a),
         _ => crate::notify::mcp_call(s, p, name, a)
@@ -1486,7 +1488,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 118);
+        assert_eq!(TOOL_META.len(), 119);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1681,13 +1683,13 @@ mod tests {
 
         let ask_p = Principal::ask_runner("kim", "operator", perms.clone(), 42);
         let ask_names = tool_names(&tools_for(&s, &ask_p, ToolScope::Full));
-        for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask"] {
+        for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask", "report_observation"] {
             assert!(ask_names.contains(t), "ask runner should see {t}");
         }
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(!ask_names.contains(t), "ask runner must not see {t}");
         }
-        assert_eq!(ask_names.len(), normal_names.len() + 4);
+        assert_eq!(ask_names.len(), normal_names.len() + 5);
 
         let inc_p = Principal::for_test(&s, "kim", "operator", true).for_incident(99);
         let inc_names = tool_names(&tools_for(&s, &inc_p, ToolScope::Full));

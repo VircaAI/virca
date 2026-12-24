@@ -788,6 +788,7 @@ pub fn mcp_tools() -> Vec<Value> {
             json!({"request_id": s}),
             &["request_id"],
         ),
+        crate::watch::tool(),
     ]
 }
 
