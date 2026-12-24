@@ -25,6 +25,23 @@ use crate::registry::State;
 /// Permissions VPILOT checks for settings calls.
 const SETTINGS_PERMS: &[&str] = &["view", "settings.manage"];
 
+/// A run's trace (or eval export): VSERV's own (Incident and Web AI chat runs) or, when it has none,
+/// VPILOT's (ask and AI schedule runs).
+async fn trace(s: &State, p: &Principal, id: &str, export: bool) -> ApiResult<Value> {
+    let local = if export {
+        crate::ai::trace_store::export_run_eval(s, p, id)
+    } else {
+        crate::ai::trace_store::get_run_trace(s, p, id)
+    };
+    match local {
+        Err(e) if e.0 == StatusCode::NOT_FOUND => {
+            let m = if export { method::TRACE_EXPORT } else { method::TRACE_GET };
+            forward(s, p, m, id, Value::Null).await
+        }
+        r => r,
+    }
+}
+
 /// Sends a settings call to VPILOT for `p`; VPILOT's HTTP status becomes the answer's.
 async fn forward(s: &State, p: &Principal, m: &str, name: &str, body: Value) -> ApiResult<Value> {
     let pool = crate::pilot_host::pool(s).map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, e))?;
@@ -209,13 +226,13 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/ai/runs/:id/trace",
             get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
-                crate::ai::trace_store::get_run_trace(&s, &(&a).into(), &id).map(Json)
+                trace(&s, &(&a).into(), &id, false).await.map(Json)
             }),
         )
         .route(
             "/api/ai/runs/:id/export-eval",
             get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
-                crate::ai::trace_store::export_run_eval(&s, &(&a).into(), &id).map(Json)
+                trace(&s, &(&a).into(), &id, true).await.map(Json)
             }),
         )
 }

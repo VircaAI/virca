@@ -35,6 +35,7 @@ const MAX_PAYLOAD: usize = 64_000;
 const OUTPUT_TAIL: usize = 4_000;
 const RESERVED_SOURCES: &[&str] = &["slack", "web"];
 const MAX_CHECKPOINT_BYTES: usize = 512 * 1024;
+#[cfg(test)]
 const RESUME_COMPACT_AFTER_MS: i64 = 5 * 60_000;
 const CHECKPOINT_RETENTION_MS: i64 = 7 * 86_400_000;
 #[cfg(test)]
@@ -1008,6 +1009,7 @@ pub(crate) fn truncate_tool_output(s: &str, max_bytes: usize) -> String {
 
 /// Compacts older `CanonicalMsg::ToolResults` entries beyond the most recent
 /// `keep_recent_tool_rounds`, truncating any result content longer than `summary_bytes`.
+#[cfg(test)]
 pub(crate) fn compact_old_tool_results(
     messages: &mut [crate::llm::CanonicalMsg],
     keep_recent_tool_rounds: usize,
@@ -1022,9 +1024,8 @@ pub(crate) fn serialize_checkpoint_messages(messages: &[crate::llm::CanonicalMsg
     virca_ai::serialize_checkpoint_messages(messages, MAX_CHECKPOINT_BYTES)
 }
 
-/// The first user message of an ask run: the context card VSERV made for it, then the request as
-/// untrusted data.
-fn format_initial_user_msg(card: &str, ask: &Ask) -> String {
+/// The request as the model first sees it, as untrusted data (VPILOT puts the context card first).
+fn request_text(ask: &Ask) -> String {
     let mut raw = format!(
         "Ask Request #{}\nSource: {}\nRequester: {}\nRepeated: {}\n\nRequest:\n{}",
         ask.id, ask.source, ask.requester, ask.count, ask.text
@@ -1035,7 +1036,7 @@ fn format_initial_user_msg(card: &str, ask: &Ask) -> String {
             raw.push_str(&pretty);
         }
     }
-    format!("{card}\n\n{}", virca_ai::wrap_untrusted_data(&format!("ask:{}", ask.id), &raw))
+    virca_ai::wrap_untrusted_data(&format!("ask:{}", ask.id), &raw)
 }
 
 fn latest_resume_outcome(ask: &Ask, since_ms: i64) -> Option<String> {
@@ -1058,6 +1059,7 @@ fn latest_resume_outcome(ask: &Ask, since_ms: i64) -> Option<String> {
     None
 }
 
+/// The request's usage summary as VPILOT last reported it (the conversation is VPILOT's).
 #[derive(Debug, Clone)]
 struct Checkpoint {
     provider: String,
@@ -1066,16 +1068,13 @@ struct Checkpoint {
     input_tokens: u64,
     output_tokens: u64,
     cost_micros: u64,
-    messages_json: String,
-    updated_ms: i64,
 }
 
 fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>> {
     let db = s.store.db.lock().unwrap();
     Ok(db
         .query_row(
-            "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms
-             FROM ask_checkpoint WHERE ask_id=?1",
+            "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros FROM ask_checkpoint WHERE ask_id=?1",
             [ask_id],
             |r| {
                 Ok(Checkpoint {
@@ -1085,8 +1084,6 @@ fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>>
                     input_tokens: r.get::<_, i64>(3)?.max(0) as u64,
                     output_tokens: r.get::<_, i64>(4)?.max(0) as u64,
                     cost_micros: r.get::<_, i64>(5)?.max(0) as u64,
-                    messages_json: r.get(6)?,
-                    updated_ms: r.get(7)?,
                 })
             },
         )
@@ -1094,6 +1091,7 @@ fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>>
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn save_checkpoint(
     s: &State,
     ask_id: i64,
@@ -1331,46 +1329,7 @@ impl AskLive {
     }
 }
 
-struct AskRunHooks {
-    state: Arc<State>,
-    live: Arc<AskLive>,
-    principal: Arc<std::sync::RwLock<Principal>>,
-    trace_meta: crate::ai::trace_store::TraceRunMeta,
-}
-
-impl virca_ai::RunHooks for AskRunHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> virca_ai::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            *self.principal.write().unwrap() = self.live.check()?;
-            Ok(())
-        })
-    }
-
-    fn on_turn_complete<'a>(&'a self, snap: virca_ai::TurnSnapshot<'a>) -> virca_ai::BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let actor = self.principal.read().unwrap().mcp_audit_actor();
-            crate::ai::trace_store::record_turn(&self.state, &self.trace_meta, &actor, &snap);
-            save_checkpoint(
-                &self.state,
-                self.live.ask_id,
-                self.live.run_id,
-                snap.provider,
-                snap.model,
-                snap.turns,
-                snap.input_tokens,
-                snap.output_tokens,
-                snap.cost_micros,
-                snap.messages,
-            );
-        })
-    }
-}
-
 pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
-    use crate::ai::bridge::VservLlmClient;
-    use crate::llm::CanonicalMsg;
-    use virca_ai::{RunOutcome, RuntimeConfig, RuntimeState};
-
     let Some(ask) = load(&s, c.id).ok().flatten() else {
         release_run(&s, c.id, c.run_id);
         return;
@@ -1424,204 +1383,180 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
         }
     };
 
-    // The system prompt and context card come over MCP, as for any runner.
-    let mcp = crate::pilot_host::mcp_client(&s, &live.token);
-    let begin = match vpilot::run::start(&mcp, prompt_id).await {
-        Ok(b) => b,
-        Err(e) => {
-            if !live.aborted_unclaimed.load(Ordering::SeqCst) && run_holds(&s, c.id, c.run_id) {
-                let reason = e.to_string();
-                end_run(&s, &c, Some(1), &reason, "rejected", &reason);
-            }
-            release_run(&s, c.id, c.run_id);
-            return;
-        }
-    };
-    let ckpt = load_checkpoint(&s, c.id).ok().flatten();
-    let system = begin.prompt.text.clone();
     let trace_run_id =
         if is_schedule { format!("sched_{}_{}", c.id, c.run_id) } else { format!("ask_{}_{}", c.id, c.run_id) };
-
-    let init_state = match ckpt {
-        None => RuntimeState {
-            messages: vec![CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) }],
-            turns: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cost_micros: 0,
-            last_provider: crate::llm::provider(&s).as_str().to_string(),
-            last_model: crate::llm::model(&s),
-            ui_blocks: Vec::new(),
-        },
-        Some(ck) => {
-            let mut msgs: Vec<CanonicalMsg> = serde_json::from_str(&ck.messages_json)
-                .unwrap_or_else(|_| vec![CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) }]);
-            if msgs.is_empty() {
-                msgs.push(CanonicalMsg::User { text: format_initial_user_msg(&begin.card, &ask) });
-            }
-            if now_ms().saturating_sub(ck.updated_ms) > RESUME_COMPACT_AFTER_MS {
-                compact_old_tool_results(&mut msgs, 3, 256);
-            }
-            if let Some(outcome) = latest_resume_outcome(&ask, ck.updated_ms) {
-                let resume_text = format!("Resumed: {outcome}. Continue and finish with complete_ask.");
-                let already_last = matches!(msgs.last(), Some(CanonicalMsg::User { text }) if text == &resume_text);
-                if !already_last {
-                    msgs.push(CanonicalMsg::User { text: resume_text });
-                }
-            }
-            RuntimeState {
-                messages: msgs,
-                turns: ck.turns,
-                input_tokens: ck.input_tokens,
-                output_tokens: ck.output_tokens,
-                cost_micros: ck.cost_micros,
-                last_provider: ck.provider,
-                last_model: ck.model,
-                ui_blocks: Vec::new(),
-            }
-        }
-    };
-
-    tracing::info!(target: "ask", id = c.id, turns = init_state.turns, %consumer, %task_route, "builtin runner starting");
-
-    let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
-
     let defaults = (crate::llm::ask_max_turns(&s), crate::llm::ask_max_tokens(&s), crate::llm::ask_max_cost_micros(&s));
     let (max_turns, max_tokens, max_cost_micros) =
         if is_schedule { schedule_limits(&ask.payload, defaults) } else { defaults };
-
-    let cfg = RuntimeConfig {
-        run_id: trace_run_id.clone(),
+    let req = vpilot::runs::RunAskReq {
+        ask_id: c.id,
+        run_id: c.run_id,
+        token: live.token.clone(),
+        request_text: request_text(&ask),
+        prompt_id: prompt_id.into(),
+        task_route: task_route.into(),
+        consumer: consumer.into(),
+        requester: ask.requester.clone(),
+        actor: initial_p.mcp_audit_actor(),
+        trace_run_id,
         max_turns,
         max_tokens,
         max_cost_micros,
         max_tool_output_bytes: crate::llm::max_tool_output_bytes(&s),
-        max_checkpoint_bytes: MAX_CHECKPOINT_BYTES,
-        ..RuntimeConfig::default()
+        resume: latest_resume_outcome(&ask, last_wait_ms(&ask)),
     };
+    tracing::info!(target: "ask", id = c.id, %consumer, %task_route, "sending the request to VPILOT");
 
-    let llm = VservLlmClient {
-        state: s.clone(),
-        consumer: consumer.into(),
-        ref_id: format!("ask:{}", c.id),
-        requester: ask.requester.clone(),
-        task: Some(task_route.into()),
-        profile: None,
-        cancel: None,
+    // VPILOT drives the run (model, conversation, tool calls over MCP with this run's token) and
+    // answers when it stops; VSERV records the outcome on the request.
+    let pool = match crate::pilot_host::pool(&s) {
+        Ok(p) => p.clone(),
+        Err(why) => {
+            end_run(&s, &c, Some(1), &why, "failed", crate::ai::profiles::AI_UNAVAILABLE);
+            return;
+        }
     };
-
-    let hooks = AskRunHooks {
-        state: s.clone(),
-        live: live.clone(),
-        principal: shared_p,
-        trace_meta: crate::ai::trace_store::TraceRunMeta {
-            run_id: trace_run_id,
-            consumer: consumer.into(),
-            owner: ask.requester.clone(),
-            prompt_id: begin.prompt.prompt_id.clone(),
-            prompt_hash: begin.prompt.prompt_sha256.clone(),
+    pool.ensure_local_mcp(&s);
+    let body = serde_json::to_string(&req).unwrap_or_default();
+    let resp: vpilot::runs::RunResp = match pool.call(virca_proto::pilot::method::RUN_ASK, body, None).await {
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("bad VPILOT answer: {e}");
+                end_run(&s, &c, Some(1), &msg, "failed", &msg);
+                return;
+            }
         },
+        Err(vpilot::client::CallError::Busy) | Err(vpilot::client::CallError::Unavailable(_)) => {
+            // No VPILOT could take it now: the request goes back to the queue for the next round.
+            requeue(&s, c.id, c.run_id);
+            return;
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            end_run(&s, &c, Some(1), &msg, "failed", &msg);
+            return;
+        }
     };
-
-    // Tool calls go to VSERV over MCP with this run's token, as an external runner's would.
-    let setup = vpilot::executor::ToolSetup {
-        completion_tools: vec!["complete_ask".into()],
-        wait_tool: Some("wait_ask".into()),
-        ..Default::default()
+    let summary = |note: Option<&str>| {
+        run_summary(
+            &resp.provider,
+            &resp.model,
+            resp.turns,
+            resp.input_tokens,
+            resp.output_tokens,
+            resp.cost_micros,
+            note,
+        )
     };
-    match vpilot::run::run(mcp, &system, init_state, &cfg, setup, &llm, &hooks).await {
-        RunOutcome::Paused { reason, state } => {
-            let target = match reason {
-                virca_ai::PauseReason::WaitingApproval { target } => target,
-                virca_ai::PauseReason::WaitingUserInput { interrupt_id, .. } => format!("interrupt:{interrupt_id}"),
-            };
-            let run_out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&format!("waiting for {target}")),
-            );
+    record_summary(&s, c.id, &resp);
+    for a in &resp.unreported {
+        let n = |k: &str| a[k].as_u64().unwrap_or(0);
+        crate::ai::trace_store::audit_ai_call(
+            &s,
+            &initial_p.mcp_audit_actor(),
+            a["consumer"].as_str().unwrap_or(consumer),
+            a["run_id"].as_str().unwrap_or(""),
+            a["provider"].as_str().unwrap_or(""),
+            a["model"].as_str().unwrap_or(""),
+            n("input_tokens"),
+            n("output_tokens"),
+            n("cost_micros"),
+            a["error"].as_str().unwrap_or(""),
+        );
+    }
+    match resp.outcome.clone() {
+        vpilot::runs::Outcome::Paused(target) => {
+            let run_out = summary(Some(&format!("waiting for {target}")));
             if let Err(e) = commit_wait_checkpoint(
                 &s,
                 c.id,
                 c.run_id,
                 &target,
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                &state.messages,
+                &resp.provider,
+                &resp.model,
+                resp.turns,
+                resp.input_tokens,
+                resp.output_tokens,
+                resp.cost_micros,
+                &[],
                 &run_out,
             ) {
                 if e.to_string() == NOT_CLAIMED {
                     release_run(&s, c.id, c.run_id);
                     return;
                 }
-                let msg = format!("failed to persist wait checkpoint: {e}");
+                let msg = format!("failed to record the wait: {e}");
                 end_run(&s, &c, Some(1), &msg, "failed", &msg);
                 return;
             }
             add_log(&s, c.id, "waiting", &target);
             deliver(&s, &ask, "waiting", &format!("#{}: waiting for {target}", c.id));
         }
-        RunOutcome::CompletedByTool { state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                None,
-            );
-            update_run(&s, c.run_id, Some(0), &out);
-        }
-        RunOutcome::CompletedText { text, state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&text),
-            );
-            end_run(&s, &c, Some(0), &out, "done", &text);
-        }
-        RunOutcome::Canceled { state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some("canceled"),
-            );
-            end_run(&s, &c, Some(1), &out, "failed", "canceled");
-        }
-        RunOutcome::Failed { reason, rejected, state } => {
-            if live.aborted_unclaimed.load(Ordering::SeqCst) {
+        vpilot::runs::Outcome::Completed => update_run(&s, c.run_id, Some(0), &summary(None)),
+        vpilot::runs::Outcome::CompletedText(text) => end_run(&s, &c, Some(0), &summary(Some(&text)), "done", &text),
+        vpilot::runs::Outcome::Canceled => end_run(&s, &c, Some(1), &summary(Some("canceled")), "failed", "canceled"),
+        vpilot::runs::Outcome::Failed { reason, rejected } => {
+            // A run that lost its claim (canceled, requeued) is closed without touching the request.
+            if !run_holds(&s, c.id, c.run_id) {
                 release_run(&s, c.id, c.run_id);
                 return;
             }
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&reason),
-            );
-            end_run(&s, &c, Some(1), &out, if rejected { "rejected" } else { "failed" }, &reason);
+            end_run(&s, &c, Some(1), &summary(Some(&reason)), if rejected { "rejected" } else { "failed" }, &reason);
         }
     }
+}
+
+/// When the request last started waiting (what happened since is told to the model on resume).
+fn last_wait_ms(ask: &Ask) -> i64 {
+    ask.log
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .rev()
+                .find(|e| e.get("kind").and_then(Value::as_str) == Some("waiting"))
+                .and_then(|e| e["ms"].as_i64())
+        })
+        .unwrap_or(0)
+}
+
+/// Puts a claimed request back in the queue (no VPILOT could take it), closing this run.
+fn requeue(s: &State, ask_id: i64, run_id: i64) {
+    {
+        let db = s.store.db.lock().unwrap();
+        let _ = db.execute(
+            &format!(
+                "UPDATE ask SET status='new', last_ms=?2 WHERE id=?1 AND status='claimed' AND {}",
+                run_open_sql("?3")
+            ),
+            params![ask_id, now_ms(), run_id],
+        );
+    }
+    release_run(s, ask_id, run_id);
+}
+
+/// The request's usage summary (provider, model, turns, tokens, cost) as VPILOT reported it after a
+/// run. The conversation itself is VPILOT's.
+fn record_summary(s: &State, ask_id: i64, r: &vpilot::runs::RunResp) {
+    let canceled = load(s, ask_id).ok().flatten().is_some_and(|i| i.status == "canceled");
+    if canceled || (r.turns == 0 && r.provider.is_empty()) {
+        return;
+    }
+    let _ = s.store.db.lock().unwrap().execute(
+        "INSERT OR REPLACE INTO ask_checkpoint
+         (ask_id, schema_ver, provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms)
+         VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8)",
+        params![
+            ask_id,
+            r.provider,
+            r.model,
+            r.turns as i64,
+            r.input_tokens as i64,
+            r.output_tokens as i64,
+            r.cost_micros as i64,
+            now_ms()
+        ],
+    );
 }
 
 // ---- the builtin runner loop ----------------------------------------------------------
@@ -2441,10 +2376,12 @@ mod tests {
 
         // Atomic checkpoint must hold complete ToolResults matching both Turn 2 calls,
         // with trailing call skipped.
-        let ck = load_checkpoint(&s, ask_id).unwrap().expect("checkpoint must exist");
-        assert_eq!(ck.provider, start_prov.as_str());
-        assert_eq!(ck.turns, 2);
-        let ck_msgs: Vec<crate::llm::CanonicalMsg> = serde_json::from_str(&ck.messages_json).unwrap();
+        // The conversation is VPILOT's (here: the one in this process).
+        let (ck_turns, ck_provider, ck_msgs) =
+            vpilot::runs::checkpoint_messages(&s.store.test_pilot, &format!("ask:{ask_id}"))
+                .expect("checkpoint must exist");
+        assert_eq!(ck_provider, start_prov.as_str());
+        assert_eq!(ck_turns, 2);
         match ck_msgs.last() {
             Some(crate::llm::CanonicalMsg::ToolResults { results }) => {
                 assert_eq!(results.len(), 2);
@@ -2464,16 +2401,22 @@ mod tests {
 
         // Per-turn trace + tool spans must be recorded for the ask builtin run (including the paused turn).
         let ask_run1_trace_id = format!("ask_{ask_id}_{}", runs_after_wait[0]["id"].as_i64().unwrap());
-        let alice_p = Principal::for_test(&s, "alice", "operator", false);
-        let ask_trace = crate::ai::trace_store::get_run_trace(&s, &alice_p, &ask_run1_trace_id).unwrap();
+        let alice_p = vpilot::caller::Principal::for_test(&(), "alice", "operator", false);
+        let ask_trace = vpilot::ai::trace_store::get_run_trace(&s.store.test_pilot, &alice_p, &ask_run1_trace_id)
+            .map_err(|e| e.1)
+            .unwrap();
         assert_eq!(ask_trace["summary"]["turns"], 2);
         assert_eq!(ask_trace["consumer"], "ask");
         assert!(ask_trace["turns"][1]["spans"].as_array().unwrap().len() == 2);
 
         if backdate_checkpoint {
             let old_ms = now_ms() - RESUME_COMPACT_AFTER_MS - 60_000;
-            let db = s.store.db.lock().unwrap();
-            db.execute("UPDATE ask_checkpoint SET updated_ms=?2 WHERE ask_id=?1", params![ask_id, old_ms]).unwrap();
+            let db = s.store.test_pilot.store.db.lock().unwrap();
+            db.execute(
+                "UPDATE run_checkpoint SET updated_ms=?2 WHERE key=?1",
+                params![format!("ask:{ask_id}"), old_ms],
+            )
+            .unwrap();
         }
 
         // Supervisor approves the deploy request, then sweep resumes the ask.

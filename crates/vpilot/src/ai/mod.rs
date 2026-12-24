@@ -9,6 +9,7 @@ pub mod budget;
 pub mod complete;
 pub mod profiles;
 pub mod routes;
+pub mod trace_store;
 
 use std::time::Duration;
 

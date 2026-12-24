@@ -1644,14 +1644,18 @@ mod tests {
             .unwrap();
         assert_eq!(sched_calls, 1);
         // 5. Per-turn trace recorded under consumer='schedule'.
-        let sched_trace_run: String = s
+        // Traces are VPILOT's (here: the one in this process).
+        let pilot = &s.store.test_pilot;
+        let sched_trace_run: String = pilot
             .store
             .db
             .lock()
             .unwrap()
             .query_row("SELECT run_id FROM ai_turn WHERE consumer='schedule' LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        let sched_trace = crate::ai::trace_store::get_run_trace(&s, &admin, &sched_trace_run).unwrap();
+        let vp_admin = vpilot::caller::Principal::for_test(&(), "admin", "admin", false);
+        let sched_trace =
+            vpilot::ai::trace_store::get_run_trace(pilot, &vp_admin, &sched_trace_run).map_err(|e| e.1).unwrap();
         assert!(sched_trace["summary"]["turns"].as_u64().unwrap() >= 1);
         assert_eq!(sched_trace["consumer"], "schedule");
         assert_eq!(sched_trace["turns"][0]["spans"][0]["tool_name"], "complete_ask");

@@ -111,6 +111,18 @@ impl Pool {
         self.nodes.iter().map(Node::addr).collect()
     }
 
+    /// Gives a VPILOT in this process the way back into this VSERV's MCP (a remote VPILOT has its
+    /// own `vserv.mcp.url`). Weak, so the state and its pool do not keep each other alive.
+    pub fn ensure_local_mcp(&self, s: &Arc<State>) {
+        for n in &self.nodes {
+            if let Node::Local(app) = n {
+                if !app.has_mcp() {
+                    app.set_mcp(Arc::new(WeakMcp(Arc::downgrade(s))));
+                }
+            }
+        }
+    }
+
     /// The AI summary now, when the VPILOT is in this process (no cache needed).
     pub fn local_info(&self) -> Option<vpilot::wire::AiInfo> {
         match self.nodes.first() {
@@ -237,6 +249,18 @@ pub fn routes() -> axum::Router<Arc<State>> {
             status(s, (&a).into()).await.map(axum::Json)
         }),
     )
+}
+
+/// The in-process MCP transport through a weak handle (see `Pool::ensure_local_mcp`).
+struct WeakMcp(std::sync::Weak<State>);
+
+impl McpTransport for WeakMcp {
+    fn send<'a>(&'a self, token: &'a str, request: Value) -> BoxFuture<'a, Result<Value, McpError>> {
+        Box::pin(async move {
+            let state = self.0.upgrade().ok_or_else(|| McpError::Transport("VSERV stopped".into()))?;
+            InProcessMcp { state }.send(token, request).await
+        })
+    }
 }
 
 pub struct InProcessMcp {

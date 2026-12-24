@@ -52,12 +52,15 @@ fn main() -> anyhow::Result<()> {
     let keys = home::dir(&conf, &home, "keys.dir", "./keys");
     vpilot::secrets::init(&keys)?;
     let cert = vpilot::tls::load_or_create(&keys)?;
-    let store = vpilot::store::Store::open(&home::dir(&conf, &home, "data.dir", "./pilot-data"))?;
+    let data_dir = home::dir(&conf, &home, "data.dir", "./pilot-data");
+    let store = vpilot::store::Store::open(&data_dir)?;
     let secret = conf.get_or("pilot.secret", "").trim().to_string();
     anyhow::ensure!(secret.len() >= 16, "pilot.secret in {} must be at least 16 characters", conf_path.display());
     let max = conf.get_u64("run.max.concurrent", 8)?.clamp(1, 512) as u32;
-    let state = std::sync::Arc::new(vpilot::state::State::new(store));
+    let state = std::sync::Arc::new(vpilot::state::State::new(store, data_dir));
     let app = std::sync::Arc::new(vpilot::app::App::new(state.clone(), max));
+    let mcp_url = conf.get_or("vserv.mcp.url", "http://127.0.0.1:7801/mcp").trim().to_string();
+    app.set_mcp(std::sync::Arc::new(vpilot::mcp_http::HttpMcp::new(&mcp_url)?));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
         // Budget reservations of calls that died with a previous run of VPILOT, then the stale ones.
@@ -68,6 +71,8 @@ fn main() -> anyhow::Result<()> {
             loop {
                 tick.tick().await;
                 vpilot::ai::expire_stale_reservations(&housekeeping, virca_proto::now_ms());
+                vpilot::runs::purge_checkpoints(&housekeeping, virca_proto::now_ms());
+                vpilot::ai::trace_store::purge_expired_traces(&housekeeping);
             }
         });
         let listener = tokio::net::TcpListener::bind(&listen).await?;

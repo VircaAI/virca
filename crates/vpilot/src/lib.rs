@@ -18,6 +18,7 @@ pub mod home;
 pub mod mcp;
 pub mod mcp_http;
 pub mod run;
+pub mod runs;
 pub mod secrets;
 pub mod server;
 pub mod state;

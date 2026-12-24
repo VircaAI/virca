@@ -1114,6 +1114,10 @@ pub(crate) fn audit_refused_call(s: &State, token: &str, req: &Value) {
     }
     if let Some(actor) = crate::run_token::actor_label(s, token) {
         let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+        // A late usage report is not an action: VPILOT hands it back with the run's answer instead.
+        if name == "report_ai_call" {
+            return;
+        }
         s.store.audit(&actor, "mcp.call", name, "refused", now_ms());
     }
 }

@@ -112,6 +112,11 @@ impl McpClient {
         })
     }
 
+    /// Whether VSERV still accepts this token (any request re-checks it; `ping` does nothing else).
+    pub async fn ping(&self) -> Result<(), McpError> {
+        self.request("ping", json!({})).await.map(|_| ())
+    }
+
     /// The context card for this token's work.
     pub async fn context_card(&self) -> Result<String, McpError> {
         let r = self.call_tool("get_context_card", &json!({})).await?;

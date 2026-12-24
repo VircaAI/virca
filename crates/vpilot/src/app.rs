@@ -22,11 +22,27 @@ pub struct App {
     pub state: Arc<State>,
     pub max_running: u32,
     running: AtomicU32,
+    /// How VPILOT reaches VSERV's MCP (HTTP to `vserv.mcp.url`; in-process in VSERV's tests).
+    mcp: std::sync::Mutex<Option<Arc<dyn crate::mcp::McpTransport>>>,
 }
 
 impl App {
     pub fn new(state: Arc<State>, max_running: u32) -> Self {
-        App { state, max_running: max_running.max(1), running: AtomicU32::new(0) }
+        App { state, max_running: max_running.max(1), running: AtomicU32::new(0), mcp: Default::default() }
+    }
+
+    pub fn set_mcp(&self, t: Arc<dyn crate::mcp::McpTransport>) {
+        *self.mcp.lock().unwrap() = Some(t);
+    }
+
+    pub fn has_mcp(&self) -> bool {
+        self.mcp.lock().unwrap().is_some()
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn mcp_for(&self, token: &str) -> Result<crate::mcp::McpClient, Status> {
+        let t = self.mcp.lock().unwrap().clone().ok_or_else(|| Status::failed_precondition("no VSERV MCP address"))?;
+        Ok(crate::mcp::McpClient::new(t, token))
     }
 
     pub fn running(&self) -> u32 {
@@ -113,6 +129,8 @@ impl App {
                 Ok(b) => profiles::update_routes(&s, &p, &b),
                 Err(e) => return bad(e),
             },
+            method::TRACE_GET => ai::trace_store::get_run_trace(&s, &p, &c.name),
+            method::TRACE_EXPORT => ai::trace_store::export_run_eval(&s, &p, &c.name),
             _ => return Answer { status: 404, body: Value::Null, error: format!("unknown method {m}") },
         };
         match r {
@@ -209,7 +227,17 @@ impl Handler for Pilot {
                     json(&ai::usage_for_ref(&app.state, &consumer, &c.name))
                 }
                 method::BUDGET_DAILY => json(&ai::daily_budget_status(&app.state)),
-                m if m.starts_with("settings.") || m.starts_with("profiles.") || m.starts_with("routes.") => {
+                method::RUN_ASK => {
+                    let r: crate::runs::RunAskReq = parse(body)?;
+                    let mcp = app.mcp_for(&r.token)?;
+                    let _slot = app.slot()?;
+                    json(&crate::runs::run_ask(app.state.clone(), mcp, r).await)
+                }
+                m if m.starts_with("settings.")
+                    || m.starts_with("profiles.")
+                    || m.starts_with("routes.")
+                    || m.starts_with("trace.") =>
+                {
                     let c: Caller = parse(body)?;
                     json(&app.settings(m, c).await)
                 }

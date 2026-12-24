@@ -36,6 +36,11 @@ pub mod method {
     /// Usage of one request (Ask details) and today's budget.
     pub const USAGE_REF: &str = "usage.ref";
     pub const BUDGET_DAILY: &str = "budget.daily";
+    /// One run of an ask request or AI schedule, driven by VPILOT (answers when it stops).
+    pub const RUN_ASK: &str = "run.ask";
+    /// A run's trace and its anonymized eval export (forwarded with the person).
+    pub const TRACE_GET: &str = "trace.get";
+    pub const TRACE_EXPORT: &str = "trace.export";
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
