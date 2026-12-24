@@ -17,6 +17,7 @@ const harness = (canEdit: boolean): Harness => ({
     { id: "base", version: 3, task: "", sha256: "a".repeat(64), used_by: ["ask"], body: "You are VIRCA's agent." },
     { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask." },
   ],
+  assistant: { id: "harness_assist", version: 1, task: "harness_assist", sha256: "c".repeat(64), used_by: [], body: "You help a VIRCA admin write a prompt overlay." },
   overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
   run_kinds: [
     { kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", acts_as: "The requester.", cap: "None.", decisions: "Kept for a person's own request." },
@@ -73,6 +74,8 @@ describe("AI harness", () => {
     expect(screen.getByText("The schedule's Run-as MCP token.")).toBeInTheDocument();
     expect(screen.getByText("The Run-as role's run ceiling.")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Tool policies" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Prompts" }));
+    expect(screen.getByTestId("assistant-meta")).toHaveTextContent("harness_assist · v1");
     fireEvent.click(screen.getByRole("tab", { name: "Tools by role" }));
     expect(screen.getByLabelText("Role")).toHaveValue("ai-operator");
     expect(screen.getByTestId("tools-FleetRead")).toHaveTextContent("list_hosts");

@@ -5,6 +5,7 @@
 //! [`complete`], and [`profiles`] holds its admin switch plus the cached summary of VPILOT's settings. Prompts and
 //! the context card are kept here; Web AI chat ([`threads`]) and run traces are VPILOT's.
 
+pub mod assist;
 pub mod book_ai;
 pub mod budget;
 pub mod context;

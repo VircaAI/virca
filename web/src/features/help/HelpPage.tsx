@@ -652,6 +652,13 @@ function AskHelpView() {
           only over MCP (prompts/get with the prompt VIRCA names, the run token's role, get_context_card). A trace's prompt hash opens
           the AI harness page, which tells which overlay versions produced it.
         </p>
+        <p className="m-0">
+          In the overlay editor, Ask AI drafts or revises an overlay from what you ask, or reviews your draft for conflicts
+          with the built-in prompts, vague or unsafe wording, prompt-injection risks and rules that belong in a role
+          instead. Its proposal shows as a diff; Apply only fills the editor, and you still save a new version with a note.
+          It needs settings.manage, counts against the daily AI budget (Usage: harness), and uses its own built-in prompt,
+          which no overlay or site policy changes.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">
           AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}

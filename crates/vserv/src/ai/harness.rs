@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -153,11 +153,14 @@ fn context_card() -> Value {
 pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
     p.need(VIEW)?;
     let prompts = crate::ai::prompt_store::list_prompts(s, p)?;
-    let layer0: Vec<Value> = prompts["layer0"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    let all: Vec<Value> = prompts["layer0"].as_array().cloned().unwrap_or_default();
+    let assistant = all.iter().find(|d| d["id"] == crate::ai::prompt_store::ASSIST).cloned().map(|mut d| {
+        d["body"] = json!(crate::ai::assist::system_prompt());
+        d
+    });
+    let layer0: Vec<Value> = all
         .into_iter()
+        .filter(|d| d["id"] != crate::ai::prompt_store::ASSIST)
         .map(|mut d| {
             let id = d["id"].as_str().unwrap_or("").to_string();
             let used: Vec<&str> = if id == "base" {
@@ -179,6 +182,8 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
         .collect();
     Ok(json!({
         "layer0": layer0,
+        // The overlay editor's assistant: built-in only (no overlay, no site policy), not a run kind.
+        "assistant": assistant,
         "overlays": prompts["layer1_overlays"],
         "run_kinds": kinds,
         "tools": "An AI run is offered the MCP tools its acting principal's role allows, like any MCP client; nothing else filters them.",
@@ -264,6 +269,12 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/ai/harness/compose/:prompt_id",
             get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { compose(&s, &(&a).into(), &id).map(Json) }),
+        )
+        .route(
+            "/api/ai/harness/assist",
+            post(|AxState(s): S, a: Auth, Json(b): Json<crate::ai::assist::AssistBody>| async move {
+                crate::ai::assist::assist(&s, &(&a).into(), &b).await.map(Json)
+            }),
         )
         .route(
             "/api/ai/harness/hash/:hash",
