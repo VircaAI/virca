@@ -28,7 +28,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Workflow } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
@@ -42,6 +42,7 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   approvals: CheckSquare,
   requests: Send,
   incidents: AlertTriangle,
+  "incident-pipeline": Workflow,
   ask: MessageSquareMore,
   runs: Activity,
   "action-logs": ScrollText,

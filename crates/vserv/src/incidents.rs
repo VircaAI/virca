@@ -33,6 +33,7 @@ pub(crate) mod actions;
 pub(crate) mod health;
 pub(crate) mod intake;
 pub(crate) mod lifecycle;
+pub(crate) mod pipeline;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
 pub use intake::book::{send as book_event, BookLog};
@@ -191,7 +192,8 @@ CREATE INDEX IF NOT EXISTS event_raw_ms ON event_raw(received_ms);
 CREATE TABLE IF NOT EXISTS alert_trace (
   item_id     INTEGER PRIMARY KEY,
   raw_id      INTEGER NOT NULL DEFAULT 0,
-  incident_id INTEGER NOT NULL DEFAULT 0
+  incident_id INTEGER NOT NULL DEFAULT 0,
+  note        TEXT NOT NULL DEFAULT ''   -- why this alert did not open or join an opened incident
 );
 CREATE INDEX IF NOT EXISTS alert_trace_incident ON alert_trace(incident_id);
 CREATE TABLE IF NOT EXISTS incident_state (
@@ -1276,9 +1278,20 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
                 (*id, if a.group_key.is_empty() { format!("solo:{}", a.fingerprint) } else { a.group_key.clone() })
             })
             .collect();
+        // A repeat of an alert (same fingerprint) in the same window is counted, not a new member.
+        let mut seen_fp: std::collections::HashSet<(String, String)> = Default::default();
+        let repeats: Vec<i64> = items
+            .iter()
+            .filter(|(_, a, _)| !seen_fp.insert((a.group_key.clone(), a.fingerprint.clone())))
+            .map(|(id, _, _)| *id)
+            .collect();
         let mut made_for: HashMap<String, i64> = HashMap::new();
+        let mut not_opened: HashMap<String, String> = HashMap::new();
         for b in bundle(items.into_iter().map(|(_, a, ms)| (a, ms)).collect()) {
             let opens = b.opens(rule_for);
+            if !opens {
+                not_opened.insert(b.group_key.clone(), why_not_opened(&b, rule_for));
+            }
             let hit: Vec<&rules::Rule> = if opens { rules::matching(&rules, &b, minute) } else { Vec::new() };
             let notify = opens && (hit.is_empty() || hit.iter().any(|r| r.actions.iter().any(|a| a.notify.is_some())));
             let id = save_incident(st, c, &b, win, opens, &hit, now)?;
@@ -1300,7 +1313,15 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             let db = st.db.lock().unwrap();
             for (item, key) in &item_keys {
                 if let Some(iid) = made_for.get(key) {
-                    db.execute("UPDATE alert_trace SET incident_id=?2 WHERE item_id=?1", params![item, iid])?;
+                    let note = match (not_opened.get(key), repeats.contains(item)) {
+                        (Some(why), _) => why.clone(),
+                        (None, true) => "repeat: the same alert again in this window, counted in the incident".into(),
+                        (None, false) => String::new(),
+                    };
+                    db.execute(
+                        "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+                        params![item, iid, note],
+                    )?;
                 }
             }
         }
@@ -1309,13 +1330,33 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
         let matched = lifecycle::apply_resolved(s, st, &refs)?;
         {
             let db = st.db.lock().unwrap();
-            for (i, iid) in matched {
-                db.execute("UPDATE alert_trace SET incident_id=?2 WHERE item_id=?1", params![resolved[i].0, iid])?;
+            for (i, (item, _, _)) in resolved.iter().enumerate() {
+                let hit = matched.iter().find(|(m, _)| *m == i).map(|(_, iid)| *iid);
+                let note = match hit {
+                    Some(iid) => format!("resolved: closes its alert in incident #{iid}"),
+                    None => "resolved: no open incident has this alert, nothing to close".into(),
+                };
+                db.execute(
+                    "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+                    params![item, hit.unwrap_or(0), note],
+                )?;
             }
             db.execute("UPDATE alert_item SET done=1 WHERE done=0 AND window_ms=?1", [win])?;
         }
     }
     Ok(made)
+}
+
+/// Why a bundle did not open an incident: its severity or its count.
+fn why_not_opened(b: &virca_incident::incident::Bundle, rule_for: impl Fn(&str) -> OpenRule) -> String {
+    let m = b.members.iter().max_by_key(|m| m.alert.severity);
+    let Some(m) = m else { return "below: no alerts".into() };
+    let r = rule_for(&m.alert.source);
+    if m.alert.severity < r.open_level {
+        format!("below the open level: {} < {}", m.alert.severity.as_str(), r.open_level.as_str())
+    } else {
+        format!("below min_count: {} alert(s) < {}", b.count, r.min_count)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1725,6 +1766,16 @@ pub fn routes() -> Router<Arc<State>> {
             put(|AxState(s): S, a: Auth, Json(b): Json<ProcessorSetting>| async move { set_processor(&s, &(&a).into(), &b).map(Json) }),
         )
         .route("/api/incident-status", get(|AxState(s): S, a: Auth| async move { status(&s, &(&a).into()).map(Json) }))
+        .route(
+            "/api/incident-pipeline/harness",
+            get(|AxState(s): S, a: Auth| async move { pipeline::harness(&s, &(&a).into()).map(Json) }),
+        )
+        .route(
+            "/api/incident-pipeline/trace",
+            get(|AxState(s): S, a: Auth, Query(q): Query<pipeline::TraceQuery>| async move {
+                pipeline::trace(&s, &(&a).into(), &q).map(Json)
+            }),
+        )
         .route(
             "/api/event-dead/reprocess",
             post(|AxState(s): S, a: Auth| async move { reprocess(&s, &(&a).into(), None).map(Json) }),
@@ -2374,6 +2425,90 @@ mod tests {
         assert_eq!(n.len(), before + 1, "{n:?}");
         assert!(n.last().unwrap().1.contains("1 new dead event"), "{n:?}");
         st.db.lock().unwrap().execute("DELETE FROM event_in", []).unwrap();
+    }
+
+    #[test]
+    fn the_pipeline_trace_follows_an_event_to_its_incident_and_says_why_one_did_not_open() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: crit\n  when: {}\n  do: [{record: {}}]\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let (raw, iid): (i64, i64) = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT raw_id, incident_id FROM alert_trace ORDER BY item_id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let by_event =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { event: Some(raw), ..Default::default() }).unwrap();
+        let names: Vec<&str> =
+            by_event["stages"].as_array().unwrap().iter().map(|x| x["stage"].as_str().unwrap()).collect();
+        assert_eq!(names, ["received", "adapter", "grouping", "incident", "rules", "actions"], "{by_event}");
+        let st_of =
+            |v: &Value, n: &str| v["stages"].as_array().unwrap().iter().find(|x| x["stage"] == n).cloned().unwrap();
+        assert!(st_of(&by_event, "incident")["text"].as_str().unwrap().contains(&format!("incident #{iid} opened")));
+        assert!(st_of(&by_event, "rules")["text"].as_str().unwrap().contains("crit"));
+        let by_incident =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { incident: Some(iid), ..Default::default() }).unwrap();
+        assert_eq!(st_of(&by_incident, "received")["data"]["events"], json!([raw]));
+
+        // A minor alert stays below the open level: the trace says so.
+        incident_at(&s, t0 + 600_000, "Info");
+        let (raw2, item2): (i64, i64) = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT raw_id, item_id FROM alert_trace ORDER BY item_id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let below =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { alert: Some(item2), ..Default::default() }).unwrap();
+        let inc = st_of(&below, "incident");
+        assert_eq!(inc["ok"], json!(false));
+        assert!(inc["text"].as_str().unwrap().contains("below"), "{below}");
+        assert!(st_of(&below, "adapter")["text"].as_str().unwrap().contains("below the open level"), "{below}");
+        assert_eq!(st_of(&below, "received")["data"]["id"], json!(raw2));
+        // Unknown ids and no id at all are told apart.
+        assert_eq!(
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { event: Some(99_999), ..Default::default() })
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery::default()).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        let viewer = Principal::for_test(&s, "vee", "viewer", false);
+        assert_eq!(
+            pipeline::trace(&s, &viewer, &pipeline::TraceQuery { incident: Some(iid), ..Default::default() })
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn the_pipeline_harness_shows_each_rule_action_s_run_as_ceiling_and_approval() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(
+            &s,
+            "- name: fix\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n    - notify: {}\n",
+        );
+        let h = pipeline::harness(&s, &admin).unwrap();
+        assert_eq!(h["intake"]["sources"][0]["name"], "wt");
+        assert!(h["grouping"]["open_level"].is_string() && h["actions"]["ai_max"].is_number());
+        let a = &h["rules"]["rules"][0]["actions"];
+        assert_eq!(
+            a[0],
+            json!({"kind": "flow", "subject": "triage", "run_as": "mcp:boss_ai", "role": "boss-ai", "run_max": "normal", "approval": "not needed"})
+        );
+        assert_eq!(a[1], json!({"kind": "notify"}));
     }
 
     /// Configures a local model (no call is made unless a test runs the job).

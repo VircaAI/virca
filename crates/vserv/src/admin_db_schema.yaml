@@ -1009,13 +1009,14 @@ incidents:
       content_type: {"kind": "text", "label": "Content type"}
       raw: {"kind": "readonly", "label": "Raw"}
   alert_trace:
-    description: "Links from alerts to raw events and incidents"
+    description: "Links from alerts to raw events and incidents, with why an alert opened none (the pipeline trace)"
     group: "Alerts"
-    screens: ["#incidents"]
+    screens: ["#incidents", "#incident-pipeline"]
     columns:
       item_id: {"kind": "integer", "label": "Item id"}
       raw_id: {"kind": "integer", "label": "Raw id"}
       incident_id: {"kind": "integer", "label": "Incident id"}
+      note: {"kind": "text", "label": "Note", "description": "below the open level / min_count, a repeat, or what a resolved alert closed"}
   incident_state:
     description: "Incident processor state"
     group: "Incidents"
