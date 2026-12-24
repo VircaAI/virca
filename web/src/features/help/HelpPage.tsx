@@ -695,6 +695,16 @@ function AskHelpView() {
           approval once; raising the role's ceiling later asks again, lowering it keeps the approval. The same applies to
           incident AI actions, and the run ceiling applies to people too: a run above your role's ceiling is refused.
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Rule actions and the Incident pipeline page</h3>
+        <p className="m-0">
+          A rule's flow and AI actions each name a Run-as MCP token (<code className="font-mono">run_as</code>); that token's
+          role decides what they may do and its run ceiling caps what they start. Operations → Incident pipeline shows the
+          four background tasks (queue writer, processor tick, actions loop, AI starts) with their health, dead events to
+          reprocess, the effective settings of every stage, and a trace that follows one event, alert or incident to the
+          incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}
+          <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
+          again when it recovers.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">
           An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}
