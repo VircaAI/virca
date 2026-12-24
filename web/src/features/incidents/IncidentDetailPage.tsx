@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, BookOpen, ExternalLink } from "lucide-react";
-import { Fragment } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, BookOpen, CheckCircle2, ExternalLink, RotateCcw } from "lucide-react";
+import { Fragment, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
 import type { MeResponse } from "../../api/types";
 import { Badge, SeverityPill, StatePill } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
-import { FieldError } from "../../components/ui/Input";
+import { FieldError, Input } from "../../components/ui/Input";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 
@@ -94,6 +94,56 @@ export interface IncidentDetail {
   runs?: IncidentRunRecord[];
   raw?: IncidentRawBody[];
   created_ms: number;
+  state?: "open" | "resolved";
+  resolved_ms?: number;
+  resolved_by?: string;
+  resolved_note?: string;
+}
+
+/** Open or resolved (only for incidents that opened). */
+export function IncidentStateBadge({ d }: { d: Pick<IncidentDetail, "opened" | "state"> }) {
+  if (!d.opened) return null;
+  return d.state === "resolved" ? <Badge tone="ok">resolved</Badge> : <Badge tone="warn">open</Badge>;
+}
+
+/** Close or reopen, with a note, for people with incident.resolve. */
+function IncidentStateControl({ d, me }: { d: IncidentDetail; me: MeResponse }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!d.opened || !me.permissions.includes("incident.resolve")) return null;
+  const resolved = d.state === "resolved";
+  async function change() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.post(`/api/incidents/${d.id}/${resolved ? "reopen" : "resolve"}`, { note });
+      setNote("");
+      await qc.invalidateQueries({ queryKey: ["incidents"] });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Input
+        aria-label="Note"
+        className="h-8 text-sm w-56"
+        placeholder={resolved ? "Why reopen (optional)" : "Why it is resolved (optional)"}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        disabled={busy}
+      />
+      <Button size="sm" variant={resolved ? "secondary" : "primary"} onClick={() => void change()} disabled={busy}>
+        {resolved ? <RotateCcw className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+        {resolved ? "Reopen" : "Resolve"}
+      </Button>
+      {error && <FieldError message={error} />}
+    </div>
+  );
 }
 
 const UUID_RE = /^[0-9a-f-]{36}$/i;
@@ -213,7 +263,14 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
               <CardTitle className="text-base">Incident #{d.id}</CardTitle>
               <SeverityPill severity={d.max_severity} />
               {!d.opened && <Badge tone="neutral">recorded only</Badge>}
+              <IncidentStateBadge d={d} />
             </div>
+            {d.state === "resolved" && (
+              <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                resolved by <strong>{d.resolved_by}</strong> · {when(d.resolved_ms ?? 0)}
+                {d.resolved_note ? ` · ${d.resolved_note}` : ""}
+              </p>
+            )}
             <p className="mt-1 text-sm font-medium text-[var(--text-primary)] m-0">{d.title}</p>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               window {when(d.window_ms)} · {d.count} alert{d.count === 1 ? "" : "s"} · group key{" "}
@@ -244,6 +301,7 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <IncidentStateControl d={d} me={me} />
             <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
               <BookOpen className="h-3.5 w-3.5" />
               Incident rules

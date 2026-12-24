@@ -934,6 +934,11 @@ incidents:
       rules: {"kind": "json", "label": "Rules"}
       members: {"kind": "json", "label": "Members"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      state: {"kind": "enum", "label": "State", "values": ["open", "resolved"], "description": "Only for incidents that opened"}
+      resolved_ms: {"kind": "timestamp_ms", "label": "Resolved ms"}
+      resolved_by: {"kind": "text", "label": "Resolved by", "description": "a person, source:<name>, an AI run or a flow run"}
+      resolved_note: {"kind": "multiline", "label": "Resolved note"}
+      resolved_members: {"kind": "json", "label": "Resolved members", "description": "source|fingerprint of alerts their sender reported resolved"}
   incident_log:
     description: "Incident timeline"
     group: "Incidents"

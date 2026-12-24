@@ -295,6 +295,8 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("list_incidents", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_alerts", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("get_incident_record", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    rw("resolve_incident", PermRule::Need("incident.resolve"), ToolCategory::IncidentAdmin),
+    rw("reopen_incident", PermRule::Need("incident.resolve"), ToolCategory::IncidentAdmin),
     rw("create_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("revoke_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("set_incident_processor", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
@@ -1488,7 +1490,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 119);
+        assert_eq!(TOOL_META.len(), 121);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1655,7 +1657,7 @@ mod tests {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools (118 - 4 - 3 = 111).
+        // admin sees all non-AskOnly / non-IncidentOnly tools (121 - 5 - 3 = 113).
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
@@ -1665,7 +1667,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (46, 71, 82, 80, 67, 102, 111)
+            (46, 71, 84, 82, 67, 104, 113)
         );
     }
 

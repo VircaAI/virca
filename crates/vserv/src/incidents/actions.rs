@@ -446,6 +446,15 @@ fn follow(s: &State, st: &Store, now: i64) -> anyhow::Result<()> {
                 )?;
                 log(&db, iid, "flow", &text, now);
             }
+            if ok && super::lifecycle::says_resolved(&r.result) {
+                let _ = super::lifecycle::resolve(
+                    s,
+                    st,
+                    iid,
+                    &format!("flow {} run {}", r.name, r.fw_exid),
+                    "the check found it resolved",
+                );
+            }
             emit_handled(
                 s,
                 &inc,
@@ -891,6 +900,15 @@ pub fn incident_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResu
                 for x in list.iter().take(10) {
                     text.push_str(&format!("\n- {}", x.as_str().unwrap_or("")));
                 }
+            }
+            if outcome == "recovered" {
+                let _ = super::lifecycle::resolve(
+                    s,
+                    st,
+                    iid,
+                    &p.mcp_audit_actor(),
+                    "the AI agent checked and found it recovered",
+                );
             }
             let level = if outcome == "recovered" { "info" } else { "warning" };
             emit_handled(

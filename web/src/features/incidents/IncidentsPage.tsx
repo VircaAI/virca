@@ -392,8 +392,9 @@ function IncidentsListView({
                                 {inc.title}
                               </button>
                             </td>
-                            <td>
+                            <td className="space-x-1">
                               <SeverityPill severity={inc.max_severity} />
+                              {inc.opened && inc.state === "resolved" && <Badge tone="ok">resolved</Badge>}
                             </td>
                             <td>{inc.count}</td>
                             <td className="font-mono">{(inc.sources ?? []).join(", ") || "—"}</td>

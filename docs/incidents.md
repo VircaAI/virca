@@ -20,7 +20,7 @@ raw input           normalized        window × group key         flow, AI agent
 ## Principles
 
 - **Events are data, not instructions.** An alert that says "restart the server" is text to analyze. Event tokens cannot reach the Ask (request) path.
-- **No state machine.** VIRCA does not judge whether a problem is resolved. An incident is a window of alerts; its actions run once when it is created, and their results are recorded and notified.
+- **Open until closed.** An incident is a window of alerts; its actions run once when it is created, and their results are recorded and notified. An incident that opened stays `open` until it is closed (`resolved`), see [Closing an incident](#closing-an-incident).
 - **Grouping is an algorithm, actions are rules.** Grouping is deterministic and tuned by settings. What to do is written by people (often proposed by an AI) as rules.
 - **Fast intake, batched processing.** A webhook stores the event and returns `202` at once. The incident processor handles the queue every tick (default one minute).
 - **Storm-proof.** Incidents use their own database file, a bounded queue and per-source rate limits, so an alert storm cannot slow approvals, runs or the Web UI.
@@ -44,7 +44,7 @@ An adapter is a **mapping file**, not code. Every adapter turns a body into the 
 | Field | Meaning |
 |---|---|
 | `name` | alert name, e.g. `HostDiskFull` |
-| `status` | `firing` or `resolved`; VIRCA records it and a rule can match on it |
+| `status` | `firing` or `resolved`; a `resolved` alert closes what it resolves (it opens no incident) |
 | `severity` | VIRCA's five levels |
 | `host` | host name; matched to a VIRCA host when possible, adding its group |
 | `service`, `group` | the sender's service and grouping, if any |
@@ -114,11 +114,21 @@ Rules are YAML, checked top to bottom; the first match wins (`continue: true` ke
 | `record` | records only |
 
 - Conditions: source, name pattern, minimum severity, alert count, host, group, service, labels, status, time of day.
-- A sender that reports recovery (Alertmanager does by default) sends the alert again as `resolved`, and a rule without `status` matches that too. Add `status: firing` to a rule that runs an ActionFlow or the AI agent, so the action does not run again when the problem clears; use `status: resolved` for a rule that only tells people it recovered.
+- A sender that reports recovery (Alertmanager does by default) sends the alert again as `resolved`. Such alerts do not open incidents or match rules: they close the incident they belong to, and the notification `incident.resolved` tells people it recovered.
 - The same rule and action are not repeated for the same key within a rerun window (default 30 minutes).
 - Rules are versioned with history and revert, and you can preview them against the last 7 days of incidents.
 
 ![Settings → Incident rules: processor, rules editor, validate and preview](images/incident-rules.png)
+
+## Closing an incident
+
+An incident that opened stays `open` until one of these closes it (`resolved`); who or what closed it is kept with it (`resolved_by`) and in its timeline, and `incident.resolved` is notified:
+
+- **A person** with `incident.resolve` (supervisor, ai-operator, ai-setup and admin roles): Resolve on the incident page, `POST /api/incidents/<id>/resolve` with an optional `note`, or the MCP tool `resolve_incident`. Reopen (`/reopen`, `reopen_incident`) opens it again and notifies `incident.reopened`.
+- **A check that found it resolved:** the AI agent finishing with outcome `recovered`, or an ActionFlow started by an incident rule that completes with `resolved: true` in its result (an ActionBook step inside it checked and found the problem gone).
+- **The sender:** a `resolved` alert from the same source with the same fingerprint (a webhook, Alertmanager, WhaTap `off`, an AI schedule's `watcher` finding that is gone) marks that alert resolved; when every alert of the incident is resolved, the incident is closed by `source:<name>`. A resolved alert never closes another source's alert.
+
+Closing stops nothing that is running. The same problem firing again after the incident closed opens a new incident, linked to the earlier one within `action.rerun.min`.
 
 ## The AI agent
 

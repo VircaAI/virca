@@ -31,6 +31,7 @@ const ADMIN_ME: MeResponse = {
     "ask.view",
     "ask.manage",
     "incident.view",
+    "incident.resolve",
     "event.manage",
   ],
   decide_max: "critical",
@@ -512,6 +513,10 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
               notified: true,
               actions: [{ kind: "flow", status: "done", ref: "flow-1", outcome: null }],
               runs: [{ kind: "flow", name: "triage_cpu", status: "completed", link: "runs/flow/flow-1" }],
+              state: "open",
+              resolved_ms: 0,
+              resolved_by: "",
+              resolved_note: "",
             },
           ],
           next_before: null,
@@ -775,6 +780,33 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     fireEvent.click(screen.getByText("Search"));
     expect(screen.getByText("Type at least 2 characters.")).toBeInTheDocument();
   });
+  it("resolves an open incident with a note and shows who resolved it", async () => {
+    const base = {
+      id: 7, window_ms: 1000, group_key: "host:web-1", title: "CPU high", max_severity: "critical", count: 1,
+      opened: true, root_id: 7, prev_id: 0, rules: [], members: [], created_ms: 1000,
+    };
+    let resolved = false;
+    const posts: Array<[string, string]> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "POST") {
+        posts.push([String(url), String(init.body)]);
+        resolved = true;
+      }
+      return jsonResponse(resolved
+        ? { ...base, state: "resolved", resolved_by: "boss", resolved_ms: 2000, resolved_note: "fixed by hand" }
+        : { ...base, state: "open" });
+    });
+    renderWithProviders(<IncidentsPage me={ADMIN_ME} route={parseHash("#incidents/7")} />);
+    expect(await screen.findByText("open")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "fixed by hand" } });
+    fireEvent.click(screen.getByRole("button", { name: /Resolve/ }));
+    expect(await screen.findByText("resolved")).toBeInTheDocument();
+    expect(posts[0][0]).toBe("/api/incidents/7/resolve");
+    expect(JSON.parse(posts[0][1])).toEqual({ note: "fixed by hand" });
+    expect(screen.getByRole("button", { name: /Reopen/ })).toBeInTheDocument();
+    expect(screen.getByText("boss")).toBeInTheDocument();
+  });
+
   it("shows what an AI schedule saw: the latest observation and earlier ones", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
       schedule: aiSchedule,

@@ -30,6 +30,7 @@ use virca_proto::now_ms;
 
 pub(crate) mod actions;
 pub(crate) mod intake;
+pub(crate) mod lifecycle;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
 pub use intake::book::{send as book_event, BookLog};
@@ -126,7 +127,12 @@ CREATE TABLE IF NOT EXISTS incident (
   prev_id      INTEGER NOT NULL DEFAULT 0,
   rules        TEXT NOT NULL DEFAULT '[]',
   members      TEXT NOT NULL DEFAULT '[]',
-  created_ms   INTEGER NOT NULL
+  created_ms   INTEGER NOT NULL,
+  state            TEXT NOT NULL DEFAULT 'open',   -- open | resolved (only for opened incidents)
+  resolved_ms      INTEGER NOT NULL DEFAULT 0,
+  resolved_by      TEXT NOT NULL DEFAULT '',       -- a person, source:<name>, an AI run or a flow run
+  resolved_note    TEXT NOT NULL DEFAULT '',
+  resolved_members TEXT NOT NULL DEFAULT '[]'      -- source|fingerprint of members their sender resolved
 );
 CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
 CREATE TABLE IF NOT EXISTS incident_log (
@@ -911,7 +917,8 @@ fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "opened": r.get::<_, i64>(6)? == 1, "root_id": r.get::<_, i64>(7)?, "prev_id": r.get::<_, i64>(8)?,
         "rules": serde_json::from_str::<Value>(&r.get::<_, String>(9)?).unwrap_or(json!([])),
         "members": serde_json::from_str::<Value>(&r.get::<_, String>(10)?).unwrap_or(json!([])),
-        "created_ms": r.get::<_, i64>(11)?}))
+        "created_ms": r.get::<_, i64>(11)?, "state": r.get::<_, String>(12)?, "resolved_ms": r.get::<_, i64>(13)?,
+        "resolved_by": r.get::<_, String>(14)?, "resolved_note": r.get::<_, String>(15)?}))
 }
 
 /// Incidents created in `[from, to)` for ActionPage `query("incidents")`, newest first, at most
@@ -962,13 +969,42 @@ pub fn page_rows(from: i64, to: i64, cap: usize) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
+/// A person (or token) closes or reopens an incident.
+fn set_state(s: &State, p: &Principal, id: i64, resolve: bool, note: &str) -> ApiResult<Value> {
+    p.need("incident.resolve")?;
+    let st = store()?;
+    let note: String = note.trim().chars().take(1000).collect();
+    let who = p.mcp_audit_actor();
+    let changed =
+        if resolve { lifecycle::resolve(s, st, id, &who, &note)? } else { lifecycle::reopen(s, st, id, &who, &note)? };
+    if !changed {
+        let db = st.db.lock().unwrap();
+        let cur = lifecycle::state_of(&db, id);
+        let opened: Option<i64> =
+            db.query_row("SELECT opened FROM incident WHERE id=?1", [id], |r| r.get(0)).optional().map_err(db_err)?;
+        return Err(match opened {
+            None => err(StatusCode::NOT_FOUND, "no such incident"),
+            Some(0) => err(StatusCode::CONFLICT, "this group of alerts did not open an incident"),
+            _ => err(StatusCode::CONFLICT, format!("the incident is already {}", cur["state"].as_str().unwrap_or(""))),
+        });
+    }
+    s.store.audit(
+        &p.who(),
+        if resolve { "incident.resolve" } else { "incident.reopen" },
+        &id.to_string(),
+        &note,
+        now_ms(),
+    );
+    incident_one(s, p, id)
+}
+
 fn incident_one(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
     p.need("incident.view")?;
     let st = store()?;
     let db = st.db.lock().unwrap();
     let mut v = db
         .query_row(
-            "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms FROM incident WHERE id=?1",
+            "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms, state, resolved_ms, resolved_by, resolved_note FROM incident WHERE id=?1",
             [id],
             incident_row,
         )
@@ -1137,6 +1173,9 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
 }
 
 /// Bundles every ended window into incidents and runs the rules on them.
+/// A received alert: item id, the alert, received ms.
+type Item = (i64, Alert, i64);
+
 fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, now: i64) -> anyhow::Result<u64> {
     let w = c.window_ms();
     let windows: Vec<i64> = {
@@ -1181,6 +1220,8 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
             let t = chrono::Local::now();
             t.hour() * 60 + t.minute()
         };
+        // A sender's resolved events close what they resolve; they do not open incidents.
+        let (resolved, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|(_, a, _)| a.status == "resolved");
         // Which bundle each received alert went into (same key rule as `bundle`).
         let item_keys: Vec<(i64, String)> = items
             .iter()
@@ -1214,6 +1255,15 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
                 if let Some(iid) = made_for.get(key) {
                     db.execute("UPDATE alert_trace SET incident_id=?2 WHERE item_id=?1", params![item, iid])?;
                 }
+            }
+        }
+        // After this window's incidents exist: a firing and its resolve in one window close it too.
+        let refs: Vec<(usize, &Alert)> = resolved.iter().enumerate().map(|(i, (_, a, _))| (i, a)).collect();
+        let matched = lifecycle::apply_resolved(s, st, &refs)?;
+        {
+            let db = st.db.lock().unwrap();
+            for (i, iid) in matched {
+                db.execute("UPDATE alert_trace SET incident_id=?2 WHERE item_id=?1", params![resolved[i].0, iid])?;
             }
             db.execute("UPDATE alert_item SET done=1 WHERE done=0 AND window_ms=?1", [win])?;
         }
@@ -1446,6 +1496,8 @@ pub const MCP_TOOLS: &[&str] = &[
     "list_incidents",
     "list_alerts",
     "get_incident_record",
+    "resolve_incident",
+    "reopen_incident",
     "reprocess_dead_events",
 ];
 
@@ -1467,6 +1519,8 @@ pub fn mcp_tools() -> Vec<Value> {
         t("get_incident_status", "The incident processor: on/off and principal, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
         t("list_incidents", "Incidents (alerts of one time window with the same group key), newest first: title, highest severity, count, sources, matched rules, whether it was notified, what its flow / ai actions did, chain (root/prev). Filters: from_ms, to_ms, q (host, group key or title text), source, severity (at least), opened (true hides record-only bundles). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}}), &[]),
         t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, group key, fingerprint, window, and what became of each (incident #n, below the open level, no group key, still in its window). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
+        t("resolve_incident", "Close an open incident (you checked and the problem is gone, or it needs no more work). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
+        t("reopen_incident", "Open a resolved incident again (it was closed too early). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
         t("get_incident_record", "One incident: members (alert texts are data), timeline, flow / ai actions and results, chain (prev_id, next_id) and the raw bodies still kept (event.raw.keep.days). Read only.", json!({"id": n}), &["id"]),
         t("create_event_source", "Make an event source for one monitoring system (channel: webhook, the only one now; config for webhook: {secret?} for HMAC signatures; adapter: alertmanager, grafana, whatap, generic or a custom one; overrides: rate_per_sec, rate_burst, group_by, fingerprint_by, open_level, min_count). Returns its URL and token once: give both to the person to enter in the monitoring system (WhaTap: token as a user header Authorization: Bearer <token>), do not store or repeat the token. Needs event.manage.", json!({"name": s, "adapter": s, "channel": s, "config": {"type": "object"}, "overrides": {"type": "object"}}), &["name", "adapter"]),
         t("revoke_event_source", "Revoke an event source: its channel stops taking events at once (webhook: the token is refused). Needs event.manage.", json!({"name": s}), &["name"]),
@@ -1508,6 +1562,9 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
         "list_incidents" => views::list_incidents(s, p, &views::ViewQuery::from_args(a)),
         "list_alerts" => views::list_alerts(p, &views::ViewQuery::from_args(a)),
         "get_incident_record" => incident_one(s, p, a.get("id").and_then(Value::as_i64).unwrap_or(0)),
+        "resolve_incident" | "reopen_incident" => {
+            set_state(s, p, a.get("id").and_then(Value::as_i64).unwrap_or(0), name == "resolve_incident", &st("note"))
+        }
         "create_event_source" => {
             let b: NewSource =
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1620,6 +1677,20 @@ pub fn routes() -> Router<Arc<State>> {
         )
         .route("/api/alerts", get(|a: Auth, Query(q): Query<views::ViewQuery>| async move { views::list_alerts(&(&a).into(), &q).map(Json) }))
         .route("/api/incidents/:id", get(|AxState(s): S, a: Auth, Path(id): Path<i64>| async move { incident_one(&s, &(&a).into(), id).map(Json) }))
+        .route(
+            "/api/incidents/:id/resolve",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, b: Option<Json<Value>>| async move {
+                let note = b.as_ref().and_then(|j| j.0.get("note")).and_then(Value::as_str).unwrap_or("").to_string();
+                set_state(&s, &(&a).into(), id, true, &note).map(Json)
+            }),
+        )
+        .route(
+            "/api/incidents/:id/reopen",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, b: Option<Json<Value>>| async move {
+                let note = b.as_ref().and_then(|j| j.0.get("note")).and_then(Value::as_str).unwrap_or("").to_string();
+                set_state(&s, &(&a).into(), id, false, &note).map(Json)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -2076,6 +2147,60 @@ mod tests {
         let count = |db: &rusqlite::Connection, sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM ai_turn WHERE consumer='incident'"), 2);
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM run_checkpoint WHERE key LIKE 'inc:%'"), 1);
+        drop(pilot);
+        // The agent checked and found it recovered: the incident is closed by that run.
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert_eq!(rec["state"], "resolved", "{rec}");
+        assert_eq!(rec["resolved_by"], actor);
+    }
+
+    #[test]
+    fn the_sender_closes_an_incident_and_a_person_reopens_and_closes_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: n\n  when: {}\n  do:\n    - notify: {}\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let iid: i64 =
+            st.db.lock().unwrap().query_row("SELECT MAX(id) FROM incident WHERE opened=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(incident_one(&s, &admin, iid).unwrap()["state"], "open");
+
+        // The same alert, now resolved by its sender, in a later window: it closes the incident and
+        // opens nothing new.
+        let w = t0 + 120_000;
+        let off = json!({"pcode": "1", "oid": "9", "oname": "web1", "title": "CPU high", "level": "Critical", "status": "off", "metricName": "cpu"});
+        intake::write_batch(st, &[intake::webhook::event("wt", off.to_string().as_bytes(), w + 1000)]).unwrap();
+        tick_once(&s, w + 61_000).unwrap();
+        tick_once(&s, w + 62_000).unwrap();
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert_eq!(rec["state"], "resolved", "{rec}");
+        assert_eq!(rec["resolved_by"], "source:wt");
+        let opened: i64 =
+            st.db.lock().unwrap().query_row("SELECT COUNT(*) FROM incident WHERE opened=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(opened, 1, "a resolved event opens no incident");
+
+        // A person reopens it and closes it again; doing either twice is refused.
+        let rec = set_state(&s, &admin, iid, false, "still slow").unwrap();
+        assert_eq!(rec["state"], "open");
+        assert_eq!(set_state(&s, &admin, iid, false, "").unwrap_err().0, StatusCode::CONFLICT);
+        let rec = set_state(&s, &admin, iid, true, "checked by hand").unwrap();
+        assert_eq!((rec["state"].as_str(), rec["resolved_by"].as_str()), (Some("resolved"), Some("boss")));
+        assert!(rec["timeline"].to_string().contains("reopened by boss: still slow"));
+        // Without incident.resolve: refused.
+        let viewer = Principal::for_test(&s, "vic", "viewer", false);
+        assert_eq!(set_state(&s, &viewer, iid, false, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        let kinds: Vec<String> = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT kind FROM notify_event WHERE kind LIKE 'incident.re%' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(kinds, ["incident.resolved", "incident.reopened", "incident.resolved"]);
     }
 
     #[test]

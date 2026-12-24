@@ -140,6 +140,14 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         "Alerts of one time window with the same group key made an incident",
     ),
     (
+        "incident.resolved",
+        "info",
+        "incident.view",
+        true,
+        "An incident was closed: by a person, by a check that found it resolved, or by its sender's resolved events",
+    ),
+    ("incident.reopened", "warning", "incident.view", true, "A resolved incident was opened again"),
+    (
         "incident.handled",
         "info",
         "incident.view",
