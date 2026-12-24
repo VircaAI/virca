@@ -191,8 +191,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::ask::SCHEMA)?;
     db.execute_batch(crate::run_token::SCHEMA)?;
     db.execute_batch(crate::pages::SCHEMA)?;
-    db.execute_batch(crate::llm::SCHEMA)?;
-    db.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
     db.execute_batch(crate::ai::prompt_store::SCHEMA)?;
     db.execute_batch(crate::ai::thread_store::SCHEMA)?;
     db.execute_batch(crate::ai::trace_store::SCHEMA)?;
@@ -1216,6 +1214,8 @@ impl Store {
     }
 
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
+        #[cfg(test)]
+        self.mirror_ai_setting(key, value, by, now);
         let db = self.db.lock().unwrap();
         db.execute(
             "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
@@ -1227,6 +1227,10 @@ impl Store {
 
     /// Writes several settings in one transaction: all of them or none.
     pub fn set_settings(&self, entries: &[(&str, String)], by: &str, now: i64) -> anyhow::Result<()> {
+        #[cfg(test)]
+        for (k, v) in entries {
+            self.mirror_ai_setting(k, v, by, now);
+        }
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         for (key, value) in entries {

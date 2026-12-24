@@ -212,7 +212,6 @@ fn main() -> anyhow::Result<()> {
     if abandoned_ai > 0 {
         tracing::warn!(target: "boot", count = abandoned_ai, "marked orphaned ai_run rows as failed");
     }
-    llm::abandon_stale_reservations(&state);
     let _ = ai::trace_store::purge_expired_traces(&state);
     // Durable flow runs (@durable) replay their journal and go on where they stopped; they need the runtime.
     let resumed = {
@@ -249,6 +248,7 @@ fn main() -> anyhow::Result<()> {
             Some(p) => {
                 tracing::info!(target: "boot", vpilot = ?p.addrs(), "AI work goes to VPILOT");
                 let _ = state.pilot.set(Arc::new(p));
+                crate::ai::profiles::spawn_refresh(state.clone());
             }
             None => tracing::info!(target: "boot", "no VPILOT configured: AI features are unavailable"),
         }

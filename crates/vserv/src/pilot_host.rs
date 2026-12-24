@@ -16,9 +16,34 @@ use vpilot::mcp::{McpError, McpTransport};
 use crate::registry::State;
 
 pub struct Pool {
-    clients: Vec<vpilot::client::Client>,
-    #[allow(dead_code)]
+    nodes: Vec<Node>,
     next: std::sync::atomic::AtomicUsize,
+}
+
+/// One VPILOT: over the pilot API, or in this process (tests; no network, same handler).
+enum Node {
+    Remote(Box<vpilot::client::Client>),
+    #[cfg_attr(not(test), allow(dead_code))]
+    Local(Arc<vpilot::app::App>),
+}
+
+impl Node {
+    fn addr(&self) -> String {
+        match self {
+            Node::Remote(c) => c.addr.clone(),
+            Node::Local(_) => "in-process".into(),
+        }
+    }
+}
+
+/// Answer bodies of a streaming call, in order; an item error ends the stream.
+pub type BodyStream = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<String, String>> + Send>>;
+
+fn status_error(s: tonic::Status) -> vpilot::client::CallError {
+    match s.code() {
+        tonic::Code::ResourceExhausted => vpilot::client::CallError::Busy,
+        code => vpilot::client::CallError::Failed { code, message: s.message().to_string() },
+    }
 }
 
 /// Where VSERV finds its VPILOTs: `pilot.addrs` / `pilot.secret` / `pilot.tls.fingerprint` (one
@@ -39,21 +64,21 @@ pub fn pool_from_conf(conf: &virca_conf::Conf, home: &std::path::Path, conf_path
     }
     let pins = conf.get_list("pilot.tls.fingerprint");
     let n = addrs.len();
-    let clients = addrs
+    let nodes = addrs
         .iter()
         .enumerate()
         .map(|(i, a)| {
             let path = conf_path.to_path_buf();
             let all = addrs.clone();
-            vpilot::client::Client::new(
+            Node::Remote(Box::new(vpilot::client::Client::new(
                 a,
                 &secret,
                 pins.get(i).cloned(),
                 Box::new(move |addr, fp| save_pin(&path, &all, n, addr, fp)),
-            )
+            )))
         })
         .collect();
-    Some(Pool { clients, next: Default::default() })
+    Some(Pool { nodes, next: Default::default() })
 }
 
 /// Pins the fingerprint a VPILOT presented on first contact in vserv.conf (`pilot.tls.fingerprint`,
@@ -76,12 +101,66 @@ fn save_pin(conf_path: &std::path::Path, addrs: &[String], n: usize, addr: &str,
 }
 
 impl Pool {
+    /// A pool of one VPILOT in this process (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn local(app: Arc<vpilot::app::App>) -> Pool {
+        Pool { nodes: vec![Node::Local(app)], next: Default::default() }
+    }
+
     pub fn addrs(&self) -> Vec<String> {
-        self.clients.iter().map(|c| c.addr.clone()).collect()
+        self.nodes.iter().map(Node::addr).collect()
+    }
+
+    /// The AI summary now, when the VPILOT is in this process (no cache needed).
+    pub fn local_info(&self) -> Option<vpilot::wire::AiInfo> {
+        match self.nodes.first() {
+            Some(Node::Local(app)) => Some(app.ai_info()),
+            _ => None,
+        }
+    }
+
+    async fn call_node(
+        node: &Node,
+        method: &str,
+        body: String,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<String, vpilot::client::CallError> {
+        use vpilot::server::Handler;
+        match node {
+            Node::Remote(c) => c.call(method, body, timeout).await,
+            Node::Local(app) => vpilot::app::Pilot(app.clone()).call(method, &body).await.map_err(status_error),
+        }
+    }
+
+    /// A streaming call to the next VPILOT that takes it.
+    pub async fn stream(&self, method: &str, body: String) -> Result<BodyStream, vpilot::client::CallError> {
+        use tokio_stream::StreamExt;
+        use vpilot::client::CallError;
+        use vpilot::server::Handler;
+        let n = self.nodes.len();
+        let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut last = CallError::Unavailable("no VPILOT configured".into());
+        for k in 0..n {
+            let r: Result<BodyStream, CallError> = match &self.nodes[(start + k) % n] {
+                Node::Remote(c) => c
+                    .stream(method, body.clone())
+                    .await
+                    .map(|s| Box::pin(s.map(|m| m.map(|m| m.body).map_err(|e| e.message().to_string()))) as BodyStream),
+                Node::Local(app) => vpilot::app::Pilot(app.clone())
+                    .stream(method, &body)
+                    .await
+                    .map(|s| Box::pin(s.map(|m| m.map(|m| m.body).map_err(|e| e.message().to_string()))) as BodyStream)
+                    .map_err(status_error),
+            };
+            match r {
+                Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => last = e,
+                r => return r,
+            }
+        }
+        Err(last)
     }
 
     /// One call to the next VPILOT that answers: a down or busy one is skipped for the next.
-    #[allow(dead_code)] // AI runs use it from the next step of M1 on.
     pub async fn call(
         &self,
         method: &str,
@@ -89,14 +168,14 @@ impl Pool {
         timeout: Option<std::time::Duration>,
     ) -> Result<String, vpilot::client::CallError> {
         use vpilot::client::CallError;
-        let n = self.clients.len();
+        let n = self.nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut last = CallError::Unavailable("no VPILOT configured".into());
         for k in 0..n {
-            let c = &self.clients[(start + k) % n];
-            match c.call(method, body.clone(), timeout).await {
+            let node = &self.nodes[(start + k) % n];
+            match Self::call_node(node, method, body.clone(), timeout).await {
                 Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => {
-                    tracing::debug!(target: "pilot", addr = %c.addr, error = %e, "trying the next VPILOT");
+                    tracing::debug!(target: "pilot", addr = %node.addr(), error = %e, "trying the next VPILOT");
                     last = e;
                 }
                 r => return r,
@@ -108,13 +187,17 @@ impl Pool {
     /// Health of every VPILOT, for the status screen.
     pub async fn health(&self) -> Vec<(String, Result<virca_proto::pilot::HealthResp, String>)> {
         let mut out = Vec::new();
-        for c in &self.clients {
-            let r = c
-                .call(virca_proto::pilot::method::HEALTH, "{}".into(), Some(std::time::Duration::from_secs(3)))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_str(&b).map_err(|e| e.to_string()));
-            out.push((c.addr.clone(), r));
+        for node in &self.nodes {
+            let r = Self::call_node(
+                node,
+                virca_proto::pilot::method::HEALTH,
+                "{}".into(),
+                Some(std::time::Duration::from_secs(3)),
+            )
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_str(&b).map_err(|e| e.to_string()));
+            out.push((node.addr(), r));
         }
         out
     }

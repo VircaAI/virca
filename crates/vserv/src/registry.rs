@@ -64,6 +64,8 @@ pub struct State {
     pub runlog: crate::runlog::RunLog,
     /// The VPILOTs this server sends AI work to (empty until main configures them).
     pub pilot: std::sync::OnceLock<std::sync::Arc<crate::pilot_host::Pool>>,
+    /// The last AI summary VPILOT gave (`ai.info`), refreshed in the background; None: unreachable.
+    pub ai_info: Mutex<Option<vpilot::wire::AiInfo>>,
     /// Inspections waiting for vgent: request envelope id -> the host it was sent to and where to deliver
     /// the answer. Only that host's session may answer it.
     pub inspects: Mutex<HashMap<String, Pending<virca_proto::msg::InspectResponse>>>,
@@ -99,7 +101,7 @@ impl State {
         auth: AuthSettings,
         data_dir: std::path::PathBuf,
     ) -> Self {
-        Self {
+        let s = Self {
             store,
             settings,
             keys,
@@ -112,6 +114,7 @@ impl State {
             log_meters: Default::default(),
             runlog: Default::default(),
             pilot: Default::default(),
+            ai_info: Mutex::new(None),
             inspects: Mutex::new(HashMap::new()),
             log_reads: Mutex::new(HashMap::new()),
             ai_calls: Mutex::new(HashMap::new()),
@@ -120,7 +123,14 @@ impl State {
             offline_since: Mutex::new(HashMap::new()),
             cancel_wanted: Mutex::new(Default::default()),
             data_dir,
+        };
+        // Tests: AI work goes to the VPILOT in this process (see `Store::test_pilot`).
+        #[cfg(test)]
+        {
+            let app = std::sync::Arc::new(vpilot::app::App::new(s.store.test_pilot.clone(), 64));
+            let _ = s.pilot.set(std::sync::Arc::new(crate::pilot_host::Pool::local(app)));
         }
+        s
     }
 
     #[cfg(test)]

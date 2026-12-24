@@ -416,6 +416,13 @@ fn load_profile_by_tier(s: &State, tier: &str) -> Option<StoredProfile> {
     .flatten()
 }
 
+/// Names of the stored profiles (plus `default`, the shared provider).
+pub fn profile_names(s: &State) -> Vec<String> {
+    let mut v = vec!["default".to_string()];
+    v.extend(load_all_profiles(s).into_iter().map(|p| p.name).filter(|n| n != "default"));
+    v
+}
+
 fn load_all_profiles(s: &State) -> Vec<StoredProfile> {
     let db = s.store.db.lock().unwrap();
     let Ok(mut stmt) = db.prepare(

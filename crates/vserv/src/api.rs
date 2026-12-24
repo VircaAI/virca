@@ -2308,11 +2308,13 @@ mod tests {
         state.store.set_setting("llm.api_key", &crate::secrets::seal(key).unwrap(), "t", 1).unwrap();
         state.store.set_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
         state.store.set_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
-        let id = crate::ai::reserve_budget(&state, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
+        // Budgets are VPILOT's (here: the one in this process).
+        let pilot = &state.store.test_pilot;
+        let id = vpilot::ai::reserve_budget(pilot, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
             .unwrap();
         let usage =
             crate::ai::Usage { input_tokens: 900, output_tokens: 100, cost_micros: 20_000, ..Default::default() };
-        crate::ai::settle_budget(&state, id, &usage);
+        vpilot::ai::settle_budget(pilot, id, &usage);
 
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;

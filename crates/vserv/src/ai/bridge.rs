@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Bridges `virca_ai::LlmClient` to `vserv`'s `ai::chat` / `ai::chat_stream` (M0: model calls stay in
-//! vserv until M1). Tool calls of AI runs go through `vpilot::executor::McpToolExecutor` over MCP.
+//! Bridges `virca_ai::LlmClient` to VPILOT's model calls (`ai::chat` / `ai::chat_stream` over the
+//! pilot API). Tool calls of AI runs go through `vpilot::executor::McpToolExecutor` over MCP.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use virca_ai::{BoxFuture, ChatResponse, LlmClient, LlmError, ProviderRequest};
 use crate::ai::{chat, chat_stream, ChatRequest};
 use crate::registry::State;
 
-/// `LlmClient` backed by `vserv::ai::chat` (sync) and `vserv::ai::chat_stream` (async reqwest SSE).
+/// `LlmClient` backed by VPILOT (`ai::chat`, `ai::chat_stream`).
 pub struct VservLlmClient {
     pub state: Arc<State>,
     pub consumer: String,
@@ -39,9 +39,7 @@ impl LlmClient for VservLlmClient {
                 profile: self.profile.clone(),
                 tier: None,
             };
-            tokio::task::spawn_blocking(move || chat(&st, &chat_req))
-                .await
-                .map_err(|e| LlmError::Protocol(format!("LLM task failed: {e}")))?
+            chat(&st, &chat_req).await
         })
     }
 

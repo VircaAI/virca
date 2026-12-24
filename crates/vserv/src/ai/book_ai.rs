@@ -1,108 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! ActionBook / ActionFlow `ai_ask` and `ai_struct` handlers (and `vgent` gRPC `AiRequest` bridge).
+//! The `vgent` gRPC `AiRequest` bridge for ActionBook `ai_ask` / `ai_struct`: VSERV checks the run and
+//! the per-run limit and audits the call; VPILOT makes it ([`crate::ai::complete`]).
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
-use virca_ai::{strip_fence, CanonicalMsg, LlmError, StopReason};
+use serde_json::Value;
 use virca_proto::now_ms;
 
-use crate::ai::profiles::{configured, max_calls_per_run};
-use crate::ai::{chat, ChatRequest};
+use crate::ai::profiles::max_calls_per_run;
 use crate::registry::State;
-
-const MAX_PROMPT_CHARS: usize = 100_000;
-
-/// One LLM call attributed to `(consumer, ref_id, requester)`. `kind` "ask" returns text,
-/// "struct" returns parsed JSON (with `opts.schema` enforced via structured outputs).
-/// Blocking: run it off the async runtime.
-pub fn call_for(
-    s: &State,
-    kind: &str,
-    prompt: &str,
-    opts: &Value,
-    consumer: &str,
-    ref_id: &str,
-    requester: &str,
-) -> Result<(Value, Value), String> {
-    if !crate::ai::profiles::ai_enabled(s) {
-        return Err(crate::ai::profiles::AI_DISABLED.into());
-    }
-    if !configured(s) {
-        return Err(crate::ai::profiles::AI_NOT_CONFIGURED.into());
-    }
-    if prompt.trim().is_empty() {
-        return Err("prompt must be a non-empty string".into());
-    }
-    if prompt.chars().count() > MAX_PROMPT_CHARS {
-        return Err(format!("prompt is longer than {MAX_PROMPT_CHARS} characters"));
-    }
-
-    let max_tokens = opts.get("max_tokens").and_then(Value::as_u64).unwrap_or(16000).clamp(1, 16000);
-    let mut system = opts.get("system").and_then(Value::as_str).unwrap_or("").to_string();
-    let json_schema = if kind == "struct" {
-        if let Some(schema) = opts.get("schema").filter(|v| v.is_object()) {
-            Some(schema.clone())
-        } else {
-            system = format!("{system}\nRespond with a single JSON object or array only, no prose and no code fences.")
-                .trim()
-                .into();
-            None
-        }
-    } else {
-        None
-    };
-
-    let pick = |key: &str| -> Result<Option<String>, String> {
-        match opts.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(v)) => Ok(Some(v.trim().to_string()).filter(|v| !v.is_empty())),
-            Some(_) => Err(format!("opts.{key} must be a string")),
-        }
-    };
-    let profile = pick("profile")?;
-    let tier = pick("tier")?;
-    if let Some(t) = tier.as_deref().filter(|t| !matches!(*t, "fast" | "strong")) {
-        return Err(format!("opts.tier must be \"fast\" or \"strong\", got \"{t}\""));
-    }
-
-    let req = ChatRequest {
-        system,
-        messages: vec![CanonicalMsg::User { text: prompt.to_string() }],
-        tools: Vec::new(),
-        max_tokens,
-        json_schema,
-        consumer: consumer.to_string(),
-        ref_id: ref_id.to_string(),
-        requester: requester.to_string(),
-        task: Some("book_ai".into()),
-        profile,
-        tier,
-    };
-
-    let resp = chat(s, &req).map_err(|e| e.to_string())?;
-    let usage = json!({
-        "provider": resp.provider.as_str(),
-        "model": resp.model,
-        "input_tokens": resp.usage.input_tokens,
-        "output_tokens": resp.usage.output_tokens,
-        "cost_micros": resp.usage.cost_micros,
-    });
-    if resp.stop_reason == StopReason::Refusal {
-        let cat = resp.refusal_detail.as_deref().unwrap_or("unspecified");
-        return Err(LlmError::Refusal(cat.to_string()).to_string());
-    }
-    if kind == "struct" {
-        let v: Value =
-            serde_json::from_str(strip_fence(&resp.text)).map_err(|e| format!("model did not return JSON: {e}"))?;
-        if !(v.is_object() || v.is_array()) {
-            return Err("model returned JSON that is not an object or array".into());
-        }
-        return Ok((v, usage));
-    }
-    Ok((Value::String(resp.text), usage))
-}
 
 /// Answers an `ai.request` from host `vid`: only for a run of that host that is still open, within
 /// the per-run call limit. Each call is audited (model and token counts, never the prompt).
@@ -125,11 +32,7 @@ pub async fn answer(s: &Arc<State>, vid: &str, req: virca_proto::msg::AiRequest)
         }
         *n += 1;
     }
-    let st = s.clone();
-    let (kind, prompt, opts, br_exid) = (req.kind.clone(), req.prompt.clone(), req.opts.clone(), req.br_exid.clone());
-    let r = tokio::task::spawn_blocking(move || call_for(&st, &kind, &prompt, &opts, "book", &br_exid, "system"))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
+    let r = crate::ai::complete(s, &req.kind, &req.prompt, &req.opts, "book", &req.br_exid, "system").await;
     let book = run.map(|e| e.book).unwrap_or_default();
     match r {
         Ok((value, usage)) => {

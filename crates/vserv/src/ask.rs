@@ -917,7 +917,6 @@ fn with_waiting(s: &State, i: Ask) -> Value {
 
 pub fn sweep(s: &State) {
     let now = now_ms();
-    crate::llm::expire_stale_reservations(s, now);
     let claim_ms = CLAIM_MS;
     let wait_timeout_hours = crate::llm::ask_wait_timeout_hours(s);
     let open = list(s, "new,claimed,waiting", None, 500).unwrap_or_default();
@@ -1255,10 +1254,10 @@ fn usage_consumer(i: &Ask) -> &'static str {
     }
 }
 
-fn ask_usage(s: &State, i: &Ask) -> Value {
+async fn ask_usage(s: &State, i: &Ask) -> Value {
     let id = i.id;
     let ckpt = load_checkpoint(s, id).ok().flatten();
-    let ref_usage = crate::llm::usage_for_ref(s, usage_consumer(i), &format!("ask:{id}"));
+    let ref_usage = crate::llm::usage_for_ref(s, usage_consumer(i), &format!("ask:{id}")).await;
     let calls = ref_usage["calls"].as_u64().unwrap_or(0);
     if ckpt.is_none() && calls == 0 {
         return Value::Null;
@@ -1897,7 +1896,7 @@ fn runs(s: &State, id: i64) -> anyhow::Result<Vec<Value>> {
     Ok(v)
 }
 
-fn runner_view(s: &State) -> Value {
+async fn runner_view(s: &State) -> Value {
     // The profile an ask request would run on (ai.route.ask_ticket, tier, default), not just any key.
     let (ask_provider, ask_model, llm_configured) = crate::ai::profiles::route_status(s, "ask_ticket");
     let running: i64 = s
@@ -1915,7 +1914,7 @@ fn runner_view(s: &State) -> Value {
         "disabled": !crate::ai::profiles::ai_enabled(s),
         "error": crate::ai::profiles::ai_gate(s, "ask_ticket").err(),
         "max": RUNNER_MAX, "running": running,
-        "budget": crate::ai::budget::daily_budget_status(s),
+        "budget": crate::ai::budget::daily_budget_status(s).await,
     })
 }
 
@@ -1989,7 +1988,7 @@ pub fn routes() -> Router<Arc<State>> {
                 let mine = (!p.has("ask.view")).then_some(who.as_str());
                 let items: Vec<Value> =
                     list(&s, q.status.trim(), mine, 300)?.into_iter().map(|i| with_waiting(&s, i)).collect();
-                Ok::<_, crate::api::ApiError>(Json(json!({"items": items, "runner": runner_view(&s)})))
+                Ok::<_, crate::api::ApiError>(Json(json!({"items": items, "runner": runner_view(&s).await})))
             }),
         )
         .route(
@@ -2019,12 +2018,12 @@ pub fn routes() -> Router<Arc<State>> {
                 let i = load(&s, id)?
                     .filter(|i| can_see(&p, i))
                     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such request"))?;
-                let usage = ask_usage(&s, &i);
+                let usage = ask_usage(&s, &i).await;
                 Ok::<_, crate::api::ApiError>(Json(json!({
                     "item": with_waiting(&s, i),
                     "runs": runs(&s, id)?,
                     "usage": usage,
-                    "budget": crate::ai::budget::daily_budget_status(&s),
+                    "budget": crate::ai::budget::daily_budget_status(&s).await,
                 })))
             }),
         )
@@ -2082,10 +2081,10 @@ mod tests {
     use super::*;
     use crate::test_llm::{configure_provider, provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
 
-    #[test]
-    fn runner_readiness_is_the_ask_ticket_route() {
+    #[tokio::test]
+    async fn runner_readiness_is_the_ask_ticket_route() {
         let s = State::for_test();
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!((v["configured"].as_bool(), v["llm_configured"].as_bool()), (Some(false), Some(false)));
         // A configured profile that ask requests never route to does not make the runner ready.
         let admin = Principal::for_test(&s, "admin", "admin", false);
@@ -2098,24 +2097,24 @@ mod tests {
         };
         crate::ai::profiles::upsert_profile(&s, &admin, "quick", &b).unwrap();
         assert!(crate::llm::configured(&s), "some profile is configured");
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!((v["configured"].as_bool(), v["provider"].as_str()), (Some(false), Some("anthropic")));
         assert!(!runner_available(&s), "requests are not taken (nor claimed) for a route that cannot run");
         s.store.set_setting("ai.route.ask_ticket", "quick", "t", 1).unwrap();
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!(v["configured"], true);
         assert!(runner_available(&s));
         assert_eq!((v["provider"].as_str(), v["model"].as_str()), (Some("openai"), Some("llama3")));
     }
 
-    #[test]
-    fn without_an_ai_profile_new_requests_are_refused_and_queued_ones_fail() {
+    #[tokio::test]
+    async fn without_an_ai_profile_new_requests_are_refused_and_queued_ones_fail() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let e = require_ai(&s).unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE);
         assert!(e.1.contains("Settings -> AI"), "{}", e.1);
-        assert_eq!(runner_view(&s)["error"], json!(crate::ai::profiles::AI_NOT_CONFIGURED));
+        assert_eq!(runner_view(&s).await["error"], json!(crate::ai::profiles::AI_NOT_CONFIGURED));
         // A request queued before the profile went away fails with the reason instead of waiting.
         let (id, _) = create(
             &s,
@@ -2135,11 +2134,11 @@ mod tests {
         assert!(i.result.contains("ai not configured"), "{}", i.result);
         enable_builtin_for_test(&s);
         assert!(require_ai(&s).is_ok());
-        assert!(runner_view(&s)["error"].is_null());
+        assert!(runner_view(&s).await["error"].is_null());
     }
 
-    #[test]
-    fn with_ai_off_requests_are_refused_and_queued_ones_fail_with_the_off_reason() {
+    #[tokio::test]
+    async fn with_ai_off_requests_are_refused_and_queued_ones_fail_with_the_off_reason() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         enable_builtin_for_test(&s);
@@ -2159,7 +2158,7 @@ mod tests {
         let e = require_ai(&s).unwrap_err();
         assert_eq!((e.0, e.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, crate::ai::profiles::AI_DISABLED));
         assert!(!runner_available(&s));
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!(
             (v["disabled"].as_bool(), v["error"].as_str()),
             (Some(true), Some(crate::ai::profiles::AI_DISABLED))
@@ -2540,7 +2539,7 @@ mod tests {
         assert_eq!(done.status, "done");
         assert_eq!(done.result, format!("deployed via {}", resume_prov.as_str()));
 
-        let usage = ask_usage(&s, &load(&s, ask_id).unwrap().unwrap());
+        let usage = ask_usage(&s, &load(&s, ask_id).unwrap().unwrap()).await;
         assert_eq!(usage["turns"].as_u64(), Some(3));
         assert_eq!(usage["calls"].as_u64(), Some(3));
         assert_eq!(usage["provider"].as_str(), Some(resume_prov.as_str()));
@@ -3159,8 +3158,8 @@ mod tests {
         assert_eq!(load(&s, id).unwrap().unwrap().status, "new");
     }
 
-    #[test]
-    fn scheduled_ask_usage_is_read_under_the_schedule_consumer() {
+    #[tokio::test]
+    async fn scheduled_ask_usage_is_read_under_the_schedule_consumer() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let (id, _) = create(
@@ -3175,7 +3174,10 @@ mod tests {
             },
         )
         .unwrap();
+        // Usage is VPILOT's (here: the one in this process).
         s.store
+            .test_pilot
+            .store
             .db
             .lock()
             .unwrap()
@@ -3187,7 +3189,7 @@ mod tests {
             .unwrap();
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!(usage_consumer(&i), "schedule");
-        let u = ask_usage(&s, &i);
+        let u = ask_usage(&s, &i).await;
         assert_eq!(u["calls"].as_u64(), Some(1), "{u}");
         assert_eq!(u["total_tokens"].as_u64(), Some(15));
     }

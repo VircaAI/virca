@@ -1072,11 +1072,16 @@ fn vpilot_keeps_its_boundary() {
                 stack.push(path);
             } else if path.extension().is_some_and(|x| x == "rs") {
                 let text = std::fs::read_to_string(&path).expect("read source");
-                if text.contains("AgentRuntime::run") {
+                // AI runs start through vpilot::run, and model providers are called only by VPILOT
+                // (VSERV holds no LLM key).
+                if ["AgentRuntime::run", "send_provider", "list_provider_models"].iter().any(|x| text.contains(x)) {
                     offenders.push(path.strip_prefix(&root).unwrap_or(&path).display().to_string());
                 }
             }
         }
     }
-    assert!(offenders.is_empty(), "start AI runs through vpilot::run, not AgentRuntime: {offenders:?}");
+    assert!(
+        offenders.is_empty(),
+        "start AI runs through vpilot::run and call model providers only from VPILOT: {offenders:?}"
+    );
 }

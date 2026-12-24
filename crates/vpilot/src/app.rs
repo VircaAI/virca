@@ -14,7 +14,8 @@ use crate::api::ApiResult;
 use crate::server::{EventStream, Handler};
 use crate::state::State;
 use crate::wire::{
-    provider_name, AiInfo, Answer, Caller, ChatEvent, ChatReq, ChatResult, CompleteReq, CompleteResult, RouteInfo,
+    provider_name, AiInfo, Answer, Caller, ChatEvent, ChatReq, ChatResult, CompleteReq, CompleteResult, ProfileInfo,
+    RouteInfo,
 };
 
 pub struct App {
@@ -52,6 +53,7 @@ impl App {
             })
             .collect();
         AiInfo {
+            configured: ai::configured(s),
             shared_configured: profiles::shared_configured(s),
             routes,
             provider: provider_name(ai::provider(s)),
@@ -62,6 +64,13 @@ impl App {
             max_tool_output_bytes: ai::max_tool_output_bytes(s) as u64,
             max_calls_per_run: ai::max_calls_per_run(s),
             ask_wait_timeout_hours: ai::ask_wait_timeout_hours(s),
+            profiles: profiles::profile_names(s)
+                .into_iter()
+                .map(|name| match profiles::resolve_profile_override(s, None, Some(&name), None) {
+                    Ok(r) => ProfileInfo { name, provider: provider_name(r.provider), model: r.model, usable: true },
+                    Err(_) => ProfileInfo { name, provider: String::new(), model: String::new(), usable: false },
+                })
+                .collect(),
         }
     }
 

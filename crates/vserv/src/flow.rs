@@ -256,7 +256,7 @@ impl FlowExt for LiveExt {
     /// ai_ask / ai_struct: the same LLM settings as books on hosts. Without an API key this fails
     /// with "ai not configured". Runs on the flow's blocking thread.
     fn ai(&self, kind: &str, prompt: &str, opts: &serde_json::Value) -> Result<serde_json::Value, String> {
-        match crate::llm::call_for(&self.state, kind, prompt, opts, "flow", &self.fw_exid, "system") {
+        match self.rt.block_on(crate::ai::complete(&self.state, kind, prompt, opts, "flow", &self.fw_exid, "system")) {
             Ok((value, usage)) => {
                 crate::ai::trace_store::audit_ai_call(
                     &self.state,

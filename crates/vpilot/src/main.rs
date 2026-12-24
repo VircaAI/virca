@@ -57,9 +57,19 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(secret.len() >= 16, "pilot.secret in {} must be at least 16 characters", conf_path.display());
     let max = conf.get_u64("run.max.concurrent", 8)?.clamp(1, 512) as u32;
     let state = std::sync::Arc::new(vpilot::state::State::new(store));
-    let app = std::sync::Arc::new(vpilot::app::App::new(state, max));
+    let app = std::sync::Arc::new(vpilot::app::App::new(state.clone(), max));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
+        // Budget reservations of calls that died with a previous run of VPILOT, then the stale ones.
+        vpilot::ai::abandon_stale_reservations(&state);
+        let housekeeping = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                vpilot::ai::expire_stale_reservations(&housekeeping, virca_proto::now_ms());
+            }
+        });
         let listener = tokio::net::TcpListener::bind(&listen).await?;
         tracing::info!(target: "boot", %listen, fingerprint = %cert.fingerprint, "pilot API ready (VSERV pins this certificate)");
         vpilot::server::serve(listener, &cert, &secret, std::sync::Arc::new(vpilot::app::Pilot(app)), wait_for_stop()).await?;

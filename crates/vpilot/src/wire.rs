@@ -63,6 +63,8 @@ pub enum CompleteResult {
 /// What VSERV needs to know about AI to decide before calling (cached there).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct AiInfo {
+    /// A key (or keyless loopback endpoint) is set for the shared provider or some profile.
+    pub configured: bool,
     pub shared_configured: bool,
     /// Per task route: provider, model, whether it can run.
     pub routes: BTreeMap<String, RouteInfo>,
@@ -74,6 +76,17 @@ pub struct AiInfo {
     pub max_tool_output_bytes: u64,
     pub max_calls_per_run: i64,
     pub ask_wait_timeout_hours: u64,
+    /// Profiles a caller may pick by name (Web AI chat), and whether each can run.
+    #[serde(default)]
+    pub profiles: Vec<ProfileInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProfileInfo {
+    pub name: String,
+    pub provider: String,
+    pub model: String,
+    pub usable: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

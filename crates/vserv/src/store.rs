@@ -177,6 +177,11 @@ pub struct Host {
 
 pub struct Store {
     pub(crate) db: Mutex<Connection>,
+    /// Tests: the VPILOT in this process. AI settings a test writes here (`llm.*`, `ai.route.*`,
+    /// `ai.enabled`, `ask.wait_timeout_hours`) are written to it too, so the tests that configure a mock model keep working
+    /// now that the model settings live in VPILOT.
+    #[cfg(test)]
+    pub test_pilot: std::sync::Arc<vpilot::state::State>,
 }
 
 fn split_tags(s: String) -> Vec<String> {
@@ -198,7 +203,7 @@ impl Store {
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.execute_batch(SCHEMA)?;
         crate::repo::migrate(&db)?;
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self::from_db(db))
     }
 
     #[cfg(test)]
@@ -207,7 +212,29 @@ impl Store {
         db.pragma_update(None, "foreign_keys", "ON").unwrap();
         db.execute_batch(SCHEMA).unwrap();
         crate::repo::migrate(&db).unwrap();
+        Self::from_db(db)
+    }
+
+    pub(crate) fn from_db(db: Connection) -> Self {
+        #[cfg(test)]
+        {
+            vpilot::secrets::init_for_test();
+            Self { db: Mutex::new(db), test_pilot: std::sync::Arc::new(vpilot::state::State::for_test()) }
+        }
+        #[cfg(not(test))]
         Self { db: Mutex::new(db) }
+    }
+
+    /// Tests: an AI setting goes to the test VPILOT too (see `test_pilot`).
+    #[cfg(test)]
+    pub(crate) fn mirror_ai_setting(&self, key: &str, value: &str, by: &str, now: i64) {
+        if key.starts_with("llm.")
+            || key.starts_with("ai.route.")
+            || key == "ai.enabled"
+            || key == "ask.wait_timeout_hours"
+        {
+            let _ = self.test_pilot.store.set_setting(key, value, by, now);
+        }
     }
 
     /// Fingerprint stored for a host ("" when none yet).
