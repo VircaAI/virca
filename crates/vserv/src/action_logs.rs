@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Action logs: the run logs of ActionBook, ActionFlow and ActionPage (data/actions/{book,flow,page}/<id>.jsonl).
+//! Action logs: the run logs of ActionBook, ActionFlow and ActionPage (stored by `runlog`: rows in runlog.db, then Parquet).
 //! Per-run hourly caps on log()/report() (setting `log.limits`), the stored-event meter for
 //! ActionBook runs, the tail shown on run pages, full-log downloads and search across runs.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, State as AxState};
 use axum::http::{header, StatusCode};
@@ -24,6 +22,7 @@ use virca_proto::now_ms;
 use crate::api::{err, ApiResult, Auth};
 use crate::api_ops::Principal;
 use crate::registry::State;
+use crate::runlog::RunKind;
 
 const KEY: &str = "log.limits";
 /// Run pages show at most this many log lines (the newest); the rest is in the download.
@@ -92,54 +91,11 @@ impl Meters {
     }
 }
 
-/// Run log pages are cut by file size; a line belongs to the page its first byte is on.
-pub const PAGE_BYTES: u64 = 256 * 1024;
-
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct PageQuery {
     /// 0-based; absent = the last (newest) page.
     pub page: Option<u64>,
-}
-
-/// One page of a run's `.jsonl` log: the lines whose first byte falls in
-/// `[page * PAGE_BYTES, (page + 1) * PAGE_BYTES)`.
-pub fn page(path: &std::path::Path, want: Option<u64>) -> Value {
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let pages = size.div_ceil(PAGE_BYTES).max(1);
-    let page = want.unwrap_or(pages - 1).min(pages - 1);
-    let (start, end) = (page * PAGE_BYTES, (page + 1) * PAGE_BYTES);
-    let mut lines = Vec::new();
-    if let Ok(mut f) = std::fs::File::open(path) {
-        // Start at the first line that begins at or after `start`.
-        let mut pos = start;
-        if start > 0 && f.seek(SeekFrom::Start(start - 1)).is_ok() {
-            let mut prev = [0u8; 1];
-            let _ = f.read_exact(&mut prev);
-            pos = start;
-            if prev[0] != b'\n' {
-                let mut skip = Vec::new();
-                let mut r = BufReader::new(&mut f);
-                pos += r.read_until(b'\n', &mut skip).unwrap_or(0) as u64;
-            }
-        }
-        if f.seek(SeekFrom::Start(pos)).is_ok() {
-            let mut r = BufReader::new(f);
-            let mut buf = Vec::new();
-            while pos < end {
-                buf.clear();
-                let n = r.read_until(b'\n', &mut buf).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                pos += n as u64;
-                if let Ok(v) = serde_json::from_slice::<Value>(&buf) {
-                    lines.push(v);
-                }
-            }
-        }
-    }
-    json!({"size": size, "page_bytes": PAGE_BYTES, "pages": pages, "page": page, "lines": lines})
 }
 
 /// How a run-log line reads: "problem" (the run went wrong: interpreter message, failed step,
@@ -233,7 +189,7 @@ pub struct SearchQuery {
 }
 
 /// Where a log line sits in newest-first order. Lines of one millisecond are told apart by run
-/// and by the line's byte offset in its run log, so pages never skip or repeat a line.
+/// and by the line's number in its run log, so pages never skip or repeat a line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct LineKey {
     time_ms: i64,
@@ -260,54 +216,6 @@ fn ms(v: &Value) -> i64 {
     v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
 }
 
-/// The line times one run log holds, as of one file length and modification time.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct LineTimes {
-    len: u64,
-    modified: Option<SystemTime>,
-    min_ms: i64,
-    max_ms: i64,
-    lines: usize,
-}
-
-/// Remembers [`LineTimes`] per run log, so a search can pass over files that cannot change its
-/// page. The bounds come from the lines themselves, never from the run's own times. Two
-/// generations of at most `TIMES_MAX` files: the older one is dropped when the newer is full.
-#[derive(Default)]
-pub struct TimesCache(std::sync::Mutex<[HashMap<PathBuf, LineTimes>; 2]>);
-
-/// More than the runs of one search, so a search never pushes out its own entries.
-const TIMES_MAX: usize = 2 * SEARCH_MAX_RUNS as usize;
-
-impl TimesCache {
-    /// The bounds of `path` if it has lines and is unchanged since they were stored. Any append
-    /// changes the length, which makes the entry stale.
-    fn get(&self, path: &FsPath) -> Option<LineTimes> {
-        let meta = std::fs::metadata(path).ok()?;
-        let mut g = self.0.lock().unwrap();
-        let t = match g[0].get(path) {
-            Some(t) => *t,
-            None => {
-                let t = g[1].remove(path)?;
-                Self::put(&mut g, path, t);
-                t
-            }
-        };
-        (t.lines > 0 && (t.len, t.modified) == (meta.len(), meta.modified().ok())).then_some(t)
-    }
-
-    fn store(&self, path: &FsPath, t: LineTimes) {
-        Self::put(&mut self.0.lock().unwrap(), path, t);
-    }
-
-    fn put(g: &mut [HashMap<PathBuf, LineTimes>; 2], path: &FsPath, t: LineTimes) {
-        if g[0].len() >= TIMES_MAX && !g[0].contains_key(path) {
-            g[1] = std::mem::take(&mut g[0]);
-        }
-        g[0].insert(path.to_path_buf(), t);
-    }
-}
-
 /// What one search may still read.
 struct Budget {
     read: u64,
@@ -322,36 +230,23 @@ enum Scan {
     OverLimit,
 }
 
-/// Passes every parsed line of a run log to `each` until it returns false. A file read to its end
-/// leaves its line times in the cache.
+/// Passes every line of a run log to `each` until it returns false.
 fn scan_log(
     s: &State,
-    path: &FsPath,
+    log: &(RunKind, String),
     run: &str,
     budget: &mut Budget,
     mut each: impl FnMut(LineKey, &Value) -> bool,
 ) -> Scan {
-    let Ok(f) = std::fs::File::open(path) else { return Scan::Done };
-    // Taken before reading: a line appended meanwhile makes the entry stale, never wrong.
-    let meta = f.metadata();
-    let (mut min_ms, mut max_ms, mut lines, mut offset) = (i64::MAX, i64::MIN, 0usize, 0u64);
-    for line in BufReader::new(f).lines() {
-        let Ok(line) = line else { return Scan::Done };
-        let at = offset;
-        offset += line.len() as u64 + 1;
-        budget.read += line.len() as u64 + 1;
+    for (line_no, v) in crate::runlog::numbered(s, log.0, &log.1) {
+        budget.read += v.to_string().len() as u64 + 1;
         if budget.read > SEARCH_MAX_BYTES || budget.started.elapsed() > SEARCH_MAX_TIME {
             return Scan::OverLimit;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let time_ms = ms(&v["time_ms"]);
-        (min_ms, max_ms, lines) = (min_ms.min(time_ms), max_ms.max(time_ms), lines + 1);
-        if !each(LineKey { time_ms, run: run.to_string(), offset: at }, &v) {
+        if !each(LineKey { time_ms, run: run.to_string(), offset: line_no.max(0) as u64 }, &v) {
             return Scan::Done;
         }
-    }
-    if let Ok(m) = meta {
-        s.log_times.store(path, LineTimes { len: m.len(), modified: m.modified().ok(), min_ms, max_ms, lines });
     }
     Scan::Done
 }
@@ -417,14 +312,14 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
     // Line times do not bound a run the same way: vgent stamps them with its own clock, which may be
     // behind `created_ms`, and `exec::finish` appends a summary line after `ended_ms`. Only a line's
     // own `LineKey` says whether it belongs on this page.
-    let mut runs: Vec<(i64, String, PathBuf, LogHit)> = Vec::new();
+    let mut runs: Vec<(i64, String, (RunKind, String), LogHit)> = Vec::new();
     let (book_runs, total) = s.store.executions_page(0, SEARCH_MAX_RUNS, since, to)?;
     partial |= total > SEARCH_MAX_RUNS;
     for e in book_runs {
         if matches(&e.book, &book_f) && matches(&e.hostname, &host_f) {
             let src = LogHit::of_run("book", &e.br_exid, &e.book, &e.hostname, &e.status);
-            let path = crate::ids::book_run_log(&s.data_dir, &e.br_exid);
-            runs.push((e.created_ms, format!("book/{}", e.br_exid), path, src));
+            let log = (RunKind::Book, e.br_exid.clone());
+            runs.push((e.created_ms, format!("book/{}", e.br_exid), log, src));
         }
     }
     if host_f.is_empty() {
@@ -433,8 +328,8 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
         for r in flows {
             if matches(&r.name, &book_f) {
                 let src = LogHit::of_run("flow", &r.fw_exid, &r.name, "", &r.status);
-                let path = crate::ids::flow_run_log(&s.data_dir, &r.fw_exid);
-                runs.push((r.created_ms, format!("flow/{}", r.fw_exid), path, src));
+                let log = (RunKind::Flow, r.fw_exid.clone());
+                runs.push((r.created_ms, format!("flow/{}", r.fw_exid), log, src));
             }
         }
         let (pages, total) = crate::pages::runs_between(s, since, to, SEARCH_MAX_RUNS)?;
@@ -442,8 +337,8 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
         for (id, name, status, created_ms) in pages {
             if matches(&name, &book_f) {
                 let src = LogHit::of_run("page", &id, &name, "", &status);
-                let path = crate::ids::page_run_log(&s.data_dir, &id);
-                runs.push((created_ms, format!("page/{id}"), path, src));
+                let log = (RunKind::Page, id.clone());
+                runs.push((created_ms, format!("page/{id}"), log, src));
             }
         }
     }
@@ -476,13 +371,13 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
     };
     let mut runs_scanned = 0;
     // Runs whose lines are all older than this full page.
-    let mut older: Vec<(String, PathBuf, LogHit)> = Vec::new();
+    let mut older: Vec<(String, (RunKind, String), LogHit)> = Vec::new();
     // The oldest time on a full page; None until it is needed again after new hits.
     let mut oldest: Option<i64> = None;
     for (_, run, path, src) in runs {
         runs_scanned += 1;
-        if let Some(t) = s.log_times.get(&path) {
-            if upper.as_ref().is_some_and(|u| t.min_ms > u.time_ms) {
+        if let Some((min_ms, max_ms)) = crate::runlog::time_range(s, path.0, &path.1) {
+            if upper.as_ref().is_some_and(|u| min_ms > u.time_ms) {
                 continue; // only lines that earlier pages covered
             }
             if hits.len() >= limit {
@@ -490,7 +385,7 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
                     keep_newest(&mut hits, &mut more);
                     hits[limit - 1].0.time_ms
                 });
-                if t.max_ms < oldest {
+                if max_ms < oldest {
                     older.push((run, path, src));
                     continue;
                 }
@@ -645,7 +540,7 @@ pub fn routes() -> Router<Arc<State>> {
             get(|AxState(s): S, a: Auth, Path(id): Path<String>, Query(q): Query<PageQuery>| async move {
                 a.need("view")?;
                 s.store.execution(&id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such run"))?;
-                Ok::<_, crate::api::ApiError>(Json(page(&crate::ids::book_run_log(&s.data_dir, &id), q.page)))
+                Ok::<_, crate::api::ApiError>(Json(crate::runlog::page(&s, RunKind::Book, &id, q.page)))
             }),
         )
         .route(
@@ -653,7 +548,7 @@ pub fn routes() -> Router<Arc<State>> {
             get(|AxState(s): S, a: Auth, Path(id): Path<String>, Query(q): Query<PageQuery>| async move {
                 a.need("view")?;
                 s.store.flow_run(&id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such run"))?;
-                Ok::<_, crate::api::ApiError>(Json(page(&crate::ids::flow_run_log(&s.data_dir, &id), q.page)))
+                Ok::<_, crate::api::ApiError>(Json(crate::runlog::page(&s, RunKind::Flow, &id, q.page)))
             }),
         )
         .route(
@@ -670,24 +565,6 @@ pub fn routes() -> Router<Arc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pages_split_by_size_on_line_starts() {
-        let dir = std::env::temp_dir().join(format!("vserv-page-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("r.jsonl");
-        let line = format!("{{\"kind\":\"log\",\"text\":\"{}\"}}\n", "x".repeat(1000));
-        let n = (PAGE_BYTES as usize * 2 + 5000) / line.len() + 1;
-        std::fs::write(&p, line.repeat(n)).unwrap();
-        let last = page(&p, None);
-        assert_eq!(last["pages"], 3);
-        assert_eq!(last["page"], 2);
-        let total: usize = (0..3).map(|i| page(&p, Some(i))["lines"].as_array().unwrap().len()).sum();
-        assert_eq!(total, n, "every line on exactly one page");
-        assert_eq!(page(&p, Some(99))["page"], 2);
-        assert_eq!(page(&dir.join("none.jsonl"), None)["lines"].as_array().unwrap().len(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
     #[test]
     fn line_classes() {
@@ -792,12 +669,14 @@ mod tests {
         let book = st.store.book("book", "page", None).unwrap().unwrap();
         let t0 = now_ms() - 3_600_000;
         let write = |id: &str, times: &[i64]| {
-            let body: String = times
+            let body = times
                 .iter()
                 .enumerate()
-                .map(|(i, t)| format!("{}\n", json!({"time_ms": t, "kind": "log", "level": "log", "step": "s", "text": format!("{id} line {i}")})))
-                .collect();
-            std::fs::write(crate::ids::book_run_log(&dir, id), body).unwrap();
+                .map(|(i, t)| json!({"time_ms": t, "kind": "log", "level": "log", "step": "s", "text": format!("{id} line {i}")}))
+                .collect::<Vec<_>>();
+            for l in &body {
+                crate::runlog::append(&st, RunKind::Book, id, l);
+            }
         };
         // "long": oldest run, still running; its 201 newest lines share one millisecond.
         st.store.add_execution("long", &book, "h1", "web-1", "", &json!({}), "t", "running", t0).unwrap();
@@ -874,13 +753,10 @@ mod tests {
         for (id, created, ended, lines) in runs {
             st.store.add_execution(id, &book, "h1", "web-1", "", &json!({}), "t", "sent", *created).unwrap();
             st.store.exec_done(id, "completed", &json!({}), "", "", *created, *ended).unwrap();
-            let body: String = lines
-                .iter()
-                .map(|(t, level)| {
-                    format!("{}\n", json!({"time_ms": t, "kind": "log", "level": level, "step": "", "text": format!("{id} {level} {t}")}))
-                })
-                .collect();
-            std::fs::write(crate::ids::book_run_log(&dir, id), body).unwrap();
+            for (t, level) in lines.iter() {
+                let l = json!({"time_ms": t, "kind": "log", "level": level, "step": "", "text": format!("{id} {level} {t}")});
+                crate::runlog::append(&st, RunKind::Book, id, &l);
+            }
         }
         (st, dir)
     }
@@ -1042,10 +918,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A warm search passes over files that cannot change its page, and reads one again as soon as
-    /// a line is appended.
+    /// A search passes over runs whose line times cannot change its page, and sees a line as soon
+    /// as it is appended.
     #[test]
-    fn line_time_cache_skips_unchanged_files_and_sees_appended_lines() {
+    fn line_times_skip_runs_and_see_appended_lines() {
         let t = now_ms() - 3_600_000;
         let (st, dir) = store_with_runs(&[
             ("new", t + 5_000, t + 6_000, &[(t + 5_100, "log"), (t + 5_200, "log")]),
@@ -1056,32 +932,15 @@ mod tests {
             search(&st, &p, &SearchQuery { limit: 2, cursor: cursor.into(), ..Default::default() }).unwrap()
         };
         let newest = [format!("new log {}", t + 5_200), format!("new log {}", t + 5_100)];
-        let cold = page("");
-        assert_eq!((texts(&cold), &cold["has_more"]), (newest.to_vec(), &json!(true)));
-
-        // Same length and modification time, but a line that would lead the page if it were read.
-        let old = crate::ids::book_run_log(&dir, "old");
-        let was = std::fs::metadata(&old).unwrap().modified().unwrap();
-        let body = std::fs::read_to_string(&old).unwrap();
-        std::fs::write(&old, body.replace(&(t + 100).to_string(), &(t + 9_000).to_string())).unwrap();
-        std::fs::File::options().append(true).open(&old).unwrap().set_modified(was).unwrap();
-        let warm = page("");
-        assert_eq!(texts(&warm), newest, "passed over unread");
-        // Its line is now newer than the page, so it does not make an older page.
-        assert_eq!((&warm["has_more"], &warm["next_cursor"]), (&json!(false), &Value::Null));
-
+        let first = page("");
+        assert_eq!((texts(&first), &first["has_more"]), (newest.to_vec(), &json!(true)));
         // What exec::finish does after a run ended.
-        use std::io::Write;
-        let mut f = std::fs::File::options().append(true).open(&old).unwrap();
-        writeln!(f, "{}", json!({"time_ms": t + 9_500, "kind": "log", "level": "runtime", "text": "appended"}))
-            .unwrap();
-        f.set_modified(was).unwrap(); // the length alone is enough to notice
-        drop(f);
-        assert_eq!(texts(&page("")), ["appended".to_string(), format!("old log {}", t + 9_000)]);
-
+        let line = json!({"time_ms": t + 9_500, "kind": "log", "level": "runtime", "text": "appended"});
+        crate::runlog::append(&st, RunKind::Book, "old", &line);
+        assert_eq!(texts(&page("")), ["appended".to_string(), format!("new log {}", t + 5_200)]);
         // On an older page the newer run is ruled out by its oldest line.
         let next = page(&LineKey { time_ms: t + 5_000, run: "book/new".into(), offset: 0 }.cursor());
-        assert_eq!((texts(&next).len(), &next["has_more"], &next["next_cursor"]), (0, &json!(false), &Value::Null));
+        assert_eq!(texts(&next), [format!("old log {}", t + 100)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1139,28 +998,6 @@ mod tests {
         assert_eq!(runs.map(|r| r.1), ["book/skew", "book/old", "book/older", "book/later"]);
         runs.sort_by_key(|(created, run)| run_order(*created, run, None));
         assert_eq!(runs.map(|r| r.1), ["book/later", "book/skew", "book/old", "book/older"]);
-    }
-
-    #[test]
-    fn line_time_cache_stays_bounded() {
-        let dir = std::env::temp_dir().join(format!("vserv-times-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("kept.jsonl");
-        std::fs::write(&file, "x\n").unwrap();
-        let m = std::fs::metadata(&file).unwrap();
-        let t = LineTimes { len: m.len(), modified: m.modified().ok(), min_ms: 1, max_ms: 2, lines: 1 };
-        let c = TimesCache::default();
-        c.store(&file, t);
-        for i in 0..3 * TIMES_MAX {
-            c.store(&dir.join(i.to_string()), t);
-            if i % TIMES_MAX == 0 {
-                assert_eq!(c.get(&file), Some(t), "an entry in use survives");
-            }
-        }
-        assert!(c.0.lock().unwrap().iter().all(|g| g.len() <= TIMES_MAX));
-        c.store(&file, LineTimes { lines: 0, ..t });
-        assert_eq!(c.get(&file), None, "a file without lines has no bounds");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

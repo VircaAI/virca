@@ -8,7 +8,6 @@
 //! and bytes read) cut the result and mark it truncated instead of failing.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 
 use actionbook::page::{query_duration_ms, Tz};
 use actionbook::Literal;
@@ -619,7 +618,7 @@ fn fetch(ctx: &Ctx, src: &Source, opts: &Map<String, J>, from: i64, to: i64) -> 
                 return Err(format!("book/reports covers at most {REPORT_MAX_DAYS} days"));
             }
             let mut runs = book_runs(s, opt_text(opts, "book"), from, to, cap)?;
-            // Runs are chosen first, so only their log files are opened.
+            // Runs are chosen first, so only their logs are read.
             let mut pre = Map::new();
             for k in ["host", "status"] {
                 if let Some(v) = opts.get(k) {
@@ -634,18 +633,12 @@ fn fetch(ctx: &Ctx, src: &Source, opts: &Map<String, J>, from: i64, to: i64) -> 
             let mut bytes = 0u64;
             'runs: for r in &runs {
                 let br = text(&r["br_exid"]);
-                let Ok(f) = std::fs::File::open(crate::ids::book_run_log(&s.data_dir, &br)) else { continue };
-                for line in BufReader::new(f).lines() {
-                    let Ok(line) = line else { break };
-                    bytes += line.len() as u64 + 1;
+                for ev in crate::runlog::lines(s, crate::runlog::RunKind::Book, &br) {
+                    bytes += ev.to_string().len() as u64 + 1;
                     if bytes > REPORT_MAX_BYTES || out.rows.len() >= cap {
                         out.truncated = true;
                         break 'runs;
                     }
-                    if !line.contains("\"report\"") {
-                        continue;
-                    }
-                    let Ok(ev) = serde_json::from_str::<J>(&line) else { continue };
                     if ev["kind"] != "report" {
                         continue;
                     }
@@ -963,12 +956,12 @@ mod tests {
             st.store
                 .add_execution(&id, &book, "h1", "web-1", "", &json!({}), "admin", "completed", now - 1000)
                 .unwrap();
-            let lines = format!(
-                "{}\n{}\n",
+            for line in [
                 json!({"br_exid": id, "seq": 1, "kind": "log", "text": "x", "time_ms": now}),
-                json!({"br_exid": id, "seq": 2, "kind": "report", "step": "clean", "data": {"freed_mb": mb, "r": {"n": i}}, "time_ms": now})
-            );
-            std::fs::write(crate::ids::book_run_log(&dir, &id), lines).unwrap();
+                json!({"br_exid": id, "seq": 2, "kind": "report", "step": "clean", "data": {"freed_mb": mb, "r": {"n": i}}, "time_ms": now}),
+            ] {
+                crate::runlog::append(&st, crate::runlog::RunKind::Book, &id, &line);
+            }
         }
         let perms = st.store.perms_of("viewer");
         let c = ctx(&st, &perms);

@@ -53,15 +53,15 @@ pub struct State {
     pub execs: Mutex<HashMap<String, watch::Sender<String>>>,
     /// Run cancel flags for flows: fw_exid -> cancelled.
     pub flow_cancel: Mutex<HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
-    /// Where run event logs are written (`<data>/actions/book/<br_exid>.jsonl`, `<data>/actions/flow/<fw_exid>.jsonl`).
+    /// Data directory: run logs (`runlog.db`, `actions/archive/`), flow journals, page documents.
     pub data_dir: std::path::PathBuf,
     /// Consecutive failed lib syncs per host; resync stops after a few so a broken host does not loop.
     pub lib_retries: Mutex<HashMap<String, u32>>,
     /// Inspections waiting for vgent: request envelope id -> where to deliver the response.
     /// Server-side log()/report() caps for running ActionBooks.
     pub log_meters: crate::action_logs::Meters,
-    /// Line times per run log, so log searches read only files that can change their page.
-    pub log_times: crate::action_logs::TimesCache,
+    /// Run logs: live rows in `<data>/runlog.db`, older lines in Parquet files.
+    pub runlog: crate::runlog::RunLog,
     /// Inspections waiting for vgent: request envelope id -> the host it was sent to and where to deliver
     /// the answer. Only that host's session may answer it.
     pub inspects: Mutex<HashMap<String, Pending<virca_proto::msg::InspectResponse>>>,
@@ -108,7 +108,7 @@ impl State {
             flow_cancel: Mutex::new(HashMap::new()),
             lib_retries: Mutex::new(HashMap::new()),
             log_meters: Default::default(),
-            log_times: Default::default(),
+            runlog: Default::default(),
             inspects: Mutex::new(HashMap::new()),
             log_reads: Mutex::new(HashMap::new()),
             ai_calls: Mutex::new(HashMap::new()),

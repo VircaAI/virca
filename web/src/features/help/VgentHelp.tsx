@@ -133,6 +133,12 @@ export function VgentHelp() {
         run. Each hour starts a new window.
       </p>
       <p>
+        VSERV keeps every line of a run as one row in <code>runlog.db</code> while it is fresh. Every hour the lines of
+        finished runs, and lines older than an hour of open runs, move to Parquet files under{" "}
+        <code>data/actions/archive/</code>. Run pages and Action Logs read both the same way; <a href="#database">DB Explorer</a> shows
+        the rows as <code>runlog</code>.
+      </p>
+      <p>
         In <a href="#action-logs">Action Logs</a>, red marks interpreter errors, failed steps and incomplete outcomes. Green marks
         success. Amber marks <code>info</code>, <code>warn</code> and <code>fatal</code> alerts. The first of each level
         per run raises an event with the hostname in <a href="#incidents">Incidents</a>. Execution continues.

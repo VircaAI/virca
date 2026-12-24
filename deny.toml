@@ -28,4 +28,6 @@ exceptions = [
     { allow = ["AGPL-3.0-only"], crate = "virca-log" },
     { allow = ["AGPL-3.0-only"], crate = "virca-proto" },
     { allow = ["AGPL-3.0-only"], crate = "vserv" },
+    # Build-time proc-macro under parquet -> ahash -> const-random (compile-time RNG); not linked into a binary.
+    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
 ]

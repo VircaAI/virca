@@ -13,7 +13,7 @@ flowchart LR
   subgraph VSERV["VSERV (one server)"]
     API["REST · /mcp · Slack endpoints"]
     CORE["Review · Approval · Deploy · Runs<br/>Schedules · Flows · Incidents · Notifications"]
-    DB[("SQLite<br/>+ data/actions")]
+    DB[("SQLite (main, incidents, runlog)<br/>+ Parquet run logs")]
   end
   subgraph Hosts
     G1["VGENT<br/>host A"]
@@ -92,7 +92,7 @@ A book run lives on its host, not on the connection. It can run for days or week
 
 A flow with `@durable = true` in its header continues after a VSERV restart from where it stopped, without starting any book twice and without asking the AI again. Flows without it behave as above.
 
-**Files.** Next to the run log `data/actions/flow/<fw_exid>.jsonl`, a durable run writes:
+**Files.** Besides its run log (in `runlog.db`, see [Storage](#storage)), a durable run writes two files in `data/actions/flow/`:
 
 - `<fw_exid>.journal.jsonl`: every host call in order, appended (and fsync'd) before its result is used: call index, function name, a sha256 of the arguments, and the result (or error). The first line names the flow content (sha256). Journaled calls: `book_start`, `book_run`, `book_wait`, `book_status`, `book_cancel`, `ai_ask`, `ai_struct`, `now`, `now_sec`, `sleep` and `elapsed` (which reads `now`). `book_start` is written in two phases (intent, then the `br_exid`), and the book run row remembers the call index, so a crash between the two adopts the run instead of starting another. Waits (`sleep`, `book_wait`, `book_run`) record their deadline, so a resumed wait only waits what is left.
 - `<fw_exid>.vars.jsonl`: snapshots of the flow's variables (globals and the current scope) at the end of each STEP and right before each `book_wait` / `book_run`, as `{time_ms, step, call_index, vars}`. The flow run page shows them under **Variables**.
@@ -153,4 +153,17 @@ The requester's own permissions and approval line apply. When the AI must wait f
 | `data/main.db` | users, roles, functions, books, approvals, runs, audit, AI profiles, budgets, threads, checkpoints |
 | `data/incidents.db` | events, alerts, incidents |
 | `data/ai/traces/` | redacted per-run AI JSONL traces (`<run_id>.jsonl`, 14-day retention) |
-| `data/actions/book/`, `data/actions/flow/` | book and flow run logs and reports (`<id>.jsonl`); durable flow journals and variable snapshots (`<id>.journal.jsonl`, `<id>.vars.jsonl`) |
+| `data/runlog.db` | run logs of book, flow and page runs while fresh: one row per line (`action_log_live`), plus the list of Parquet files and which lines of which run each holds |
+| `data/actions/archive/YYYY/MM/DD/HH/part-<n>.parquet` | older run log lines, one file per time slice; each run in row groups of up to 2,000 lines |
+| `data/actions/flow/` | durable flow journals and variable snapshots (`<id>.journal.jsonl`, `<id>.vars.jsonl`) |
+| `data/actions/page/` | ActionPage results (`<id>.md`) |
+
+### Run logs
+
+Every log line of a run (steps, `log()` / `info()` / `warn()` / `fatal()`, reports, the outcome) is a row in `data/runlog.db`, a SQLite file of its own so a busy run never holds the main database's lock.
+
+- **Writing.** Lines are collected and written as one multi-row insert every 2 seconds, 1,000 lines or 1 MB, whichever comes first, and at once for step ends, reports and outcomes. If VSERV stops before a write, nothing is lost for book runs: VGENT resends events from the last line stored. Up to the last 2 seconds of an ActionFlow's own lines can be lost.
+- **Parquet.** Every hour, or sooner once the rows pass 128 MB, the lines of finished runs and the lines older than one hour of open runs move into one Parquet file (zstd) under `data/actions/archive/`, and their rows are deleted in the same step. A run is stored in row groups of up to 2,000 lines, so a log page reads only the group or two it needs. Run pages, Action Logs searches and the MCP tools read both the same way. The files can be read with any Parquet tool (DuckDB, pandas) with the columns `run_kind, run_id, line_no, seq, time_ms, kind, level, step, text, data`.
+- **DB Explorer.** Admin → DB Explorer lists `runlog` next to `main` and `incidents`: live lines (`action_log_live`), Parquet files (`action_log_file`) and where each run's lines are (`action_log_index`), read-only.
+- **Retention.** Deleting a run (Settings › General › Data retention) deletes its rows and its index entries; a Parquet file is removed once no run uses it.
+- **Upgrade.** Logs written before this version as `data/actions/{book,flow,page}/<id>.jsonl` are imported once at the first start; the old files are left in place and can be deleted afterwards (VSERV logs how many it imported).

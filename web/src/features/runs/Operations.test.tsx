@@ -101,7 +101,9 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
         logCalls += 1;
         return jsonResponse({
           size: 300000,
-          page_bytes: 262144,
+          page_bytes: 150000,
+          lines_total: 2500,
+          page_lines: 2000,
           pages: 2,
           page: url.endsWith("?page=0") ? 0 : 1,
           lines: [
@@ -614,7 +616,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
         return jsonResponse({ canceled });
       }
       if (String(input) === base + "/log/page")
-        return jsonResponse({ page: 0, pages: 1, page_bytes: 262144, size: 0, lines: [] });
+        return jsonResponse({ page: 0, pages: 1, page_bytes: 0, size: 0, lines_total: 0, page_lines: 2000, lines: [] });
       return jsonResponse({
         execution: {
           br_exid: "9988776655443322",
@@ -690,7 +692,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
           snapshots: [{ n: 0, step: "deploy", call_index: 1 }],
           selected: url.endsWith("n=0") ? { n: 0, vars: { count: 42 } } : null,
         });
-      if (url.endsWith("/log/page")) return jsonResponse({ page: 0, pages: 1, page_bytes: 262144, size: 0, lines: [] });
+      if (url.endsWith("/log/page")) return jsonResponse({ page: 0, pages: 1, page_bytes: 0, size: 0, lines_total: 0, page_lines: 2000, lines: [] });
       return jsonResponse({
         run: {
           fw_exid: "9999888877776665",

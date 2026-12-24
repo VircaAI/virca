@@ -487,25 +487,20 @@ fn run_to_end(
     cancels().lock().unwrap().remove(pg_exid);
 }
 
-/// Writes the run's lines as `<pg_exid>.jsonl` next to its document, in the line shape of book and
-/// flow run logs, so Action Logs searches page runs too. Page log lines carry no time of their own:
-/// they all get the end time.
+/// Writes the run's lines to the run log, in the line shape of book and flow run logs, so Action
+/// Logs searches page runs too. Page log lines carry no time of their own: they all get the end time.
 pub(crate) fn write_run_log(s: &State, pg_exid: &str, log: &[String], status: &str, error: &str) {
     let t = now_ms();
-    let mut out = String::new();
     for l in log {
         let (level, text) = [("[INFO] ", "info"), ("[WARN] ", "warn"), ("[FATAL] ", "fatal")]
             .iter()
             .find_map(|(p, lv)| l.strip_prefix(p).map(|rest| (*lv, rest)))
             .unwrap_or(("log", l.as_str()));
-        out += &json!({"time_ms": t, "kind": "log", "level": level, "step": "", "text": text}).to_string();
-        out.push('\n');
+        let line = json!({"time_ms": t, "kind": "log", "level": level, "step": "", "text": text});
+        crate::runlog::append(s, crate::runlog::RunKind::Page, pg_exid, &line);
     }
-    out += &json!({"time_ms": t, "kind": "outcome", "level": status, "step": "", "text": error}).to_string();
-    out.push('\n');
-    if let Err(e) = std::fs::write(crate::ids::page_run_log(&s.data_dir, pg_exid), out) {
-        tracing::warn!(target: "page", %pg_exid, "cannot write the run log: {e}");
-    }
+    let end = json!({"time_ms": t, "kind": "outcome", "level": status, "step": "", "text": error});
+    crate::runlog::append(s, crate::runlog::RunKind::Page, pg_exid, &end);
 }
 
 /// One page run in a listing: `(pg_exid, name, status, created_ms)`.

@@ -963,3 +963,58 @@ incidents:
     columns:
       key: {"kind": "text", "label": "Key"}
       value: {"kind": "multiline", "label": "Value"}
+
+runlog:
+  action_log_live:
+    description: "Run log lines of book, flow and page runs, one row per line, until they move to Parquet"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      run_kind: {"kind": "enum", "label": "Run kind", "values": ["book", "flow", "page"]}
+      run_id: {"kind": "ref", "label": "Run", "description": "br_exid, fw_exid or pg_exid"}
+      line_no: {"kind": "integer", "label": "Line", "description": "order of the line in its run log, from 0"}
+      seq: {"kind": "integer", "label": "Seq", "description": "vgent event seq of a book line; -1/-2 for vserv's own notes; empty for flow and page lines"}
+      time_ms: {"kind": "timestamp_ms", "label": "Time"}
+      kind: {"kind": "text", "label": "Kind", "description": "step_start, step_end, log, report, outcome, ... (flow lines put the level here)"}
+      level: {"kind": "text", "label": "Level"}
+      step: {"kind": "text", "label": "Step"}
+      text: {"kind": "multiline", "label": "Text"}
+      data: {"kind": "json", "label": "Data", "description": "report payload"}
+  action_log_file:
+    description: "Parquet files under data/actions/archive that hold moved run log lines"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      path: {"kind": "text", "label": "Path", "description": "relative to data/actions/archive"}
+      from_ms: {"kind": "timestamp_ms", "label": "From"}
+      to_ms: {"kind": "timestamp_ms", "label": "To"}
+      rows: {"kind": "integer", "label": "Rows"}
+      bytes: {"kind": "integer", "label": "Bytes"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+  action_log_index:
+    description: "Which row group of which Parquet file holds which lines of a run"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      run_kind: {"kind": "enum", "label": "Run kind", "values": ["book", "flow", "page"]}
+      run_id: {"kind": "ref", "label": "Run"}
+      first_line: {"kind": "integer", "label": "First line"}
+      last_line: {"kind": "integer", "label": "Last line"}
+      file_id: {"kind": "ref", "label": "File", "description": "action_log_file.id"}
+      row_group: {"kind": "integer", "label": "Row group"}
+      rows: {"kind": "integer", "label": "Rows"}
+      bytes: {"kind": "integer", "label": "Bytes", "description": "Approximate size of these lines as JSON, before compression"}
+      from_ms: {"kind": "timestamp_ms", "label": "From"}
+      to_ms: {"kind": "timestamp_ms", "label": "To"}
+  action_log_meta:
+    description: "Run log bookkeeping: last Parquet pass, one-time .jsonl import"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "text", "label": "Value"}

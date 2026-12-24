@@ -86,7 +86,8 @@ vserv/                        VSERV_HOME (where you unpacked it, e.g. ~/virca/vs
   doc/                        INSTALL.md, LICENSE, COMMERCIAL.md, NOTICE, LICENSES/, VERSION
   conf/vserv.conf             created with defaults on first start (main settings, with comments)
   data/main.db               SQLite database: accounts, hosts, books, history
-  data/actions/               book/, flow/, page/: run logs, reports, flow journals, page bodies
+  data/runlog.db              run logs while fresh (one row per line)
+  data/actions/               archive/: older run logs (Parquet); flow/: flow journals; page/: page bodies
   keys/                       server signing and encryption keys - back up with data/
   logs/                       vserv.log.<date>, vserv.out
   var/vserv.pid
@@ -149,7 +150,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 |---|---|---|
 | `http.host`, `http.port` | `127.0.0.1`, `7801` | Web UI address |
 | `server.host`, `server.port` | `0.0.0.0`, `7800` | VGENT address |
-| `data.dir` | `./data` | Databases (`main.db`, `incidents.db`) and run logs. Relative to `VSERV_HOME`; `~/` and absolute paths work |
+| `data.dir` | `./data` | Databases (`main.db`, `incidents.db`, `runlog.db`) and Parquet run logs. Relative to `VSERV_HOME`; `~/` and absolute paths work |
 | `keys.dir` | `./keys` | Pepper, data key, VGENT TLS certificate. Back it up with `data.dir` |
 | `log.dir` | `./logs` | `vserv.log.<date>` and `vserv.out` |
 | `log.dir`, `log.level` | `./logs`, `INFO` | |

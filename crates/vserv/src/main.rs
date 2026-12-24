@@ -46,6 +46,7 @@ mod repo;
 mod requests;
 mod retention;
 mod review;
+mod runlog;
 mod schedules;
 mod secrets;
 mod server_log;
@@ -247,6 +248,7 @@ fn main() -> anyhow::Result<()> {
         crate::incidents::spawn(state.clone());
         crate::notify::spawn(state.clone());
         crate::retention::spawn(state.clone());
+        crate::runlog::spawn(state.clone());
         let run_sweep = state.clone();
         tokio::spawn(async move {
             let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -357,7 +359,6 @@ fn build_state(
     let keys_dir = conf_dir(conf, home, "keys.dir", "./keys");
     let keys = auth::Keys::load_or_create(&keys_dir)?;
     secrets::init(&keys_dir)?;
-    std::fs::create_dir_all(ids::book_runs_dir(&data_dir))?;
     std::fs::create_dir_all(ids::flow_runs_dir(&data_dir))?;
     Ok(registry::State::with_data_dir(store, settings, keys, auth, data_dir))
 }

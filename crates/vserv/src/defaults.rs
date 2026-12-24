@@ -15,7 +15,7 @@ http.host=127.0.0.1
 http.port=7801
 
 # Directories. Relative paths are under VSERV_HOME, ~/ is the user's home, absolute paths are used
-# as is. data.dir: databases (main.db, incidents.db) and run logs (exec/, flow/). keys.dir: the
+# as is. data.dir: databases (main.db, incidents.db, runlog.db) and run logs (actions/archive/ Parquet). keys.dir: the
 # password pepper, the data encryption key and the VGENT TLS certificate - back it up with data.dir,
 # and keep it apart from the data when you can. log.dir: see Logging below.
 data.dir=./data

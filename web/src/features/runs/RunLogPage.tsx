@@ -12,7 +12,8 @@ interface LogPage {
   page: number;
   pages: number;
   size: number;
-  page_bytes: number;
+  lines_total: number;
+  page_lines: number;
   lines: LogLine[];
 }
 function bytes(n: number) {
@@ -52,7 +53,8 @@ export function RunLogPage({ base, active }: { base: string; active: boolean }) 
           <div className="flex flex-wrap gap-2 text-[var(--ink-2)]">
             {data ? (
               <span>
-                Page {data.page + 1} of {data.pages} · {bytes(data.size)} log, {bytes(data.page_bytes)} per page
+                Page {data.page + 1} of {data.pages} · {data.lines_total.toLocaleString()} lines ({bytes(data.size)}),{" "}
+                {data.page_lines.toLocaleString()} per page
                 {pin == null && " · newest"}
               </span>
             ) : (

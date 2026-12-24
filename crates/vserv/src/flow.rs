@@ -7,7 +7,6 @@
 //! mistakes (unknown book, a run id this run did not start, too many books) fail the STEP.
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -302,7 +301,7 @@ struct FlowHost {
     /// `report(...)` calls of the flow, in order: the run's structured result.
     reports: Mutex<Vec<serde_json::Value>>,
     meter: Mutex<virca_proto::limits::LogMeter>,
-    log: Mutex<Option<std::fs::File>>,
+    log: Mutex<Option<Box<dyn crate::runlog::LineSink>>>,
     /// The STEP running now, so book_start lines say which step called the book.
     step: Mutex<String>,
     /// ai_* calls made so far, checked against `llm.max_calls_per_run`.
@@ -310,7 +309,7 @@ struct FlowHost {
     /// Host calls (durable runs only; otherwise it just counts).
     journal: Mutex<Journal>,
     snapshots: Mutex<Snapshots>,
-    /// A resumed durable run is replaying its journal: log lines are already in the log file.
+    /// A resumed durable run is replaying its journal: log lines are already in the run log.
     replaying: AtomicBool,
     /// Replay found a difference: the run stops and fails with this error.
     mismatch: Mutex<Option<String>>,
@@ -338,7 +337,7 @@ impl FlowHost {
         cancel: Arc<AtomicBool>,
         pins: Option<BTreeMap<String, i64>>,
         limits: virca_proto::limits::LogLimits,
-        log: Option<std::fs::File>,
+        log: Option<Box<dyn crate::runlog::LineSink>>,
         journal: Journal,
         snapshots: Snapshots,
         replaying: bool,
@@ -367,9 +366,8 @@ impl FlowHost {
         if self.replaying.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(f) = self.log.lock().unwrap().as_mut() {
-            let line = serde_json::json!({"time_ms": now_ms(), "kind": kind, "step": step.unwrap_or(""), "text": text});
-            let _ = writeln!(f, "{line}");
+        if let Some(f) = self.log.lock().unwrap().as_ref() {
+            f.line(&serde_json::json!({"time_ms": now_ms(), "kind": kind, "step": step.unwrap_or(""), "text": text}));
         }
     }
 
@@ -873,7 +871,7 @@ pub fn start(
         .map_err(|e| ("internal".into(), e.to_string()))?;
     let cancel = Arc::new(AtomicBool::new(false));
     state.flow_cancel.lock().unwrap().insert(fw_exid.clone(), cancel.clone());
-    let log = std::fs::File::create(crate::ids::flow_run_log(&state.data_dir, &fw_exid)).ok();
+    let log = crate::runlog::sink(state.clone(), crate::runlog::RunKind::Flow, &fw_exid);
     let ext = Arc::new(LiveExt {
         state: state.clone(),
         rt: tokio::runtime::Handle::current(),
@@ -941,10 +939,8 @@ fn run_to_end(
     state.flow_cancel.lock().unwrap().remove(&rid);
     crate::chat::run_finished(&state, &rid, status, &err);
     crate::notify::run_ended(&state, &rid, status, &err);
-    if let Some(f) = host.log.lock().unwrap().as_mut() {
-        let line =
-            serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": status, "step": "", "text": err});
-        let _ = writeln!(f, "{line}");
+    if let Some(f) = host.log.lock().unwrap().as_ref() {
+        f.line(&serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": status, "step": "", "text": err}));
     }
     if status == "completed" {
         tracing::info!(target: "flow", fw_exid = %rid, status, "flow run finished");
@@ -959,12 +955,12 @@ fn fail_resume(state: &State, fw_exid: &str, err: &str) {
     let _ = state.store.finish_flow_run(fw_exid, "failed", err, &serde_json::Value::Null, "", now_ms());
     crate::chat::run_finished(state, fw_exid, "failed", err);
     crate::notify::run_ended(state, fw_exid, "failed", err);
-    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(crate::ids::flow_run_log(&state.data_dir, fw_exid))
-    {
-        let line =
-            serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": "failed", "step": "", "text": err});
-        let _ = writeln!(f, "{line}");
-    }
+    crate::runlog::append(
+        state,
+        crate::runlog::RunKind::Flow,
+        fw_exid,
+        &serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": "failed", "step": "", "text": err}),
+    );
 }
 
 /// Everything a durable run needs to go on after a restart, or why it cannot.
@@ -1006,11 +1002,7 @@ fn resume_with(
     let left = run_timeout(&script).saturating_sub(Duration::from_millis((now - fr.created_ms).max(0) as u64));
     let cancel = Arc::new(AtomicBool::new(false));
     state.flow_cancel.lock().unwrap().insert(fr.fw_exid.clone(), cancel.clone());
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::ids::flow_run_log(&state.data_dir, &fr.fw_exid))
-        .ok();
+    let log = crate::runlog::sink(state.clone(), crate::runlog::RunKind::Flow, &fr.fw_exid);
     let params: BTreeMap<String, String> = serde_json::from_value(fr.params.clone()).unwrap_or_default();
     let recorded = journal.recorded();
     let host = FlowHost::new(
@@ -1069,11 +1061,7 @@ pub async fn cancel(state: &State, fw_exid: &str, by: &str) -> anyhow::Result<bo
 }
 
 pub fn log(state: &State, fw_exid: &str) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(crate::ids::flow_run_log(&state.data_dir, fw_exid))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+    crate::runlog::lines(state, crate::runlog::RunKind::Flow, fw_exid)
 }
 
 #[cfg(test)]
@@ -1255,7 +1243,8 @@ mod durable_tests {
                 Journal::create(&self.journal(), "sha", "f").unwrap()
             };
             let snaps = Snapshots::open(&self.vars()).unwrap();
-            let log = std::fs::OpenOptions::new().create(true).append(true).open(self.log()).ok();
+            let log =
+                std::fs::OpenOptions::new().create(true).append(true).open(self.log()).ok().map(crate::runlog::boxed);
             FlowHost::new(
                 ext,
                 "f",
@@ -1541,7 +1530,7 @@ mod durable_tests {
     #[test]
     fn non_durable_runs_write_no_journal() {
         let f = Files::new();
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(f.log()).ok();
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(f.log()).ok().map(crate::runlog::boxed);
         let ext = Arc::new(FakeExt::default());
         let h = FlowHost::new(
             ext,

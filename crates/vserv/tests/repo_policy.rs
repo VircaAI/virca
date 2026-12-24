@@ -842,9 +842,19 @@ fn workspace_crates_inherit_workspace_license() {
         names.push(name.to_string());
     }
     assert!(checked >= 5, "expected >=5 workspace crates, checked {checked}");
-    // cargo-deny may accept AGPL-3.0-only only for the workspace's own crates.
-    let excepted: Vec<&str> =
-        deny_toml.lines().filter_map(|l| l.split("crate = \"").nth(1)?.split('"').next()).collect();
+    // cargo-deny may accept AGPL-3.0-only only for the workspace's own crates; the other
+    // exceptions are the third-party ones listed in CRATE_LICENSE_EXCEPTIONS.
+    let excepted: Vec<&str> = deny_toml
+        .lines()
+        .filter(|l| l.contains("\"AGPL-3.0-only\""))
+        .filter_map(|l| l.split("crate = \"").nth(1)?.split('"').next())
+        .collect();
+    for (name, lic) in CRATE_LICENSE_EXCEPTIONS {
+        assert!(
+            deny_toml.contains(&format!("{{ allow = [\"{lic}\"], crate = \"{name}\" }}")),
+            "deny.toml must list the exception for {name} ({lic})"
+        );
+    }
     names.sort();
     let mut excepted_sorted = excepted.clone();
     excepted_sorted.sort();
@@ -900,6 +910,13 @@ fn gitignore_blocks_secrets_and_none_are_tracked() {
             (code, _, err) => panic!("git ls-files --exclude {pattern} failed ({code:?}): {err}"),
         }
     }
+}
+
+/// Per-crate license exceptions, the same as the `exceptions` of deny.toml.
+const CRATE_LICENSE_EXCEPTIONS: &[(&str, &str)] = &[("tiny-keccak", "CC0-1.0")];
+
+fn crate_exception_allowed(name: &str, lic: &str) -> bool {
+    CRATE_LICENSE_EXCEPTIONS.iter().any(|(n, l)| *n == name && *l == lic)
 }
 
 fn license_expr_allowed(expr: &str) -> bool {
@@ -1021,7 +1038,7 @@ fn third_party_dependency_licenses_are_permissive() {
         let name = pkg["name"].as_str().unwrap_or("?");
         let version = pkg["version"].as_str().unwrap_or("?");
         let lic = pkg["license"].as_str().unwrap_or("");
-        if !license_expr_allowed(lic) {
+        if !license_expr_allowed(lic) && !crate_exception_allowed(name, lic) {
             violations.push(format!(
                 "{name} {version}: disallowed or missing license `{lic}` (see CONTRIBUTING.md and deny.toml)"
             ));

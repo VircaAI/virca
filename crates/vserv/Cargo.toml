@@ -48,6 +48,7 @@ flate2.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "0.26"
 base64 = "0.22"
+parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
 
 [build-dependencies]
 flate2.workspace = true

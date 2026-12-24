@@ -119,13 +119,8 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             "DELETE FROM flow_run WHERE fw_exid=?1",
             cut,
             batch,
-            |id| {
-                vec![
-                    crate::ids::flow_run_log(&s.data_dir, id),
-                    crate::ids::flow_run_journal(&s.data_dir, id),
-                    crate::ids::flow_run_vars(&s.data_dir, id),
-                ]
-            },
+            |id| vec![crate::ids::flow_run_journal(&s.data_dir, id), crate::ids::flow_run_vars(&s.data_dir, id)],
+            Some(crate::runlog::RunKind::Flow),
             &mut out.files,
             &mut out.bytes,
         );
@@ -142,7 +137,8 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             "DELETE FROM execution WHERE br_exid=?1",
             cut,
             batch,
-            |id| vec![crate::ids::book_run_log(&s.data_dir, id)],
+            |_| Vec::new(),
+            Some(crate::runlog::RunKind::Book),
             &mut out.files,
             &mut out.bytes,
         );
@@ -156,7 +152,8 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             "DELETE FROM page_run WHERE pg_exid=?1",
             cut,
             batch,
-            |id| vec![crate::ids::page_run_doc(&s.data_dir, id), crate::ids::page_run_log(&s.data_dir, id)],
+            |id| vec![crate::ids::page_run_doc(&s.data_dir, id)],
+            Some(crate::runlog::RunKind::Page),
             &mut out.files,
             &mut out.bytes,
         );
@@ -174,6 +171,7 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             cut,
             batch,
             |_| vec![],
+            None,
             &mut out.files,
             &mut out.bytes,
         );
@@ -249,6 +247,7 @@ fn delete_rows(
     cut: i64,
     batch: usize,
     files_of: impl Fn(&str) -> Vec<std::path::PathBuf>,
+    log: Option<crate::runlog::RunKind>,
     files: &mut usize,
     bytes: &mut u64,
 ) -> usize {
@@ -282,6 +281,11 @@ fn delete_rows(
             }
         };
         for id in &ids {
+            if let Some(kind) = log {
+                if let Err(e) = crate::runlog::delete_run(s, kind, id) {
+                    tracing::warn!(target: "retention", run = %id, error = %e, "run log not deleted");
+                }
+            }
             for p in files_of(id) {
                 if let Ok(m) = std::fs::metadata(&p) {
                     if std::fs::remove_file(&p).is_ok() {
@@ -333,7 +337,12 @@ mod tests {
                 VALUES (?1,'b',1,'h',?2,'u',?3,?3,?4)",
             params![id, status, ended, fw],
         );
-        std::fs::write(crate::ids::book_run_log(&s.data_dir, id), "{}\n").unwrap();
+        crate::runlog::append(
+            s,
+            crate::runlog::RunKind::Book,
+            id,
+            &serde_json::json!({"time_ms": 1, "kind": "log", "text": "x"}),
+        );
     }
 
     fn flow(s: &State, id: &str, status: &str, ended: i64) {
@@ -343,7 +352,12 @@ mod tests {
                 VALUES (?1,'f',1,?2,'u',?3,?3)",
             params![id, status, ended],
         );
-        std::fs::write(crate::ids::flow_run_log(&s.data_dir, id), "{}\n").unwrap();
+        crate::runlog::append(
+            s,
+            crate::runlog::RunKind::Flow,
+            id,
+            &serde_json::json!({"time_ms": 1, "kind": "log", "text": "x"}),
+        );
         std::fs::write(crate::ids::flow_run_journal(&s.data_dir, id), "{}\n").unwrap();
     }
 
@@ -355,7 +369,12 @@ mod tests {
             params![id, status, ended],
         );
         std::fs::write(crate::ids::page_run_doc(&s.data_dir, id), "# r\n").unwrap();
-        std::fs::write(crate::ids::page_run_log(&s.data_dir, id), "{}\n").unwrap();
+        crate::runlog::append(
+            s,
+            crate::runlog::RunKind::Page,
+            id,
+            &serde_json::json!({"time_ms": 1, "kind": "log", "text": "x"}),
+        );
     }
 
     fn approval(s: &State, id: &str, status: &str, at: i64, target: &str) {
@@ -396,12 +415,14 @@ mod tests {
         assert_eq!(count(&s, "SELECT COUNT(*) FROM flow_run"), 2);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM page_run"), 1);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM approval WHERE id IN ('a_pending','a_kept_target')"), 2);
-        assert!(!crate::ids::book_run_log(&dir, "b_old").exists());
+        let has_log = |k, id| crate::runlog::count(&s, k, id) > 0;
+        assert!(!has_log(crate::runlog::RunKind::Book, "b_old"));
         assert!(!crate::ids::flow_run_journal(&dir, "f_old").exists());
         assert!(!crate::ids::page_run_doc(&dir, "p_old").exists());
-        assert!(!crate::ids::page_run_log(&dir, "p_old").exists());
-        assert!(crate::ids::book_run_log(&dir, "b_recent").exists());
-        assert_eq!(r.files, 2 + 2 + 2);
+        assert!(!has_log(crate::runlog::RunKind::Page, "p_old"));
+        assert!(!has_log(crate::runlog::RunKind::Flow, "f_old"));
+        assert!(has_log(crate::runlog::RunKind::Book, "b_recent"));
+        assert_eq!(r.files, 1 + 1, "flow journal and page document; logs are rows now");
         assert!(r.bytes > 0);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='retention.sweep'"), 1);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='x'"), 0);
@@ -433,7 +454,8 @@ mod tests {
             sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (1,'u','x')", []);
         }
         let r = sweep(&s, now, 5);
-        assert_eq!((r.book_runs, r.audit, r.files), (23, 23, 23));
+        assert_eq!((r.book_runs, r.audit, r.files), (23, 23, 0), "run logs are rows, not files");
+        assert!((0..23).all(|i| crate::runlog::count(&s, crate::runlog::RunKind::Book, &format!("b{i}")) == 0));
         assert_eq!(count(&s, "SELECT COUNT(*) FROM execution"), 0);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM audit_log"), 1); // the sweep's own entry
         let _ = std::fs::remove_dir_all(dir);

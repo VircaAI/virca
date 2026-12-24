@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What the tables and columns of main.db and incidents.db mean, for the admin Database tool:
+//! What the tables and columns of main.db, incidents.db and runlog.db mean, for the admin Database tool:
 //! labels, descriptions, a value `kind` per column and which tables are read-only there. The catalog
 //! lives in `admin_db_schema.yaml` (embedded at build time); columns missing from it fall back to their
 //! SQLite type affinity.
@@ -171,9 +171,11 @@ mod tests {
         let store = crate::store::Store::memory();
         let inc = rusqlite::Connection::open_in_memory().unwrap();
         inc.execute_batch(crate::incidents::SCHEMA).unwrap();
+        let runlog = rusqlite::Connection::open_in_memory().unwrap();
+        runlog.execute_batch(crate::runlog::SCHEMA).unwrap();
         let mut missing = Vec::new();
         let db = store.db.lock().unwrap();
-        for (name, c) in [("main", &*db), ("incidents", &inc)] {
+        for (name, c) in [("main", &*db), ("incidents", &inc), ("runlog", &runlog)] {
             let mut st =
                 c.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").unwrap();
             let tables: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
