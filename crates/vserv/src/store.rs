@@ -233,7 +233,12 @@ impl Store {
             || key == "ai.enabled"
             || key == "ask.wait_timeout_hours"
         {
-            let _ = self.test_pilot.store.set_setting(key, value, by, now);
+            // A sealed value (an LLM key) is VSERV's sealing; VPILOT seals with its own key.
+            let resealed = value
+                .starts_with("v1:")
+                .then(|| crate::secrets::open(value).ok().and_then(|plain| vpilot::secrets::seal(&plain).ok()))
+                .flatten();
+            let _ = self.test_pilot.store.set_setting(key, resealed.as_deref().unwrap_or(value), by, now);
         }
     }
 
