@@ -240,7 +240,7 @@ export function Sidebar({
             )}
             {(!pillar.label || openGroups[`section:${pillar.id}`] !== false) && (
             <ul className="space-y-0.5 list-none m-0 p-0">
-              {groupItems(pillar.items).map((entry) => {
+              {groupItems(pillar.items.filter((i) => !i.hidden)).map((entry) => {
                 if (!("group" in entry)) return renderItem(entry.item);
                 const holdsActive = entry.items.some((i) => i.view === activeView);
                 const open = openGroups[entry.group] === true;

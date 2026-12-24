@@ -70,13 +70,13 @@ describe("Sidebar & Topbar", () => {
     const entries = () => Array.from(nav.querySelectorAll("[data-pillar] > div, a[data-view], button[data-group]"), (e) => e.textContent);
     expect(entries()).toEqual([
       "Overview", "Hosts", "Approvals", "Requests",
-      "Operations", "Ask", "Incidents", "Incident pipeline", "Reports",
+      "Operations", "Ask", "Incidents", "Reports",
       "Automation", "Runs", "Schedules", "Action Logs", "Library",
       "Admin", "MCP", "Users", "Settings", "Logs", "DB Explorer",
     ]);
     // Library opens to the authoring pages.
     fireEvent.click(screen.getByRole("button", { name: "Library" }));
-    expect(entries().slice(13, 18)).toEqual(["Library", "Action Groups", "Host Functions", "Host Books", "Workflows"]);
+    expect(entries().slice(12, 17)).toEqual(["Library", "Action Groups", "Host Functions", "Host Books", "Workflows"]);
     fireEvent.click(screen.getByRole("button", { name: "Library" }));
     // Logs opens to its pages, and stays open on the next render.
     fireEvent.click(screen.getByRole("button", { name: "Logs" }));

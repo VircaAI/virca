@@ -9,6 +9,8 @@ export interface NavItemContract {
   derivedFromSettings?: boolean;
   /** Items with the same group sit together under one collapsible entry of that name. */
   group?: string;
+  /** A routable view that has no sidebar link (opened from another page). */
+  hidden?: boolean;
 }
 
 export interface PillarContract {

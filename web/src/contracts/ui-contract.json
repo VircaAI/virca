@@ -25,7 +25,7 @@
       "items": [
         { "view": "ask", "label": "Ask", "permissions": [] },
         { "view": "incidents", "label": "Incidents", "permissions": ["incident.view"] },
-        { "view": "incident-pipeline", "label": "Incident pipeline", "permissions": ["incident.view"] },
+        { "view": "incident-pipeline", "label": "Incident pipeline", "permissions": ["incident.view"], "hidden": true },
         { "view": "pages", "label": "Reports", "permissions": [] }
       ]
     },

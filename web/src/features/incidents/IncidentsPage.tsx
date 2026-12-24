@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, BookOpen, RefreshCw, ShieldAlert, Workflow } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { IncidentList as IncidentListResponse } from "../../api/types";
@@ -66,6 +66,9 @@ const RANGE_SPAN_MS: Record<string, number> = {
   "30d": 30 * 86_400_000,
   all: 0,
 };
+
+/** The one browser tab the Incident pipeline page opens in (a second click brings it back). */
+export const INCIDENT_PIPELINE_WINDOW = "incident-pipeline";
 
 export function IncidentsPage({ me, route }: RoutePageProps) {
   const canView = me.permissions.includes("incident.view");
@@ -248,10 +251,16 @@ function IncidentsListView({
               decide what happens.
             </p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
-            <BookOpen className="h-3.5 w-3.5" />
-            Incident rules
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => window.open("#incident-pipeline", INCIDENT_PIPELINE_WINDOW)}>
+              <Workflow className="h-3.5 w-3.5" />
+              Incident pipeline
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
+              <BookOpen className="h-3.5 w-3.5" />
+              Incident rules
+            </Button>
+          </div>
         </CardHeader>
 
         <CardBody className="space-y-4">
