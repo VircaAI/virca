@@ -475,10 +475,6 @@ pub(super) struct AiJob {
     continuing: bool,
 }
 
-fn builtin_msgs_key(gk: &str) -> String {
-    format!("ai_builtin_msgs:{gk}")
-}
-
 /// Claims queued AI actions up to action.ai.max and starts the agent for each.
 async fn start_ai(s: &Arc<State>) {
     let Some(st) = STORE.get() else { return };
@@ -575,36 +571,6 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     Ok(acting(s, who)?.for_incident(incident_id))
 }
 
-struct IncidentRunHooks {
-    state: Arc<State>,
-    /// The run token this handling acts with (deleted when it ends).
-    token: String,
-    group_key: String,
-    principal: Arc<std::sync::RwLock<Principal>>,
-    trace_meta: crate::ai::trace_store::TraceRunMeta,
-}
-
-impl virca_ai::RunHooks for IncidentRunHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> virca_ai::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let p = crate::run_token::principal(&self.state, &self.token)?;
-            *self.principal.write().unwrap() = p;
-            Ok(())
-        })
-    }
-
-    fn on_turn_complete<'a>(&'a self, snap: virca_ai::TurnSnapshot<'a>) -> virca_ai::BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let actor = self.principal.read().unwrap().mcp_audit_actor();
-            crate::ai::trace_store::record_turn(&self.state, &self.trace_meta, &actor, &snap);
-            if let Some(st) = STORE.get() {
-                let json = virca_ai::serialize_checkpoint_messages(snap.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-                state_set(&st.db.lock().unwrap(), &builtin_msgs_key(&self.group_key), &json);
-            }
-        })
-    }
-}
-
 pub(super) async fn run_ai(s: &Arc<State>, j: AiJob) {
     let Some(st) = STORE.get() else { return };
     run_builtin_ai(s, st, j.aid, j.incident_id, &j.group_key, &j.who, j.continuing).await;
@@ -619,9 +585,6 @@ async fn run_builtin_ai(
     who: &str,
     continuing: bool,
 ) {
-    use crate::ai::bridge::VservLlmClient;
-    use virca_ai::{CanonicalMsg, RunOutcome, RuntimeConfig, RuntimeState};
-
     let Some(inc) = load(&st.db.lock().unwrap(), incident_id) else { return };
     let initial_p = match acting(s, who) {
         Ok(p) => p.for_incident(incident_id),
@@ -642,91 +605,68 @@ async fn run_builtin_ai(
             return;
         }
     };
-    let mcp = crate::pilot_host::mcp_client(s, &held.token);
-    let begin = match vpilot::run::start(&mcp, "work_incident").await {
-        Ok(b) => b,
-        Err(e) => {
-            fail(s, st, aid, &inc, &e.to_string(), now_ms());
-            return;
-        }
-    };
-    let system = begin.prompt.text.clone();
-    let card = begin.card.clone();
-    let trace_run_id = format!("inc_{incident_id}_{aid}");
     let inc_data = serde_json::to_string_pretty(&incident_value(&inc)).unwrap_or_default();
-    let user_msg = format!(
-        "{card}\n\n{}\n\n{}",
-        if continuing { CONTINUE_PROMPT } else { START_PROMPT },
-        virca_ai::wrap_untrusted_data(&format!("incident:{incident_id}"), &inc_data)
-    );
-
-    let mut messages: Vec<CanonicalMsg> = if continuing {
-        let raw = state_get(&st.db.lock().unwrap(), &builtin_msgs_key(group_key)).unwrap_or_default();
-        let mut prev: Vec<CanonicalMsg> = serde_json::from_str(&raw).unwrap_or_default();
-        if !prev.is_empty() {
-            virca_ai::compact_old_tool_results(&mut prev, 3, 256);
-        }
-        prev
-    } else {
-        Vec::new()
-    };
-    messages.push(CanonicalMsg::User { text: user_msg });
-
-    let init_state = RuntimeState {
-        messages,
-        turns: 0,
-        input_tokens: 0,
-        output_tokens: 0,
-        cost_micros: 0,
-        last_provider: crate::ai::provider(s).as_str().to_string(),
-        last_model: crate::ai::model(s),
-        ui_blocks: Vec::new(),
-    };
-
-    let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
-    let cfg = RuntimeConfig {
-        run_id: trace_run_id.clone(),
+    let req = vpilot::runs::RunIncidentReq {
+        action_id: aid,
+        incident_id,
+        token: held.token.clone(),
+        group_key: group_key.to_string(),
+        continuing,
+        user_text: format!(
+            "{}\n\n{}",
+            if continuing { CONTINUE_PROMPT } else { START_PROMPT },
+            virca_ai::wrap_untrusted_data(&format!("incident:{incident_id}"), &inc_data)
+        ),
+        who: who.to_string(),
+        actor: initial_p.mcp_audit_actor(),
+        trace_run_id: format!("inc_{incident_id}_{aid}"),
         max_turns: crate::ai::ask_max_turns(s),
         max_tokens: crate::ai::ask_max_tokens(s),
         max_cost_micros: crate::ai::ask_max_cost_micros(s),
         max_tool_output_bytes: crate::ai::max_tool_output_bytes(s),
-        skip_transition_msg: "skipped: incident transitioned".into(),
-        ..RuntimeConfig::default()
     };
-
-    let llm = VservLlmClient {
-        state: s.clone(),
-        consumer: "incident".into(),
-        ref_id: format!("incident:{incident_id}"),
-        requester: who.to_string(),
-        task: Some("incident_remediate".into()),
-        profile: None,
-        cancel: None,
-    };
-    let hooks = IncidentRunHooks {
-        state: s.clone(),
-        token: held.token.clone(),
-        group_key: group_key.to_string(),
-        principal: shared_p,
-        trace_meta: crate::ai::trace_store::TraceRunMeta {
-            run_id: trace_run_id,
-            consumer: "incident".into(),
-            owner: who.to_string(),
-            prompt_id: begin.prompt.prompt_id.clone(),
-            prompt_hash: begin.prompt.prompt_sha256.clone(),
-        },
-    };
-
-    let setup =
-        vpilot::executor::ToolSetup { completion_tools: vec!["complete_incident".into()], ..Default::default() };
-    match vpilot::run::run(mcp, &system, init_state, &cfg, setup, &llm, &hooks).await {
-        RunOutcome::CompletedByTool { state } => {
-            let json = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-            state_set(&st.db.lock().unwrap(), &builtin_msgs_key(group_key), &json);
+    // VPILOT drives the handling (model, conversation for this group key, tool calls over MCP with
+    // this handling's token); VSERV records what it reports.
+    let pool = match crate::pilot_host::pool(s) {
+        Ok(p) => p.clone(),
+        Err(why) => {
+            fail(s, st, aid, &inc, &why, now_ms());
+            return;
         }
-        RunOutcome::CompletedText { text, state } => {
-            let json = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-            state_set(&st.db.lock().unwrap(), &builtin_msgs_key(group_key), &json);
+    };
+    pool.ensure_local_mcp(s);
+    let body = serde_json::to_string(&req).unwrap_or_default();
+    let resp: vpilot::runs::RunResp = match pool.call(virca_proto::pilot::method::RUN_INCIDENT, body, None).await {
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                fail(s, st, aid, &inc, &format!("bad VPILOT answer: {e}"), now_ms());
+                return;
+            }
+        },
+        Err(e) => {
+            fail(s, st, aid, &inc, &format!("{}: {e}", crate::ai::profiles::AI_UNAVAILABLE), now_ms());
+            return;
+        }
+    };
+    for a in &resp.unreported {
+        let n = |k: &str| a[k].as_u64().unwrap_or(0);
+        crate::ai::trace_store::audit_ai_call(
+            s,
+            &initial_p.mcp_audit_actor(),
+            "incident",
+            a["run_id"].as_str().unwrap_or(""),
+            a["provider"].as_str().unwrap_or(""),
+            a["model"].as_str().unwrap_or(""),
+            n("input_tokens"),
+            n("output_tokens"),
+            n("cost_micros"),
+            a["error"].as_str().unwrap_or(""),
+        );
+    }
+    match resp.outcome {
+        vpilot::runs::Outcome::Completed => {}
+        vpilot::runs::Outcome::CompletedText(text) => {
             if !still_running(st, aid) {
                 return;
             }
@@ -754,17 +694,17 @@ async fn run_builtin_ai(
                 &format!("a{aid}"),
             );
         }
-        RunOutcome::Paused { reason, .. } => {
+        vpilot::runs::Outcome::Paused(reason) => {
             if still_running(st, aid) {
-                fail(s, st, aid, &inc, &format!("incident agent paused unexpectedly: {reason:?}"), now_ms());
+                fail(s, st, aid, &inc, &format!("incident agent paused unexpectedly: {reason}"), now_ms());
             }
         }
-        RunOutcome::Canceled { .. } => {
+        vpilot::runs::Outcome::Canceled => {
             if still_running(st, aid) {
                 fail(s, st, aid, &inc, "incident agent canceled", now_ms());
             }
         }
-        RunOutcome::Failed { reason, .. } => {
+        vpilot::runs::Outcome::Failed { reason, .. } => {
             if still_running(st, aid) {
                 fail(s, st, aid, &inc, &reason, now_ms());
             }

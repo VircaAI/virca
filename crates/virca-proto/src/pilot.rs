@@ -38,6 +38,8 @@ pub mod method {
     pub const BUDGET_DAILY: &str = "budget.daily";
     /// One run of an ask request or AI schedule, driven by VPILOT (answers when it stops).
     pub const RUN_ASK: &str = "run.ask";
+    /// One AI handling of an incident, driven by VPILOT.
+    pub const RUN_INCIDENT: &str = "run.incident";
     /// A run's trace and its anonymized eval export (forwarded with the person).
     pub const TRACE_GET: &str = "trace.get";
     pub const TRACE_EXPORT: &str = "trace.export";

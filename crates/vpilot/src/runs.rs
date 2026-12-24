@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! AI runs VPILOT drives for VSERV (`run.ask`: an ask request or AI schedule).
+//! AI runs VPILOT drives for VSERV (`run.ask`: an ask request or AI schedule; `run.incident`: the
+//! AI handling of an incident).
 //!
 //! - **In:** the run VSERV claimed (ask id, run id, the run token, limits, the request text) over the
 //!   pilot API. Everything else VPILOT reads over MCP with the token: the task's system prompt, the
@@ -29,7 +30,7 @@ use crate::state::State;
 
 pub const CHECKPOINT_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS run_checkpoint (
-  key           TEXT PRIMARY KEY,          -- ask:<id> (incident and chat runs later)
+  key           TEXT PRIMARY KEY,          -- ask:<id>, inc:<group key>
   provider      TEXT NOT NULL,
   model         TEXT NOT NULL,
   turns         INTEGER NOT NULL,
@@ -216,7 +217,7 @@ impl LlmClient for PilotLlm {
     }
 }
 
-struct AskHooks {
+struct TurnHooks {
     state: Arc<State>,
     mcp: McpClient,
     key: String,
@@ -225,7 +226,7 @@ struct AskHooks {
     unreported: std::sync::Mutex<Vec<serde_json::Value>>,
 }
 
-impl RunHooks for AskHooks {
+impl RunHooks for TurnHooks {
     fn before_turn<'a>(&'a self, _turn: u32) -> BoxFuture<'a, Result<(), String>> {
         // A run whose token VSERV no longer accepts (request canceled, requester demoted) stops
         // before it spends another model call.
@@ -322,7 +323,7 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
         requester: r.requester.clone(),
         task: Some(r.task_route.clone()),
     };
-    let hooks = AskHooks {
+    let hooks = TurnHooks {
         state: state.clone(),
         mcp: mcp.clone(),
         key: key.clone(),
@@ -360,6 +361,123 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
     if matches!(outcome, Outcome::Completed | Outcome::CompletedText(_)) {
         drop_checkpoint(&state, &key);
     }
+    RunResp {
+        outcome,
+        provider: st.last_provider,
+        model: st.last_model,
+        turns: st.turns,
+        input_tokens: st.input_tokens,
+        output_tokens: st.output_tokens,
+        cost_micros: st.cost_micros,
+        unreported: hooks.unreported.into_inner().unwrap_or_default(),
+    }
+}
+
+/// `run.incident`: one AI handling of an incident.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunIncidentReq {
+    pub action_id: i64,
+    pub incident_id: i64,
+    pub token: String,
+    /// The incident's group key: handlings of the same key within `action.ai.session.hours` continue
+    /// one conversation.
+    pub group_key: String,
+    /// Continue that conversation (else start a new one).
+    pub continuing: bool,
+    /// What the model is told this time (start or continue prompt, the incident as untrusted data),
+    /// without the context card.
+    pub user_text: String,
+    /// The incident processor's principal, filed as requester.
+    pub who: String,
+    pub actor: String,
+    pub trace_run_id: String,
+    pub max_turns: u32,
+    pub max_tokens: u64,
+    pub max_cost_micros: u64,
+    pub max_tool_output_bytes: usize,
+}
+
+/// Runs an incident's AI handling until it completes or stops.
+pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) -> RunResp {
+    let key = format!("inc:{}", r.group_key);
+    let begin = match crate::run::start(&mcp, "work_incident").await {
+        Ok(b) => b,
+        Err(e) => {
+            return RunResp {
+                outcome: Outcome::Failed {
+                    reason: e.to_string(),
+                    rejected: matches!(e, crate::mcp::McpError::Unauthorized(_)),
+                },
+                provider: String::new(),
+                model: String::new(),
+                turns: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cost_micros: 0,
+                unreported: Vec::new(),
+            }
+        }
+    };
+    let mut messages = if r.continuing {
+        let mut prev = load_checkpoint(&state, &key).map(|c| c.messages).unwrap_or_default();
+        if !prev.is_empty() {
+            virca_ai::compact_old_tool_results(&mut prev, 3, 256);
+        }
+        prev
+    } else {
+        Vec::new()
+    };
+    messages.push(CanonicalMsg::User { text: format!("{}\n\n{}", begin.card, r.user_text) });
+    let init = RuntimeState {
+        messages,
+        turns: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_micros: 0,
+        last_provider: String::new(),
+        last_model: String::new(),
+        ui_blocks: Vec::new(),
+    };
+    let cfg = RuntimeConfig {
+        run_id: r.trace_run_id.clone(),
+        max_turns: r.max_turns,
+        max_tokens: r.max_tokens,
+        max_cost_micros: r.max_cost_micros,
+        max_tool_output_bytes: r.max_tool_output_bytes,
+        skip_transition_msg: "skipped: incident transitioned".into(),
+        ..RuntimeConfig::default()
+    };
+    let llm = PilotLlm {
+        state: state.clone(),
+        consumer: "incident".into(),
+        ref_id: format!("incident:{}", r.incident_id),
+        requester: r.who.clone(),
+        task: Some("incident_remediate".into()),
+    };
+    let hooks = TurnHooks {
+        state: state.clone(),
+        mcp: mcp.clone(),
+        key: key.clone(),
+        actor: r.actor.clone(),
+        meta: TraceRunMeta {
+            run_id: r.trace_run_id.clone(),
+            consumer: "incident".into(),
+            owner: r.who.clone(),
+            prompt_id: begin.prompt.prompt_id.clone(),
+            prompt_hash: begin.prompt.prompt_sha256.clone(),
+        },
+        unreported: Default::default(),
+    };
+    let setup = ToolSetup { completion_tools: vec!["complete_incident".into()], ..Default::default() };
+    let out = crate::run::run(mcp, &begin.prompt.text, init, &cfg, setup, &llm, &hooks).await;
+    // The conversation stays for the next handling of this group key (TurnHooks saved it each turn).
+    let (outcome, st) = match out {
+        RunOutcome::Paused { reason, state } => (Outcome::Paused(format!("{reason:?}")), state),
+        RunOutcome::CompletedByTool { state } => (Outcome::Completed, state),
+        RunOutcome::CompletedText { text, state } => (Outcome::CompletedText(text), state),
+        RunOutcome::Canceled { state } => (Outcome::Canceled, state),
+        RunOutcome::Failed { reason, rejected, state } => (Outcome::Failed { reason, rejected }, state),
+    };
     RunResp {
         outcome,
         provider: st.last_provider,

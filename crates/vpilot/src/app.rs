@@ -233,6 +233,12 @@ impl Handler for Pilot {
                     let _slot = app.slot()?;
                     json(&crate::runs::run_ask(app.state.clone(), mcp, r).await)
                 }
+                method::RUN_INCIDENT => {
+                    let r: crate::runs::RunIncidentReq = parse(body)?;
+                    let mcp = app.mcp_for(&r.token)?;
+                    let _slot = app.slot()?;
+                    json(&crate::runs::run_incident(app.state.clone(), mcp, r).await)
+                }
                 m if m.starts_with("settings.")
                     || m.starts_with("profiles.")
                     || m.starts_with("routes.")
