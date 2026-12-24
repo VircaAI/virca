@@ -228,20 +228,23 @@ pub fn spawn(s: Arc<State>) {
     if STORE.get().is_none() {
         return;
     }
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = wake_signal().notified() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-            }
-            let st2 = s.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(e) = pass(&st2, now_ms()) {
-                    tracing::warn!(target: "incident", error = %e, "alert actions pass failed");
+    super::health::supervise("actions", move || {
+        let s = s.clone();
+        async move {
+            loop {
+                tokio::select! {
+                    _ = wake_signal().notified() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
                 }
-            })
-            .await;
-            start_ai(&s).await;
+                let st2 = s.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = pass(&st2, now_ms()) {
+                        tracing::warn!(target: "incident", error = %e, "alert actions pass failed");
+                    }
+                })
+                .await;
+                start_ai(&s).await;
+            }
         }
     });
 }
@@ -249,14 +252,35 @@ pub fn spawn(s: Arc<State>) {
 /// Starts queued flows and follows started ones. Public for tests.
 pub fn pass(s: &Arc<State>, now: i64) -> anyhow::Result<()> {
     let Some(st) = STORE.get() else { return Ok(()) };
-    if processor(s).enabled {
-        start_flows(s, st, now)?;
-    }
-    follow(s, st, now)?;
-    Ok(())
+    let started = std::time::Instant::now();
+    let r = (|| -> anyhow::Result<u64> {
+        let n = if processor(s).enabled { start_flows(s, st, now)? } else { 0 };
+        follow(s, st, now)?;
+        Ok(n)
+    })();
+    let running: i64 = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM incident_action WHERE kind='flow' AND status IN ('running','approval')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    super::health::in_flight("actions", running.max(0) as u64);
+    let err = r.as_ref().err().map(|e| e.to_string());
+    super::health::record(
+        "actions",
+        now,
+        started.elapsed().as_millis() as u64,
+        *r.as_ref().unwrap_or(&0),
+        err.as_deref(),
+    );
+    r.map(drop)
 }
 
-fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<()> {
+fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<u64> {
     let queued: Vec<(i64, i64, String, String)> = {
         let db = st.db.lock().unwrap();
         let busy: i64 = db.query_row(
@@ -269,6 +293,7 @@ fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<()> {
         let v = q.query_map([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.flatten().collect();
         v
     };
+    let mut started = 0u64;
     for (aid, iid, rule, spec) in queued {
         let Some(inc) = load(&st.db.lock().unwrap(), iid) else { continue };
         let f: rules::FlowAction = match serde_json::from_str(&spec) {
@@ -324,6 +349,7 @@ fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<()> {
                     params![aid, run, now],
                 )?;
                 log(&db, iid, "flow", &format!("flow {} started as {}: run {run}", f.name, p.who()), now);
+                started += 1;
             }
             Ok(v) if v["approval_id"].is_string() => {
                 let ap = v["approval_id"].as_str().unwrap_or("").to_string();
@@ -353,7 +379,7 @@ fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(started)
 }
 
 fn fail(s: &State, st: &Store, aid: i64, inc: &Incident, why: &str, now: i64) {
@@ -495,19 +521,29 @@ pub(super) struct AiJob {
 /// Claims queued AI actions up to action.ai.max and starts the agent for each.
 async fn start_ai(s: &Arc<State>) {
     let Some(st) = STORE.get() else { return };
-    let setting = processor(s);
-    if !setting.enabled {
-        return;
+    let at = now_ms();
+    let t0 = std::time::Instant::now();
+    let mut started = 0u64;
+    if processor(s).enabled {
+        started = claim_and_start(s, st).await;
     }
+    super::health::in_flight("ai", AI_RUNNING.load(Ordering::SeqCst) as u64);
+    super::health::record("ai", at, t0.elapsed().as_millis() as u64, started, None);
+}
+
+/// Claims queued AI actions up to action.ai.max and starts each; returns how many it started.
+async fn claim_and_start(s: &Arc<State>, st: &Store) -> u64 {
     let c = st.conf.clone();
+    let mut started = 0u64;
     loop {
         if AI_RUNNING.load(Ordering::SeqCst) >= c.ai_max {
-            return;
+            return started;
         }
         let s2 = s.clone();
         let c2 = c.clone();
         let job = tokio::task::spawn_blocking(move || claim_ai(&s2, &c2, now_ms())).await.ok().flatten();
-        let Some(job) = job else { return };
+        let Some(job) = job else { return started };
+        started += 1;
         AI_RUNNING.fetch_add(1, Ordering::SeqCst);
         let s3 = s.clone();
         tokio::spawn(async move {

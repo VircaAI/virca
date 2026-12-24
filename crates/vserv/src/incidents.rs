@@ -30,6 +30,7 @@ use virca_proto::now_ms;
 
 pub(crate) mod action_approval;
 pub(crate) mod actions;
+pub(crate) mod health;
 pub(crate) mod intake;
 pub(crate) mod lifecycle;
 pub(crate) mod views;
@@ -899,7 +900,7 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         .flatten()
         .collect::<Vec<_>>();
     let x = stats();
-    Ok(json!({
+    let mut v = json!({
         "processor": processor(s),
         "queued": queued, "in_open_windows": waiting, "dead": dead,
         "last_tick_ms": x.last_tick_ms.load(Ordering::Relaxed), "last_tick_took_ms": x.took_ms.load(Ordering::Relaxed),
@@ -908,7 +909,25 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         "settings": {"tick_sec": c.tick_sec, "window_ms": c.window_ms(), "group_by": c.keys.group_by, "fingerprint_by": c.keys.fingerprint_by,
             "open_level": c.open_level.as_str(), "min_count": c.min_count, "rerun_min": c.rerun_min,
             "rate_per_sec": c.rate_per_sec, "rate_burst": c.rate_burst, "queue_max": c.queue_max, "body_max_kb": c.body_max_kb},
-    }))
+    });
+    drop(q);
+    drop(db);
+    v["health"] = health::snapshot();
+    let db = st.db.lock().unwrap();
+    let mut q = db
+        .prepare("SELECT id, incident_id, rule, kind, status, ref, started_ms FROM incident_action WHERE status IN ('running','approval','queued') ORDER BY id")
+        .map_err(db_err)?;
+    v["in_flight"] = json!(q
+        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "incident_id": r.get::<_, i64>(1)?, "rule": r.get::<_, String>(2)?,
+            "kind": r.get::<_, String>(3)?, "status": r.get::<_, String>(4)?, "ref": r.get::<_, String>(5)?, "started_ms": r.get::<_, i64>(6)?})))
+        .map_err(db_err)?
+        .flatten()
+        .collect::<Vec<_>>());
+    v["settings"]["flow_max"] = json!(c.flow_max);
+    v["settings"]["ai_max"] = json!(c.ai_max);
+    v["settings"]["ai_timeout_sec"] = json!(c.ai_timeout_sec);
+    v["settings"]["ai_session_hours"] = json!(c.ai_session_hours);
+    Ok(v)
 }
 
 fn reprocess(s: &State, p: &Principal, id: Option<i64>) -> ApiResult<Value> {
@@ -1053,19 +1072,26 @@ pub fn spawn(s: Arc<State>) {
     let Some(st) = STORE.get() else { return };
     intake::spawn_writer();
     actions::spawn(s.clone());
+    health::spawn_watchdog(s.clone());
     let tick = std::time::Duration::from_secs(st.conf.tick_sec);
-    tokio::spawn(async move {
-        let mut t = tokio::time::interval(tick);
-        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            t.tick().await;
-            let st2 = s.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(e) = tick_once(&st2, now_ms()) {
-                    tracing::warn!(target: "incident", error = %e, "processor tick failed");
-                }
-            })
-            .await;
+    health::supervise("processor", move || {
+        let s = s.clone();
+        async move {
+            let mut t = tokio::time::interval(tick);
+            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                t.tick().await;
+                let st2 = s.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let now = now_ms();
+                    let started = Instant::now();
+                    if let Err(e) = tick_once(&st2, now) {
+                        health::record("processor", now, started.elapsed().as_millis() as u64, 0, Some(&e.to_string()));
+                        tracing::warn!(target: "incident", error = %e, "processor tick failed");
+                    }
+                })
+                .await;
+            }
         }
     });
 }
@@ -1092,6 +1118,7 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     let setting = processor(s);
     if !setting.enabled {
         warn_waiting(st, now);
+        health::record("processor", now, 0, 0, None);
         return Ok(());
     }
     let started = Instant::now();
@@ -1104,6 +1131,7 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     x.took_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     x.parsed.fetch_add(parsed, Ordering::Relaxed);
     x.incidents.fetch_add(made, Ordering::Relaxed);
+    health::record("processor", now, started.elapsed().as_millis() as u64, parsed + made, None);
     actions::wake();
     if started.elapsed().as_secs() >= c.tick_sec {
         tracing::warn!(target: "incident", took_ms = started.elapsed().as_millis() as u64, "processor tick took longer than incident.tick.sec");
@@ -1543,7 +1571,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
         t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
-        t("get_incident_status", "The incident processor: on/off, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
+        t("get_incident_status", "The incident pipeline: processor on/off, health of its four tasks (writer, processor, actions, ai) and watchdog warnings, in-flight actions, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
         t("list_incidents", "Incidents (alerts of one time window with the same group key), newest first: title, highest severity, count, sources, matched rules, whether it was notified, what its flow / ai actions did, chain (root/prev). Filters: from_ms, to_ms, q (host, group key or title text), source, severity (at least), opened (true hides record-only bundles). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}}), &[]),
         t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, group key, fingerprint, window, and what became of each (incident #n, below the open level, no group key, still in its window). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
         t("resolve_incident", "Close an open incident (you checked and the problem is gone, or it needs no more work). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
@@ -2249,6 +2277,103 @@ mod tests {
         set_run_max("critical");
         assert!(gate().unwrap().starts_with("approval_expired"), "a raised ceiling expires it");
         set_run_max("normal");
+    }
+
+    fn pipeline_notices(s: &State) -> Vec<(String, String)> {
+        let db = s.store.db.lock().unwrap();
+        let mut q =
+            db.prepare("SELECT level, title FROM notify_event WHERE kind='incident.pipeline' ORDER BY id").unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+    }
+
+    #[test]
+    fn the_watchdog_warns_once_about_a_stalled_processor_and_says_when_it_recovered() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "[]\n");
+        health::reset_for_test();
+        let now = now_ms();
+        let tick = STORE.get().unwrap().conf.tick_sec as i64 * 1000;
+        health::record("actions", now, 1, 0, None);
+        health::record("processor", now - 4 * tick, 3, 0, None);
+        let before = pipeline_notices(&s).len();
+        assert_eq!(health::check(&s, now), vec!["processor_stalled".to_string()]);
+        assert_eq!(health::check(&s, now + 1), vec!["processor_stalled".to_string()], "still active");
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 1, "warned once: {n:?}");
+        assert_eq!(n.last().unwrap().0, "warning");
+        assert!(n.last().unwrap().1.contains("has not ticked"), "{n:?}");
+        let snap = health::snapshot();
+        assert_eq!(snap["warnings"][0]["key"], "processor_stalled");
+        // It ticks again: the warning clears with a recovered notice.
+        health::record("processor", now + 2, 3, 5, None);
+        assert!(health::check(&s, now + 3).is_empty());
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 2);
+        assert_eq!(n.last().unwrap(), &("info".to_string(), "Incident pipeline recovered".to_string()));
+        let p =
+            health::snapshot()["tasks"].as_array().unwrap().iter().find(|t| t["task"] == "processor").cloned().unwrap();
+        assert_eq!(
+            (p["runs"].clone(), p["processed"].clone(), p["history"].as_array().unwrap().len()),
+            (json!(2), json!(5), 2)
+        );
+        // The processor turned off is not a stall.
+        health::record("processor", now - 10 * tick, 0, 0, None);
+        set_processor(&s, &Principal::for_test(&s, "boss", "admin", false), &ProcessorSetting { enabled: false })
+            .unwrap();
+        assert!(!health::problems(&s, now).iter().any(|p| p.0 == "processor_stalled"));
+    }
+
+    #[test]
+    fn the_watchdog_reports_a_full_queue_a_full_writer_late_ai_and_new_dead_events() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "[]\n");
+        health::reset_for_test();
+        let now = now_ms();
+        health::record("actions", now, 1, 0, None);
+        health::record("processor", now, 1, 0, None);
+        let st = STORE.get().unwrap();
+        let fill = st.conf.queue_max * 8 / 10;
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO event_in (source, channel, received_ms, raw) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < ?1) SELECT 'wt', 'webhook', 0, x'' FROM c",
+                [fill],
+            )
+            .unwrap();
+        health::writer_fill(3500, 4096);
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms, started_ms) VALUES (5,'r',0,'ai','{}','g','running',0,1)",
+                [],
+            )
+            .unwrap();
+        let keys: Vec<String> = health::problems(&s, now).into_iter().map(|p| p.0).collect();
+        assert!(keys.contains(&"queue_full".to_string()), "{keys:?}");
+        assert!(keys.contains(&"writer_full".to_string()), "{keys:?}");
+        assert!(keys.iter().any(|k| k.starts_with("ai_late:")), "{keys:?}");
+        st.db.lock().unwrap().execute("DELETE FROM event_in", []).unwrap();
+        health::writer_fill(0, 4096);
+        st.db.lock().unwrap().execute("DELETE FROM incident_action", []).unwrap();
+        assert!(health::problems(&s, now).is_empty());
+
+        // New dead events are reported once.
+        let before = pipeline_notices(&s).len();
+        st.db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO event_in (source, channel, received_ms, raw, tries, error, dead) VALUES ('wt','webhook',1,x'',5,'bad json',1)", [])
+            .unwrap();
+        health::check(&s, now);
+        health::check(&s, now + 1);
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 1, "{n:?}");
+        assert!(n.last().unwrap().1.contains("1 new dead event"), "{n:?}");
+        st.db.lock().unwrap().execute("DELETE FROM event_in", []).unwrap();
     }
 
     /// Configures a local model (no call is made unless a test runs the job).

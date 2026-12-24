@@ -154,6 +154,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         true,
         "A rule's ActionFlow or the AI agent reported on an incident (progress, result or failure)",
     ),
+    (
+        "incident.pipeline",
+        "warning",
+        "incident.view",
+        true,
+        "The incident pipeline stalled, filled up or got dead events, or recovered from it",
+    ),
     ("host.online", "info", "view", true, "A VGENT connected again"),
     ("host.new", "info", "host.accept", true, "A new host registered"),
     ("security.locked", "critical", "users.manage", false, "An account was locked after failed logins"),
