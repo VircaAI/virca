@@ -125,17 +125,21 @@ Read the language guide in [ActionBook](docs/actionbook.md). The built-in [libra
 |---|---|---|---|
 | VIRCA Action Server (VSERV) | `vserv` | One server or VM | Registers, reviews, approves, deploys, and runs; serves Web UI, REST, MCP, and Slack |
 | VIRCA Action Agent (VGENT) | `vgent` | Every managed host | Runs approved functions and ActionBooks; performs read-only inspection |
+| VPILOT | `vpilot` | Ships in the vserv package, next to VSERV | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Its own console (AI settings, run traces) opens through VSERV at `/pilot/` |
 
 ```mermaid
 flowchart LR
   AI["AI tool"] -- MCP --> S["VSERV"]
+  S -- "pilot API (TLS)" --> P["VPILOT"]
+  P -- "MCP (run token)" --> S
+  P -- HTTPS --> LLM["AI model provider"]
   U["Web UI / Slack"] --> S
   M["Monitoring"] -- webhook --> S
   S -- "signed (TLS by default)" --> G1["VGENT"]
   S -- "signed (TLS by default)" --> G2["VGENT"]
 ```
 
-Single binaries, SQLite storage, and no external services required.
+Single binaries, SQLite storage, and no external services required. VSERV holds no LLM keys and never calls a model provider: only VPILOT does, and only when an admin configures AI in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), which VSERV forwards to VPILOT after checking the session; keys go to VPILOT only.
 
 ## Quick start
 

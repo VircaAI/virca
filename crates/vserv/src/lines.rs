@@ -860,25 +860,9 @@ pub fn apply(
     }
     s.store.set_settings(&writes, &who, now)?;
     if let Some(l) = &clean {
-        s.store.audit(&who, "settings.update", LINES_KEY, &format!("{} rules", l.rules.len()), now);
         crate::notify::remember(s, LINES_KEY, &json!(l), &who, note);
     }
     if let Some(c) = familiar {
-        s.store.audit(
-            &who,
-            "settings.update",
-            FAMILIAR_KEY,
-            &format!(
-                "{}/{}/{} -> {}/{}/{}",
-                before.new_host_days,
-                before.window_days,
-                before.min_success,
-                c.new_host_days,
-                c.window_days,
-                c.min_success
-            ),
-            now,
-        );
         crate::notify::remember(s, FAMILIAR_KEY, &json!(c), &who, note);
     }
     Ok((clean, familiar.cloned()))
@@ -1497,8 +1481,8 @@ mod tests {
 
         // A token edits approval lines but never decides what starts without approval: it cannot add,
         // widen or move a start-right-away policy, also not by restoring an older version.
-        token(&s, "ai_setup", "ai-setup");
-        let ai = Principal::for_test(&s, "ai_setup", "ai-setup", true);
+        token(&s, "ai_setup", "test-setup");
+        let ai = Principal::for_test(&s, "ai_setup", "test-setup", true);
         let now = with(vec![dev.clone(), db.clone()]);
         set_lines(&s, &ai, &now).unwrap();
         let mut stricter = now.clone();
@@ -1580,8 +1564,8 @@ mod tests {
             };
             s.store.put_group(&g, true).unwrap();
         }
-        token(&s, "ai_setup", "ai-setup");
-        let ai = Principal::for_test(&s, "ai_setup", "ai-setup", true);
+        token(&s, "ai_setup", "test-setup");
+        let ai = Principal::for_test(&s, "ai_setup", "test-setup", true);
         let boss = Principal::for_test(&s, "boss", "admin", false);
         let start = Rule {
             min_severity: None,
@@ -1664,8 +1648,8 @@ mod tests {
                 [now_ms() - 1000],
             )
             .unwrap();
-        token(&s, "ai_setup", "ai-setup");
-        let ai = Principal::for_test(&s, "ai_setup", "ai-setup", true);
+        token(&s, "ai_setup", "test-setup");
+        let ai = Principal::for_test(&s, "ai_setup", "test-setup", true);
         let thread = Principal::for_test(&s, "boss", "admin", false).for_model();
         let boss = Principal::for_test(&s, "boss", "admin", false);
         let start = Rule {
@@ -1715,8 +1699,8 @@ mod tests {
     async fn a_token_cannot_move_a_host_into_a_start_right_away_group() {
         let s = std::sync::Arc::new(setup());
         let boss = Principal::for_test(&s, "boss", "admin", false);
-        token(&s, "ai_setup", "ai-setup");
-        let ai = Principal::for_test(&s, "ai_setup", "ai-setup", true);
+        token(&s, "ai_setup", "test-setup");
+        let ai = Principal::for_test(&s, "ai_setup", "test-setup", true);
         for (vid, group) in [("h1", "prod"), ("h2", "prod")] {
             s.store
                 .db

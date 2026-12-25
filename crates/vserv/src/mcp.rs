@@ -67,58 +67,15 @@ pub enum ToolCategory {
     LifecycleChat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskToolPolicy {
-    /// All tools allowed by `PermRule` (external MCP, interactive/propose Ask).
-    Full,
-    /// Read-only Ask / AI schedule `read_only` mode: `read_only == true` or `get_ask`/`reply_ask`/`complete_ask`.
-    ReadOnlyAsk,
-    /// Built-in incident handler default: fleet inspection, action execution, and incident lifecycle.
-    #[allow(dead_code)]
-    Incident,
-    /// Rule-customizable category filter.
-    #[allow(dead_code)]
-    Categories(&'static [ToolCategory]),
-}
-
-impl TaskToolPolicy {
-    pub fn allows(&self, meta: &ToolMeta) -> bool {
-        match self {
-            TaskToolPolicy::Full => true,
-            TaskToolPolicy::ReadOnlyAsk => {
-                meta.read_only || matches!(meta.name, "get_ask" | "reply_ask" | "complete_ask")
-            }
-            TaskToolPolicy::Incident => {
-                matches!(meta.category, ToolCategory::FleetRead | ToolCategory::ActionExec | ToolCategory::LifecycleInc)
-            }
-            TaskToolPolicy::Categories(cats) => cats.contains(&meta.category),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolScope {
-    /// Normal external MCP or interactive/propose Ask.
-    Full,
-    /// Read-only Ask mode: only tools with `read_only == true` or ask lifecycle tools (`get_ask`, `reply_ask`, `complete_ask`).
-    #[allow(dead_code)]
-    ReadOnlyAsk,
-}
-
-impl ToolScope {
-    pub fn into_policy(self) -> TaskToolPolicy {
-        match self {
-            ToolScope::Full => TaskToolPolicy::Full,
-            ToolScope::ReadOnlyAsk => TaskToolPolicy::ReadOnlyAsk,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct ToolMeta {
     pub name: &'static str,
     pub rule: PermRule,
+    /// What the tool is about, and whether it only reads: descriptive (tests and docs check them);
+    /// what a caller may call is decided by `rule` alone.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub category: ToolCategory,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub read_only: bool,
     /// When true, `dispatch()` records a `mcp.call` audit entry.
     /// `inspect_host` MUST have `read_only: true` and `audit_call: true`.
@@ -138,6 +95,15 @@ const fn rw(name: &'static str, rule: PermRule, category: ToolCategory) -> ToolM
 pub const TOOL_META: &[ToolMeta] = &[
     // Core tools (77)
     ro("list_hosts", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("get_context_card", PermRule::Need("view"), ToolCategory::FleetRead),
+    // Changes no VIRCA state (it writes one `ai.call` audit entry), so every task policy allows it.
+    ToolMeta {
+        name: "report_ai_call",
+        rule: PermRule::AnyAuth,
+        category: ToolCategory::FleetRead,
+        read_only: true,
+        audit_call: false,
+    },
     ro("get_host_info", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_action_groups", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_functions", PermRule::Need("view"), ToolCategory::FleetRead),
@@ -265,6 +231,8 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("list_incidents", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_alerts", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("get_incident_record", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    rw("resolve_incident", PermRule::Need("incident.resolve"), ToolCategory::IncidentAdmin),
+    rw("reopen_incident", PermRule::Need("incident.resolve"), ToolCategory::IncidentAdmin),
     rw("create_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("revoke_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("set_incident_processor", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
@@ -274,6 +242,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("reply_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     rw("complete_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     rw("wait_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
+    rw("report_observation", PermRule::AskOnly, ToolCategory::LifecycleAsk),
     // Incident handling tools (3)
     ro("get_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
     rw("note_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
@@ -284,7 +253,10 @@ pub fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
     TOOL_META.iter().find(|m| m.name == name)
 }
 
-pub fn tools_for_policy(s: &State, p: &Principal, policy: TaskToolPolicy) -> Vec<Value> {
+/// The tools `p` may call: those whose permission rule its role (and run context) meets. Nothing
+/// else filters them: an AI run's limits are its acting principal's role, including the role's run
+/// ceiling checked when it starts a run.
+pub fn tools_for(s: &State, p: &Principal) -> Vec<Value> {
     let mut all = tools(&crate::approval::language_rule(s));
     if p.ask.is_some() {
         all.extend(crate::ask::mcp_tools());
@@ -292,13 +264,7 @@ pub fn tools_for_policy(s: &State, p: &Principal, policy: TaskToolPolicy) -> Vec
     if p.incident.is_some() {
         all.extend(crate::incidents::incident_tools());
     }
-    all.into_iter()
-        .filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p) && policy.allows(m)))
-        .collect()
-}
-
-pub fn tools_for(s: &State, p: &Principal, scope: ToolScope) -> Vec<Value> {
-    tools_for_policy(s, p, scope.into_policy())
+    all.into_iter().filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p))).collect()
 }
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -329,6 +295,21 @@ fn tools(language_rule: &str) -> Vec<Value> {
             &[],
         ),
         tool("get_host_info", "One host by id or hostname.", json!({"host": s}), &["host"]),
+        tool(
+            "get_context_card",
+            "A short summary (at most 4 KB) of what matters for the work this token was issued for: hosts, action groups and deployed functions, ActionBooks and ActionFlows you may use. For an ask request, AI schedule or incident it is scoped to that work. Read it first.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "report_ai_call",
+            "Records one model API call you made for this work in the VIRCA audit log (ai.call): provider, model, token counts, cost in micro-USD, and an error if it failed. run_id names the run (for an ask request: ask_<id>_<run>, AI schedule: sched_<id>_<run>, incident: inc_<id>_<action>). Prompts and answers are never sent.",
+            json!({
+                "run_id": s, "consumer": s, "provider": s, "model": s,
+                "input_tokens": n, "output_tokens": n, "cost_micros": n, "error": s
+            }),
+            &["run_id", "provider", "model"],
+        ),
         tool("list_action_groups", "Action groups: OS, description, labels (tags such as env=prod, team=order - each site splits groups its own way), hosts and deployed function files. Work happens inside one group: deploy functions to it and run ActionBooks on all or some of its hosts.", json!({}), &[]),
         tool(
             "list_functions",
@@ -560,9 +541,62 @@ fn params_arg(a: &Value) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// `report_ai_call`: one `ai.call` audit entry for a model call the caller made, as the caller. A run
+/// token may only report for its own run (`ask_<id>_`, `sched_<id>_`, `inc_<id>_`).
+fn report_ai_call(s: &State, p: &Principal, a: &Value) -> ApiResult<Value> {
+    let text = |k: &str, max: usize| -> ApiResult<String> {
+        let v = str_arg(a, k).trim().to_string();
+        if v.chars().count() > max {
+            return Err(err(StatusCode::BAD_REQUEST, format!("{k} is longer than {max} characters")));
+        }
+        Ok(v)
+    };
+    let run_id = text("run_id", 128)?;
+    if run_id.is_empty() || !run_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')) {
+        return Err(err(StatusCode::BAD_REQUEST, "run_id: letters, digits and _ - : . only"));
+    }
+    let own: Vec<String> = match (p.ask, p.incident) {
+        (Some(id), _) => vec![format!("ask_{id}_"), format!("sched_{id}_")],
+        (None, Some(id)) => vec![format!("inc_{id}_")],
+        _ => Vec::new(),
+    };
+    if !own.is_empty() && !own.iter().any(|pre| run_id.starts_with(pre.as_str())) {
+        return Err(err(StatusCode::FORBIDDEN, format!("run_id {run_id} is not a run of this token's work")));
+    }
+    let consumer = text("consumer", 32)?;
+    let consumer = if consumer.is_empty() { "mcp".to_string() } else { consumer };
+    if !consumer.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ' ') {
+        return Err(err(StatusCode::BAD_REQUEST, "consumer: lowercase letters, _ and spaces only"));
+    }
+    let (provider, model) = (text("provider", 64)?, text("model", 128)?);
+    if provider.is_empty() || model.is_empty() {
+        return Err(err(StatusCode::BAD_REQUEST, "provider and model are required"));
+    }
+    let num = |k: &str| a.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let error = text("error", 2000)?;
+    crate::ai::trace_store::audit_ai_call(
+        s,
+        &p.mcp_audit_actor(),
+        &consumer,
+        &run_id,
+        &provider,
+        &model,
+        num("input_tokens"),
+        num("output_tokens"),
+        num("cost_micros"),
+        &error,
+    );
+    Ok(json!({"recorded": true}))
+}
+
 async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult<Value> {
     let ver = a.get("version").and_then(Value::as_i64);
     match name {
+        "get_context_card" => {
+            p.need("view")?;
+            Ok(json!({"card": crate::ai::context::card_for(s, p)}))
+        }
+        "report_ai_call" => report_ai_call(s, p, a),
         "list_hosts" => {
             p.need("view")?;
             let f = crate::exec::HostFilter {
@@ -871,6 +905,7 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         }
         "cancel_approval" => crate::approval::cancel(s, p, str_arg(a, "approval_id")),
         n if n.ends_with("_ask") => crate::ask::mcp_call(s, p, n, a),
+        "report_observation" => crate::watch::mcp_call(s, p, a),
         n if crate::incidents::INCIDENT_TOOLS.contains(&n) => crate::incidents::incident_call(s, p, n, a),
         n if crate::incidents::MCP_TOOLS.contains(&n) => crate::incidents::mcp_call(s, p, n, a),
         _ => crate::notify::mcp_call(s, p, name, a)
@@ -905,8 +940,13 @@ pub(crate) fn principal(s: &State, headers: &HeaderMap) -> Result<Principal, Str
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .ok_or("MCP token required")?;
-    if token.starts_with(crate::ask::TOKEN_PREFIX) {
-        return crate::ask::token_principal(s, token);
+    token_principal(s, token)
+}
+
+/// The principal an MCP token (personal, AI or run token) acts as, or why it may not.
+pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
+    if token.starts_with(crate::run_token::TOKEN_PREFIX) {
+        return crate::run_token::principal(s, token);
     }
     let t = s.store.mcp_token_by_hash(&crate::auth::token_hash(token)).ok().flatten().ok_or("MCP token required")?;
     let now = now_ms();
@@ -921,16 +961,12 @@ pub(crate) fn principal(s: &State, headers: &HeaderMap) -> Result<Principal, Str
     Ok(Principal::mcp_token(t.name, t.role, perms))
 }
 
-/// Whether `p` may call `name` under `policy`, checked at call time (not only in `tools/list`):
-/// the tool must be registered, its permission rule must match `p`, and the task policy must
-/// allow it. Handlers still check their own permissions after this.
-pub fn check_tool_policy(p: &Principal, policy: TaskToolPolicy, name: &str) -> ApiResult<()> {
+/// Whether `p` may call `name`, checked at call time (not only in `tools/list`): the tool must be
+/// registered and its permission rule must match `p`. Handlers still check their own permissions.
+pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
     let Some(m) = tool_meta(name) else {
         return Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}")));
     };
-    if !policy.allows(m) {
-        return Err(err(StatusCode::FORBIDDEN, format!("tool_not_allowed: {name} is not available in this task")));
-    }
     if !m.rule.matches(p) {
         let why = match m.rule {
             PermRule::Need(perm) => format!("missing permission {perm}"),
@@ -948,23 +984,16 @@ pub fn check_tool_policy(p: &Principal, policy: TaskToolPolicy, name: &str) -> A
     Ok(())
 }
 
-/// Calls a tool with the full tool set (external MCP).
+/// Calls a tool for `p`; every call is checked against `p`'s permissions and audited per
+/// `TOOL_META`.
 pub async fn dispatch(s: &Arc<State>, p: &Principal, name: &str, args: &Value) -> ApiResult<Value> {
-    dispatch_with_policy(s, p, TaskToolPolicy::Full, name, args).await
-}
-
-/// Calls a tool for a task with its own tool policy; every call is checked against that policy and
-/// audited per `TOOL_META`.
-pub async fn dispatch_with_policy(
-    s: &Arc<State>,
-    p: &Principal,
-    policy: TaskToolPolicy,
-    name: &str,
-    args: &Value,
-) -> ApiResult<Value> {
-    let res = match check_tool_policy(p, policy, name) {
+    let res = match check_tool(p, name) {
         Ok(()) => call(s, p, name, args).await,
-        Err(e) => Err(e),
+        Err(e) => {
+            // The model may name any tool, listed or not: a refused attempt is always audited.
+            s.store.audit(&p.mcp_audit_actor(), "mcp.call", name, "refused", now_ms());
+            return Err(e);
+        }
     };
     if let Ok(v) = &res {
         // Runs the AI agent starts for an incident go to that incident's timeline.
@@ -983,12 +1012,41 @@ pub async fn dispatch_with_policy(
 async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     let p = match principal(&s, &headers) {
         Ok(p) => p,
-        Err(why) => return (StatusCode::UNAUTHORIZED, Json(json!({"error": why}))).into_response(),
+        Err(why) => {
+            if let Some(t) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                audit_refused_call(&s, t.trim_start_matches("Bearer ").trim(), &req);
+            }
+            return (StatusCode::UNAUTHORIZED, Json(json!({"error": why}))).into_response();
+        }
     };
-    if req.get("id").is_none() {
+    match rpc(&s, &p, &req).await {
+        Some(body) => Json(body).into_response(),
         // Notifications (e.g. notifications/initialized) get no body.
-        return StatusCode::ACCEPTED.into_response();
+        None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// Audits a tool call refused because its run token no longer acts (its run ended, was canceled, or
+/// its principal can no longer act), as that run's actor.
+pub(crate) fn audit_refused_call(s: &State, token: &str, req: &Value) {
+    if req.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return;
+    }
+    if let Some(actor) = crate::run_token::actor_label(s, token) {
+        let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+        // A late usage report is not an action: VPILOT hands it back with the run's answer instead.
+        if name == "report_ai_call" {
+            return;
+        }
+        s.store.audit(&actor, "mcp.call", name, "refused", now_ms());
+    }
+}
+
+/// Answers one MCP JSON-RPC request for `p`: the one path for the HTTP endpoint and for an in-process
+/// runner, so both get the same tools, policy checks and audit. None for a notification.
+pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Value> {
+    let (s, p) = (s.clone(), p.clone());
+    req.get("id")?;
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let body = match method {
@@ -1024,7 +1082,18 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
         }
         "prompts/get" => {
             let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            if name == "setup" {
+            let full = req.pointer("/params/arguments/full").and_then(Value::as_str) == Some("true");
+            if let Some(r) = full.then(|| crate::ai::prompt_store::composed_task(&s, name)).flatten() {
+                // The whole system prompt of a task (base, task, language rule, overlays), for a runner
+                // that drives its own model: the same text the built-in runner sends.
+                rpc_ok(
+                    &id,
+                    json!({"description": format!("System prompt for {name}"),
+                           "messages": [{"role": "user", "content": {"type": "text", "text": r.system}}],
+                           "_meta": {"prompt_id": r.prompt_id, "prompt_sha256": r.prompt_sha256,
+                                     "builtin_ver": r.builtin_ver, "overlay_ver": r.overlay_ver}}),
+                )
+            } else if name == "setup" {
                 rpc_ok(
                     &id,
                     json!({"description": "Set up VIRCA step by step",
@@ -1052,7 +1121,7 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
                 rpc_err(&id, -32602, &format!("unknown prompt: {name}"))
             }
         }
-        "tools/list" => rpc_ok(&id, json!({"tools": tools_for(&s, &p, ToolScope::Full)})),
+        "tools/list" => rpc_ok(&id, json!({"tools": tools_for(&s, &p)})),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_default();
             let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1065,7 +1134,7 @@ async fn handle(AxState(s): AxState<Arc<State>>, headers: HeaderMap, Json(req): 
         }
         _ => rpc_err(&id, -32601, &format!("method not found: {method}")),
     };
-    Json(body).into_response()
+    Some(body)
 }
 
 // ---- token management (Web UI, admin) --------------------------------------------
@@ -1133,7 +1202,8 @@ async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<Ne
     }
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
-    s.store.audit(&a.user.username, "mcp.token.create", &b.name, &what, now_ms());
+    let new = format!("issued · roles={roles} · expires={}", crate::store::fmt_end(expires));
+    s.store.audit_change(&a.user.username, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
     // Shown once; only the hash is stored.
     Ok(Json(json!({"name": b.name, "token": token})))
 }
@@ -1152,7 +1222,7 @@ async fn revoke_token(
         crate::approvers::on_token_revoked(&s, n, &a.user.username)?;
     }
     let target = name.unwrap_or_else(|| id.to_string());
-    s.store.audit(&a.user.username, "mcp.token.revoke", &target, "", now_ms());
+    s.store.audit_change(&a.user.username, "mcp.token.revoke", &target, "", Some("active"), "revoked", false, now_ms());
     Ok(Json(json!({"revoked": true})))
 }
 
@@ -1219,7 +1289,8 @@ async fn create_my_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json
     s.store.set_approvers(&format!("mcp:{name}"), std::slice::from_ref(&me), &me, now_ms())?;
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
-    s.store.audit(&me, "mcp.token.create", &name, &format!("{what}; own token"), now_ms());
+    let new = format!("issued · roles={roles} · expires={} · owner={me}", crate::store::fmt_end(expires));
+    s.store.audit_change(&me, "mcp.token.create", &name, &format!("{what}; own token"), None, &new, false, now_ms());
     crate::notify::security(
         &s,
         "security.roles",
@@ -1246,7 +1317,7 @@ async fn revoke_my_token(
         return Err(err(StatusCode::NOT_FOUND, "already revoked"));
     }
     crate::approvers::on_token_revoked(&s, &t.name, me)?;
-    s.store.audit(me, "mcp.token.revoke", &t.name, "own token", now_ms());
+    s.store.audit_change(me, "mcp.token.revoke", &t.name, "own token", Some("active"), "revoked", false, now_ms());
     Ok(Json(json!({"revoked": true})))
 }
 
@@ -1274,7 +1345,21 @@ pub fn routes() -> Router<Arc<State>> {
                     let e = expiry_from(b.expires_hours)?;
                     s.store.set_token_expiry(id, e)?;
                     let what = if e == 0 { "no end".to_string() } else { format!("{}h", b.expires_hours.unwrap_or(0)) };
-                    s.store.audit(&a.user.username, "mcp.token.expiry", &t.name, &what, now_ms());
+                    let (o, n) = crate::store::field_diff(&[(
+                        "expires",
+                        crate::store::fmt_end(t.expires_ms),
+                        crate::store::fmt_end(e),
+                    )]);
+                    s.store.audit_change(
+                        &a.user.username,
+                        "mcp.token.expiry",
+                        &t.name,
+                        &what,
+                        Some(&o),
+                        &n,
+                        false,
+                        now_ms(),
+                    );
                     Ok::<_, crate::api::ApiError>(Json(json!({"expires_ms": e})))
                 },
             ),
@@ -1289,12 +1374,23 @@ pub fn routes() -> Router<Arc<State>> {
                     a.need("tokens.manage")?;
                     let roles = s.store.normalize_roles(&b.role).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
                     roles_within(&s, &a.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+                    let before = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.role);
                     if !s.store.set_token_roles(id, &roles)? {
                         return Err(err(StatusCode::NOT_FOUND, "no such live token"));
                     }
                     let tok = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id);
                     let target = tok.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| id.to_string());
-                    s.store.audit(&a.user.username, "mcp.token.roles", &target, &roles, now_ms());
+                    let old = format!("roles={}", before.unwrap_or_default());
+                    s.store.audit_change(
+                        &a.user.username,
+                        "mcp.token.roles",
+                        &target,
+                        &roles,
+                        Some(&old),
+                        &format!("roles={roles}"),
+                        false,
+                        now_ms(),
+                    );
                     if let Some(t) = tok {
                         crate::notify::security(
                             &s,
@@ -1337,7 +1433,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 116);
+        assert_eq!(TOOL_META.len(), 121);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1355,7 +1451,7 @@ mod tests {
             }
         }
 
-        // inspect_host must be read-only for ToolScope::ReadOnlyAsk while still audited.
+        // inspect_host is read-only but still audited.
         let ih = tool_meta("inspect_host").expect("inspect_host in TOOL_META");
         assert!(ih.read_only && ih.audit_call);
     }
@@ -1365,7 +1461,7 @@ mod tests {
         let s = State::for_test();
         let names_for = |role: &str| {
             let p = Principal::for_test(&s, "u", role, true);
-            tool_names(&tools_for(&s, &p, ToolScope::Full))
+            tool_names(&tools_for(&s, &p))
         };
 
         // viewer
@@ -1423,14 +1519,30 @@ mod tests {
             assert!(!operator.contains(no), "operator must not see {no}");
         }
 
-        // ai-operator: operator + incident.view
+        // ai-operator: least privilege for an unattended AI: look, inspect, run (capped), close incidents.
         let ai_op = names_for("ai-operator");
-        assert!(ai_op.contains("execute") && ai_op.contains("list_incidents") && ai_op.contains("get_incident_record"));
-        assert!(
-            !ai_op.contains("create_event_source")
-                && !ai_op.contains("put_incident_rules")
-                && !ai_op.contains("approve_run")
-        );
+        for yes in ["execute", "inspect_host", "list_incidents", "resolve_incident", "cancel_execution"] {
+            assert!(ai_op.contains(yes), "ai-operator should see {yes}");
+        }
+        for no in [
+            "create_function",
+            "create_actionbook",
+            "request_deploy",
+            "create_schedule",
+            "delete_schedule",
+            "put_notify_rule",
+            "silence",
+            "end_silence",
+            "set_host_config",
+            "create_action_group",
+            "create_event_source",
+            "put_incident_rules",
+            "approve_run",
+            "mark_trust",
+            "undeploy_function",
+        ] {
+            assert!(!ai_op.contains(no), "ai-operator must not see {no}");
+        }
 
         // supervisor: has decide_max = Some(Major)
         let supervisor = names_for("supervisor");
@@ -1457,19 +1569,24 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: supervisor without approval.trust / incident.view
+        // ai-supervisor: decisions within its ceiling, nothing else that changes anything.
         let ai_sup = names_for("ai-supervisor");
         assert!(
             ai_sup.contains("approve_run")
                 && ai_sup.contains("decide_deploy_request")
                 && ai_sup.contains("review_actionflow")
         );
-        assert!(
-            !ai_sup.contains("mark_trust")
-                && !ai_sup.contains("unmark_trust")
-                && !ai_sup.contains("list_incidents")
-                && !ai_sup.contains("execute")
-        );
+        for no in [
+            "mark_trust",
+            "unmark_trust",
+            "list_incidents",
+            "execute",
+            "create_action_group",
+            "put_notify_rule",
+            "undeploy_function",
+        ] {
+            assert!(!ai_sup.contains(no), "ai-supervisor must not see {no}");
+        }
 
         // ai-setup: setup & management, decides nothing
         let ai_setup = names_for("ai-setup");
@@ -1477,16 +1594,30 @@ mod tests {
             "create_action_group",
             "propose_change",
             "list_people",
+            "execute",
+            "install_library",
+            "create_actionbook",
+            "create_function",
+            "request_deploy",
+            "create_schedule",
+        ] {
+            assert!(ai_setup.contains(yes), "ai-setup should see {yes}");
+        }
+        for no in [
+            "approve_run",
+            "decide_deploy_request",
+            "review_actionflow",
+            "undeploy_function",
+            "delete_function_file",
+            "mark_trust",
             "set_approval_lines",
             "create_event_source",
             "put_incident_rules",
             "set_incident_processor",
-            "execute",
-            "install_library",
+            "put_notify_rule",
+            "silence",
+            "set_host_config",
         ] {
-            assert!(ai_setup.contains(yes), "ai-setup should see {yes}");
-        }
-        for no in ["approve_run", "decide_deploy_request", "review_actionflow", "undeploy_function", "mark_trust"] {
             assert!(!ai_setup.contains(no), "ai-setup must not see {no}");
         }
 
@@ -1496,6 +1627,7 @@ mod tests {
             description: String::new(),
             permissions: vec!["view".into(), "run.approve".into(), "deploy.decide".into()],
             decide_max: String::new(),
+            run_max: String::new(),
             builtin: false,
         };
         s.store.put_role(&no_ceiling, "t", 0).unwrap();
@@ -1504,7 +1636,7 @@ mod tests {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools (116 - 4 - 3 = 109).
+        // admin sees all non-AskOnly / non-IncidentOnly tools (121 - 5 - 3 = 113).
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
@@ -1514,7 +1646,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (44, 69, 80, 78, 65, 100, 109)
+            (46, 71, 62, 82, 51, 84, 113)
         );
     }
 
@@ -1523,7 +1655,7 @@ mod tests {
         let s = State::for_test();
         let perms = s.store.perms_of("operator");
         let normal = Principal::for_test(&s, "kim", "operator", true);
-        let normal_names = tool_names(&tools_for(&s, &normal, ToolScope::Full));
+        let normal_names = tool_names(&tools_for(&s, &normal));
         for t in
             ["get_ask", "reply_ask", "complete_ask", "wait_ask", "get_incident", "note_incident", "complete_incident"]
         {
@@ -1531,17 +1663,17 @@ mod tests {
         }
 
         let ask_p = Principal::ask_runner("kim", "operator", perms.clone(), 42);
-        let ask_names = tool_names(&tools_for(&s, &ask_p, ToolScope::Full));
-        for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask"] {
+        let ask_names = tool_names(&tools_for(&s, &ask_p));
+        for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask", "report_observation"] {
             assert!(ask_names.contains(t), "ask runner should see {t}");
         }
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(!ask_names.contains(t), "ask runner must not see {t}");
         }
-        assert_eq!(ask_names.len(), normal_names.len() + 4);
+        assert_eq!(ask_names.len(), normal_names.len() + 5);
 
         let inc_p = Principal::for_test(&s, "kim", "operator", true).for_incident(99);
-        let inc_names = tool_names(&tools_for(&s, &inc_p, ToolScope::Full));
+        let inc_names = tool_names(&tools_for(&s, &inc_p));
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(inc_names.contains(t), "incident principal should see {t}");
         }
@@ -1552,44 +1684,17 @@ mod tests {
     }
 
     #[test]
-    fn read_only_ask_scope_filters_mutating_tools() {
+    fn an_ask_runner_sees_its_role_s_tools_plus_the_ask_tools() {
         let s = State::for_test();
-        let op_ask = Principal::ask_runner("kim", "operator", s.store.perms_of("operator"), 7);
-        let ro_names = tool_names(&tools_for(&s, &op_ask, ToolScope::ReadOnlyAsk));
-        for yes in [
-            "inspect_host",
-            "match_library",
-            "list_hosts",
-            "get_host_info",
-            "search_action_logs",
-            "get_ask",
-            "reply_ask",
-            "complete_ask",
-        ] {
-            assert!(ro_names.contains(yes), "ReadOnlyAsk should include {yes}");
-        }
-        for no in [
-            "execute",
-            "create_actionbook",
-            "create_function",
-            "request_deploy",
-            "wait_ask",
-            "silence",
-            "set_my_notifications",
-        ] {
-            assert!(!ro_names.contains(no), "ReadOnlyAsk must exclude {no}");
-        }
-
-        // Viewer in ReadOnlyAsk still respects permission checks (no inspect_host).
         let viewer_ask = Principal::ask_runner("lee", "viewer", s.store.perms_of("viewer"), 8);
-        let v_names = tool_names(&tools_for(&s, &viewer_ask, ToolScope::ReadOnlyAsk));
-        assert!(
-            v_names.contains("list_hosts")
-                && v_names.contains("get_ask")
-                && v_names.contains("reply_ask")
-                && v_names.contains("complete_ask")
-        );
-        assert!(!v_names.contains("inspect_host") && !v_names.contains("wait_ask"));
+        let viewer = Principal::for_test(&s, "lee", "viewer", true);
+        let v_names = tool_names(&tools_for(&s, &viewer_ask));
+        let plain = tool_names(&tools_for(&s, &viewer));
+        assert!(plain.iter().all(|t| v_names.contains(t)), "every tool of the role");
+        for t in ["get_ask", "reply_ask", "complete_ask"] {
+            assert!(v_names.contains(t), "{t}");
+        }
+        assert!(!v_names.contains("inspect_host") && !v_names.contains("execute"), "nothing the role lacks");
     }
 
     #[tokio::test]
@@ -1623,7 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_categories_and_task_tool_policy_invariants() {
+    fn tool_categories_match_their_permission_rules() {
         // Every AskOnly tool must be LifecycleAsk; every IncidentOnly tool must be LifecycleInc.
         for m in TOOL_META {
             if m.rule == PermRule::AskOnly {
@@ -1634,34 +1739,14 @@ mod tests {
             }
         }
 
-        // Incident policy exposes FleetRead + ActionExec + LifecycleInc, and hides admin/authoring/ask tools.
+        // An incident run is its principal's role plus the incident tools: nothing is hidden.
         let s = State::for_test();
-        let inc_admin = Principal::for_test(&s, "admin", "admin", true).for_incident(77);
-        let inc_names = tool_names(&tools_for_policy(&s, &inc_admin, TaskToolPolicy::Incident));
-        for yes in [
-            "list_hosts",
-            "inspect_host",
-            "execute",
-            "get_execution_result",
-            "get_incident",
-            "note_incident",
-            "complete_incident",
-        ] {
-            assert!(inc_names.contains(yes), "Incident policy should include {yes}");
-        }
-        for no in [
-            "create_function",
-            "approve_run",
-            "put_notify_rule",
-            "put_incident_rules",
-            "create_action_group",
-            "get_ask",
-            "create_schedule",
-            "update_schedule",
-            "set_schedule_enabled",
-            "delete_schedule",
-        ] {
-            assert!(!inc_names.contains(no), "Incident policy must exclude {no}");
+        let admin = Principal::for_test(&s, "admin", "admin", true);
+        let inc_names = tool_names(&tools_for(&s, &admin.clone().for_incident(77)));
+        let admin_names = tool_names(&tools_for(&s, &admin));
+        assert_eq!(inc_names.len(), admin_names.len() + 3);
+        for t in ["get_incident", "note_incident", "complete_incident", "create_function", "execute"] {
+            assert!(inc_names.contains(t), "{t}");
         }
     }
 
@@ -1727,38 +1812,19 @@ mod tests {
     /// The task policy is enforced when a tool is called, not only when tools are listed: an
     /// admin's read-only ask cannot call `execute` or any other write tool by naming it.
     #[tokio::test]
-    async fn read_only_ask_policy_is_enforced_at_dispatch_even_for_admin() {
+    async fn a_call_the_role_does_not_allow_is_refused_and_audited() {
         let s = Arc::new(State::for_test());
-        let admin_ask = Principal::ask_runner("boss", "admin", s.store.perms_of("admin"), 5);
-        for name in ["execute", "create_action_group", "wait_ask", "set_notify_connection", "delete_function_file"] {
-            let e = check_tool_policy(&admin_ask, TaskToolPolicy::ReadOnlyAsk, name).unwrap_err();
-            assert_eq!(e.0, StatusCode::FORBIDDEN, "{name}");
-            assert!(e.1.starts_with("tool_not_allowed"), "{name}: {}", e.1);
-            let r = dispatch_with_policy(&s, &admin_ask, TaskToolPolicy::ReadOnlyAsk, name, &json!({})).await;
-            assert!(r.unwrap_err().1.starts_with("tool_not_allowed"), "{name}");
-        }
-        for name in ["list_hosts", "inspect_host", "get_ask", "complete_ask"] {
-            assert!(check_tool_policy(&admin_ask, TaskToolPolicy::ReadOnlyAsk, name).is_ok(), "{name}");
-        }
-        assert!(check_tool_policy(&admin_ask, TaskToolPolicy::Full, "execute").is_ok());
-        // Incident policy: no authoring or admin tools even for an admin processor.
-        let inc = Principal::for_test(&s, "boss", "admin", false).for_incident(3);
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "create_function").is_err());
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "execute").is_ok());
-        assert!(check_tool_policy(&inc, TaskToolPolicy::Incident, "create_schedule").is_err());
-        assert!(check_tool_policy(&admin_ask, TaskToolPolicy::Full, "create_schedule").is_ok());
-        // Unknown names are refused before any handler.
-        assert_eq!(
-            check_tool_policy(&admin_ask, TaskToolPolicy::Full, "no_such_tool").unwrap_err().0,
-            StatusCode::NOT_FOUND
-        );
-        // A refused write is audited as an mcp.call error.
-        let _ = dispatch_with_policy(&s, &admin_ask, TaskToolPolicy::ReadOnlyAsk, "execute", &json!({})).await;
+        let viewer = Principal::for_test(&s, "v", "viewer", true);
+        let e = check_tool(&viewer, "execute").unwrap_err();
+        assert!(e.1.contains("tool_not_allowed") && e.1.contains("run.execute"), "{}", e.1);
+        assert!(check_tool(&viewer, "list_hosts").is_ok());
+        assert_eq!(check_tool(&viewer, "no_such_tool").unwrap_err().0, StatusCode::NOT_FOUND);
+        let _ = dispatch(&s, &viewer, "execute", &json!({})).await;
         assert!(s
             .store
             .audit_recent(20)
             .unwrap()
             .iter()
-            .any(|a| a.action == "mcp.call" && a.target == "execute" && a.detail == "error"));
+            .any(|a| a.action == "mcp.call" && a.target == "execute" && a.detail == "refused"));
     }
 }

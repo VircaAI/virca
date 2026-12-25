@@ -18,8 +18,9 @@ import { DeployActions } from "./DeployActions";
 import { DeployDetailPane, type DeployRequestSummary } from "./DeployDetailPane";
 import { FunctionRequestPane, type FunctionRequestSummary, NewFunctionRequestDialog } from "./FunctionRequestPane";
 import { ProposalDetailPane, type ProposalRecord } from "./ProposalDetailPane";
+import { AiActionPane, type AiActionApproval } from "./AiActionPane";
 
-export type DecisionKind = "approval" | "deploy" | "function_request" | "proposal";
+export type DecisionKind = "approval" | "deploy" | "function_request" | "proposal" | "ai_action";
 export type DecisionFilter = "all" | DecisionKind;
 export type StatusScope = "pending" | "all" | "mine";
 
@@ -36,7 +37,7 @@ export interface DecisionItem {
   isPending: boolean;
   canDecide: boolean;
   bundle?: string;
-  raw: ApprovalRecord | DeployRequestSummary | FunctionRequestSummary | ProposalRecord;
+  raw: ApprovalRecord | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
 }
 
 export interface DeepLinkTarget {
@@ -94,8 +95,26 @@ export function normalizeDecisionItems(input: {
   deploys?: DeployRequestSummary[];
   functionRequests?: FunctionRequestSummary[];
   proposals?: ProposalRecord[];
+  aiActions?: AiActionApproval[];
 }): DecisionItem[] {
   const items: DecisionItem[] = [];
+
+  for (const a of input.aiActions ?? []) {
+    items.push({
+      key: `ai_action:${a.id}`,
+      kind: "ai_action",
+      id: String(a.id),
+      title: a.kind === "flow" ? `Flow ${a.subject} of ${a.rule}` : `AI action of ${a.rule}`,
+      subtitle: `as ${a.run_as} · up to ${a.run_max}`,
+      status: a.status,
+      severity: a.run_max,
+      requester: a.requested_by,
+      created_ms: a.requested_ms,
+      isPending: a.status === "pending",
+      canDecide: Boolean(a.can_decide),
+      raw: a,
+    });
+  }
 
   for (const a of input.approvals ?? []) {
     const isPending = a.status === "pending";
@@ -201,6 +220,7 @@ const KIND_LABELS: Record<DecisionKind, string> = {
   deploy: "Deploy",
   function_request: "Function",
   proposal: "Proposal",
+  ai_action: "Rule action",
 };
 
 export function DecisionsInboxPage({ me, route }: RoutePageProps) {
@@ -263,15 +283,22 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     enabled: canView,
   });
 
+  const aiActionsQ = useQuery({
+    queryKey: ["decisions", "incident-action-approvals"],
+    queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-action-approvals"),
+    enabled: canView && me.permissions.includes("incident.view"),
+  });
+
   const allItems = useMemo(
     () =>
       normalizeDecisionItems({
+        aiActions: mine ? [] : aiActionsQ.data?.approvals,
         approvals: mine ? [] : approvalsQ.data?.approvals,
         deploys: mine ? mineQ.data?.deploy_requests : deploysQ.data?.requests,
         functionRequests: mine ? mineQ.data?.function_requests : fnReqsQ.data?.requests,
         proposals: mine ? [] : proposalsQ.data?.proposals,
       }),
-    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, mine, mineQ.data],
+    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, mine, mineQ.data],
   );
 
   // Sync selection & filters once per route deep link.
@@ -316,6 +343,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       deploy: 0,
       function_request: 0,
       proposal: 0,
+      ai_action: 0,
     };
     for (const item of allItems) {
       if (statusScope === "pending" && !item.isPending) continue;
@@ -419,6 +447,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     { id: "deploy", label: "Deploys" },
     { id: "function_request", label: "Functions" },
     { id: "proposal", label: "Proposals" },
+    ...(me.permissions.includes("incident.view") ? [{ id: "ai_action" as const, label: "Rule actions" }] : []),
   ];
 
   const directTarget =
@@ -650,6 +679,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
               setSelectedKey(`function_request:${newId}`);
             }}
           />
+        ) : activeItem.kind === "ai_action" ? (
+          <AiActionPane key={activeItem.key} a={activeItem.raw as AiActionApproval} onMutated={refreshAll} />
         ) : (
           <ProposalDetailPane
             key={activeItem.key}

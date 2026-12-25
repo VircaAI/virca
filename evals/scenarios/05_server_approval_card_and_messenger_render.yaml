@@ -8,7 +8,7 @@ description: >
   forced to UiBlockSource::Model, and that Slack (Pro & Free) and Telegram
   renderers obey all block, char, HTML-escape, interactive-button, and 64-byte
   callback_data invariants.
-prompt_id: schedule_propose
+prompt_id: schedule_work
 language_policy: "Respond concisely in English."
 site_policy: "Always include approval and deploy request IDs in summaries."
 principal:

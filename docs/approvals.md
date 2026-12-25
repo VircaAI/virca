@@ -127,7 +127,8 @@ Deciding your own request needs `self.decide`, for people and tokens alike. No b
 | Approved thing | Bound to | Changes that void it |
 |---|---|---|
 | Run | the book or flow version and targets | — (one-time) |
-| Schedule | book/flow body hash, severity, called functions or books; for `kind = "ask"` (`propose`), SHA-256 of `(prompt, run_as, ai_mode)` plus `ai_limits` ceiling | edit the book, the flow, what it calls, the AI prompt/`run_as`/`ai_mode`, or expand `ai_limits` → `approval_expired` |
+| Schedule | book/flow body hash, severity, called functions or books; for `kind = "ask"` whose Run-as role's `run_max` is above the approval-free level, SHA-256 of `(prompt, run_as)`, that `run_max`, plus `ai_limits` ceiling | edit the book, the flow, what it calls, the AI prompt or `run_as`, expand `ai_limits`, or raise the Run-as role's `run_max` → `approval_expired` (lowering it keeps the approval) |
+| Incident AI action | SHA-256 of `(rule, guide, run_as)` and the Run-as role's `run_max`, when that `run_max` is above the approval-free level; approved once in the Decisions Inbox (AI actions) or on the Incident rules page (`run.approve` up to that `run_max`) | edit the guide or `run_as` → asked again ("waiting for approval"); the role's `run_max` raised → `approval_expired` until approved again; lowered → kept |
 | Flow review | flow content hash | any edit |
 | Deploy | function file version and base version | a newer deploy in between → stale |
 

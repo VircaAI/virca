@@ -128,7 +128,7 @@ ACTION "Disk report" {                        // title: always English
   tier?, profile?, max_tokens?}) returns a struct/array (with schema the answer is validated against it).
   tier is "fast" or "strong", profile names a saved AI profile, max_tokens is 1-16000 (default 16000).
   They work only after an admin sets an LLM provider (Anthropic, OpenAI or Gemini) and its key in
-  Settings -> AI; vserv calls the model, at most llm.max_calls_per_run times per run. A failure fails the step.
+  VPILOT console -> AI settings; vserv calls the model, at most llm.max_calls_per_run times per run. A failure fails the step.
 - Variables: let x = ...; structs {a: 1}; arrays [1, 2]; field access r.mount_point; index rows[i];
   len(xs), str(x), arr_add(xs, v); if c {...} else {...}.
 - Loops: for x in xs {...}; for i, v in xs {...}; for k, v in map {...}; for cond {...} (while);
@@ -198,7 +198,7 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    operator); its upper approver is that person. An admin can also issue shared tokens in MCP, such as an
    ai-supervisor token that reviews others' work.
 9. AI for ActionBooks (optional). ai_ask / ai_struct need an LLM provider key (Anthropic, OpenAI or Gemini)
-   set by the admin in Settings -> AI.
+   set by the admin in VPILOT console -> AI settings.
 
 How to lead: one step at a time, say what is done and what is next, ask before changing anything, hand the
 person's steps to them with the exact Web UI place, and call get_setup_status again after each step."#;

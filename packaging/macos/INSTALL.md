@@ -84,6 +84,7 @@ bin/virca.sh start [--vserv ADDR] [--conf FILE]   start in the background
 bin/virca.sh stop                     stop (TERM, then KILL after 15 s)
 bin/virca.sh restart [--vserv ADDR] [--conf FILE]
 bin/virca.sh status                   running or not, PID, log files
+bin/virca.sh start|stop|restart|status vserv|vpilot   only that program (vserv package; default: both)
 bin/virca.sh setup [--conf FILE] [options]   set up VSERV: ports, folders, how it runs, first admin
 ```
 
@@ -101,15 +102,19 @@ It does **not** start VIRCA again after a reboot or a crash. For that, use launc
 
 ```
 vserv/                        VSERV_HOME (where you unpacked it, e.g. ~/virca/vserv)
-  bin/vserv, bin/virca.sh
+  bin/vserv, bin/vpilot, bin/virca.sh   vpilot: VPILOT, runs AI work (started and stopped with vserv)
   README.txt
   doc/                        INSTALL.md, LICENSE, COMMERCIAL.md, NOTICE, LICENSES/, VERSION
   conf/vserv.conf             created with defaults on first start (main settings, with comments)
   data/main.db               SQLite database: accounts, hosts, books, history
-  data/actions/               book/, flow/, page/: run logs, reports, flow journals, page bodies
+  data/runlog.db              run logs while fresh (one row per line)
+  data/actions/               archive/: older run logs (Parquet); flow/: flow journals; page/: page bodies
   keys/                       server signing and encryption keys - back up with data/
-  logs/                       vserv.log.<date>, vserv.out
-  var/vserv.pid
+                              (pilot-*: VPILOT's API key encryption key and pilot API certificate)
+  conf/vpilot.conf            VPILOT settings, created on first start (pilot API address, secret)
+  pilot-data/pilot.db         VPILOT's own SQLite database (AI settings and keys, usage, traces), apart from data/
+  logs/                       vserv.log.<date>, vserv.out, vpilot.log.<date>, vpilot.out
+  var/vserv.pid, var/vpilot.pid
 vgent/                        VGENT_HOME
   bin/vgent, bin/virca.sh
   README.txt
@@ -122,7 +127,7 @@ vgent/                        VGENT_HOME
 
 The package contains only `bin/` and `doc/`. Everything else is written by the program, so unpacking a new package over the directory never touches settings or data.
 
-To back up the server, stop it and copy `vserv/data` and `vserv/keys` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`.
+To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data` and `vserv/keys` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`.
 
 ## Ports
 
@@ -130,7 +135,9 @@ To back up the server, stop it and copy `vserv/data` and `vserv/keys` together. 
 |---|---|---|---|
 | 7801 | `127.0.0.1` | Web UI, REST API, MCP (`/mcp`) | `http.host`, `http.port` |
 | 7800 | `0.0.0.0` | VGENTs connect here (gRPC over TLS) | `server.host`, `server.port` |
+| 7802 | `127.0.0.1` | VPILOT pilot API and console: VSERV sends AI work (gRPC) and forwards the VPILOT console at `/pilot/` (HTTPS), both TLS with a shared secret | `listen` in `conf/vpilot.conf` |
 
+- VPILOT ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts and stops it with vserv. VSERV finds it through `conf/vpilot.conf` in the same home (address and `pilot.secret`) and pins its certificate in `pilot.tls.fingerprint` on first contact; nothing to copy. Admins see it at `GET /api/pilot/status`. A VPILOT on another host: set `pilot.addrs` and `pilot.secret` in vserv.conf.
 - The Web UI is reachable from this Mac only. To open it to others, set `http.host=0.0.0.0` (or one interface address) and put a TLS proxy in front (vserv does not serve TLS itself); then set `http.secure_cookie=true` so the login cookie is marked Secure.
 - The VGENT link (7800) is TLS by default; a VGENT set to `server.tls=false` uses plaintext on the same port (vserv logs each such connection). vserv makes its own certificate and each VGENT pins its fingerprint on first contact (`server.tls.fingerprint`), so traffic is encrypted and a host cannot be talked into another server. Run requests and function files are also signed with vserv's key (`server.sign.key`).
 - Port 7800 listens on all interfaces so VGENTs on other machines can connect; allow it in your network firewall only from your hosts. vserv accepts plaintext on this port from any VGENT set to `server.tls=false`, so keep `server.tls=false` to loopback or a private network. If every VGENT is on this Mac, set `server.host=127.0.0.1`.
@@ -170,7 +177,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 |---|---|---|
 | `http.host`, `http.port` | `127.0.0.1`, `7801` | Web UI address |
 | `server.host`, `server.port` | `0.0.0.0`, `7800` | VGENT address |
-| `data.dir` | `./data` | Databases (`main.db`, `incidents.db`) and run logs. Relative to `VSERV_HOME`; `~/` and absolute paths work |
+| `data.dir` | `./data` | Databases (`main.db`, `incidents.db`, `runlog.db`) and Parquet run logs. Relative to `VSERV_HOME`; `~/` and absolute paths work |
 | `keys.dir` | `./keys` | Pepper, data key, VGENT TLS certificate. Back it up with `data.dir` |
 | `log.dir` | `./logs` | `vserv.log.<date>` and `vserv.out` |
 | `log.dir`, `log.level` | `./logs`, `INFO` | |
@@ -190,7 +197,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `action.ai.max` / `action.ai.timeout` | 2 / 900 | Built-in incident AI agents at once, seconds per handling |
 | `action.ai.session.hours` | 24 | Within the hours an incident with the same group key continues the AI agent's conversation |
 
-AI itself (model profiles, API keys, routes, budgets) is set in the Web UI under Settings → AI, not in this file. VSERV calls the model API directly; no AI CLI is installed on the server. Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in Settings → AI reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: `docs/security-model.md` in the VIRCA source repository.
+AI itself (model profiles, API keys, routes, budgets) is set in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in VPILOT console → AI settings reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: `docs/security-model.md` in the VIRCA source repository.
 
 Settings changed in the Web UI (mail, Slack, notification rules, roles) are stored in the database, not in this file.
 
@@ -303,7 +310,7 @@ Build the Web UI bundle first; a release build of `vserv` embeds it and stops wh
 ```sh
 npm --prefix web ci
 npm --prefix web run build
-cargo build --release --locked -p vserv -p vgent
+cargo build --release --locked -p vserv -p vgent -p vpilot
 packaging/macos/package.sh
 ```
 

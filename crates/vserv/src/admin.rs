@@ -72,7 +72,7 @@ pub fn run(cmd: AdminCmd, s: &State) -> anyhow::Result<()> {
             let pw = read_password(password_file)?;
             s.auth.policy.check(&pw).map_err(anyhow::Error::msg)?;
             s.store.update_user(&user, Some(&s.keys.hash_password(&pw)?), None, None)?;
-            s.store.audit("system", "user.password_reset", &user, "cli", now);
+            s.store.audit_change("system", "user.password_reset", &user, "cli", Some(""), "", true, now);
             println!("password reset for {user}; the account is unlocked and its sessions were closed");
         }
         AdminCmd::List => {

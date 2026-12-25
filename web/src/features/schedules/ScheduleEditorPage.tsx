@@ -14,6 +14,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import { RunAsField, useRunAsTokens } from "./AiRunFields";
 import type { ScheduleDetailResponse, ScheduleRecord } from "./ScheduleDetailPage";
 
 export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
@@ -101,24 +102,10 @@ export function ScheduleEditorPage({
       </PageLayout>
     );
   }
-  if (existing?.kind === "ask") {
-    return (
-      <PageLayout archetype="settings" density="form">
-        <Card>
-          <CardBody className="space-y-3">
-            <p>AI schedules are read-only. The book and flow editor cannot edit this schedule.</p>
-            <a className="text-[var(--accent)] hover:underline" href={`#schedules/${encodeURIComponent(scheduleId!)}`}>
-              Back to {existing.name}
-            </a>
-          </CardBody>
-        </Card>
-      </PageLayout>
-    );
-  }
-  return <ScheduleForm key={scheduleId} existing={existing} />;
+  return <ScheduleForm key={scheduleId} existing={existing} me={me} />;
 }
 
-function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
+function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeResponse }) {
   const qc = useQueryClient();
   const toast = useToast();
   const isEdit = !!existing;
@@ -134,11 +121,16 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
 
   const groupsQ = useQuery(actionGroupsQueryOptions);
 
+  // MCP tokens the editor may run an AI schedule as: their own, plus admin-issued ones with tokens.manage.
+  const { tokens: runAsTokens, canManageTokens } = useRunAsTokens(me);
+
   const books = booksQ.data?.items ?? [];
   const flows = flowsQ.data?.items ?? [];
   const groups = groupsQ.data?.groups ?? [];
   const [name, setName] = useState(existing?.name ?? "");
-  const [kind, setKind] = useState<"book" | "flow">(existing?.kind === "flow" ? "flow" : "book");
+  const [kind, setKind] = useState<"book" | "flow" | "ask">(existing?.kind ?? "book");
+  const [prompt, setPrompt] = useState(existing?.kind === "ask" ? existing.prompt : "");
+  const [runAs, setRunAs] = useState(existing?.kind === "ask" ? existing.run_as.replace(/^mcp:/, "") : "");
   const [bookTarget, setBookTarget] = useState(existing?.kind === "book" ? existing.target : "");
   const [flowTarget, setFlowTarget] = useState(existing?.kind === "flow" ? existing.target : "");
   const [group, setGroup] = useState(existing?.group ?? "");
@@ -167,8 +159,24 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
     if (!group && groups.length > 0) setGroup(groups[0].name);
   }, [group, groups]);
 
+  useEffect(() => {
+    if (!runAs && runAsTokens.length > 0) setRunAs(runAsTokens[0].name);
+  }, [runAs, runAsTokens]);
+
   const requestBody = useMemo(
-    () => ({
+    () => kind === "ask"
+      ? {
+        name: name.trim(),
+        kind,
+        target: "",
+        prompt: prompt.trim(),
+        run_as: runAs.trim(),
+        ai_limits: existing?.kind === "ask" ? existing.ai_limits : {},
+        params: {},
+        cron: cron.trim(),
+        purpose: purpose.trim(),
+      }
+      : {
       name: name.trim(),
       kind,
       target: kind === "book" ? bookTarget : flowTarget,
@@ -177,8 +185,8 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
       params: parseParamsText(paramsText),
       cron: cron.trim(),
       purpose: purpose.trim(),
-    }),
-    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose],
+    },
+    [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, existing],
   );
 
   const previewSeqRef = useRef(0);
@@ -259,14 +267,34 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
               <Select
                 id="sched-kind"
                 value={kind}
-                onChange={(e) => setKind(e.target.value === "flow" ? "flow" : "book")}
+                onChange={(e) => setKind(e.target.value === "flow" ? "flow" : e.target.value === "ask" ? "ask" : "book")}
               >
                 <option value="book">Host book on an action group</option>
                 <option value="flow">Workflow</option>
+                <option value="ask">AI prompt (Ask)</option>
               </Select>
             </div>
 
-            {kind === "book" ? (
+            {kind === "ask" ? (
+              <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3">
+                <div>
+                  <Label htmlFor="sched-prompt">Prompt</Label>
+                  <Textarea
+                    id="sched-prompt"
+                    rows={5}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="Check memory and disk on the macos hosts and tell me what changed. Do not change anything."
+                    required
+                  />
+                  <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                    Each time it fires, this prompt is sent as an Ask request, run by VPILOT. Each run reports what it
+                    saw; you are notified only when that changes.
+                  </p>
+                </div>
+                <RunAsField id="sched-run-as" value={runAs} onChange={setRunAs} tokens={runAsTokens} canManageTokens={canManageTokens} what="schedule" />
+              </div>
+            ) : kind === "book" ? (
               <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-3">
                 <div>
                   <Label htmlFor="sched-book">Host book</Label>
@@ -311,7 +339,7 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
               </div>
             )}
 
-            <div>
+            {kind !== "ask" && <div>
               <Label htmlFor="sched-params">Params (key=value per line)</Label>
               <Textarea
                 id="sched-params"
@@ -320,7 +348,7 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
                 onChange={(e) => setParamsText(e.target.value)}
                 placeholder="threshold=80"
               />
-            </div>
+            </div>}
 
             <div className="space-y-2">
               <Label htmlFor="sched-cron">When (cron: minute hour day month weekday, server local time)</Label>
@@ -419,7 +447,7 @@ function ScheduleForm({ existing }: { existing?: ScheduleRecord }) {
 
             {existing?.approval_state === "approved" && (
               <p className="text-xs text-[var(--text-muted)] m-0">
-                Changing what runs (ActionBook/ActionFlow, group, hosts or params) needs a new approval. Name, time and
+                Changing what runs (ActionBook/ActionFlow, group, hosts or params; for an AI prompt the prompt, run as or mode) needs a new approval. Name, time and
                 purpose do not.
               </p>
             )}

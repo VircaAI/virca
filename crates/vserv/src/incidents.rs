@@ -28,8 +28,12 @@ use virca_incident::incident::{bundle, OpenRule};
 use virca_incident::{rules, Alert, Severity};
 use virca_proto::now_ms;
 
-mod actions;
-mod intake;
+pub(crate) mod action_approval;
+pub(crate) mod actions;
+pub(crate) mod health;
+pub(crate) mod intake;
+pub(crate) mod lifecycle;
+pub(crate) mod pipeline;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
 pub use intake::book::{send as book_event, BookLog};
@@ -45,7 +49,7 @@ use crate::registry::State;
 
 pub const SOURCE_TOKEN_PREFIX: &str = "vevt_";
 const PROCESSOR_SETTING: &str = "incident.processor";
-const RESERVED_SOURCES: &[&str] = &["native", intake::book::SOURCE];
+const RESERVED_SOURCES: &[&str] = &["native", intake::book::SOURCE, intake::watcher::SOURCE];
 
 /// Built-in adapter definitions, shipped with vserv (library/adapters, Apache-2.0).
 const BUILTIN_ADAPTERS: &[(&str, &str)] = &[
@@ -107,6 +111,22 @@ CREATE TABLE IF NOT EXISTS event_adapter (
   ms          INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (name, version)
 );
+CREATE TABLE IF NOT EXISTS incident_action_approval (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule            TEXT NOT NULL,
+  sha256          TEXT NOT NULL,
+  kind            TEXT NOT NULL,             -- ai | flow
+  subject         TEXT NOT NULL,             -- the AI guide or the ActionFlow name
+  run_as          TEXT NOT NULL,
+  run_max         TEXT NOT NULL,             -- the Run-as role's run ceiling it approves
+  status          TEXT NOT NULL,             -- pending | approved | rejected
+  requested_by    TEXT NOT NULL,
+  requested_ms    INTEGER NOT NULL,
+  decided_by      TEXT NOT NULL DEFAULT '',
+  decided_ms      INTEGER NOT NULL DEFAULT 0,
+  note            TEXT NOT NULL DEFAULT '',
+  UNIQUE(rule, sha256, run_max)
+);
 CREATE TABLE IF NOT EXISTS incident_rules (
   version     INTEGER PRIMARY KEY AUTOINCREMENT,
   yaml        TEXT NOT NULL,
@@ -126,7 +146,12 @@ CREATE TABLE IF NOT EXISTS incident (
   prev_id      INTEGER NOT NULL DEFAULT 0,
   rules        TEXT NOT NULL DEFAULT '[]',
   members      TEXT NOT NULL DEFAULT '[]',
-  created_ms   INTEGER NOT NULL
+  created_ms   INTEGER NOT NULL,
+  state            TEXT NOT NULL DEFAULT 'open',   -- open | resolved (only for opened incidents)
+  resolved_ms      INTEGER NOT NULL DEFAULT 0,
+  resolved_by      TEXT NOT NULL DEFAULT '',       -- a person, source:<name>, an AI run or a flow run
+  resolved_note    TEXT NOT NULL DEFAULT '',
+  resolved_members TEXT NOT NULL DEFAULT '[]'      -- source|fingerprint of members their sender resolved
 );
 CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
 CREATE TABLE IF NOT EXISTS incident_log (
@@ -167,7 +192,8 @@ CREATE INDEX IF NOT EXISTS event_raw_ms ON event_raw(received_ms);
 CREATE TABLE IF NOT EXISTS alert_trace (
   item_id     INTEGER PRIMARY KEY,
   raw_id      INTEGER NOT NULL DEFAULT 0,
-  incident_id INTEGER NOT NULL DEFAULT 0
+  incident_id INTEGER NOT NULL DEFAULT 0,
+  note        TEXT NOT NULL DEFAULT ''   -- why this alert did not open or join an opened incident
 );
 CREATE INDEX IF NOT EXISTS alert_trace_incident ON alert_trace(incident_id);
 CREATE TABLE IF NOT EXISTS incident_state (
@@ -295,11 +321,14 @@ fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
     db.pragma_update(None, "synchronous", "NORMAL")?;
     db.execute_batch(SCHEMA)?;
     load_builtin_adapters(&db)?;
-    // Built-in source for ActionBook info/warn/fatal; an admin may revoke it to stop those events.
-    db.execute(
-        "INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES (?1,?1,'native','vserv',?2)",
-        params![intake::book::SOURCE, now_ms()],
-    )?;
+    // Built-in sources for ActionBook info/warn/fatal and AI schedule findings; an admin may revoke
+    // one to stop those events.
+    for src in [intake::book::SOURCE, intake::watcher::SOURCE] {
+        db.execute(
+            "INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES (?1,?1,'native','vserv',?2)",
+            params![src, now_ms()],
+        )?;
+    }
     let _ = STORE.set(Store { db: Mutex::new(db), conf });
     Ok(())
 }
@@ -699,9 +728,9 @@ fn current_rules(db: &Connection) -> (i64, String) {
     .unwrap_or((0, DEFAULT_RULES.to_string()))
 }
 
-/// For the setup checklist: (active sources, sources that ever posted, processor on, principal set, rules version).
-pub fn setup_facts(s: &State) -> (i64, i64, bool, bool, i64) {
-    let Ok(st) = store() else { return (0, 0, false, false, 0) };
+/// For the setup checklist: (active sources, sources that ever posted, processor on, rules version).
+pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
+    let Ok(st) = store() else { return (0, 0, false, 0) };
     let db = st.db.lock().unwrap();
     let (n, used): (i64, i64) = db
         .query_row("SELECT COUNT(*), COALESCE(SUM(last_ms > 0), 0) FROM event_source WHERE revoked=0", [], |r| {
@@ -711,7 +740,7 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, bool, i64) {
     let version = current_rules(&db).0;
     drop(db);
     let pr = processor(s);
-    (n, used, pr.enabled, !pr.principal.is_empty(), version)
+    (n, used, pr.enabled, version)
 }
 
 /// Names of the current incident rules that start this ActionFlow.
@@ -754,6 +783,8 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
                 .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{}: notify.to: {}", r.name, e.1)))?;
         }
     }
+    // An AI action's Run-as is a token the editor may choose, as for an AI schedule.
+    action_approval::check_actions(s, p, &parsed)?;
     let st = store()?;
     let db = st.db.lock().unwrap();
     db.execute(
@@ -762,8 +793,9 @@ fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Valu
     )
     .map_err(db_err)?;
     let v = db.last_insert_rowid();
+    let waiting = action_approval::request_missing(s, &db, p, &parsed);
     s.store.audit(&p.who(), "incident.rules.save", &format!("v{v}"), note, now_ms());
-    Ok(json!({"version": v}))
+    Ok(json!({"version": v, "approvals_requested": waiting}))
 }
 
 fn rules_history(p: &Principal) -> ApiResult<Value> {
@@ -798,13 +830,19 @@ fn revert_rules(s: &State, p: &Principal, version: i64) -> ApiResult<Value> {
 
 // ---- processor setting -------------------------------------------------------------------------
 
+#[derive(Deserialize)]
+struct DecideBody {
+    approve: bool,
+    #[serde(default)]
+    note: String,
+}
+
+/// Whether queued events are processed. Rule actions act as their own Run-as tokens, never as the
+/// processor.
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 struct ProcessorSetting {
     #[serde(default)]
     enabled: bool,
-    /// The principal its rules act as (`user` or `mcp:<token>`), e.g. an AI token with ai-operator.
-    #[serde(default)]
-    principal: String,
 }
 
 fn processor(s: &State) -> ProcessorSetting {
@@ -818,18 +856,10 @@ pub(crate) fn processor_on(s: &State) -> bool {
 
 fn set_processor(s: &State, p: &Principal, b: &ProcessorSetting) -> ApiResult<Value> {
     p.need("incident.rules")?;
-    let principal = b.principal.trim().to_string();
-    if b.enabled && principal.is_empty() {
-        return Err(err(StatusCode::BAD_REQUEST, "choose the principal the processor acts as"));
-    }
-    if !principal.is_empty() && !crate::notify::principal_exists(s, &principal) {
-        return Err(err(StatusCode::BAD_REQUEST, format!("no user or token {principal}")));
-    }
-    let v = ProcessorSetting { enabled: b.enabled, principal };
+    let v = ProcessorSetting { enabled: b.enabled };
     s.store
         .set_setting(PROCESSOR_SETTING, &serde_json::to_string(&v).unwrap_or_default(), &p.who(), now_ms())
         .map_err(db_err)?;
-    s.store.audit(&p.who(), "incident.processor", &v.principal, if v.enabled { "on" } else { "off" }, now_ms());
     Ok(json!(v))
 }
 
@@ -871,7 +901,7 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         .flatten()
         .collect::<Vec<_>>();
     let x = stats();
-    Ok(json!({
+    let mut v = json!({
         "processor": processor(s),
         "queued": queued, "in_open_windows": waiting, "dead": dead,
         "last_tick_ms": x.last_tick_ms.load(Ordering::Relaxed), "last_tick_took_ms": x.took_ms.load(Ordering::Relaxed),
@@ -880,7 +910,25 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         "settings": {"tick_sec": c.tick_sec, "window_ms": c.window_ms(), "group_by": c.keys.group_by, "fingerprint_by": c.keys.fingerprint_by,
             "open_level": c.open_level.as_str(), "min_count": c.min_count, "rerun_min": c.rerun_min,
             "rate_per_sec": c.rate_per_sec, "rate_burst": c.rate_burst, "queue_max": c.queue_max, "body_max_kb": c.body_max_kb},
-    }))
+    });
+    drop(q);
+    drop(db);
+    v["health"] = health::snapshot();
+    let db = st.db.lock().unwrap();
+    let mut q = db
+        .prepare("SELECT id, incident_id, rule, kind, status, ref, started_ms FROM incident_action WHERE status IN ('running','approval','queued') ORDER BY id")
+        .map_err(db_err)?;
+    v["in_flight"] = json!(q
+        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "incident_id": r.get::<_, i64>(1)?, "rule": r.get::<_, String>(2)?,
+            "kind": r.get::<_, String>(3)?, "status": r.get::<_, String>(4)?, "ref": r.get::<_, String>(5)?, "started_ms": r.get::<_, i64>(6)?})))
+        .map_err(db_err)?
+        .flatten()
+        .collect::<Vec<_>>());
+    v["settings"]["flow_max"] = json!(c.flow_max);
+    v["settings"]["ai_max"] = json!(c.ai_max);
+    v["settings"]["ai_timeout_sec"] = json!(c.ai_timeout_sec);
+    v["settings"]["ai_session_hours"] = json!(c.ai_session_hours);
+    Ok(v)
 }
 
 fn reprocess(s: &State, p: &Principal, id: Option<i64>) -> ApiResult<Value> {
@@ -908,7 +956,8 @@ fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "opened": r.get::<_, i64>(6)? == 1, "root_id": r.get::<_, i64>(7)?, "prev_id": r.get::<_, i64>(8)?,
         "rules": serde_json::from_str::<Value>(&r.get::<_, String>(9)?).unwrap_or(json!([])),
         "members": serde_json::from_str::<Value>(&r.get::<_, String>(10)?).unwrap_or(json!([])),
-        "created_ms": r.get::<_, i64>(11)?}))
+        "created_ms": r.get::<_, i64>(11)?, "state": r.get::<_, String>(12)?, "resolved_ms": r.get::<_, i64>(13)?,
+        "resolved_by": r.get::<_, String>(14)?, "resolved_note": r.get::<_, String>(15)?}))
 }
 
 /// Incidents created in `[from, to)` for ActionPage `query("incidents")`, newest first, at most
@@ -959,13 +1008,42 @@ pub fn page_rows(from: i64, to: i64, cap: usize) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
+/// A person (or token) closes or reopens an incident.
+fn set_state(s: &State, p: &Principal, id: i64, resolve: bool, note: &str) -> ApiResult<Value> {
+    p.need("incident.resolve")?;
+    let st = store()?;
+    let note: String = note.trim().chars().take(1000).collect();
+    let who = p.mcp_audit_actor();
+    let changed =
+        if resolve { lifecycle::resolve(s, st, id, &who, &note)? } else { lifecycle::reopen(s, st, id, &who, &note)? };
+    if !changed {
+        let db = st.db.lock().unwrap();
+        let cur = lifecycle::state_of(&db, id);
+        let opened: Option<i64> =
+            db.query_row("SELECT opened FROM incident WHERE id=?1", [id], |r| r.get(0)).optional().map_err(db_err)?;
+        return Err(match opened {
+            None => err(StatusCode::NOT_FOUND, "no such incident"),
+            Some(0) => err(StatusCode::CONFLICT, "this group of alerts did not open an incident"),
+            _ => err(StatusCode::CONFLICT, format!("the incident is already {}", cur["state"].as_str().unwrap_or(""))),
+        });
+    }
+    s.store.audit(
+        &p.who(),
+        if resolve { "incident.resolve" } else { "incident.reopen" },
+        &id.to_string(),
+        &note,
+        now_ms(),
+    );
+    incident_one(s, p, id)
+}
+
 fn incident_one(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
     p.need("incident.view")?;
     let st = store()?;
     let db = st.db.lock().unwrap();
     let mut v = db
         .query_row(
-            "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms FROM incident WHERE id=?1",
+            "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms, state, resolved_ms, resolved_by, resolved_note FROM incident WHERE id=?1",
             [id],
             incident_row,
         )
@@ -995,19 +1073,26 @@ pub fn spawn(s: Arc<State>) {
     let Some(st) = STORE.get() else { return };
     intake::spawn_writer();
     actions::spawn(s.clone());
+    health::spawn_watchdog(s.clone());
     let tick = std::time::Duration::from_secs(st.conf.tick_sec);
-    tokio::spawn(async move {
-        let mut t = tokio::time::interval(tick);
-        t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            t.tick().await;
-            let st2 = s.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(e) = tick_once(&st2, now_ms()) {
-                    tracing::warn!(target: "incident", error = %e, "processor tick failed");
-                }
-            })
-            .await;
+    health::supervise("processor", move || {
+        let s = s.clone();
+        async move {
+            let mut t = tokio::time::interval(tick);
+            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                t.tick().await;
+                let st2 = s.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let now = now_ms();
+                    let started = Instant::now();
+                    if let Err(e) = tick_once(&st2, now) {
+                        health::record("processor", now, started.elapsed().as_millis() as u64, 0, Some(&e.to_string()));
+                        tracing::warn!(target: "incident", error = %e, "processor tick failed");
+                    }
+                })
+                .await;
+            }
         }
     });
 }
@@ -1034,18 +1119,20 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     let setting = processor(s);
     if !setting.enabled {
         warn_waiting(st, now);
+        health::record("processor", now, 0, 0, None);
         return Ok(());
     }
     let started = Instant::now();
     let c = st.conf.clone();
     let parsed = parse_queue(st, &c)?;
-    let made = close_windows(s, st, &c, &setting, now)?;
+    let made = close_windows(s, st, &c, now)?;
     purge(st, &c, now);
     let x = stats();
     x.last_tick_ms.store(now as u64, Ordering::Relaxed);
     x.took_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     x.parsed.fetch_add(parsed, Ordering::Relaxed);
     x.incidents.fetch_add(made, Ordering::Relaxed);
+    health::record("processor", now, started.elapsed().as_millis() as u64, parsed + made, None);
     actions::wake();
     if started.elapsed().as_secs() >= c.tick_sec {
         tracing::warn!(target: "incident", took_ms = started.elapsed().as_millis() as u64, "processor tick took longer than incident.tick.sec");
@@ -1134,7 +1221,10 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
 }
 
 /// Bundles every ended window into incidents and runs the rules on them.
-fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, now: i64) -> anyhow::Result<u64> {
+/// A received alert: item id, the alert, received ms.
+type Item = (i64, Alert, i64);
+
+fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u64> {
     let w = c.window_ms();
     let windows: Vec<i64> = {
         let db = st.db.lock().unwrap();
@@ -1178,6 +1268,8 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
             let t = chrono::Local::now();
             t.hour() * 60 + t.minute()
         };
+        // A sender's resolved events close what they resolve; they do not open incidents.
+        let (resolved, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|(_, a, _)| a.status == "resolved");
         // Which bundle each received alert went into (same key rule as `bundle`).
         let item_keys: Vec<(i64, String)> = items
             .iter()
@@ -1185,12 +1277,23 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
                 (*id, if a.group_key.is_empty() { format!("solo:{}", a.fingerprint) } else { a.group_key.clone() })
             })
             .collect();
+        // A repeat of an alert (same fingerprint) in the same window is counted, not a new member.
+        let mut seen_fp: std::collections::HashSet<(String, String)> = Default::default();
+        let repeats: Vec<i64> = items
+            .iter()
+            .filter(|(_, a, _)| !seen_fp.insert((a.group_key.clone(), a.fingerprint.clone())))
+            .map(|(id, _, _)| *id)
+            .collect();
         let mut made_for: HashMap<String, i64> = HashMap::new();
+        let mut not_opened: HashMap<String, String> = HashMap::new();
         for b in bundle(items.into_iter().map(|(_, a, ms)| (a, ms)).collect()) {
             let opens = b.opens(rule_for);
+            if !opens {
+                not_opened.insert(b.group_key.clone(), why_not_opened(&b, rule_for));
+            }
             let hit: Vec<&rules::Rule> = if opens { rules::matching(&rules, &b, minute) } else { Vec::new() };
             let notify = opens && (hit.is_empty() || hit.iter().any(|r| r.actions.iter().any(|a| a.notify.is_some())));
-            let id = save_incident(st, c, &b, win, opens, &hit, setting, now)?;
+            let id = save_incident(st, c, &b, win, opens, &hit, now)?;
             made_for.insert(b.group_key.clone(), id);
             if opens {
                 made += 1;
@@ -1209,13 +1312,50 @@ fn close_windows(s: &State, st: &Store, c: &Conf, setting: &ProcessorSetting, no
             let db = st.db.lock().unwrap();
             for (item, key) in &item_keys {
                 if let Some(iid) = made_for.get(key) {
-                    db.execute("UPDATE alert_trace SET incident_id=?2 WHERE item_id=?1", params![item, iid])?;
+                    let note = match (not_opened.get(key), repeats.contains(item)) {
+                        (Some(why), _) => why.clone(),
+                        (None, true) => "repeat: the same alert again in this window, counted in the incident".into(),
+                        (None, false) => String::new(),
+                    };
+                    db.execute(
+                        "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+                        params![item, iid, note],
+                    )?;
                 }
+            }
+        }
+        // After this window's incidents exist: a firing and its resolve in one window close it too.
+        let refs: Vec<(usize, &Alert)> = resolved.iter().enumerate().map(|(i, (_, a, _))| (i, a)).collect();
+        let matched = lifecycle::apply_resolved(s, st, &refs)?;
+        {
+            let db = st.db.lock().unwrap();
+            for (i, (item, _, _)) in resolved.iter().enumerate() {
+                let hit = matched.iter().find(|(m, _)| *m == i).map(|(_, iid)| *iid);
+                let note = match hit {
+                    Some(iid) => format!("resolved: closes its alert in incident #{iid}"),
+                    None => "resolved: no open incident has this alert, nothing to close".into(),
+                };
+                db.execute(
+                    "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+                    params![item, hit.unwrap_or(0), note],
+                )?;
             }
             db.execute("UPDATE alert_item SET done=1 WHERE done=0 AND window_ms=?1", [win])?;
         }
     }
     Ok(made)
+}
+
+/// Why a bundle did not open an incident: its severity or its count.
+fn why_not_opened(b: &virca_incident::incident::Bundle, rule_for: impl Fn(&str) -> OpenRule) -> String {
+    let m = b.members.iter().max_by_key(|m| m.alert.severity);
+    let Some(m) = m else { return "below: no alerts".into() };
+    let r = rule_for(&m.alert.source);
+    if m.alert.severity < r.open_level {
+        format!("below the open level: {} < {}", m.alert.severity.as_str(), r.open_level.as_str())
+    } else {
+        format!("below min_count: {} alert(s) < {}", b.count, r.min_count)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1226,7 +1366,6 @@ fn save_incident(
     win: i64,
     opened: bool,
     hit: &[&rules::Rule],
-    setting: &ProcessorSetting,
     now: i64,
 ) -> anyhow::Result<i64> {
     let db = st.db.lock().unwrap();
@@ -1287,8 +1426,17 @@ fn save_incident(
             log("rule", "no rule matched: default notify".into());
         }
         for r in hit {
-            let acts: Vec<&str> = r.actions.iter().map(|a| a.kind()).collect();
-            log("rule", format!("{} -> {} (as {})", r.name, acts.join(", "), setting.principal));
+            // Flows and AI actions run as their own Run-as tokens.
+            let acts: Vec<String> = r
+                .actions
+                .iter()
+                .map(|a| match (a.ai_action(), a.flow_action()) {
+                    (Some(ai), _) => format!("ai (as {})", ai.run_as()),
+                    (_, Some(f)) => format!("flow {} (as {})", f.name, f.run_as()),
+                    _ => a.kind().to_string(),
+                })
+                .collect();
+            log("rule", format!("{} -> {}", r.name, acts.join(", ")));
         }
     } else {
         log("below", "below the open level or count: recorded only".into());
@@ -1443,6 +1591,8 @@ pub const MCP_TOOLS: &[&str] = &[
     "list_incidents",
     "list_alerts",
     "get_incident_record",
+    "resolve_incident",
+    "reopen_incident",
     "reprocess_dead_events",
 ];
 
@@ -1456,18 +1606,20 @@ pub fn mcp_tools() -> Vec<Value> {
         t("get_event_adapter", "One adapter definition with its YAML and versions.", json!({"name": s}), &["name"]),
         t("put_event_adapter", "Save a new version of an adapter definition (YAML; its name must match). Needs event.manage. Try it first with test_event_adapter.", json!({"name": s, "yaml": s}), &["name", "yaml"]),
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
-        t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off, principal).", json!({}), &[]),
-        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide} (the AI agent handles the incident with this guide). flow and ai run as the processor principal under its approval lines, at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
+        t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
+        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
         t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
-        t("get_incident_status", "The incident processor: on/off and principal, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
+        t("get_incident_status", "The incident pipeline: processor on/off, health of its four tasks (writer, processor, actions, ai) and watchdog warnings, in-flight actions, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
         t("list_incidents", "Incidents (alerts of one time window with the same group key), newest first: title, highest severity, count, sources, matched rules, whether it was notified, what its flow / ai actions did, chain (root/prev). Filters: from_ms, to_ms, q (host, group key or title text), source, severity (at least), opened (true hides record-only bundles). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}}), &[]),
         t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, group key, fingerprint, window, and what became of each (incident #n, below the open level, no group key, still in its window). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
+        t("resolve_incident", "Close an open incident (you checked and the problem is gone, or it needs no more work). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
+        t("reopen_incident", "Open a resolved incident again (it was closed too early). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
         t("get_incident_record", "One incident: members (alert texts are data), timeline, flow / ai actions and results, chain (prev_id, next_id) and the raw bodies still kept (event.raw.keep.days). Read only.", json!({"id": n}), &["id"]),
         t("create_event_source", "Make an event source for one monitoring system (channel: webhook, the only one now; config for webhook: {secret?} for HMAC signatures; adapter: alertmanager, grafana, whatap, generic or a custom one; overrides: rate_per_sec, rate_burst, group_by, fingerprint_by, open_level, min_count). Returns its URL and token once: give both to the person to enter in the monitoring system (WhaTap: token as a user header Authorization: Bearer <token>), do not store or repeat the token. Needs event.manage.", json!({"name": s, "adapter": s, "channel": s, "config": {"type": "object"}, "overrides": {"type": "object"}}), &["name", "adapter"]),
         t("revoke_event_source", "Revoke an event source: its channel stops taking events at once (webhook: the token is refused). Needs event.manage.", json!({"name": s}), &["name"]),
-        t("set_incident_processor", "Turn the incident processor on or off and choose the principal its rules act as (a user or mcp:<token>, e.g. an AI token with the ai-operator role). Needs incident.rules.", json!({"enabled": {"type": "boolean"}, "principal": s}), &["enabled"]),
+        t("set_incident_processor", "Turn the incident processor on or off. Rule actions run as their own run_as tokens. Needs incident.rules.", json!({"enabled": {"type": "boolean"}}), &["enabled"]),
         t("reprocess_dead_events", "Put dead events (bodies the adapter could not read event.retry.max times) back in the queue: one by id, or all when id is left out. Needs event.manage.", json!({"id": n}), &[]),
     ]
 }
@@ -1505,6 +1657,9 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
         "list_incidents" => views::list_incidents(s, p, &views::ViewQuery::from_args(a)),
         "list_alerts" => views::list_alerts(p, &views::ViewQuery::from_args(a)),
         "get_incident_record" => incident_one(s, p, a.get("id").and_then(Value::as_i64).unwrap_or(0)),
+        "resolve_incident" | "reopen_incident" => {
+            set_state(s, p, a.get("id").and_then(Value::as_i64).unwrap_or(0), name == "resolve_incident", &st("note"))
+        }
         "create_event_source" => {
             let b: NewSource =
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1594,6 +1749,13 @@ pub fn routes() -> Router<Arc<State>> {
             }),
         )
         .route("/api/incident-rules/history", get(|a: Auth| async move { rules_history(&(&a).into()).map(Json) }))
+        .route("/api/incident-action-approvals", get(|a: Auth| async move { action_approval::list(&(&a).into()).map(Json) }))
+        .route(
+            "/api/incident-action-approvals/:id/decide",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, Json(b): Json<DecideBody>| async move {
+                action_approval::decide(&s, &(&a).into(), id, b.approve, &b.note).map(Json)
+            }),
+        )
         .route(
             "/api/incident-rules/revert/:version",
             post(|AxState(s): S, a: Auth, Path(v): Path<i64>| async move { revert_rules(&s, &(&a).into(), v).map(Json) }),
@@ -1603,6 +1765,16 @@ pub fn routes() -> Router<Arc<State>> {
             put(|AxState(s): S, a: Auth, Json(b): Json<ProcessorSetting>| async move { set_processor(&s, &(&a).into(), &b).map(Json) }),
         )
         .route("/api/incident-status", get(|AxState(s): S, a: Auth| async move { status(&s, &(&a).into()).map(Json) }))
+        .route(
+            "/api/incident-pipeline/harness",
+            get(|AxState(s): S, a: Auth| async move { pipeline::harness(&s, &(&a).into()).map(Json) }),
+        )
+        .route(
+            "/api/incident-pipeline/trace",
+            get(|AxState(s): S, a: Auth, Query(q): Query<pipeline::TraceQuery>| async move {
+                pipeline::trace(&s, &(&a).into(), &q).map(Json)
+            }),
+        )
         .route(
             "/api/event-dead/reprocess",
             post(|AxState(s): S, a: Auth| async move { reprocess(&s, &(&a).into(), None).map(Json) }),
@@ -1617,6 +1789,20 @@ pub fn routes() -> Router<Arc<State>> {
         )
         .route("/api/alerts", get(|a: Auth, Query(q): Query<views::ViewQuery>| async move { views::list_alerts(&(&a).into(), &q).map(Json) }))
         .route("/api/incidents/:id", get(|AxState(s): S, a: Auth, Path(id): Path<i64>| async move { incident_one(&s, &(&a).into(), id).map(Json) }))
+        .route(
+            "/api/incidents/:id/resolve",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, b: Option<Json<Value>>| async move {
+                let note = b.as_ref().and_then(|j| j.0.get("note")).and_then(Value::as_str).unwrap_or("").to_string();
+                set_state(&s, &(&a).into(), id, true, &note).map(Json)
+            }),
+        )
+        .route(
+            "/api/incidents/:id/reopen",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, b: Option<Json<Value>>| async move {
+                let note = b.as_ref().and_then(|j| j.0.get("note")).and_then(Value::as_str).unwrap_or("").to_string();
+                set_state(&s, &(&a).into(), id, false, &note).map(Json)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -1678,7 +1864,7 @@ mod tests {
             },
         )
         .unwrap();
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
         let t0 = 1_800_000_000_000i64;
         let wt = json!({"pcode": "1", "oid": "9", "oname": "web1", "title": "CPU high", "level": "Critical", "status": "on", "metricName": "cpu"});
         let am = json!({"groupKey": "g", "commonLabels": {}, "alerts": [{"status": "firing", "labels": {"alertname": "HostDiskFull", "instance": "web1:9100"}, "annotations": {}, "startsAt": "2026-12-09T17:29:59Z", "fingerprint": "f"}]});
@@ -1873,9 +2059,125 @@ mod tests {
             },
         )
         .unwrap();
-        set_processor(s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(s, &admin, &ProcessorSetting { enabled: true }).unwrap();
+        // The token AI actions in the test rules act as (run_as: boss_ai), owned by boss.
+        // Its role has admin's permissions but runs only up to normal, the no-approval level, so the
+        // test rules need no registration approval.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin)
+                 SELECT 'boss-ai', 'tests', permissions, decide_max, 'normal', 0 FROM role_def WHERE name='admin'",
+                [],
+            )
+            .unwrap();
+        if !s.store.mcp_tokens().unwrap().iter().any(|t| t.name == "boss_ai") {
+            assert!(s.store.add_mcp_token("boss_ai", "h_boss_ai", "boss-ai", "boss", now_ms()).unwrap());
+            let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "boss_ai").unwrap().id;
+            s.store.set_token_owner(id, "boss").unwrap();
+        }
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
         put_rules(s, &admin, rules_yaml, "").unwrap();
         (admin, 1_800_000_000_000i64)
+    }
+
+    fn st_clear_ai_approvals() {
+        STORE.get().unwrap().db.lock().unwrap().execute("DELETE FROM incident_action_approval", []).unwrap();
+    }
+
+    #[test]
+    fn an_ai_action_acts_as_its_run_as_token_within_its_role_s_run_ceiling_once_approved() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "[]\n");
+        let tok = |name: &str, owner: &str| {
+            assert!(s.store.add_mcp_token(name, &format!("h_{name}"), "ai-operator", "boss", now_ms()).unwrap());
+            let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == name).unwrap().id;
+            s.store.set_token_owner(id, owner).unwrap();
+        };
+        tok("inc_ai", "boss");
+        let _ = s.store.create_user("someone", "x", "operator", 0);
+        tok("not_mine", "someone");
+        let rule = |run_as: &str| {
+            format!("- name: disk\n  when: {{}}\n  do:\n    - ai: {{guide: \"fix disk\", run_as: {run_as}}}\n")
+        };
+        let set_run_max = |role: &str, max: &str| {
+            s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?2 WHERE name=?1", [role, max]).unwrap();
+        };
+        // Run-as follows the schedule rules: your own token, or an admin-issued one with tokens.manage.
+        let e = put_rules(&s, &admin, &rule("not_mine"), "").unwrap_err();
+        assert!(e.1.contains("disk") && e.1.contains("your own MCP tokens"), "{}", e.1);
+        // No per-rule severity: the field is refused.
+        let old = "- name: d\n  when: {}\n  do:\n    - ai: {guide: g, run_as: inc_ai, ai_max_severity: minor}\n";
+        assert!(put_rules(&s, &admin, old, "").unwrap_err().1.contains("ai_max_severity"));
+
+        // The Run-as role (ai-operator) runs up to warning here, above the no-approval level:
+        // approval asked on save, the action refused until then.
+        set_run_max("ai-operator", "warning");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["rule"], "disk");
+        assert_eq!(v["approvals_requested"][0]["run_max"], "warning");
+        let st = STORE.get().unwrap();
+        let spec = r#"{"guide":"fix disk","run_as":"inc_ai"}"#;
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (9,'disk',0,'ai',?1,'g','running',0)",
+                [spec],
+            )
+            .unwrap();
+        let aid = st.db.lock().unwrap().last_insert_rowid();
+        let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
+        assert!(e.contains("waiting for approval"), "{e}");
+        let id = action_approval::list(&admin).unwrap()["approvals"][0]["id"].as_i64().unwrap();
+        // A viewer cannot decide; boss (admin, self.decide) can.
+        let viewer = Principal::for_test(&s, "vee", "viewer", false);
+        assert_eq!(action_approval::decide(&s, &viewer, id, true, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        action_approval::decide(&s, &admin, id, true, "").unwrap();
+
+        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
+        assert_eq!(p.mcp_audit_actor(), "mcp:inc_ai (incident #9, ai agent)");
+        assert_eq!(p.role, "ai-operator", "the token's role");
+        assert!(!p.has("run.approve"), "ai-operator has no approval permission: the role decides");
+        let sev = |x| crate::content::LiveSeverity::for_test(x);
+        assert!(p
+            .severity_cap("b", sev(actionbook::Severity::Warning))
+            .unwrap()
+            .unwrap()
+            .contains("incident rule disk approved up to warning"));
+        let e = p.severity_cap("b", sev(actionbook::Severity::Major)).unwrap_err();
+        assert!(e.1.contains("above the run ceiling of role ai-operator (warning)"), "{}", e.1);
+        // Acting as anyone else is refused.
+        assert!(actions::incident_run_principal(&s, aid, "boss", 9).err().unwrap().contains("principal changed"));
+
+        // The role lowered after approval: still approved, the cap shrinks.
+        set_run_max("ai-operator", "minor");
+        let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
+        assert!(p.severity_cap("b", sev(actionbook::Severity::Warning)).is_err(), "cap shrank to minor");
+        assert!(p.severity_cap("b", sev(actionbook::Severity::Minor)).is_ok());
+        // Raised above what was approved: the approval expires until a person approves again.
+        set_run_max("ai-operator", "major");
+        let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
+        assert!(e.contains("approval_expired"), "{e}");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["run_max"], "major", "asked again for the new ceiling");
+        // At or below the no-approval level nothing is asked.
+        set_run_max("ai-operator", "normal");
+        let v = put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty());
+        set_run_max("ai-operator", "minor");
+        // A look-only token (no run ceiling) is accepted: its runs only inspect, refused by its role.
+        assert!(s.store.add_mcp_token("look_ai", "h_look", "viewer", "boss", now_ms()).unwrap());
+        let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "look_ai").unwrap().id;
+        s.store.set_token_owner(id, "boss").unwrap();
+        let v = put_rules(&s, &admin, &rule("look_ai"), "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty());
+        // An AI action names the token it acts as: no silent fallback to the processor.
+        let e = put_rules(&s, &admin, "- name: d\n  when: {}\n  do:\n    - ai: {guide: \"look\"}\n", "").unwrap_err();
+        assert!(e.1.contains("run_as"), "{}", e.1);
     }
 
     #[test]
@@ -1888,29 +2190,28 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{}','g','running',0)",
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{\"guide\":\"g\",\"run_as\":\"boss_ai\"}','g','running',0)",
                 [],
             )
             .unwrap();
         let aid = st.db.lock().unwrap().last_insert_rowid();
-        let check = || actions::incident_run_principal(&s, aid, "boss", 7);
+        let check = || actions::incident_run_principal(&s, aid, "mcp:boss_ai", 7);
         assert!(check().is_ok());
 
-        set_processor(&s, &admin, &ProcessorSetting { enabled: false, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: false }).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("processor is off")));
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
 
+        // The token's owner disabled: the token cannot act.
         s.store.update_user("boss", None, None, Some(true)).unwrap();
-        assert!(check().is_err(), "a disabled principal cannot act");
+        assert!(check().is_err(), "a token whose owner is disabled cannot act");
         s.store.update_user("boss", None, None, Some(false)).unwrap();
         assert!(check().is_ok());
 
-        // The processor now acts as someone else: a run started as boss stops acting as boss.
-        let _ = s.store.create_user("boss2", "x", "admin", 0);
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss2".into() }).unwrap();
-        assert!(check().err().is_some_and(|e| e.contains("principal changed")));
-        set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: "boss".into() }).unwrap();
-        assert!(check().is_ok());
+        // A run started as boss_ai never acts as anyone else.
+        assert!(actions::incident_run_principal(&s, aid, "boss", 7)
+            .err()
+            .is_some_and(|e| e.contains("principal changed")));
 
         st.db.lock().unwrap().execute("UPDATE incident_action SET status='done' WHERE id=?1", [aid]).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("no longer running")));
@@ -1928,7 +2229,8 @@ mod tests {
     fn flow_action_runs_once_per_rerun_window_and_reports_failure() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: fix\n  when: {}\n  do:\n    - flow: {name: no_such_flow}\n");
+        let (admin, t0) =
+            fresh(&s, "- name: fix\n  when: {}\n  do:\n    - flow: {name: no_such_flow, run_as: boss_ai}\n");
         incident_at(&s, t0, "Critical");
         incident_at(&s, t0 + 120_000, "Critical");
         let rows = action_rows();
@@ -1936,7 +2238,7 @@ mod tests {
         assert_eq!(rows[0].1, "queued");
         assert_eq!(rows[1].1, "skipped");
         assert!(rows[1].2.contains("rerun window"), "{rows:?}");
-        // The action loop starts the flow as the processor's principal; a missing flow fails and says so.
+        // The action loop starts the flow as its Run-as token; a missing flow fails and says so.
         actions::pass(&s, now_ms()).unwrap();
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
@@ -1969,10 +2271,263 @@ mod tests {
         assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
     }
 
+    /// A flow action runs as its Run-as token, capped by the token role's run ceiling, with the same
+    /// registration approval as an AI action; its start is audited as the token for the incident.
+    #[test]
+    fn a_flow_action_runs_as_its_run_as_token_within_its_role_s_run_ceiling() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(&s, "[]\n");
+        st_clear_ai_approvals();
+        let src =
+            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
+        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
+        let yaml = "- name: tri\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
+        let v = put_rules(&s, &admin, yaml, "").unwrap();
+        assert!(v["approvals_requested"].as_array().unwrap().is_empty(), "run_max normal: no approval");
+        incident_at(&s, t0, "Critical");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        actions::pass(&s, now_ms()).unwrap();
+        let rows = action_rows();
+        // The tiny flow may already have finished by the time the same pass follows it.
+        assert!(matches!(rows[0].1.as_str(), "running" | "done"), "{rows:?}");
+        let rec = incident_one(&s, &admin, rows[0].0).unwrap();
+        assert!(rec["timeline"].to_string().contains("flow triage (as mcp:boss_ai)"), "{}", rec["timeline"]);
+        assert!(rec["timeline"].to_string().contains("started as mcp:boss_ai"), "{}", rec["timeline"]);
+        let actor: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT actor FROM audit_log WHERE action='incident.flow' ORDER BY id DESC LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(actor, format!("mcp:boss_ai (incident #{}, flow)", rows[0].0));
+
+        // Above the no-approval level: approval asked on save, in the same list as AI actions.
+        let set_run_max = |m: &str| {
+            s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?1 WHERE name='boss-ai'", [m]).unwrap();
+        };
+        set_run_max("major");
+        let v = put_rules(&s, &admin, yaml, "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["kind"], "flow");
+        assert_eq!(v["approvals_requested"][0]["subject"], "triage");
+        let act = action_approval::Act::flow(&rules::parse(yaml).unwrap()[0].actions[0].flow_action().unwrap());
+        let gate = || action_approval::missing(&s, &STORE.get().unwrap().db.lock().unwrap(), "tri", &act);
+        assert!(gate().unwrap().starts_with("waiting for approval: the flow triage"), "{:?}", gate());
+        let list = action_approval::list(&admin).unwrap();
+        assert_eq!(list["approvals"][0]["kind"], "flow");
+        action_approval::decide(&s, &admin, list["approvals"][0]["id"].as_i64().unwrap(), true, "").unwrap();
+        assert_eq!(gate(), None);
+        set_run_max("minor");
+        assert_eq!(gate(), None, "a lowered ceiling keeps the approval");
+        set_run_max("critical");
+        assert!(gate().unwrap().starts_with("approval_expired"), "a raised ceiling expires it");
+        set_run_max("normal");
+    }
+
+    fn pipeline_notices(s: &State) -> Vec<(String, String)> {
+        let db = s.store.db.lock().unwrap();
+        let mut q =
+            db.prepare("SELECT level, title FROM notify_event WHERE kind='incident.pipeline' ORDER BY id").unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+    }
+
+    #[test]
+    fn the_watchdog_warns_once_about_a_stalled_processor_and_says_when_it_recovered() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "[]\n");
+        health::reset_for_test();
+        let now = now_ms();
+        let tick = STORE.get().unwrap().conf.tick_sec as i64 * 1000;
+        health::record("actions", now, 1, 0, None);
+        health::record("processor", now - 4 * tick, 3, 0, None);
+        let before = pipeline_notices(&s).len();
+        assert_eq!(health::check(&s, now), vec!["processor_stalled".to_string()]);
+        assert_eq!(health::check(&s, now + 1), vec!["processor_stalled".to_string()], "still active");
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 1, "warned once: {n:?}");
+        assert_eq!(n.last().unwrap().0, "warning");
+        assert!(n.last().unwrap().1.contains("has not ticked"), "{n:?}");
+        let snap = health::snapshot();
+        assert_eq!(snap["warnings"][0]["key"], "processor_stalled");
+        // It ticks again: the warning clears with a recovered notice.
+        health::record("processor", now + 2, 3, 5, None);
+        assert!(health::check(&s, now + 3).is_empty());
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 2);
+        assert_eq!(n.last().unwrap(), &("info".to_string(), "Incident pipeline recovered".to_string()));
+        let p =
+            health::snapshot()["tasks"].as_array().unwrap().iter().find(|t| t["task"] == "processor").cloned().unwrap();
+        assert_eq!(
+            (p["runs"].clone(), p["processed"].clone(), p["history"].as_array().unwrap().len()),
+            (json!(2), json!(5), 2)
+        );
+        // The processor turned off is not a stall.
+        health::record("processor", now - 10 * tick, 0, 0, None);
+        set_processor(&s, &Principal::for_test(&s, "boss", "admin", false), &ProcessorSetting { enabled: false })
+            .unwrap();
+        assert!(!health::problems(&s, now).iter().any(|p| p.0 == "processor_stalled"));
+    }
+
+    #[test]
+    fn the_watchdog_reports_a_full_queue_a_full_writer_late_ai_and_new_dead_events() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "[]\n");
+        health::reset_for_test();
+        let now = now_ms();
+        health::record("actions", now, 1, 0, None);
+        health::record("processor", now, 1, 0, None);
+        let st = STORE.get().unwrap();
+        let fill = st.conf.queue_max * 8 / 10;
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO event_in (source, channel, received_ms, raw) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < ?1) SELECT 'wt', 'webhook', 0, x'' FROM c",
+                [fill],
+            )
+            .unwrap();
+        health::writer_fill(3500, 4096);
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms, started_ms) VALUES (5,'r',0,'ai','{}','g','running',0,1)",
+                [],
+            )
+            .unwrap();
+        let keys: Vec<String> = health::problems(&s, now).into_iter().map(|p| p.0).collect();
+        assert!(keys.contains(&"queue_full".to_string()), "{keys:?}");
+        assert!(keys.contains(&"writer_full".to_string()), "{keys:?}");
+        assert!(keys.iter().any(|k| k.starts_with("ai_late:")), "{keys:?}");
+        st.db.lock().unwrap().execute("DELETE FROM event_in", []).unwrap();
+        health::writer_fill(0, 4096);
+        st.db.lock().unwrap().execute("DELETE FROM incident_action", []).unwrap();
+        assert!(health::problems(&s, now).is_empty());
+
+        // New dead events are reported once.
+        let before = pipeline_notices(&s).len();
+        st.db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO event_in (source, channel, received_ms, raw, tries, error, dead) VALUES ('wt','webhook',1,x'',5,'bad json',1)", [])
+            .unwrap();
+        health::check(&s, now);
+        health::check(&s, now + 1);
+        let n = pipeline_notices(&s);
+        assert_eq!(n.len(), before + 1, "{n:?}");
+        assert!(n.last().unwrap().1.contains("1 new dead event"), "{n:?}");
+        st.db.lock().unwrap().execute("DELETE FROM event_in", []).unwrap();
+    }
+
+    #[test]
+    fn the_pipeline_trace_follows_an_event_to_its_incident_and_says_why_one_did_not_open() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: crit\n  when: {}\n  do: [{record: {}}]\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let (raw, iid): (i64, i64) = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT raw_id, incident_id FROM alert_trace ORDER BY item_id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let by_event =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { event: Some(raw), ..Default::default() }).unwrap();
+        let names: Vec<&str> =
+            by_event["stages"].as_array().unwrap().iter().map(|x| x["stage"].as_str().unwrap()).collect();
+        assert_eq!(names, ["received", "adapter", "grouping", "incident", "rules", "actions"], "{by_event}");
+        let st_of =
+            |v: &Value, n: &str| v["stages"].as_array().unwrap().iter().find(|x| x["stage"] == n).cloned().unwrap();
+        assert!(st_of(&by_event, "incident")["text"].as_str().unwrap().contains(&format!("incident #{iid} opened")));
+        assert!(st_of(&by_event, "rules")["text"].as_str().unwrap().contains("crit"));
+        let by_incident =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { incident: Some(iid), ..Default::default() }).unwrap();
+        assert_eq!(st_of(&by_incident, "received")["data"]["events"], json!([raw]));
+
+        // A minor alert stays below the open level: the trace says so.
+        incident_at(&s, t0 + 600_000, "Info");
+        let (raw2, item2): (i64, i64) = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT raw_id, item_id FROM alert_trace ORDER BY item_id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let below =
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { alert: Some(item2), ..Default::default() }).unwrap();
+        let inc = st_of(&below, "incident");
+        assert_eq!(inc["ok"], json!(false));
+        assert!(inc["text"].as_str().unwrap().contains("below"), "{below}");
+        assert!(st_of(&below, "adapter")["text"].as_str().unwrap().contains("below the open level"), "{below}");
+        assert_eq!(st_of(&below, "received")["data"]["id"], json!(raw2));
+        // Unknown ids and no id at all are told apart.
+        assert_eq!(
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery { event: Some(99_999), ..Default::default() })
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            pipeline::trace(&s, &admin, &pipeline::TraceQuery::default()).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        let viewer = Principal::for_test(&s, "vee", "viewer", false);
+        assert_eq!(
+            pipeline::trace(&s, &viewer, &pipeline::TraceQuery { incident: Some(iid), ..Default::default() })
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn the_pipeline_harness_shows_each_rule_action_s_run_as_ceiling_and_approval() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(
+            &s,
+            "- name: fix\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n    - notify: {}\n",
+        );
+        let h = pipeline::harness(&s, &admin).unwrap();
+        assert_eq!(h["intake"]["sources"][0]["name"], "wt");
+        assert!(h["grouping"]["open_level"].is_string() && h["actions"]["ai_max"].is_number());
+        let a = &h["rules"]["rules"][0]["actions"];
+        assert_eq!(
+            a[0],
+            json!({"kind": "flow", "subject": "triage", "run_as": "mcp:boss_ai", "role": "boss-ai", "run_max": "normal", "approval": "not needed"})
+        );
+        assert_eq!(a[1], json!({"kind": "notify"}));
+    }
+
+    /// A group key's AI session moving to another VPILOT carries the incident's timeline.
+    #[test]
+    fn a_moved_incident_session_hands_over_the_timeline() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_admin, t0) = fresh(&s, "- name: r\n  when: {}\n  do: [{record: {}}]\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let iid: i64 = st.db.lock().unwrap().query_row("SELECT MAX(id) FROM incident", [], |r| r.get(0)).unwrap();
+        let t = actions::incident_handover(st, iid);
+        assert!(t.contains("continues on another VPILOT") && t.contains("CPU high") && t.contains("- rule: r"), "{t}");
+    }
+
     /// Configures a local model (no call is made unless a test runs the job).
     fn builtin_on(s: &State) {
-        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
-        s.store.set_setting("llm.base_url", "http://127.0.0.1:9", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", "http://127.0.0.1:9", "boss", now_ms()).unwrap();
     }
 
     #[test]
@@ -1980,13 +2535,15 @@ mod tests {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let (admin, t0) =
-            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\"}\n");
+            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\", run_as: boss_ai}\n");
         builtin_on(&s);
         incident_at(&s, t0, "Critical");
-        let job = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("an AI action to claim");
-        let p = actions::incident_run_principal(&s, job.aid, "boss", job.incident_id).unwrap();
+        let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
+        let p = actions::incident_run_principal(&s, job.aid, "mcp:boss_ai", job.incident_id).unwrap();
         assert_eq!(p.incident, Some(job.incident_id));
-        assert_eq!(p.who(), "boss", "it acts as the processor's principal");
+        assert_eq!(p.who(), "mcp:boss_ai", "it acts as the rule's run_as token");
+        let card = crate::ai::context::card_for(&s, &p);
+        assert!(card.contains("Scope: incident (rule=look)"), "the card is scoped to this incident: {card}");
         let g = incident_call(&s, &p, "get_incident", &json!({})).unwrap();
         assert_eq!(g["guide"], json!("Check the CPU; restart nothing."));
         assert_eq!(g["alerts"][0]["name"], json!("CPU high"));
@@ -2002,23 +2559,138 @@ mod tests {
         .unwrap();
         assert_eq!(done["outcome"], json!("recovered"));
         assert!(
-            actions::incident_run_principal(&s, job.aid, "boss", job.incident_id).is_err(),
+            actions::incident_run_principal(&s, job.aid, "mcp:boss_ai", job.incident_id).is_err(),
             "the agent stops acting with the handling"
         );
         assert_eq!(action_rows()[0].1, "done");
-        assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none(), "nothing left to claim");
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none(), "nothing left to claim");
+    }
+
+    #[test]
+    fn the_builtin_agent_handles_an_incident_end_to_end() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_tool_calls_resp, spawn_mock_llm};
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) =
+            fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\", run_as: boss_ai}\n");
+        let (base, mock) = spawn_mock_llm(2, |turn, _head, _body| match turn {
+            0 => (
+                200,
+                provider_tool_calls_resp(
+                    Provider::OpenAi,
+                    &[("t1", "get_incident", json!({})), ("t2", "note_incident", json!({"text": "looking at top"}))],
+                    100,
+                    20,
+                ),
+            ),
+            _ => (
+                200,
+                provider_tool_calls_resp(
+                    Provider::OpenAi,
+                    &[(
+                        "t3",
+                        "complete_incident",
+                        json!({"summary": "CPU back to normal", "outcome": "recovered", "actions": [{"what": "looked"}]}),
+                    )],
+                    120,
+                    30,
+                ),
+            ),
+        });
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
+        incident_at(&s, t0, "Critical");
+        let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
+        let iid = job.incident_id;
+        tokio::runtime::Runtime::new().unwrap().block_on(actions::run_ai(&s, job));
+
+        let wire = mock.join().unwrap();
+        assert_eq!(wire.len(), 2, "two model calls");
+        let rows = action_rows();
+        assert_eq!(rows[0].1, "done", "{rows:?}");
+        assert!(rows[0].2.contains("recovered"), "{rows:?}");
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert!(rec["timeline"].to_string().contains("looking at top"), "the note is on the timeline");
+        // Every tool call and model call is audited as the run_as token acting for this incident.
+        let actor = format!("mcp:boss_ai (incident #{iid}, ai agent)");
+        let audit = s.store.audit_recent(200).unwrap();
+        for tool in ["note_incident", "complete_incident"] {
+            assert!(
+                audit.iter().any(|e| e.action == "mcp.call" && e.target == tool && e.actor == actor),
+                "{tool} audited as {actor}: {:?}",
+                audit.iter().map(|e| (&e.actor, &e.action, &e.target)).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(audit.iter().filter(|e| e.action == "ai.call" && e.actor == actor).count(), 2);
+        // VPILOT ran it: the trace and the group key's conversation are VPILOT's (VSERV keeps no trace).
+        let pilot = s.store.test_pilot.store.db.lock().unwrap();
+        let count = |db: &rusqlite::Connection, sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count(&pilot, "SELECT COUNT(*) FROM ai_turn WHERE consumer='incident'"), 2);
+        assert_eq!(count(&pilot, "SELECT COUNT(*) FROM run_checkpoint WHERE key LIKE 'inc:%'"), 1);
+        drop(pilot);
+        // The agent checked and found it recovered: the incident is closed by that run.
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert_eq!(rec["state"], "resolved", "{rec}");
+        assert_eq!(rec["resolved_by"], actor);
+    }
+
+    #[test]
+    fn the_sender_closes_an_incident_and_a_person_reopens_and_closes_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: n\n  when: {}\n  do:\n    - notify: {}\n");
+        incident_at(&s, t0, "Critical");
+        let st = STORE.get().unwrap();
+        let iid: i64 =
+            st.db.lock().unwrap().query_row("SELECT MAX(id) FROM incident WHERE opened=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(incident_one(&s, &admin, iid).unwrap()["state"], "open");
+
+        // The same alert, now resolved by its sender, in a later window: it closes the incident and
+        // opens nothing new.
+        let w = t0 + 120_000;
+        let off = json!({"pcode": "1", "oid": "9", "oname": "web1", "title": "CPU high", "level": "Critical", "status": "off", "metricName": "cpu"});
+        intake::write_batch(st, &[intake::webhook::event("wt", off.to_string().as_bytes(), w + 1000)]).unwrap();
+        tick_once(&s, w + 61_000).unwrap();
+        tick_once(&s, w + 62_000).unwrap();
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        assert_eq!(rec["state"], "resolved", "{rec}");
+        assert_eq!(rec["resolved_by"], "source:wt");
+        let opened: i64 =
+            st.db.lock().unwrap().query_row("SELECT COUNT(*) FROM incident WHERE opened=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(opened, 1, "a resolved event opens no incident");
+
+        // A person reopens it and closes it again; doing either twice is refused.
+        let rec = set_state(&s, &admin, iid, false, "still slow").unwrap();
+        assert_eq!(rec["state"], "open");
+        assert_eq!(set_state(&s, &admin, iid, false, "").unwrap_err().0, StatusCode::CONFLICT);
+        let rec = set_state(&s, &admin, iid, true, "checked by hand").unwrap();
+        assert_eq!((rec["state"].as_str(), rec["resolved_by"].as_str()), (Some("resolved"), Some("boss")));
+        assert!(rec["timeline"].to_string().contains("reopened by boss: still slow"));
+        // Without incident.resolve: refused.
+        let viewer = Principal::for_test(&s, "vic", "viewer", false);
+        assert_eq!(set_state(&s, &viewer, iid, false, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        let kinds: Vec<String> = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT kind FROM notify_event WHERE kind LIKE 'incident.re%' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(kinds, ["incident.resolved", "incident.reopened", "incident.resolved"]);
     }
 
     #[test]
     fn an_ai_action_fails_with_a_reason_without_an_ai_profile() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\"}\n");
+        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         incident_at(&s, t0, "Critical");
-        assert!(
-            actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none(),
-            "nothing runs without an AI profile"
-        );
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none(), "nothing runs without an AI profile");
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
         let tl = incident_one(&s, &admin, rows[0].0).unwrap()["timeline"].to_string();
@@ -2029,11 +2701,11 @@ mod tests {
     fn an_ai_action_fails_with_the_off_reason_while_an_admin_turned_ai_off() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\"}\n");
+        let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         builtin_on(&s);
         s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
-        assert!(actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).is_none());
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
         let tl = incident_one(&s, &admin, rows[0].0).unwrap()["timeline"].to_string();
@@ -2048,7 +2720,7 @@ mod tests {
         incident_at(&s, t0, "Critical");
         incident_at(&s, t0 + 120_000, "Warning");
         let before = action_rows().len();
-        let v = actions::preview("- name: crit\n  when: {severity: {at_least: critical}}\n  do: [{flow: {name: x}}]\n- name: rest\n  when: {}\n  do: [{record: {}}]\n").unwrap();
+        let v = actions::preview("- name: crit\n  when: {severity: {at_least: critical}}\n  do: [{flow: {name: x, run_as: boss_ai}}]\n- name: rest\n  when: {}\n  do: [{record: {}}]\n").unwrap();
         assert_eq!(v["incidents_checked"], json!(2));
         assert_eq!(v["rules"][0]["incidents"], json!(1));
         assert_eq!(v["rules"][0]["would"], json!(["flow x"]));
@@ -2150,10 +2822,10 @@ mod tests {
             .is_err());
     }
 
-    /// Incident rules and the processor keep the existence check: a disabled, expired or
+    /// Incident rule destinations keep the existence check: a disabled, expired or
     /// owner-inactive principal is accepted (it may be renewed), a revoked or unknown one is refused.
     #[test]
-    fn incident_destinations_and_processor_only_need_an_existing_principal() {
+    fn incident_destinations_only_need_an_existing_principal() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let admin = Principal::for_test(&s, "boss", "admin", false);
@@ -2185,19 +2857,11 @@ mod tests {
         ] {
             let v = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_or_else(|e| panic!("{who}: {}", e.1));
             ok_versions.push(v["version"].as_i64().unwrap());
-            set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: who.into() })
-                .unwrap_or_else(|e| panic!("processor {who}: {}", e.1));
         }
         for (kind, who) in [("mcp", "mcp:rev"), ("slack_dm", "ghost"), ("mcp", "mcp:nobody")] {
             let e = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_err();
             assert!(e.0 == StatusCode::BAD_REQUEST && e.1.contains("no user or token"), "{who}: {}", e.1);
-            let e = set_processor(&s, &admin, &ProcessorSetting { enabled: true, principal: who.into() }).unwrap_err();
-            assert!(e.0 == StatusCode::BAD_REQUEST && e.1.contains("no user or token"), "processor {who}: {}", e.1);
         }
-        // A processor that is turned off still names an existing principal.
-        let e =
-            set_processor(&s, &admin, &ProcessorSetting { enabled: false, principal: "mcp:rev".into() }).unwrap_err();
-        assert!(e.1.contains("no user or token"), "{}", e.1);
         // Reverting to a saved version runs the same check: still accepted for an inactive principal,
         // refused once the token it names is revoked.
         for v in &ok_versions {
@@ -2224,13 +2888,24 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         crate::secrets::init_for_test();
         let s = setup();
-        let (admin, t0) = fresh(
+        let (admin, t0) = fresh(&s, "[]\n");
+        // The Run-as role runs up to major here, above the no-approval level: approved once, by a person.
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
+        st_clear_ai_approvals();
+        put_rules(
             &s,
-            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\"}\n",
-        );
+            &admin,
+            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai}\n",
+            "",
+        )
+        .unwrap();
+        let pending = action_approval::list(&admin).unwrap();
+        let id = pending["approvals"][0]["id"].as_i64().expect("approval requested on save");
+        assert_eq!(pending["approvals"][0]["status"], "pending");
+        action_approval::decide(&s, &admin, id, true, "ok").unwrap();
 
-        // Register a host + actionbook requiring approval (Major > default approval_free_max=Minor)
-        // so `execute` returns `approval_id` and triggers `link_run` into `incident_log`.
+        // Register a host + an actionbook of severity major (above the default no-approval level):
+        // within the rule's cap it starts without a per-run approval, and `link_run` records it.
         let _ = s.store.put_group(
             &crate::groups::ActionGroup {
                 name: "web".into(),
@@ -2318,12 +2993,12 @@ mod tests {
             captured
         });
 
-        s.store.set_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
-        s.store.set_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
+        s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
 
         // Incident #1
         incident_at(&s, t0, "Critical");
-        let job1 = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("claim builtin job 1");
+        let job1 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 1");
         rt.block_on(actions::run_ai(&s, job1));
 
         let rows = action_rows();
@@ -2331,13 +3006,25 @@ mod tests {
         assert_eq!(rows[0].1, "done");
         let rec1 = incident_one(&s, &admin, rows[0].0).unwrap();
         let tl1 = rec1["timeline"].to_string();
-        assert!(tl1.contains("ai agent started as boss"), "expected start log: {tl1}");
-        assert!(tl1.contains("execute by the ai agent: approval_id"), "expected link_run in timeline: {tl1}");
+        assert!(tl1.contains("ai agent started as mcp:boss_ai"), "expected start log: {tl1}");
+        assert!(tl1.contains("execute by the ai agent: web1 not started"), "expected link_run in timeline: {tl1}");
+        let no_approval: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%incident rule ai_fix approved up to major%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(no_approval, 1, "the cap's rule is recorded");
 
         // Incident #2 for the same group_key (bypass rerun window by advancing created_ms of action 1)
         STORE.get().unwrap().db.lock().unwrap().execute("UPDATE incident_action SET created_ms=0", []).unwrap();
         incident_at(&s, t0 + 120_000, "Critical");
-        let job2 = actions::claim_ai(&s, &Conf::default(), "boss", now_ms()).expect("claim builtin job 2");
+        let job2 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 2");
         rt.block_on(actions::run_ai(&s, job2));
 
         let rows2 = action_rows();
@@ -2351,8 +3038,10 @@ mod tests {
         assert!(tools0.contains(&"get_incident"));
         assert!(tools0.contains(&"execute"));
         assert!(tools0.contains(&"complete_incident"));
-        assert!(!tools0.contains(&"create_function"), "TaskToolPolicy::Incident must exclude ActionAuthor tools");
-        assert!(!tools0.contains(&"get_ask"), "TaskToolPolicy::Incident must exclude Ask tools");
+        // The acting principal's role decides the rest: boss is an admin, so authoring tools are offered too.
+        assert!(tools0.contains(&"create_function"), "the role's tools, no hidden policy");
+        assert!(!tools0.contains(&"get_ask"), "Ask tools need an Ask run");
+        assert!(tools0.contains(&"approve_run"), "the admin role's decisions too: the same rules as people");
 
         let msgs2 = reqs[2]["messages"].as_array().unwrap();
         assert!(msgs2.len() >= 6, "expected continued group_key history in Incident #2, got {} msgs", msgs2.len());

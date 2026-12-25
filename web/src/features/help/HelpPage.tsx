@@ -55,7 +55,7 @@ interface ReferenceTopicResponse {
   text?: string;
   builtins?: BuiltinDoc[];
   role_names?: string[];
-  role_info?: Array<{ name: string; description: string; decide_max: string; builtin: boolean }>;
+  role_info?: Array<{ name: string; description: string; decide_max: string; run_max?: string; builtin: boolean }>;
   roles?: Array<Record<string, string>>;
   approval?: {
     free_max: string;
@@ -80,7 +80,7 @@ const HELP_SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [str
   [
     "Use",
     [
-      ["ask", "Ask and the AI runner"],
+      ["ask", "Ask and VPILOT"],
       ["vgent", "VGENT on hosts: runs and settings"],
     ],
   ],
@@ -445,6 +445,18 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               .
             </li>
             <li>
+              See who changed which setting, from what to what, in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("settings/history")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Settings → Settings history
+              </button>{" "}
+              (settings, VPILOT instances, users, MCP tokens and roles, old to new; secret values only as changed). It is a view
+              of the Audit Log, and each change links to its Audit Log entry.
+            </li>
+            <li>
               Review runs in{" "}
               <button
                 type="button"
@@ -633,14 +645,106 @@ function HowItWorksView() {
 function AskHelpView() {
   return (
     <>
-      <HelpHeader title="Ask and the AI runner" />
+      <HelpHeader title="Ask and VPILOT" />
       <div className="virca-stack text-xs text-[var(--text-secondary)]">
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Overview</h3>
         <p className="m-0">
           Ask takes requests from outside VIRCA (Slack <code className="font-mono">/virca ask</code>, webhooks, or the
-          Ask page) and lets an AI handle them with the requester's permissions. VSERV calls the AI API of the
-          profile routed for Ask requests (Settings → AI); without one, new requests are refused with
-          "ai not configured".
+          Ask page) and lets an AI handle them with the requester's permissions. VPILOT, which ships
+          with VSERV, calls the AI API of the profile routed for Ask requests (VPILOT console → AI settings) and acts through
+          VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
+          "ai not configured", and without a running VPILOT with "ai unavailable".
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI harness is VIRCA's</h3>
+        <p className="m-0">
+          The system prompts (built-in prompts plus your overlays), the tools each kind of run may use and the
+          first-turn context card belong to VIRCA, not to the AI agent. Settings → AI harness shows them: run kinds,
+          built-in prompts, overlay editing with history, diffs and revert, the composed prompt and its hash, each
+          what each kind of run may do and the context card. Any agent, VPILOT today or another one later, receives them
+          only over MCP (prompts/get with the prompt VIRCA names, the run token's role, get_context_card). A trace's prompt hash opens
+          the AI harness page, which tells which overlay versions produced it.
+          Each built-in prompt says where it is used: the screens and entry points (with links), its VPILOT route and
+          the overlays added to it; LLM calls that use no harness prompt (ai_ask and ai_struct in ActionBooks and
+          ActionFlows) are listed apart.
+        </p>
+        <p className="m-0">
+          In the overlay editor, Ask AI drafts or revises an overlay from what you ask, or reviews your draft for conflicts
+          with the built-in prompts, vague or unsafe wording, prompt-injection risks and rules that belong in a role
+          instead. Its proposal shows as a diff; Apply only fills the editor, and you still save a new version with a note.
+          It needs settings.manage, counts against the daily AI budget (Usage: harness), and uses its own built-in prompt,
+          which no overlay or site policy changes.
+        </p>
+        <p className="m-0">
+          In the report template (ActionPage) editor, Ask AI drafts or revises a page from what you ask, explains what it
+          does or why it fails, or fixes the last validation error. It only uses the query sources you may read, and
+          VIRCA validates its proposal before you see it (valid ✓ or the errors). Apply only fills the editor; you still
+          validate, run and save. It needs page.write and counts against the daily AI budget (Usage: page).
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">VPILOT instances and the AI switch</h3>
+        <p className="m-0">
+          Settings → VPILOT instances (admins, <code className="font-mono">vpilot.manage</code>) lists where VIRCA sends AI work:
+          each runner's address, its certificate trust (pinned on first contact, or a CA file), whether its shared secret is
+          set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
+          more capacity or as a spare. A conversation (a chat thread, an Ask, an incident's AI session) stays on the VPILOT
+          that started it; only when that one is off or down does it move to another, carrying what VIRCA knows of it, and a
+          moved chat says so. The page shows each VPILOT's sticky sessions. Each VPILOT has an On/Off switch. Turning it off has the same effect as removing it: no new AI work goes to it, and its conversations move to another enabled VPILOT on their next message, with their context handed over. Its address, secret and pinned certificate are kept, so turning it on again needs nothing else. The first VPILOT, <code className="font-mono">local</code>, comes from this home's
+          VPILOT. The AI (LLM) switch at the top of the same page turns off the LLM calls VIRCA makes itself: Asks, AI schedules,
+          incident AI actions, AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the
+          editors are refused without contacting any VPILOT until it is turned on again. MCP stays on: AI clients with an MCP
+          token keep working under their token's role; revoke or disable tokens on the MCP page to stop them.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
+        <p className="m-0">
+          AI settings are VPILOT's, and VPILOT shows them on its own screens: the VPILOT console, at{" "}
+          <code className="font-mono">/pilot/</code> under this address (the "VPILOT console" link in the sidebar,
+          for people with <code className="font-mono">pilot.view</code>), in its own tab; Close shuts it. AI settings: the provider, model and API key (encrypted in <code className="font-mono">pilot-data/pilot.db</code>,
+          shown only as its last four characters), profiles and routes, budgets and limits with today's usage, the
+          Ask wait timeout and how long traces are kept. Traces: every AI run with its turns, tool calls, tokens and
+          cost; an Ask's "View trace" link opens its runs there. It also shows Health (the first screen: version, VSERV reachability, certificate expiry, provider tests),
+          Usage (daily tokens and cost by model, kind and requester, and today's usage against every budget, so an
+          exhausted schedule share is plain to see), Runs (what is running now, live), Settings history (who
+          changed which setting, old to new, API keys only as changed) and Audit Log (every change and event this VPILOT
+          recorded; Settings history is a view of it, as in VIRCA). Admins (<code className="font-mono">pilot.manage</code>)
+          also get DB Explorer, a read-only view of VPILOT's own database with every secret masked, and VPILOT Log,
+          its program log with level and text filters, a day picker and Follow for new lines.
+        </p>
+        <p className="m-0">
+          You still sign in only to VSERV: it checks your session and permissions and forwards the console to
+          VPILOT, so keys never pass through VSERV and VPILOT is never opened directly.{" "}
+          <code className="font-mono">pilot.view</code> (admin, ai-setup) may look;{" "}
+          <code className="font-mono">pilot.manage</code> (admin) may change settings. Changes are recorded in
+          VPILOT with your name and in VSERV's audit log as <code className="font-mono">pilot.setting</code> (key
+          names only). With several VPILOTs, each has its own settings; <code className="font-mono">/pilot/1/</code>{" "}
+          opens the second. Check VPILOT with <code className="font-mono">bin/virca.sh status vpilot</code>.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">AI schedules (watchers)</h3>
+        <p className="m-0">
+          A schedule runs either an ActionBook/ActionFlow (VSERV runs it) or a prompt (an Ask that VPILOT runs). A
+          prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
+          recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
+          source, so they join incidents. A prompt schedule runs as an MCP token you own (or an admin-issued one, with
+          tokens.manage), and that token's role decides everything: the AI may run existing ActionBooks/ActionFlows up to
+          the role's run ceiling ("Runs up to" on the Roles page) without asking each time, and anything above is refused;
+          a role that cannot run only inspects. When the ceiling is above the approval-free level the schedule needs
+          approval once; raising the role's ceiling later asks again, lowering it keeps the approval. The same applies to
+          incident AI actions, and the run ceiling applies to people too: a run above your role's ceiling is refused.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Rule actions and the Incident pipeline page</h3>
+        <p className="m-0">
+          A rule's flow and AI actions each name a Run-as MCP token (<code className="font-mono">run_as</code>); that token's
+          role decides what they may do and its run ceiling caps what they start. Operations → Incident pipeline shows the
+          four background tasks (queue writer, processor tick, actions loop, AI starts) with their health, dead events to
+          reprocess, the effective settings of every stage, and a trace that follows one event, alert or incident to the
+          incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}
+          <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
+          again when it recovers.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
+        <p className="m-0">
+          An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}
+          (Resolve on the incident page), by a check that found it resolved (the AI agent's outcome{" "}
+          <code className="font-mono">recovered</code>, or a rule's ActionFlow ending with{" "}
+          <code className="font-mono">resolved: true</code>), or by its sender's resolved events. It can be reopened.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
         <p className="m-0">
@@ -894,6 +998,7 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
               <tr>
                 <th>Role</th>
                 <th>Decides up to</th>
+                <th>Runs up to</th>
                 <th>Description</th>
               </tr>
             </thead>
@@ -908,6 +1013,13 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
                     <td>
                       {info?.decide_max ? (
                         <SeverityPill severity={info.decide_max} />
+                      ) : (
+                        <span className="text-[var(--text-muted)]">nothing</span>
+                      )}
+                    </td>
+                    <td>
+                      {info?.run_max ? (
+                        <SeverityPill severity={info.run_max} />
                       ) : (
                         <span className="text-[var(--text-muted)]">nothing</span>
                       )}

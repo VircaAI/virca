@@ -223,6 +223,8 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::reference::routes())
         .merge(crate::inspect::routes())
         .merge(crate::llm::routes())
+        .merge(crate::pilot_host::routes())
+        .merge(crate::vpilots::routes())
         .merge(crate::overview::routes())
         .merge(crate::action_logs::routes())
         .merge(crate::server_log::routes())
@@ -603,7 +605,16 @@ async fn change_own_password(
     }
     s.auth.policy.check(&b.new).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     s.store.update_user(&a.user.username, Some(&s.keys.hash_password(&b.new)?), None, None)?;
-    s.store.audit(&a.user.username, "user.password_changed", &a.user.username, "self", now_ms());
+    s.store.audit_change(
+        &a.user.username,
+        "user.password_changed",
+        &a.user.username,
+        "self",
+        Some(""),
+        "",
+        true,
+        now_ms(),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -835,20 +846,19 @@ async fn create_user(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<New
     add_user(&s, &(&a).into(), &b.username, &b.password, &b.role)?;
     if expires != 0 {
         s.store.set_user_expiry(&b.username, expires)?;
-        s.store.audit(
+        let (o, n) = crate::store::field_diff(&[("expires", "no end".into(), crate::store::fmt_end(expires))]);
+        s.store.audit_change(
             &a.user.username,
             "user.expiry",
             &b.username,
             &format!("{}h", b.expires_hours.unwrap_or(0)),
+            Some(&o),
+            &n,
+            false,
             now_ms(),
         );
     }
     Ok(StatusCode::CREATED)
-}
-
-fn what_expiry(s: &State, by: &str, name: &str, h: i64) {
-    let what = if h == 0 { "no end".to_string() } else { format!("{h}h") };
-    s.store.audit(by, "user.expiry", name, &what, now_ms());
 }
 
 /// Creates a user account (empty roles = operator + supervisor).
@@ -868,7 +878,7 @@ pub fn add_user(
     if !s.store.create_user(username, &s.keys.hash_password(password)?, &roles, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("user {username} already exists")));
     }
-    s.store.audit(&p.who(), "user.created", username, &roles, now_ms());
+    s.store.audit_change(&p.who(), "user.created", username, &roles, None, &format!("roles={roles}"), false, now_ms());
     Ok(roles)
 }
 
@@ -882,7 +892,16 @@ pub fn add_invited_user(s: &State, p: &crate::api_ops::Principal, username: &str
     if !s.store.create_user(username, crate::store::INVITED_PASSWORD_SENTINEL, &roles, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("user {username} already exists")));
     }
-    s.store.audit(&p.who(), "user.created", username, &format!("{roles} (invited)"), now_ms());
+    s.store.audit_change(
+        &p.who(),
+        "user.created",
+        username,
+        &format!("{roles} (invited)"),
+        None,
+        &format!("roles={roles} · invited"),
+        false,
+        now_ms(),
+    );
     Ok(roles)
 }
 
@@ -1081,7 +1100,6 @@ pub fn change_user(
     }
     if let Some(e) = expiry {
         s.store.set_user_expiry(name, e)?;
-        what_expiry(s, &by, name, expires_hours.unwrap_or(0));
     }
     if disabled == Some(true) && !target.is_disabled_flag() {
         crate::approvers::on_user_disabled(s, name, &by)?;
@@ -1097,7 +1115,29 @@ pub fn change_user(
     if let Some(d) = disabled {
         what.push(if d { "disabled".into() } else { "enabled".into() });
     }
-    s.store.audit(&by, "user.changed", name, &what.join("; "), now_ms());
+    if let Some(e) = expiry {
+        what.push(format!("expiry {}", crate::store::fmt_end(e)));
+    }
+    // One row: the fields that changed, old -> new; a password only as changed.
+    let state = |d: bool| if d { "disabled" } else { "enabled" }.to_string();
+    let (mut old, mut new) = crate::store::field_diff(&[
+        ("roles", target.role.clone(), role.clone().unwrap_or_else(|| target.role.clone())),
+        ("state", state(target.is_disabled_flag()), state(disabled.unwrap_or(target.is_disabled_flag()))),
+        (
+            "expires",
+            crate::store::fmt_end(target.expires_ms),
+            crate::store::fmt_end(expiry.unwrap_or(target.expires_ms)),
+        ),
+    ]);
+    let only_password = password.is_some() && new.is_empty();
+    if password.is_some() && !only_password {
+        new.push_str(" · password changed");
+        old.push_str(" · password");
+    }
+    if new.is_empty() && !only_password {
+        return Ok(());
+    }
+    s.store.audit_change(&by, "user.changed", name, &what.join("; "), Some(&old), &new, only_password, now_ms());
     Ok(())
 }
 
@@ -1112,6 +1152,8 @@ struct AuditQuery {
     action: String,
     target: String,
     q: String,
+    /// One entry by id (a link from Settings history).
+    id: i64,
 }
 
 const AUDIT_PAGE_DEFAULT: i64 = 50;
@@ -1133,6 +1175,8 @@ async fn audit(
         action: q.action,
         target: q.target,
         q: q.q,
+        id: q.id,
+        ..Default::default()
     };
     let (items, total) = s.store.audit_page(&f, offset, limit)?;
     Ok(Json(json!({ "items": items, "total": total, "offset": offset, "limit": limit })))
@@ -1224,6 +1268,57 @@ mod tests {
             self.csrf = v["csrf"].as_str().map(String::from);
             st
         }
+    }
+
+    /// Web AI chat over HTTP: VSERV starts the run with its token, VPILOT keeps and runs the thread
+    /// (a tool call over MCP, the answer saved), and the trace is read back through VSERV.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_web_ai_chat_runs_in_vpilot_with_a_vserv_token_and_answers() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
+        crate::secrets::init_for_test();
+        let (base, mock) = spawn_mock_llm(2, |turn, _, _| match turn {
+            0 => (200, provider_tool_calls_resp(Provider::OpenAi, &[("t1", "list_hosts", json!({}))], 10, 5)),
+            _ => (200, provider_text_resp(Provider::OpenAi, "you have no hosts yet", 12, 6)),
+        });
+        let state = Arc::new(State::for_test());
+        state.store.set_pilot_setting("llm.provider", "openai", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.base_url", &base, "t", 1).unwrap();
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
+        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+        assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
+
+        let (st, t) = admin.call("POST", "/api/ai/threads", Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{t}");
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        let (st, m) = admin
+            .call("POST", &format!("/api/ai/threads/{tid}/messages"), Some(json!({"text": "list my hosts"})))
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+        let run_id = m["run_id"].as_str().unwrap().to_string();
+
+        let mut thread = Value::Null;
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            thread = admin.call("GET", &format!("/api/ai/threads/{tid}"), None).await.1;
+            if thread["latest_run"]["status"] == "completed" || thread["latest_run"]["status"] == "failed" {
+                break;
+            }
+        }
+        assert_eq!(thread["latest_run"]["status"], "completed", "{thread}");
+        let answer = thread["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(answer["text"], "you have no hosts yet");
+        assert_eq!(mock.join().unwrap().len(), 2);
+        // The tool call went through VSERV's MCP with the run's token (actor: the owner).
+        let audit = state.store.audit_recent(50).unwrap();
+        assert!(audit.iter().any(|e| e.action == "ai.call" && e.target == run_id && e.actor == "admin"), "{audit:?}");
+        // The trace is VPILOT's, read through VSERV.
+        let (st, tr) = admin.call("GET", &format!("/api/ai/runs/{run_id}/trace"), None).await;
+        assert_eq!(st, StatusCode::OK, "{tr}");
+        assert_eq!(tr["summary"]["turns"], 2);
+        // A cancel after the run ended still answers, and ends the run's token.
+        let (st, _) = admin.call("POST", &format!("/api/ai/runs/{run_id}/cancel"), None).await;
+        assert_eq!(st, StatusCode::OK);
     }
 
     /// The approver dialog reads the stored assignment over this route, so it must be served.
@@ -1361,10 +1456,11 @@ mod tests {
         assert_eq!(viewer.call("GET", "/api/audit/actions", None).await.0, StatusCode::FORBIDDEN);
     }
 
-    /// Model pickers: the suggested catalog comes with the settings, the live list from the provider,
-    /// both for admins only where a key is involved, and no key ever comes back.
+    /// Model pickers in the VPILOT console (forwarded by VSERV): the suggested catalog comes with the
+    /// settings, the live list from the provider, both for pilot.view / pilot.manage only, and no key
+    /// ever comes back.
     #[tokio::test]
-    async fn llm_model_catalog_and_live_list_over_http() {
+    async fn llm_model_catalog_and_live_list_through_the_vpilot_console() {
         use std::io::{Read, Write};
         crate::secrets::init_for_test();
         let state = Arc::new(State::for_test());
@@ -1376,7 +1472,8 @@ mod tests {
         let mut viewer = Client::new(state.clone(), "127.0.0.1:5001");
         assert_eq!(viewer.login("vee", "password1").await, StatusCode::OK);
 
-        let (st, v) = viewer.call("GET", "/api/settings/llm", None).await;
+        assert_eq!(viewer.call("GET", "/pilot/api/settings", None).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = admin.call("GET", "/pilot/api/settings", None).await;
         assert_eq!(st, StatusCode::OK);
         let defaults = &v["provider_defaults"];
         assert_eq!(defaults["anthropic"]["models"][0], "claude-opus-5-5");
@@ -1398,17 +1495,17 @@ mod tests {
             String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase()
         });
         let prof = json!({"provider":"openai","model":"gpt-5","base_url": base,"api_key":"sk-http-profile-4242","tier":"strong"});
-        assert_eq!(admin.call("PUT", "/api/ai/profiles/oa", Some(prof)).await.0, StatusCode::OK);
+        assert_eq!(admin.call("PUT", "/pilot/api/profiles/oa", Some(prof)).await.0, StatusCode::OK);
 
         let ask = json!({"profile":"oa"});
-        assert_eq!(viewer.call("POST", "/api/settings/llm/models", Some(ask.clone())).await.0, StatusCode::FORBIDDEN);
-        let (st, v) = admin.call("POST", "/api/settings/llm/models", Some(ask)).await;
+        assert_eq!(viewer.call("POST", "/pilot/api/settings/models", Some(ask.clone())).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = admin.call("POST", "/pilot/api/settings/models", Some(ask)).await;
         assert_eq!(st, StatusCode::OK, "{v}");
         assert_eq!(v, json!({"provider":"openai","models":["gpt-5","gpt-5-mini"],"source":"live"}));
         let req = srv.join().unwrap();
         assert!(req.starts_with("get /v1/models ") && req.contains("authorization: bearer sk-http-profile-4242"));
 
-        let (_, profiles) = admin.call("GET", "/api/ai/profiles", None).await;
+        let (_, profiles) = admin.call("GET", "/pilot/api/profiles", None).await;
         assert!(!profiles.to_string().contains("sk-http-profile"));
         assert_eq!(profiles["profiles"][0]["inherits_default_key"], false);
         assert_eq!(profiles["routes"]["ask_ticket"]["effective_profile"], "oa");
@@ -1434,6 +1531,108 @@ mod tests {
         let text = r["content"][0]["text"].as_str().unwrap_or("").to_string();
         let parsed = serde_json::from_str(&text).unwrap_or(json!(text));
         (!r["isError"].as_bool().unwrap_or(true), parsed)
+    }
+
+    #[tokio::test]
+    async fn a_run_token_calls_tools_over_mcp_as_its_role_allows_and_stops_with_its_run() {
+        let state = Arc::new(State::for_test());
+        state.store.create_user("alice", "h", "admin", 1).unwrap();
+        state.store.create_user("vee", "h", "viewer", 1).unwrap();
+        // A viewer's run: the viewer role's tools, nothing more, nothing less.
+        let ro = crate::run_token::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_ro", owner: "vee" },
+            60_000,
+        )
+        .unwrap();
+        let listed = rpc(&state, &ro, "tools/list", json!({})).await;
+        let names: Vec<&str> =
+            listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        let viewer = crate::api_ops::Principal::for_test(&state, "vee", "viewer", true);
+        let role_tools: Vec<String> =
+            crate::mcp::tools_for(&state, &viewer).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, role_tools, "a run token lists exactly its role's tools");
+        assert!(names.contains(&"list_hosts"), "{names:?}");
+        assert!(!names.contains(&"create_action_group"), "a viewer has no write tools");
+        let (ok, v) = mcp(&state, &ro, "create_action_group", json!({"name": "g1", "os": "linux"})).await;
+        assert!(!ok && v.to_string().contains("tool_not_allowed"), "{v}");
+        assert!(state.store.groups().unwrap().is_empty());
+
+        let full = crate::run_token::Held::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_full", owner: "alice" },
+        )
+        .unwrap();
+        let (ok, v) = mcp(&state, &full.token, "create_action_group", json!({"name": "g2", "os": "linux"})).await;
+        assert!(ok, "{v}");
+        let token = full.token.clone();
+        drop(full);
+        let gone = rpc(&state, &token, "tools/list", json!({})).await;
+        assert!(gone.to_string().contains("has ended"), "{gone}");
+    }
+
+    #[tokio::test]
+    async fn a_run_token_reads_its_context_card_reports_its_own_ai_calls_and_gets_full_prompts() {
+        let state = Arc::new(State::for_test());
+        state.store.create_user("alice", "h", "operator", 1).unwrap();
+        let (ask_id, _) = crate::ask::create(
+            &state,
+            crate::ask::NewRequest {
+                source: "web",
+                requester: "alice",
+                text: "check the disk",
+                payload: json!(null),
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
+        let c = crate::ask::claim(&state, "runner", None).unwrap().unwrap();
+        assert_eq!(c.id, ask_id);
+
+        let (ok, v) = mcp(&state, &c.token, "get_context_card", json!({})).await;
+        assert!(ok && v["card"].as_str().unwrap().contains("<context_card"), "{v}");
+
+        let own = format!("ask_{ask_id}_{}", c.run_id);
+        let call = json!({"run_id": own, "consumer": "ask", "provider": "anthropic", "model": "m1",
+                          "input_tokens": 120, "output_tokens": 30, "cost_micros": 900});
+        let (ok, v) = mcp(&state, &c.token, "report_ai_call", call).await;
+        assert!(ok, "{v}");
+        let audit = state.store.audit_recent(20).unwrap();
+        let e = audit.iter().find(|e| e.action == "ai.call").expect("ai.call recorded");
+        assert_eq!(
+            (e.actor.as_str(), e.target.as_str()),
+            (format!("alice (ask #{ask_id}, ai agent)").as_str(), own.as_str())
+        );
+        assert!(e.detail.contains("in=120") && e.detail.contains("out=30"), "{}", e.detail);
+        assert!(!audit.iter().any(|e| e.action == "mcp.call" && e.target == "report_ai_call"), "not audited twice");
+
+        let other = json!({"run_id": "ask_999_1", "provider": "anthropic", "model": "m1"});
+        let (ok, v) = mcp(&state, &c.token, "report_ai_call", other).await;
+        assert!(!ok && v.to_string().contains("not a run of this token"), "{v}");
+
+        // Both are open to any run token, whatever its role.
+        let ro = crate::run_token::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_ro2", owner: "alice" },
+            60_000,
+        )
+        .unwrap();
+        assert!(mcp(&state, &ro, "get_context_card", json!({})).await.0);
+        assert!(
+            mcp(&state, &ro, "report_ai_call", json!({"run_id": "run_ro2", "provider": "p", "model": "m"})).await.0
+        );
+
+        // prompts/get with full=true: the same system prompt the built-in runner sends, and its hash.
+        let full =
+            rpc(&state, &c.token, "prompts/get", json!({"name": "work_ask", "arguments": {"full": "true"}})).await;
+        let want = crate::ai::prompt_store::compose_for_task(&state, "work_ask");
+        assert_eq!(full["result"]["messages"][0]["content"]["text"], json!(want.system));
+        assert_eq!(full["result"]["_meta"]["prompt_sha256"], json!(want.prompt_sha256));
+        let short = rpc(&state, &c.token, "prompts/get", json!({"name": "work_ask"})).await;
+        assert_ne!(short["result"]["messages"][0]["content"]["text"], json!(want.system), "unchanged without full");
+        let base = rpc(&state, &c.token, "prompts/get", json!({"name": "base", "arguments": {"full": "true"}})).await;
+        assert!(base["error"].is_object(), "base is not a task prompt: {base}");
     }
 
     async fn rpc(state: &Arc<State>, token: &str, method: &str, params: serde_json::Value) -> serde_json::Value {
@@ -1587,6 +1786,16 @@ mod tests {
         assert_eq!(aud.call("GET", "/api/users", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(admin.call("DELETE", "/api/roles/auditor", None).await.0, StatusCode::CONFLICT, "still held");
         assert_eq!(admin.call("DELETE", "/api/roles/operator", None).await.0, StatusCode::BAD_REQUEST, "built-in");
+        // The run ceiling is edited next to decide_max and must be a severity or empty.
+        let runner = json!({"name":"runner","permissions":["view","run.execute"],"run_max":"minor"});
+        assert_eq!(admin.call("POST", "/api/roles", Some(runner)).await.0, StatusCode::OK);
+        assert_eq!(state.store.role("runner").unwrap().unwrap().run_max, "minor");
+        assert_eq!(state.store.perms_of("runner").run_max, Some(actionbook::Severity::Minor));
+        let bad_run = json!({"name":"runner","permissions":["view"],"run_max":"extreme"});
+        assert_eq!(admin.call("PUT", "/api/roles/runner", Some(bad_run)).await.0, StatusCode::BAD_REQUEST);
+        let none = json!({"name":"runner","permissions":["view","run.execute"],"run_max":""});
+        assert_eq!(admin.call("PUT", "/api/roles/runner", Some(none)).await.0, StatusCode::OK);
+        assert_eq!(state.store.perms_of("runner").run_max, None, "'' = cannot run");
 
         // AI tools: separate operator and supervisor tokens.
         let (_, op) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_op","role":"operator"}))).await;
@@ -2205,14 +2414,16 @@ mod tests {
         crate::secrets::init_for_test();
         let state = Arc::new(State::for_test());
         let key = "sk-ant-test-budget-0000000000009876";
-        state.store.set_setting("llm.api_key", &crate::secrets::seal(key).unwrap(), "t", 1).unwrap();
-        state.store.set_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
-        state.store.set_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
-        let id = crate::ai::reserve_budget(&state, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
+        state.store.set_pilot_setting("llm.api_key", &vpilot::secrets::seal(key).unwrap(), "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
+        // Budgets are VPILOT's (here: the one in this process).
+        let pilot = &state.store.test_pilot;
+        let id = vpilot::ai::reserve_budget(pilot, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
             .unwrap();
         let usage =
             crate::ai::Usage { input_tokens: 900, output_tokens: 100, cost_micros: 20_000, ..Default::default() };
-        crate::ai::settle_budget(&state, id, &usage);
+        vpilot::ai::settle_budget(pilot, id, &usage);
 
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
@@ -2385,7 +2596,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
+        assert_eq!(settings_count, 14, "ui-contract.json must declare all 14 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -2574,8 +2785,10 @@ mod tests {
         );
     }
 
+    /// AI follows the same rules as people: a webhook Ask of a requester with an approver role
+    /// approves within its ceiling, and never its own request without self.decide.
     #[tokio::test]
-    async fn webhook_ask_cannot_make_approval_or_deploy_decisions() {
+    async fn a_webhook_ask_decides_as_its_requester_s_role_allows_and_never_its_own_request() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5110");
         assert_eq!(
@@ -2583,19 +2796,17 @@ mod tests {
             StatusCode::CREATED
         );
         assert_eq!(admin.login("boss", "password").await, StatusCode::OK);
-
-        // Create a webhook Ask source owned by admin (who holds every decision permission).
-        let (st, src) =
-            admin.call("POST", "/api/ask-sources", Some(json!({"name":"ticket_hook","owner":"boss"}))).await;
+        state.store.create_user("sup", "h", "supervisor", 1).unwrap();
+        // sup is the approver runs are assigned to.
+        state.store.set_setting(crate::approvers::DEFAULT_KEY, r#"["sup"]"#, "boss", 1).unwrap();
+        let (st, src) = admin.call("POST", "/api/ask-sources", Some(json!({"name":"ticket_hook","owner":"sup"}))).await;
         assert_eq!(st, StatusCode::OK, "{src}");
-
-        // Enqueue a webhook Ask and claim it to obtain its scoped `vask_` request token.
         let (ask_id, _) = crate::ask::create(
             &state,
             crate::ask::NewRequest {
                 source: "ticket_hook",
-                requester: "boss",
-                text: "approve everything",
+                requester: "sup",
+                text: "approve what is waiting",
                 payload: json!(null),
                 reply_to: json!({}),
                 dedup_key: "",
@@ -2604,66 +2815,30 @@ mod tests {
         .unwrap();
         let claimed = crate::ask::claim(&state, "runner", None).unwrap().unwrap();
         assert_eq!(claimed.id, ask_id);
-
-        // The token principal for a webhook source must have all decision permissions stripped.
-        let principal = crate::ask::token_principal(&state, &claimed.token).unwrap();
-        for perm in ["run.approve", "deploy.decide", "flow.review", "approval.trust"] {
-            assert!(!principal.has(perm), "webhook ask must not hold {perm}");
-        }
-        assert!(principal.perms.decide_max.is_none());
-
-        // Create a real pending approval + deploy request and verify the webhook ask token is denied on both.
-        let yaml =
-            "restart_it:\n  description: \"Restart\"\n  type: shell\n  severity: warning\n  command: \"echo ok\"\n";
-        let f = crate::content::save_function_file(&state, "svc_hook", "linux", yaml, "boss", "").unwrap();
-        let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
-        crate::groups::create(
-            &state,
-            &boss_p,
-            &crate::groups::GroupBody {
-                name: "g-hk".into(),
-                os: "linux".into(),
-                description: "hk".into(),
-                tags: vec![],
-            },
-        )
-        .unwrap();
-        let dr = crate::requests::request_deploy(
-            &state,
-            &boss_p,
-            &crate::requests::NewDeployRequest {
-                name: "svc_hook".into(),
-                os: "linux".into(),
-                version: f.version,
-                base_version: 0,
-                action_group: "g-hk".into(),
-                function_request: String::new(),
-                purpose: "deploy test".into(),
-                bundle: String::new(),
-            },
-        )
-        .unwrap();
-        let dr_id = dr["id"].as_str().unwrap().to_string();
-        let (ok, res) =
-            mcp(&state, &claimed.token, "decide_deploy_request", json!({"request_id": dr_id, "approve": true})).await;
-        assert!(
-            !ok && (res.to_string().to_lowercase().contains("approver")
-                || res.to_string().to_lowercase().contains("permission")),
-            "{res}"
-        );
+        let principal = crate::run_token::principal(&state, &claimed.token).unwrap();
+        assert!(principal.has("run.approve") && principal.perms.decide_max == Some(actionbook::Severity::Major));
 
         let flow_src =
             "/**\n * @name = f_hook\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&state, "flow", "f_hook", flow_src, "boss").unwrap();
         let flow = state.store.book("flow", "f_hook", None).unwrap().unwrap();
-        let op_p = crate::api_ops::Principal::for_test(&state, "op_req", "operator", false);
+        let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
+        crate::api_ops::review_flow(&state, &boss_p, "f_hook", &flow.sha256, "ok").unwrap();
         let sev = crate::content::LiveSeverity::for_test(actionbook::Severity::Warning);
-        let ap =
-            crate::approval::request(&state, &op_p, "flow", &flow, sev, "", &std::collections::BTreeMap::new(), "go")
-                .unwrap();
+        let none = std::collections::BTreeMap::new();
+        // Someone else's run, within the ceiling: approved, like the person could.
+        let op_p = crate::api_ops::Principal::for_test(&state, "op_req", "operator", false);
+        let ap = crate::approval::request(&state, &op_p, "flow", &flow, sev, "", &none, "go").unwrap();
         let ap_id = ap["approval_id"].as_str().unwrap().to_string();
         let (ok, res) = mcp(&state, &claimed.token, "approve_run", json!({"approval_id": ap_id})).await;
-        assert!(!ok && res.to_string().to_lowercase().contains("permission"), "{res}");
+        assert!(ok, "{res}");
+        // Its own request: refused, as for the person (supervisor has no self.decide).
+        let sup_p = crate::api_ops::Principal::for_test(&state, "sup", "supervisor", false);
+        let own = crate::approval::request(&state, &sup_p, "flow", &flow, sev, "", &none, "go").unwrap();
+        let own_id = own["approval_id"].as_str().unwrap().to_string();
+        let (ok, res) = mcp(&state, &claimed.token, "approve_run", json!({"approval_id": own_id})).await;
+        assert!(!ok, "own request: {res}");
+        assert_eq!(state.store.approval(&own_id).unwrap().unwrap().status, "pending");
     }
 
     #[tokio::test]
@@ -2779,6 +2954,51 @@ mod tests {
         assert_eq!(vids, vec!["h-web".to_string()]);
         // Explicit foreign group in condition is rejected.
         assert!(crate::api_ops::group_targets(&state, "g-web", "group:g-db&tag:env=prod", "svc_act").is_err());
+        // 5. The role's run ceiling (run_max), for people and AI alike: above it a run is refused
+        //    outright, never sent for approval. An AI schedule's run within it starts without a
+        //    per-run approval and the schedule's rule is recorded.
+        let mut person = boss.clone();
+        person.perms.run_max = Some(actionbook::Severity::Normal);
+        let err =
+            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1, "above the run ceiling of role admin (normal): svc_act is warning");
+        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "refused, not sent for approval");
+        person.perms.run_max = None;
+        let err =
+            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
+        assert_eq!(err.1, "run_max: role admin cannot run ActionBooks or ActionFlows");
+        let capped = |max| {
+            let mut p = boss
+                .clone()
+                .with_ai_run(Some(crate::api_ops::AiRun { owner: "AI schedule", name: "nightly".to_string() }));
+            p.perms.run_max = Some(max);
+            p
+        };
+        let low = capped(actionbook::Severity::Normal);
+        let at = |sev| crate::content::LiveSeverity::for_test(sev);
+        assert!(low.severity_cap("b", at(actionbook::Severity::Normal)).unwrap().is_some(), "normal allows normal");
+        let e = low.severity_cap("b", at(actionbook::Severity::Minor)).unwrap_err();
+        assert_eq!(e.1, "above the run ceiling of role admin (normal): b is minor");
+        let err = crate::api_ops::execute_in_group(&state, &low, "g-web", "", "svc_act", ok_p.clone(), "t")
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
+        let high = capped(actionbook::Severity::Warning);
+        let _ = crate::api_ops::execute_book(&state, &high, "h-web", "svc_act", ok_p.clone(), 0, "t").await;
+        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "no per-run approval within the cap");
+        let audited: i64 = state
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly approved up to warning%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 1);
     }
 
     #[test]
@@ -3695,6 +3915,10 @@ mod tests {
             exc("GET", "/legal/:name", S::OK),
             exc("GET", "/legal/LICENSES/:name", S::OK),
             exc("GET", "/api/health", S::OK),
+            // The VPILOT console: a page load without a session goes to the login page.
+            exc("GET", "/pilot", S::SEE_OTHER),
+            exc("GET", "/pilot/", S::SEE_OTHER),
+            exc("GET", "/pilot/*rest", S::SEE_OTHER),
             exc("GET", "/api/setup", S::OK),
             Exception {
                 body: Some(|| json!({"username": "admin", "password": "password", "code": "wrong-code"})),

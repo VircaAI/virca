@@ -576,8 +576,8 @@ mod tests {
         let s = State::for_test();
         s.store.create_user("boss", "x", "admin", 0).unwrap();
         s.store.create_user("kim", "x", "operator,supervisor", 0).unwrap();
-        s.store.add_mcp_token("ai_setup", "h", "ai-setup", "boss", 0).unwrap();
-        let ai = Principal::for_test(&s, "ai_setup", "ai-setup", true);
+        s.store.add_mcp_token("ai_setup", "h", "test-setup", "boss", 0).unwrap();
+        let ai = Principal::for_test(&s, "ai_setup", "test-setup", true);
         let boss = Principal::for_test(&s, "boss", "admin", false);
         let kim = Principal::for_test(&s, "kim", "operator,supervisor", false);
 
@@ -638,8 +638,8 @@ mod tests {
         let summary = v["summary"].as_str().unwrap();
         assert!(summary.contains("STARTS WITHOUT APPROVAL up to major on dev"), "{summary}");
         let id = v["proposal_id"].as_i64().unwrap();
-        s.store.add_mcp_token("ai_setup_2", "h2", "ai-setup", "boss", 0).unwrap();
-        let ai2 = Principal::for_test(&s, "ai_setup_2", "ai-setup", true);
+        s.store.add_mcp_token("ai_setup_2", "h2", "test-setup", "boss", 0).unwrap();
+        let ai2 = Principal::for_test(&s, "ai_setup_2", "test-setup", true);
         assert_eq!(
             apply(&s, &ai2, id, "", "").unwrap_err().0,
             StatusCode::FORBIDDEN,

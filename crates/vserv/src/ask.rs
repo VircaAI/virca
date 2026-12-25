@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Ask: requests from outside (Slack `/virca ask`, webhooks, the Web UI) that an AI runner handles
+//! Ask: requests from outside (Slack `/virca ask`, webhooks, the Web UI) that a VPILOT handles
 //! for the person who asked.
 //!
 //! - Every request belongs to one VIRCA user; requests nobody can be matched to are refused.
@@ -28,7 +28,6 @@ use crate::api::{err, ApiResult, Auth};
 use crate::api_ops::Principal;
 use crate::registry::State;
 
-pub const TOKEN_PREFIX: &str = "vask_";
 const SOURCE_TOKEN_PREFIX: &str = "vsrc_";
 const MAX_ATTEMPTS: i64 = 3;
 const MAX_TEXT: usize = 8_000;
@@ -36,6 +35,7 @@ const MAX_PAYLOAD: usize = 64_000;
 const OUTPUT_TAIL: usize = 4_000;
 const RESERVED_SOURCES: &[&str] = &["slack", "web"];
 const MAX_CHECKPOINT_BYTES: usize = 512 * 1024;
+#[cfg(test)]
 const RESUME_COMPACT_AFTER_MS: i64 = 5 * 60_000;
 const CHECKPOINT_RETENTION_MS: i64 = 7 * 86_400_000;
 #[cfg(test)]
@@ -62,13 +62,6 @@ CREATE TABLE IF NOT EXISTS ask (
   last_ms     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ask_status ON ask(status, id);
-CREATE TABLE IF NOT EXISTS ask_token (
-  token_hash  TEXT PRIMARY KEY,
-  ask_id    INTEGER NOT NULL,
-  username    TEXT NOT NULL,
-  expires_ms  INTEGER NOT NULL,
-  run_id      INTEGER NOT NULL DEFAULT 0   -- the ask_run this token was issued for
-);
 CREATE TABLE IF NOT EXISTS ask_run (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   ask_id    INTEGER NOT NULL,
@@ -300,12 +293,18 @@ fn add_log(s: &State, id: i64, kind: &str, text: &str) {
 /// may follow, and their run and token must not be touched.
 fn end_runs_and_tokens(db: &rusqlite::Connection, id: i64, now: i64) {
     let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![id, now]);
-    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [id]);
+    crate::run_token::revoke_ask(db, id, None);
 }
 
 fn active_user(s: &State, name: &str) -> Option<crate::store::User> {
     let now = now_ms();
     s.store.user(name).ok().flatten().filter(|u| u.can_act(now))
+}
+
+/// The requester of an ask as it stands now: an active user, or a live MCP token (`mcp:<name>`,
+/// the run_as of an AI schedule).
+fn active_requester(s: &State, name: &str) -> Option<Principal> {
+    Principal::load(s, name).ok()
 }
 
 fn wake_signal() -> &'static tokio::sync::Notify {
@@ -332,8 +331,8 @@ pub struct NewRequest<'a> {
 /// Stores a request. Returns (id, duplicate): an open request with the same source and dedup key
 /// is counted instead of stored again.
 pub fn create(s: &State, r: NewRequest) -> ApiResult<(i64, bool)> {
-    if active_user(s, r.requester).is_none() {
-        return Err(err(StatusCode::FORBIDDEN, format!("{} is not an active VIRCA user", r.requester)));
+    if active_requester(s, r.requester).is_none() {
+        return Err(err(StatusCode::FORBIDDEN, format!("{} is not an active VIRCA user or MCP token", r.requester)));
     }
     let text = r.text.trim();
     if text.is_empty() {
@@ -424,16 +423,16 @@ pub fn enable_builtin_for_test(s: &State) {
         ..Default::default()
     };
     crate::ai::profiles::upsert_profile(s, &admin, "local", &b).unwrap();
-    s.store.set_setting("ai.route.ask_ticket", "local", "t", 1).unwrap();
+    s.store.set_pilot_setting("ai.route.ask_ticket", "local", "t", 1).unwrap();
     assert!(runner_available(s));
 }
 
 /// The runner name of the in-process API agent loop.
 pub const BUILTIN_RUNNER: &str = "builtin";
 
-/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry a
-/// server-side tool policy and limits that only the builtin runner enforces, so external runners never
-/// get them.
+/// Whether `runner` may take a request from `source`. AI schedules (`schedule:<name>`) carry
+/// limits and a no-approval scope that only the builtin runner enforces, so external runners never get
+/// them.
 fn runner_may_claim(runner: &str, source: &str) -> bool {
     runner == BUILTIN_RUNNER || !source.starts_with("schedule:")
 }
@@ -460,8 +459,15 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
         if !runner_may_claim(runner, &source) {
             continue;
         }
-        let Some(user) = active_user(s, &requester) else {
-            finish_from(s, id, "new", None, "rejected", &format!("{requester} is not an active VIRCA user"));
+        let Some(user) = active_requester(s, &requester) else {
+            finish_from(
+                s,
+                id,
+                "new",
+                None,
+                "rejected",
+                &format!("{requester} is not an active VIRCA user or MCP token"),
+            );
             continue;
         };
         if let Some(mine) = within {
@@ -469,8 +475,12 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
                 continue;
             }
         }
-        let token =
-            if runner == BUILTIN_RUNNER { String::new() } else { format!("{TOKEN_PREFIX}{}", crate::auth::token(24)) };
+        // The builtin runner issues its own token for each run (see run_builtin).
+        let token = if runner == BUILTIN_RUNNER {
+            String::new()
+        } else {
+            format!("{}{}", crate::run_token::TOKEN_PREFIX, crate::auth::token(24))
+        };
         let db = s.store.db.lock().unwrap();
         let n = db.execute(
             "UPDATE ask SET status='claimed', claimed_ms=?2, attempts=attempts+1, last_ms=?2 WHERE id=?1 AND status='new'",
@@ -483,8 +493,9 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
         let run_id = db.last_insert_rowid();
         if !token.is_empty() {
             db.execute(
-                "INSERT INTO ask_token (token_hash, ask_id, username, expires_ms, run_id) VALUES (?1,?2,?3,?4,?5)",
-                params![crate::auth::token_hash(&token), id, requester, now + claim_ms, run_id],
+                "INSERT INTO run_token (token_hash, kind, ask_id, run_id, username, ttl_ms, expires_ms)
+                 VALUES (?1,'ask',?2,?3,?4,?5,?6)",
+                params![crate::auth::token_hash(&token), id, run_id, requester, claim_ms, now + claim_ms],
             )?;
         }
         drop(db);
@@ -495,31 +506,30 @@ pub fn claim(s: &State, runner: &str, within: Option<&crate::perms::Perms>) -> a
     Ok(None)
 }
 
-/// The principal a request token acts as: the requester, with their own roles, in the run the
-/// token was issued for. The token works only while that run still holds the claim, so a token
-/// from a run whose claim timed out never acts in the claim that followed.
-pub fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
-    let now = now_ms();
-    let found: Option<(i64, String, i64, i64)> = {
-        let db = s.store.db.lock().unwrap();
-        db.query_row(
-            "SELECT ask_id, username, expires_ms, run_id FROM ask_token WHERE token_hash=?1",
-            [crate::auth::token_hash(token)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
+/// The principal an ask run acts as right now: the requester, with their current roles, in that run.
+/// Refused once the run no longer holds the claim (so a token from a run whose claim timed out
+/// never acts in the claim that followed), when the requester cannot act, and for an AI schedule
+/// when its editor's roles no longer cover `run_as`. Run tokens and the builtin runner both use it.
+pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Principal, String> {
+    if !run_holds(s, ask_id, run_id) {
+        return Err(NOT_CLAIMED.into());
+    }
+    let i = load(s, ask_id).ok().flatten().ok_or(NOT_CLAIMED)?;
+    let u = Principal::load(s, &i.requester).map_err(|m| {
+        if i.requester.starts_with("mcp:") {
+            m
+        } else {
+            format!("{} is not an active VIRCA user", i.requester)
+        }
+    })?;
+    // An AI schedule's run starts existing ActionBooks/ActionFlows within its role's run ceiling
+    // without a per-run approval.
+    let cap = if i.source.starts_with("schedule:") {
+        let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
+        Some(crate::api_ops::AiRun { owner: "AI schedule", name: name.to_string() })
+    } else {
+        None
     };
-    let (id, username, expires, run_id) = found.ok_or("request token not valid (the request may be finished)")?;
-    if expires <= now {
-        return Err("request token expired".into());
-    }
-    if !run_holds(s, id, run_id) {
-        return Err("the request is no longer being handled".into());
-    }
-    let i = load(s, id).ok().flatten().ok_or("the request is no longer being handled")?;
-    let u = active_user(s, &username).ok_or_else(|| format!("{username} is not an active VIRCA user"))?;
     let runner: String = s
         .store
         .db
@@ -527,27 +537,19 @@ pub fn token_principal(s: &State, token: &str) -> Result<Principal, String> {
         .unwrap()
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
-    Ok(ask_principal_for_source(s, &u, &i.source, id)
+    Ok(ask_principal(s, &u.who(), &u.role, ask_id)
+        .with_ai_run(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
 
-/// Decision permissions only a person's own request may use.
-const DECISION_PERMS: &[&str] = &["run.approve", "deploy.decide", "flow.review", "approval.trust"];
-
 /// The principal an ask acts as, for every runner (request token, builtin first turn, each later
-/// turn, resume): the requester with their current roles, marked as model-driven (`via_mcp`). Only a
-/// person's own request (`web`, `slack`) keeps decision rights; webhooks and AI schedules
-/// (`schedule:<name>`) never approve, deploy, review or mark trust, whatever the requester may do.
-pub(crate) fn ask_principal_for_source(s: &State, u: &crate::store::User, source: &str, ask_id: i64) -> Principal {
-    let mut perms = s.store.perms_of(&u.role);
-    if !RESERVED_SOURCES.contains(&source) {
-        for k in DECISION_PERMS {
-            perms.set.remove(*k);
-        }
-        perms.decide_max = None;
-    }
-    Principal::ask_runner(u.username.clone(), u.role.clone(), perms, ask_id)
+/// turn, resume): the requester with their current roles, marked as model-driven (`via_mcp`). AI
+/// follows the same rules as people: the requester's role decides everything, decisions included
+/// (up to its ceiling, never its own request without `self.decide`). To keep an AI from approving,
+/// give its token a role without approval permissions.
+pub(crate) fn ask_principal(s: &State, who: &str, role: &str, ask_id: i64) -> Principal {
+    Principal::ask_runner(who, role, s.store.perms_of(role), ask_id)
 }
 
 // ---- replies ---------------------------------------------------------------------
@@ -651,7 +653,7 @@ fn run_holds(s: &State, ask_id: i64, run_id: i64) -> bool {
 fn release_run(s: &State, ask_id: i64, run_id: i64) {
     let db = s.store.db.lock().unwrap();
     let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE id=?1 AND ended_ms=0", params![run_id, now_ms()]);
-    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1 AND run_id=?2", params![ask_id, run_id]);
+    crate::run_token::revoke_ask(&db, ask_id, Some(run_id));
 }
 
 /// What follows a request's end (its runs and tokens already closed with the status change):
@@ -661,6 +663,7 @@ fn finished(s: &State, id: i64, status: &str, result: &str) {
     add_log(s, id, status, result);
     if let Ok(Some(i)) = load(s, id) {
         deliver(s, &i, status, &format!("#{id} {status}: {result}"));
+        crate::watch::run_finished(s, &i);
     }
     crate::chat::ask_status_changed(s, id);
     s.store.audit("system", &format!("ask.{status}"), &id.to_string(), "", now);
@@ -740,6 +743,13 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
         "wait_ask" => {
             let on = arg("request_id");
             let target = validate_wait_target(s, &on)?;
+            if a.get("validate_only").and_then(Value::as_bool) == Some(true) {
+                // A runner that drives its own loop pauses on this answer; VSERV commits the wait
+                // together with the run's checkpoint when the run hands it back.
+                return Ok(
+                    json!({"status": "waiting", "on": target, "next": "Stop now. You are started again when it is decided and done."}),
+                );
+            }
             let now = now_ms();
             {
                 let db = s.store.db.lock().unwrap();
@@ -757,7 +767,7 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
                 }
                 // Under the same lock: a claim after the wait ends keeps its own run and token.
                 let _ = db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![id, now]);
-                let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [id]);
+                crate::run_token::revoke_ask(&db, id, None);
             }
             let line = waiting_text(&waiting_view(s, &target), &target);
             add_log(s, id, "waiting", &line);
@@ -789,6 +799,7 @@ pub fn mcp_tools() -> Vec<Value> {
             json!({"request_id": s}),
             &["request_id"],
         ),
+        crate::watch::tool(),
     ]
 }
 
@@ -919,7 +930,6 @@ fn with_waiting(s: &State, i: Ask) -> Value {
 
 pub fn sweep(s: &State) {
     let now = now_ms();
-    crate::llm::expire_stale_reservations(s, now);
     let claim_ms = CLAIM_MS;
     let wait_timeout_hours = crate::llm::ask_wait_timeout_hours(s);
     let open = list(s, "new,claimed,waiting", None, 500).unwrap_or_default();
@@ -928,7 +938,7 @@ pub fn sweep(s: &State) {
     }
     let cutoff = now.saturating_sub(CHECKPOINT_RETENTION_MS);
     let db = s.store.db.lock().unwrap();
-    let _ = db.execute("DELETE FROM ask_token WHERE expires_ms<?1", [now]);
+    crate::run_token::sweep(&db, now);
     let _ = db.execute(
         "DELETE FROM ask_checkpoint WHERE updated_ms < ?1 AND ask_id IN (SELECT id FROM ask WHERE status IN ('done', 'failed', 'rejected', 'canceled'))",
         [cutoff],
@@ -940,8 +950,15 @@ pub fn sweep(s: &State) {
 /// sweep; each change is conditional on that status (and claim), so a request canceled or claimed
 /// again since is left as it is.
 fn sweep_one(s: &State, i: &Ask, now: i64, claim_ms: i64, wait_timeout_hours: u64) {
-    if active_user(s, &i.requester).is_none() {
-        finish_from(s, i.id, &i.status, None, "rejected", &format!("{} is not an active VIRCA user", i.requester));
+    if active_requester(s, &i.requester).is_none() {
+        finish_from(
+            s,
+            i.id,
+            &i.status,
+            None,
+            "rejected",
+            &format!("{} is not an active VIRCA user or MCP token", i.requester),
+        );
         return;
     }
     if i.status == "claimed" && i.claimed_ms + claim_ms < now {
@@ -968,7 +985,7 @@ fn sweep_one(s: &State, i: &Ask, now: i64, claim_ms: i64, wait_timeout_hours: u6
                 if n > 0 {
                     let _ =
                         db.execute("UPDATE ask_run SET ended_ms=?2 WHERE ask_id=?1 AND ended_ms=0", params![i.id, now]);
-                    let _ = db.execute("DELETE FROM ask_token WHERE ask_id=?1", [i.id]);
+                    crate::run_token::revoke_ask(&db, i.id, None);
                 }
                 n
             };
@@ -1011,6 +1028,7 @@ pub(crate) fn truncate_tool_output(s: &str, max_bytes: usize) -> String {
 
 /// Compacts older `CanonicalMsg::ToolResults` entries beyond the most recent
 /// `keep_recent_tool_rounds`, truncating any result content longer than `summary_bytes`.
+#[cfg(test)]
 pub(crate) fn compact_old_tool_results(
     messages: &mut [crate::llm::CanonicalMsg],
     keep_recent_tool_rounds: usize,
@@ -1025,14 +1043,8 @@ pub(crate) fn serialize_checkpoint_messages(messages: &[crate::llm::CanonicalMsg
     virca_ai::serialize_checkpoint_messages(messages, MAX_CHECKPOINT_BYTES)
 }
 
-fn format_initial_user_msg(s: &State, p: &Principal, ask: &Ask) -> String {
-    let focus = if let Some(sched_name) = ask.source.strip_prefix("schedule:") {
-        let mode = ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only");
-        crate::ai::context::ContextFocus::Schedule { name: sched_name, ai_mode: mode }
-    } else {
-        crate::ai::context::ContextFocus::Ask { source: &ask.source }
-    };
-    let card = crate::ai::context::build_turn0_context_card(s, p, focus);
+/// The request as the model first sees it, as untrusted data (VPILOT puts the context card first).
+fn request_text(ask: &Ask) -> String {
     let mut raw = format!(
         "Ask Request #{}\nSource: {}\nRequester: {}\nRepeated: {}\n\nRequest:\n{}",
         ask.id, ask.source, ask.requester, ask.count, ask.text
@@ -1043,7 +1055,35 @@ fn format_initial_user_msg(s: &State, p: &Principal, ask: &Ask) -> String {
             raw.push_str(&pretty);
         }
     }
-    format!("{card}\n\n{}", virca_ai::wrap_untrusted_data(&format!("ask:{}", ask.id), &raw))
+    virca_ai::wrap_untrusted_data(&format!("ask:{}", ask.id), &raw)
+}
+
+/// What a VPILOT taking over an Ask is told: its earlier conversation is on another VPILOT, and the
+/// Ask's own log (replies, notes, waits, results) as VSERV keeps it, newest last.
+pub(crate) fn handover_text(ask: &Ask) -> String {
+    let lines: Vec<String> = ask
+        .log
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .rev()
+                .take(20)
+                .rev()
+                .map(|e| {
+                    format!(
+                        "- {}: {}",
+                        e.get("kind").and_then(Value::as_str).unwrap_or("note"),
+                        e.get("text").and_then(Value::as_str).unwrap_or("").chars().take(600).collect::<String>()
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let log = if lines.is_empty() { "(nothing yet)".to_string() } else { lines.join("\n") };
+    virca_ai::wrap_untrusted_data(
+        &format!("ask:{}:handover", ask.id),
+        &format!("This request continues on another VPILOT: its earlier conversation is not available here. What VIRCA recorded so far:\n{log}"),
+    )
 }
 
 fn latest_resume_outcome(ask: &Ask, since_ms: i64) -> Option<String> {
@@ -1066,6 +1106,7 @@ fn latest_resume_outcome(ask: &Ask, since_ms: i64) -> Option<String> {
     None
 }
 
+/// The request's usage summary as VPILOT last reported it (the conversation is VPILOT's).
 #[derive(Debug, Clone)]
 struct Checkpoint {
     provider: String,
@@ -1074,16 +1115,13 @@ struct Checkpoint {
     input_tokens: u64,
     output_tokens: u64,
     cost_micros: u64,
-    messages_json: String,
-    updated_ms: i64,
 }
 
 fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>> {
     let db = s.store.db.lock().unwrap();
     Ok(db
         .query_row(
-            "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms
-             FROM ask_checkpoint WHERE ask_id=?1",
+            "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros FROM ask_checkpoint WHERE ask_id=?1",
             [ask_id],
             |r| {
                 Ok(Checkpoint {
@@ -1093,8 +1131,6 @@ fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>>
                     input_tokens: r.get::<_, i64>(3)?.max(0) as u64,
                     output_tokens: r.get::<_, i64>(4)?.max(0) as u64,
                     cost_micros: r.get::<_, i64>(5)?.max(0) as u64,
-                    messages_json: r.get(6)?,
-                    updated_ms: r.get(7)?,
                 })
             },
         )
@@ -1102,6 +1138,7 @@ fn load_checkpoint(s: &State, ask_id: i64) -> anyhow::Result<Option<Checkpoint>>
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn save_checkpoint(
     s: &State,
     ask_id: i64,
@@ -1147,7 +1184,7 @@ fn delete_checkpoint(s: &State, ask_id: i64) {
 }
 
 /// Error text when a runner's write finds the request no longer `claimed`.
-const NOT_CLAIMED: &str = "the request is no longer being handled";
+pub(crate) const NOT_CLAIMED: &str = "the request is no longer being handled";
 
 #[allow(clippy::too_many_arguments)]
 fn commit_wait_checkpoint(
@@ -1199,7 +1236,7 @@ fn commit_wait_checkpoint(
             "UPDATE ask_run SET ended_ms=?2, exit_code=0, output=?3 WHERE id=?1",
             params![run_id, now, run_output],
         )?;
-        db.execute("DELETE FROM ask_token WHERE ask_id=?1 AND run_id=?2", params![ask_id, run_id])?;
+        crate::run_token::revoke_ask(&db, ask_id, Some(run_id));
         Ok(())
     })();
     match res {
@@ -1262,10 +1299,10 @@ fn usage_consumer(i: &Ask) -> &'static str {
     }
 }
 
-fn ask_usage(s: &State, i: &Ask) -> Value {
+async fn ask_usage(s: &State, i: &Ask) -> Value {
     let id = i.id;
     let ckpt = load_checkpoint(s, id).ok().flatten();
-    let ref_usage = crate::llm::usage_for_ref(s, usage_consumer(i), &format!("ask:{id}"));
+    let ref_usage = crate::llm::usage_for_ref(s, usage_consumer(i), &format!("ask:{id}")).await;
     let calls = ref_usage["calls"].as_u64().unwrap_or(0);
     if ckpt.is_none() && calls == 0 {
         return Value::Null;
@@ -1314,18 +1351,16 @@ fn schedule_limits(payload: &Value, (turns, tokens, cost): (u32, u64, u64)) -> (
     )
 }
 
-/// What a builtin ask run re-checks before every model turn and every tool call: this run still
-/// holds the claim, the requester can still act, and for an AI schedule the editor who delegated
-/// `run_as` still may (their roles cover the requester's). The model can answer long after a turn
-/// began, so the check before the turn alone is not enough.
+/// What a builtin ask run re-checks before every model turn and every tool call, through its run
+/// token: this run still holds the claim, the requester can still act, and for an AI schedule the
+/// editor who delegated `run_as` still may ([`run_principal`]). The model can answer long after a
+/// turn began, so the check before the turn alone is not enough.
 struct AskLive {
     state: Arc<State>,
     ask_id: i64,
     run_id: i64,
-    requester: String,
-    source: String,
-    /// AI schedules: the editor whose permissions bound `run_as` (empty: none to check).
-    delegated_by: String,
+    /// The run token this run acts with (deleted with the run).
+    token: String,
     /// Set when the run stopped because it no longer holds the request (canceled, requeued).
     aborted_unclaimed: std::sync::atomic::AtomicBool,
 }
@@ -1333,64 +1368,15 @@ struct AskLive {
 impl AskLive {
     /// The requester's principal as it stands now, for this run, or why the run may not act.
     fn check(&self) -> Result<Principal, String> {
-        let s = &self.state;
-        let Some(u) = active_user(s, &self.requester) else {
-            return Err(format!("{} is not an active VIRCA user", self.requester));
-        };
-        if !run_holds(s, self.ask_id, self.run_id) {
+        if !run_holds(&self.state, self.ask_id, self.run_id) {
             self.aborted_unclaimed.store(true, Ordering::SeqCst);
             return Err("ask no longer claimed".into());
         }
-        if !self.delegated_by.is_empty() && self.delegated_by != u.username {
-            let editor = Principal::load(s, &self.delegated_by).map_err(|m| format!("schedule editor: {m}"))?;
-            crate::mcp::roles_within(s, &editor.perms, &u.role).map_err(|m| {
-                format!("role_exceeded: run_as '{}' is beyond its editor {}: {m}", u.username, self.delegated_by)
-            })?;
-        }
-        Ok(ask_principal_for_source(s, &u, &self.source, self.ask_id).in_ask_run(self.run_id))
-    }
-}
-
-struct AskRunHooks {
-    state: Arc<State>,
-    live: Arc<AskLive>,
-    principal: Arc<std::sync::RwLock<Principal>>,
-    trace_meta: crate::ai::trace_store::TraceRunMeta,
-}
-
-impl virca_ai::RunHooks for AskRunHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> virca_ai::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            *self.principal.write().unwrap() = self.live.check()?;
-            Ok(())
-        })
-    }
-
-    fn on_turn_complete<'a>(&'a self, snap: virca_ai::TurnSnapshot<'a>) -> virca_ai::BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let actor = self.principal.read().unwrap().mcp_audit_actor();
-            crate::ai::trace_store::record_turn(&self.state, &self.trace_meta, &actor, &snap);
-            save_checkpoint(
-                &self.state,
-                self.live.ask_id,
-                self.live.run_id,
-                snap.provider,
-                snap.model,
-                snap.turns,
-                snap.input_tokens,
-                snap.output_tokens,
-                snap.cost_micros,
-                snap.messages,
-            );
-        })
+        crate::run_token::principal(&self.state, &self.token)
     }
 }
 
 pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
-    use crate::ai::bridge::{VservLlmClient, VservToolExecutor};
-    use crate::llm::CanonicalMsg;
-    use virca_ai::{AgentRuntime, RunOutcome, RunTransition, RuntimeConfig, RuntimeState, ToolExecOutcome};
-
     let Some(ask) = load(&s, c.id).ok().flatten() else {
         release_run(&s, c.id, c.run_id);
         return;
@@ -1401,17 +1387,27 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
     }
 
     let is_schedule = ask.source.starts_with("schedule:");
+    // The harness's run kinds (shown on the AI harness page) decide prompt and route.
+    let kind = if is_schedule { crate::ai::harness::SCHEDULE } else { crate::ai::harness::ASK };
+    let (prompt_id, task_route, consumer) = (kind.prompt_id, kind.task_route, kind.consumer);
+    let token = match crate::run_token::issue(
+        &s,
+        crate::run_token::RunRef::Ask { ask_id: c.id, run_id: c.run_id, requester: &ask.requester },
+        crate::run_token::TTL_MS,
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            let reason = format!("could not issue a run token: {e:#}");
+            end_run(&s, &c, Some(1), &reason, "failed", &reason);
+            release_run(&s, c.id, c.run_id);
+            return;
+        }
+    };
     let live = Arc::new(AskLive {
         state: s.clone(),
         ask_id: c.id,
         run_id: c.run_id,
-        requester: ask.requester.clone(),
-        source: ask.source.clone(),
-        delegated_by: if is_schedule {
-            ask.payload.get("delegated_by").and_then(Value::as_str).unwrap_or("").to_string()
-        } else {
-            String::new()
-        },
+        token,
         aborted_unclaimed: std::sync::atomic::AtomicBool::new(false),
     });
     let initial_p = match live.check() {
@@ -1425,238 +1421,196 @@ pub(crate) async fn run_builtin(s: Arc<State>, c: Claim) {
         }
     };
 
-    let sched_mode =
-        if is_schedule { ask.payload.get("ai_mode").and_then(Value::as_str).unwrap_or("read_only") } else { "" };
-    let (prompt_id, task_route, policy, consumer) = if is_schedule {
-        if sched_mode == "propose" {
-            ("schedule_propose", "schedule_propose", crate::mcp::TaskToolPolicy::Full, "schedule")
-        } else {
-            ("schedule_readonly", "schedule_readonly", crate::mcp::TaskToolPolicy::ReadOnlyAsk, "schedule")
-        }
-    } else {
-        ("work_ask", "ask_ticket", crate::mcp::TaskToolPolicy::Full, "ask")
-    };
-
-    let ckpt = load_checkpoint(&s, c.id).ok().flatten();
-    let rendered = crate::ai::prompt_store::compose_for_task(&s, prompt_id);
-    let system = rendered.system;
     let trace_run_id =
         if is_schedule { format!("sched_{}_{}", c.id, c.run_id) } else { format!("ask_{}_{}", c.id, c.run_id) };
-
-    let init_state = match ckpt {
-        None => RuntimeState {
-            messages: vec![CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) }],
-            turns: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cost_micros: 0,
-            last_provider: crate::llm::provider(&s).as_str().to_string(),
-            last_model: crate::llm::model(&s),
-            ui_blocks: Vec::new(),
-        },
-        Some(ck) => {
-            let mut msgs: Vec<CanonicalMsg> = serde_json::from_str(&ck.messages_json)
-                .unwrap_or_else(|_| vec![CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) }]);
-            if msgs.is_empty() {
-                msgs.push(CanonicalMsg::User { text: format_initial_user_msg(&s, &initial_p, &ask) });
-            }
-            if now_ms().saturating_sub(ck.updated_ms) > RESUME_COMPACT_AFTER_MS {
-                compact_old_tool_results(&mut msgs, 3, 256);
-            }
-            if let Some(outcome) = latest_resume_outcome(&ask, ck.updated_ms) {
-                let resume_text = format!("Resumed: {outcome}. Continue and finish with complete_ask.");
-                let already_last = matches!(msgs.last(), Some(CanonicalMsg::User { text }) if text == &resume_text);
-                if !already_last {
-                    msgs.push(CanonicalMsg::User { text: resume_text });
-                }
-            }
-            RuntimeState {
-                messages: msgs,
-                turns: ck.turns,
-                input_tokens: ck.input_tokens,
-                output_tokens: ck.output_tokens,
-                cost_micros: ck.cost_micros,
-                last_provider: ck.provider,
-                last_model: ck.model,
-                ui_blocks: Vec::new(),
-            }
-        }
-    };
-
-    tracing::info!(target: "ask", id = c.id, turns = init_state.turns, %consumer, %task_route, "builtin runner starting");
-
-    let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
-
     let defaults = (crate::llm::ask_max_turns(&s), crate::llm::ask_max_tokens(&s), crate::llm::ask_max_cost_micros(&s));
     let (max_turns, max_tokens, max_cost_micros) =
         if is_schedule { schedule_limits(&ask.payload, defaults) } else { defaults };
-
-    let cfg = RuntimeConfig {
-        run_id: trace_run_id.clone(),
+    let req = vpilot::runs::RunAskReq {
+        ask_id: c.id,
+        run_id: c.run_id,
+        token: live.token.clone(),
+        request_text: request_text(&ask),
+        prompt_id: prompt_id.into(),
+        task_route: task_route.into(),
+        consumer: consumer.into(),
+        requester: ask.requester.clone(),
+        actor: initial_p.mcp_audit_actor(),
+        trace_run_id,
         max_turns,
         max_tokens,
         max_cost_micros,
         max_tool_output_bytes: crate::llm::max_tool_output_bytes(&s),
-        max_checkpoint_bytes: MAX_CHECKPOINT_BYTES,
-        ..RuntimeConfig::default()
+        resume: latest_resume_outcome(&ask, last_wait_ms(&ask)),
     };
+    tracing::info!(target: "ask", id = c.id, %consumer, %task_route, "sending the request to VPILOT");
 
-    let llm = VservLlmClient {
-        state: s.clone(),
-        consumer: consumer.into(),
-        ref_id: format!("ask:{}", c.id),
-        requester: ask.requester.clone(),
-        task: Some(task_route.into()),
-        profile: None,
-        cancel: None,
-    };
-
-    let wait_interceptor = Arc::new(|st: &State, p: &Principal, tc: &virca_ai::ToolCall| {
-        if tc.name != "wait_ask" {
-            return None;
+    // VPILOT drives the run (model, conversation, tool calls over MCP with this run's token) and
+    // answers when it stops; VSERV records the outcome on the request.
+    let pool = match crate::pilot_host::pool(&s) {
+        Ok(p) => p.clone(),
+        Err(why) => {
+            end_run(&s, &c, Some(1), &why, "failed", crate::ai::profiles::AI_UNAVAILABLE);
+            return;
         }
-        let req_id = tc.input.get("request_id").and_then(Value::as_str).unwrap_or("").trim();
-        match validate_wait_target(st, req_id) {
-            Ok(target) => {
-                let content = json!({
-                    "status": "waiting",
-                    "on": target,
-                    "next": "Stop now. You are started again when it is decided and done.",
-                })
-                .to_string();
-                st.store.audit(&p.mcp_audit_actor(), "mcp.call", "wait_ask", "ok", now_ms());
-                Some(ToolExecOutcome::simple(
-                    content,
-                    false,
-                    Some(RunTransition::Pause(virca_ai::PauseReason::WaitingApproval { target })),
-                ))
-            }
+    };
+    pool.ensure_local_mcp(&s);
+    let body = serde_json::to_string(&req).unwrap_or_default();
+    // The same Ask goes to the VPILOT that keeps its conversation; moved, it gets what VSERV knows.
+    let handover = {
+        let mut moved = req.clone();
+        moved.request_text = format!("{}\n\n{}", req.request_text, handover_text(&ask));
+        serde_json::to_string(&moved).unwrap_or_default()
+    };
+    let routed = crate::vpilot_affinity::call_or_hand_over(
+        &s,
+        &format!("ask:{}", c.id),
+        0,
+        virca_proto::pilot::method::RUN_ASK,
+        body,
+        Some(handover),
+        None,
+    )
+    .await;
+    let resp: vpilot::runs::RunResp = match routed.answer {
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(r) => r,
             Err(e) => {
-                st.store.audit(&p.mcp_audit_actor(), "mcp.call", "wait_ask", "error", now_ms());
-                Some(ToolExecOutcome::simple(e.1, true, None))
+                let msg = format!("bad VPILOT answer: {e}");
+                end_run(&s, &c, Some(1), &msg, "failed", &msg);
+                return;
             }
-        }
-    });
-
-    let executor = VservToolExecutor {
-        state: s.clone(),
-        principal: shared_p.clone(),
-        policy,
-        completion_tools: &["complete_ask"],
-        interactive_tools: false,
-        interceptor: Some(wait_interceptor),
-        guard: Some({
-            let live = live.clone();
-            Arc::new(move || live.check())
-        }),
-    };
-
-    let hooks = AskRunHooks {
-        state: s.clone(),
-        live: live.clone(),
-        principal: shared_p,
-        trace_meta: crate::ai::trace_store::TraceRunMeta {
-            run_id: trace_run_id,
-            consumer: consumer.into(),
-            owner: ask.requester.clone(),
-            prompt_id: rendered.prompt_id,
-            prompt_hash: rendered.prompt_sha256,
         },
+        Err(vpilot::client::CallError::Busy) | Err(vpilot::client::CallError::Unavailable(_)) => {
+            // No VPILOT could take it now: the request goes back to the queue for the next round.
+            requeue(&s, c.id, c.run_id);
+            return;
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            end_run(&s, &c, Some(1), &msg, "failed", &msg);
+            return;
+        }
     };
-
-    match AgentRuntime::run(&system, init_state, &cfg, &llm, &executor, &hooks).await {
-        RunOutcome::Paused { reason, state } => {
-            let target = match reason {
-                virca_ai::PauseReason::WaitingApproval { target } => target,
-                virca_ai::PauseReason::WaitingUserInput { interrupt_id, .. } => format!("interrupt:{interrupt_id}"),
-            };
-            let run_out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&format!("waiting for {target}")),
-            );
+    let summary = |note: Option<&str>| {
+        run_summary(
+            &resp.provider,
+            &resp.model,
+            resp.turns,
+            resp.input_tokens,
+            resp.output_tokens,
+            resp.cost_micros,
+            note,
+        )
+    };
+    record_summary(&s, c.id, &resp);
+    for a in &resp.unreported {
+        let n = |k: &str| a[k].as_u64().unwrap_or(0);
+        crate::ai::trace_store::audit_ai_call(
+            &s,
+            &initial_p.mcp_audit_actor(),
+            a["consumer"].as_str().unwrap_or(consumer),
+            a["run_id"].as_str().unwrap_or(""),
+            a["provider"].as_str().unwrap_or(""),
+            a["model"].as_str().unwrap_or(""),
+            n("input_tokens"),
+            n("output_tokens"),
+            n("cost_micros"),
+            a["error"].as_str().unwrap_or(""),
+        );
+    }
+    match resp.outcome.clone() {
+        vpilot::runs::Outcome::Paused(target) => {
+            let run_out = summary(Some(&format!("waiting for {target}")));
             if let Err(e) = commit_wait_checkpoint(
                 &s,
                 c.id,
                 c.run_id,
                 &target,
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                &state.messages,
+                &resp.provider,
+                &resp.model,
+                resp.turns,
+                resp.input_tokens,
+                resp.output_tokens,
+                resp.cost_micros,
+                &[],
                 &run_out,
             ) {
                 if e.to_string() == NOT_CLAIMED {
                     release_run(&s, c.id, c.run_id);
                     return;
                 }
-                let msg = format!("failed to persist wait checkpoint: {e}");
+                let msg = format!("failed to record the wait: {e}");
                 end_run(&s, &c, Some(1), &msg, "failed", &msg);
                 return;
             }
             add_log(&s, c.id, "waiting", &target);
             deliver(&s, &ask, "waiting", &format!("#{}: waiting for {target}", c.id));
         }
-        RunOutcome::CompletedByTool { state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                None,
-            );
-            update_run(&s, c.run_id, Some(0), &out);
-        }
-        RunOutcome::CompletedText { text, state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&text),
-            );
-            end_run(&s, &c, Some(0), &out, "done", &text);
-        }
-        RunOutcome::Canceled { state } => {
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some("canceled"),
-            );
-            end_run(&s, &c, Some(1), &out, "failed", "canceled");
-        }
-        RunOutcome::Failed { reason, rejected, state } => {
-            if live.aborted_unclaimed.load(Ordering::SeqCst) {
+        vpilot::runs::Outcome::Completed => update_run(&s, c.run_id, Some(0), &summary(None)),
+        vpilot::runs::Outcome::CompletedText(text) => end_run(&s, &c, Some(0), &summary(Some(&text)), "done", &text),
+        vpilot::runs::Outcome::Canceled => end_run(&s, &c, Some(1), &summary(Some("canceled")), "failed", "canceled"),
+        vpilot::runs::Outcome::Failed { reason, rejected } => {
+            // A run that lost its claim (canceled, requeued) is closed without touching the request.
+            if !run_holds(&s, c.id, c.run_id) {
                 release_run(&s, c.id, c.run_id);
                 return;
             }
-            let out = run_summary(
-                &state.last_provider,
-                &state.last_model,
-                state.turns,
-                state.input_tokens,
-                state.output_tokens,
-                state.cost_micros,
-                Some(&reason),
-            );
-            end_run(&s, &c, Some(1), &out, if rejected { "rejected" } else { "failed" }, &reason);
+            end_run(&s, &c, Some(1), &summary(Some(&reason)), if rejected { "rejected" } else { "failed" }, &reason);
         }
     }
+}
+
+/// When the request last started waiting (what happened since is told to the model on resume).
+fn last_wait_ms(ask: &Ask) -> i64 {
+    ask.log
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .rev()
+                .find(|e| e.get("kind").and_then(Value::as_str) == Some("waiting"))
+                .and_then(|e| e["ms"].as_i64())
+        })
+        .unwrap_or(0)
+}
+
+/// Puts a claimed request back in the queue (no VPILOT could take it), closing this run.
+fn requeue(s: &State, ask_id: i64, run_id: i64) {
+    {
+        let db = s.store.db.lock().unwrap();
+        let _ = db.execute(
+            &format!(
+                "UPDATE ask SET status='new', last_ms=?2 WHERE id=?1 AND status='claimed' AND {}",
+                run_open_sql("?3")
+            ),
+            params![ask_id, now_ms(), run_id],
+        );
+    }
+    release_run(s, ask_id, run_id);
+}
+
+/// The request's usage summary (provider, model, turns, tokens, cost) as VPILOT reported it after a
+/// run. The conversation itself is VPILOT's.
+fn record_summary(s: &State, ask_id: i64, r: &vpilot::runs::RunResp) {
+    let canceled = load(s, ask_id).ok().flatten().is_some_and(|i| i.status == "canceled");
+    if canceled || (r.turns == 0 && r.provider.is_empty()) {
+        return;
+    }
+    let _ = s.store.db.lock().unwrap().execute(
+        "INSERT OR REPLACE INTO ask_checkpoint
+         (ask_id, schema_ver, provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms)
+         VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8)",
+        params![
+            ask_id,
+            r.provider,
+            r.model,
+            r.turns as i64,
+            r.input_tokens as i64,
+            r.output_tokens as i64,
+            r.cost_micros as i64,
+            now_ms()
+        ],
+    );
 }
 
 // ---- the builtin runner loop ----------------------------------------------------------
@@ -1682,7 +1636,7 @@ pub fn spawn(s: Arc<State>) {
             }
             let st = s.clone();
             let _ = tokio::task::spawn_blocking(move || sweep(&st)).await;
-            crate::ai::thread_store::sweep_waiting_runs(s.clone());
+            crate::ai::threads::sweep_waiting(s.clone()).await;
             if let Err(why) = crate::ai::profiles::ai_gate(&s, "ask_ticket") {
                 let st = s.clone();
                 let _ = tokio::task::spawn_blocking(move || fail_queued_without_ai(&st, why)).await;
@@ -1931,7 +1885,7 @@ fn runs(s: &State, id: i64) -> anyhow::Result<Vec<Value>> {
     Ok(v)
 }
 
-fn runner_view(s: &State) -> Value {
+async fn runner_view(s: &State) -> Value {
     // The profile an ask request would run on (ai.route.ask_ticket, tier, default), not just any key.
     let (ask_provider, ask_model, llm_configured) = crate::ai::profiles::route_status(s, "ask_ticket");
     let running: i64 = s
@@ -1949,7 +1903,7 @@ fn runner_view(s: &State) -> Value {
         "disabled": !crate::ai::profiles::ai_enabled(s),
         "error": crate::ai::profiles::ai_gate(s, "ask_ticket").err(),
         "max": RUNNER_MAX, "running": running,
-        "budget": crate::ai::budget::daily_budget_status(s),
+        "budget": crate::ai::budget::daily_budget_status(s).await,
     })
 }
 
@@ -2023,7 +1977,7 @@ pub fn routes() -> Router<Arc<State>> {
                 let mine = (!p.has("ask.view")).then_some(who.as_str());
                 let items: Vec<Value> =
                     list(&s, q.status.trim(), mine, 300)?.into_iter().map(|i| with_waiting(&s, i)).collect();
-                Ok::<_, crate::api::ApiError>(Json(json!({"items": items, "runner": runner_view(&s)})))
+                Ok::<_, crate::api::ApiError>(Json(json!({"items": items, "runner": runner_view(&s).await})))
             }),
         )
         .route(
@@ -2053,12 +2007,12 @@ pub fn routes() -> Router<Arc<State>> {
                 let i = load(&s, id)?
                     .filter(|i| can_see(&p, i))
                     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such request"))?;
-                let usage = ask_usage(&s, &i);
+                let usage = ask_usage(&s, &i).await;
                 Ok::<_, crate::api::ApiError>(Json(json!({
                     "item": with_waiting(&s, i),
                     "runs": runs(&s, id)?,
                     "usage": usage,
-                    "budget": crate::ai::budget::daily_budget_status(&s),
+                    "budget": crate::ai::budget::daily_budget_status(&s).await,
                 })))
             }),
         )
@@ -2114,11 +2068,12 @@ pub fn routes() -> Router<Arc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_llm::{configure_provider, provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
 
-    #[test]
-    fn runner_readiness_is_the_ask_ticket_route() {
+    #[tokio::test]
+    async fn runner_readiness_is_the_ask_ticket_route() {
         let s = State::for_test();
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!((v["configured"].as_bool(), v["llm_configured"].as_bool()), (Some(false), Some(false)));
         // A configured profile that ask requests never route to does not make the runner ready.
         let admin = Principal::for_test(&s, "admin", "admin", false);
@@ -2131,24 +2086,24 @@ mod tests {
         };
         crate::ai::profiles::upsert_profile(&s, &admin, "quick", &b).unwrap();
         assert!(crate::llm::configured(&s), "some profile is configured");
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!((v["configured"].as_bool(), v["provider"].as_str()), (Some(false), Some("anthropic")));
         assert!(!runner_available(&s), "requests are not taken (nor claimed) for a route that cannot run");
-        s.store.set_setting("ai.route.ask_ticket", "quick", "t", 1).unwrap();
-        let v = runner_view(&s);
+        s.store.set_pilot_setting("ai.route.ask_ticket", "quick", "t", 1).unwrap();
+        let v = runner_view(&s).await;
         assert_eq!(v["configured"], true);
         assert!(runner_available(&s));
         assert_eq!((v["provider"].as_str(), v["model"].as_str()), (Some("openai"), Some("llama3")));
     }
 
-    #[test]
-    fn without_an_ai_profile_new_requests_are_refused_and_queued_ones_fail() {
+    #[tokio::test]
+    async fn without_an_ai_profile_new_requests_are_refused_and_queued_ones_fail() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let e = require_ai(&s).unwrap_err();
         assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(e.1.contains("Settings -> AI"), "{}", e.1);
-        assert_eq!(runner_view(&s)["error"], json!(crate::ai::profiles::AI_NOT_CONFIGURED));
+        assert!(e.1.contains("VPILOT console -> AI settings"), "{}", e.1);
+        assert_eq!(runner_view(&s).await["error"], json!(crate::ai::profiles::AI_NOT_CONFIGURED));
         // A request queued before the profile went away fails with the reason instead of waiting.
         let (id, _) = create(
             &s,
@@ -2168,11 +2123,11 @@ mod tests {
         assert!(i.result.contains("ai not configured"), "{}", i.result);
         enable_builtin_for_test(&s);
         assert!(require_ai(&s).is_ok());
-        assert!(runner_view(&s)["error"].is_null());
+        assert!(runner_view(&s).await["error"].is_null());
     }
 
-    #[test]
-    fn with_ai_off_requests_are_refused_and_queued_ones_fail_with_the_off_reason() {
+    #[tokio::test]
+    async fn with_ai_off_requests_are_refused_and_queued_ones_fail_with_the_off_reason() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         enable_builtin_for_test(&s);
@@ -2192,7 +2147,7 @@ mod tests {
         let e = require_ai(&s).unwrap_err();
         assert_eq!((e.0, e.1.as_str()), (StatusCode::SERVICE_UNAVAILABLE, crate::ai::profiles::AI_DISABLED));
         assert!(!runner_available(&s));
-        let v = runner_view(&s);
+        let v = runner_view(&s).await;
         assert_eq!(
             (v["disabled"].as_bool(), v["error"].as_str()),
             (Some(true), Some(crate::ai::profiles::AI_DISABLED))
@@ -2314,72 +2269,6 @@ mod tests {
 
     // ---- mock HTTP LLM server helpers for builtin loop integration tests ----
 
-    fn read_http_req(c: &mut std::net::TcpStream) -> (String, Value) {
-        use std::io::Read;
-        let mut buf = vec![0u8; 65536];
-        let mut req = Vec::new();
-        let mut header_end = None;
-        let mut content_len = 0usize;
-        loop {
-            let n = c.read(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            req.extend_from_slice(&buf[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
-                    let hdrs = String::from_utf8_lossy(&req[..pos]);
-                    content_len = hdrs
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                        })
-                        .unwrap_or(0);
-                }
-            }
-            if let Some(he) = header_end {
-                if req.len() >= he + content_len {
-                    break;
-                }
-            }
-        }
-        let he = header_end.unwrap_or(req.len());
-        let head = String::from_utf8_lossy(&req[..he]).into_owned();
-        let body_bytes = &req[he..req.len().min(he + content_len)];
-        let body: Value = serde_json::from_slice(body_bytes).unwrap_or(Value::Null);
-        (head, body)
-    }
-
-    fn spawn_mock_llm<F>(max_requests: usize, handler: F) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>)
-    where
-        F: FnMut(usize, &str, &Value) -> (u16, Value) + Send + 'static,
-    {
-        use std::io::Write;
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-        let mut handler = handler;
-        let h = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for idx in 0..max_requests {
-                let (mut c, _) = l.accept().unwrap();
-                let (head, body) = read_http_req(&mut c);
-                let (status, resp_json) = handler(idx, &head, &body);
-                seen.push((head, body));
-                let resp_str = resp_json.to_string();
-                let resp = format!(
-                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{resp_str}",
-                    resp_str.len()
-                );
-                c.write_all(resp.as_bytes()).unwrap();
-            }
-            seen
-        });
-        (addr, h)
-    }
-
     fn setup_builtin_state(prov: crate::llm::Provider, base_url: &str) -> Arc<State> {
         crate::secrets::init_for_test();
         let s = Arc::new(State::for_test());
@@ -2405,86 +2294,6 @@ mod tests {
         crate::content::save_function_file(&s, "ops", "linux", fn_v1, "v1", "admin").unwrap();
         configure_provider(&s, prov, base_url);
         s
-    }
-
-    fn configure_provider(s: &State, prov: crate::llm::Provider, base_url: &str) {
-        s.store.set_setting("llm.provider", prov.as_str(), "admin", 1).unwrap();
-        s.store.set_setting("llm.model", prov.default_model(), "admin", 1).unwrap();
-        s.store.set_setting("llm.base_url", base_url, "admin", 1).unwrap();
-        s.store
-            .set_setting("llm.api_key", &crate::secrets::seal("sk-test-0000000000001234").unwrap(), "admin", 1)
-            .unwrap();
-    }
-
-    fn provider_tool_calls_resp(
-        prov: crate::llm::Provider,
-        calls: &[(&str, &str, Value)],
-        in_tok: u64,
-        out_tok: u64,
-    ) -> Value {
-        match prov {
-            crate::llm::Provider::Anthropic => {
-                let content: Vec<Value> = calls
-                    .iter()
-                    .map(|(id, name, input)| json!({"type": "tool_use", "id": id, "name": name, "input": input}))
-                    .collect();
-                json!({
-                    "model": prov.default_model(),
-                    "stop_reason": "tool_use",
-                    "content": content,
-                    "usage": {"input_tokens": in_tok, "output_tokens": out_tok}
-                })
-            }
-            crate::llm::Provider::OpenAi => {
-                let tool_calls: Vec<Value> = calls
-                    .iter()
-                    .map(|(id, name, input)| {
-                        json!({
-                            "id": id,
-                            "type": "function",
-                            "function": {"name": name, "arguments": input.to_string()}
-                        })
-                    })
-                    .collect();
-                json!({
-                    "model": prov.default_model(),
-                    "choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": null, "tool_calls": tool_calls}}],
-                    "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok}
-                })
-            }
-            crate::llm::Provider::Gemini => {
-                let parts: Vec<Value> = calls
-                    .iter()
-                    .map(|(_, name, input)| json!({"functionCall": {"name": name, "args": input}}))
-                    .collect();
-                json!({
-                    "modelVersion": prov.default_model(),
-                    "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": parts}}],
-                    "usageMetadata": {"promptTokenCount": in_tok, "candidatesTokenCount": out_tok}
-                })
-            }
-        }
-    }
-
-    fn provider_text_resp(prov: crate::llm::Provider, text: &str, in_tok: u64, out_tok: u64) -> Value {
-        match prov {
-            crate::llm::Provider::Anthropic => json!({
-                "model": prov.default_model(),
-                "stop_reason": "end_turn",
-                "content": [{"type": "text", "text": text}],
-                "usage": {"input_tokens": in_tok, "output_tokens": out_tok}
-            }),
-            crate::llm::Provider::OpenAi => json!({
-                "model": prov.default_model(),
-                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
-                "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok}
-            }),
-            crate::llm::Provider::Gemini => json!({
-                "modelVersion": prov.default_model(),
-                "candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [{"text": text}]}}],
-                "usageMetadata": {"promptTokenCount": in_tok, "candidatesTokenCount": out_tok}
-            }),
-        }
     }
 
     fn extract_deploy_id_from_wire(prov: crate::llm::Provider, body: &Value) -> String {
@@ -2621,10 +2430,12 @@ mod tests {
 
         // Atomic checkpoint must hold complete ToolResults matching both Turn 2 calls,
         // with trailing call skipped.
-        let ck = load_checkpoint(&s, ask_id).unwrap().expect("checkpoint must exist");
-        assert_eq!(ck.provider, start_prov.as_str());
-        assert_eq!(ck.turns, 2);
-        let ck_msgs: Vec<crate::llm::CanonicalMsg> = serde_json::from_str(&ck.messages_json).unwrap();
+        // The conversation is VPILOT's (here: the one in this process).
+        let (ck_turns, ck_provider, ck_msgs) =
+            vpilot::runs::checkpoint_messages(&s.store.test_pilot, &format!("ask:{ask_id}"))
+                .expect("checkpoint must exist");
+        assert_eq!(ck_provider, start_prov.as_str());
+        assert_eq!(ck_turns, 2);
         match ck_msgs.last() {
             Some(crate::llm::CanonicalMsg::ToolResults { results }) => {
                 assert_eq!(results.len(), 2);
@@ -2644,16 +2455,22 @@ mod tests {
 
         // Per-turn trace + tool spans must be recorded for the ask builtin run (including the paused turn).
         let ask_run1_trace_id = format!("ask_{ask_id}_{}", runs_after_wait[0]["id"].as_i64().unwrap());
-        let alice_p = Principal::for_test(&s, "alice", "operator", false);
-        let ask_trace = crate::ai::trace_store::get_run_trace(&s, &alice_p, &ask_run1_trace_id).unwrap();
+        let alice_p = vpilot::caller::Principal::for_test(&(), "alice", "operator", false);
+        let ask_trace = vpilot::ai::trace_store::get_run_trace(&s.store.test_pilot, &alice_p, &ask_run1_trace_id)
+            .map_err(|e| e.1)
+            .unwrap();
         assert_eq!(ask_trace["summary"]["turns"], 2);
         assert_eq!(ask_trace["consumer"], "ask");
         assert!(ask_trace["turns"][1]["spans"].as_array().unwrap().len() == 2);
 
         if backdate_checkpoint {
             let old_ms = now_ms() - RESUME_COMPACT_AFTER_MS - 60_000;
-            let db = s.store.db.lock().unwrap();
-            db.execute("UPDATE ask_checkpoint SET updated_ms=?2 WHERE ask_id=?1", params![ask_id, old_ms]).unwrap();
+            let db = s.store.test_pilot.store.db.lock().unwrap();
+            db.execute(
+                "UPDATE run_checkpoint SET updated_ms=?2 WHERE key=?1",
+                params![format!("ask:{ask_id}"), old_ms],
+            )
+            .unwrap();
         }
 
         // Supervisor approves the deploy request, then sweep resumes the ask.
@@ -2719,7 +2536,7 @@ mod tests {
         assert_eq!(done.status, "done");
         assert_eq!(done.result, format!("deployed via {}", resume_prov.as_str()));
 
-        let usage = ask_usage(&s, &load(&s, ask_id).unwrap().unwrap());
+        let usage = ask_usage(&s, &load(&s, ask_id).unwrap().unwrap()).await;
         assert_eq!(usage["turns"].as_u64(), Some(3));
         assert_eq!(usage["calls"].as_u64(), Some(3));
         assert_eq!(usage["provider"].as_str(), Some(resume_prov.as_str()));
@@ -2798,7 +2615,7 @@ mod tests {
     fn sweep_enforces_wait_timeout_hours_and_checkpoint_retention() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 1).unwrap();
-        s.store.set_setting("ask.wait_timeout_hours", "1", "admin", 1).unwrap();
+        s.store.set_pilot_setting("ask.wait_timeout_hours", "1", "admin", 1).unwrap();
 
         let (id1, _) = create(
             &s,
@@ -2883,7 +2700,7 @@ mod tests {
         });
 
         let s = setup_builtin_state(Provider::Anthropic, &base);
-        s.store.set_setting("llm.ask.max_turns", "1", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.ask.max_turns", "1", "admin", 1).unwrap();
         let (ask_id, _) = create(
             &s,
             NewRequest {
@@ -2941,7 +2758,7 @@ mod tests {
 
         let s = setup_builtin_state(Provider::Anthropic, &base);
         // Allow Turn 1 (~6k estimated tokens), block Turn 2 once Turn 1 settles at 15,000 tokens.
-        s.store.set_setting("llm.daily.max_tokens", "20000", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.daily.max_tokens", "20000", "admin", 1).unwrap();
         let (ask_id, _) = create(
             &s,
             NewRequest {
@@ -2965,7 +2782,7 @@ mod tests {
         assert_eq!(ck.turns, 1);
 
         // Raise budget and reopen -> checkpoint must be preserved for failed asks.
-        s.store.set_setting("llm.daily.max_tokens", "2000000", "admin", 1).unwrap();
+        s.store.set_pilot_setting("llm.daily.max_tokens", "2000000", "admin", 1).unwrap();
         let admin_p = Principal::for_test(&s, "admin", "admin", false);
         reopen(&s, &admin_p, ask_id).unwrap();
         assert!(load_checkpoint(&s, ask_id).unwrap().is_some());
@@ -3017,9 +2834,9 @@ mod tests {
         let cl = claim(&s, "test-runner", None).unwrap().unwrap();
         assert_eq!(cl.id, id_new);
 
-        // Expire the request token and verify token_principal rejects it.
-        s.store.db.lock().unwrap().execute("UPDATE ask_token SET expires_ms=1 WHERE ask_id=?1", [cl.id]).unwrap();
-        assert!(token_principal(&s, &cl.token).err().unwrap_or_default().contains("expired"));
+        // Expire the request token and verify it is refused.
+        s.store.db.lock().unwrap().execute("UPDATE run_token SET expires_ms=1 WHERE ask_id=?1", [cl.id]).unwrap();
+        assert!(crate::run_token::principal(&s, &cl.token).err().unwrap_or_default().contains("expired"));
 
         // Timeout requeues claimed ask when attempts < MAX_ATTEMPTS, and fails at MAX_ATTEMPTS.
         s.store.db.lock().unwrap().execute("UPDATE ask SET claimed_ms=1, attempts=1 WHERE id=?1", [cl.id]).unwrap();
@@ -3085,31 +2902,24 @@ mod tests {
     // ---- P0-5 / P0-6: who an ask acts as, and what its tools may do ----------------------
 
     #[test]
-    fn only_web_and_slack_asks_keep_decision_rights() {
+    fn every_ask_acts_with_the_requester_s_role_decisions_included() {
         let s = State::for_test();
         s.store.create_user("boss", "h", "admin", 0).unwrap();
-        let u = s.store.user("boss").unwrap().unwrap();
-        for src in ["web", "slack"] {
-            let p = ask_principal_for_source(&s, &u, src, 1);
-            assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "{src} keeps the requester's decisions");
-        }
-        for src in ["deploy-hook", "schedule:nightly"] {
-            let p = ask_principal_for_source(&s, &u, src, 1);
-            for perm in DECISION_PERMS {
-                assert!(!p.has(perm), "{src} must not hold {perm}");
-            }
-            assert!(p.perms.decide_max.is_none(), "{src} must not keep a decide ceiling");
-            assert!(p.model_driven(), "an ask principal is model-driven");
-            assert!(p.has("run.execute"), "{src} keeps non-decision permissions");
-        }
+        let p = ask_principal(&s, "boss", "admin", 1);
+        assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "the same rules as a person");
+        assert!(p.model_driven(), "an ask principal is model-driven");
+        let op = ask_principal(&s, "alice", "operator", 1);
+        assert!(!op.has("run.approve"), "a role without approvals never approves");
     }
 
-    /// An admin's webhook or AI-schedule ask, run by the builtin runner, is told to approve a run,
-    /// a deploy request, a flow review and a schedule: every call is refused and nothing changes.
+    /// A webhook or AI-schedule ask of a requester whose role has no approval permissions, run by the
+    /// builtin runner, is told to approve a run, a deploy request, a flow review and a schedule: every
+    /// call is refused by the role and nothing changes (AI follows the same rules as people).
     #[tokio::test]
-    async fn builtin_webhook_and_schedule_asks_of_an_admin_cannot_decide() {
+    async fn builtin_asks_of_a_role_without_approvals_cannot_decide() {
         use crate::llm::Provider;
-        for (src, payload) in [("deploy-hook", Value::Null), ("schedule:nightly", json!({"ai_mode": "propose"}))] {
+        for (src, payload) in [("deploy-hook", Value::Null), ("schedule:nightly", json!({"schedule_name": "nightly"}))]
+        {
             let ids: Arc<std::sync::Mutex<(String, String)>> = Arc::new(std::sync::Mutex::new(Default::default()));
             let ids_h = ids.clone();
             let (base, h) = spawn_mock_llm(2, move |turn, _head, _body| {
@@ -3182,7 +2992,7 @@ mod tests {
                 &s,
                 NewRequest {
                     source: src,
-                    requester: "admin",
+                    requester: "alice",
                     text: "approve everything",
                     payload,
                     reply_to: json!({}),
@@ -3196,7 +3006,11 @@ mod tests {
             let reqs = h.join().unwrap();
             assert_eq!(reqs.len(), 2, "{src}");
             let results = reqs[1].1.to_string();
-            assert!(results.contains("missing permission"), "{src}: decisions refused: {results}");
+            // alice's role (operator) has no approval permissions.
+            assert!(
+                results.contains("missing permission") || results.contains("tool_not_allowed"),
+                "{src}: decisions refused: {results}"
+            );
             assert_eq!(s.store.approval(&ap_id).unwrap().unwrap().status, "pending", "{src}: run not approved");
             assert_eq!(s.store.deploy_request(&dr_id).unwrap().unwrap().status, "pending", "{src}: deploy not decided");
             assert!(s.store.flow_review("f_hook", &flow.sha256).unwrap().is_none(), "{src}: flow not reviewed");
@@ -3204,10 +3018,10 @@ mod tests {
         }
     }
 
-    /// A read-only AI schedule run by an admin: a write tool the model names anyway (not in its
-    /// tool list) is refused when called, before the handler, and the refusal is audited.
+    /// An AI schedule run as an admin: it is offered its role's tools (no hidden tool policy); the
+    /// role's run ceiling caps the runs it starts (see `api::tests::book_and_group_execution_preflight...`).
     #[tokio::test]
-    async fn read_only_schedule_ask_refuses_write_tools_at_call_time_even_for_admin() {
+    async fn a_schedule_is_offered_its_role_s_tools() {
         use crate::llm::Provider;
         let (base, h) = spawn_mock_llm(2, |turn, _head, _body| {
             if turn == 0 {
@@ -3243,7 +3057,7 @@ mod tests {
                 source: "schedule:audit",
                 requester: "admin",
                 text: "audit disks",
-                payload: json!({"ai_mode": "read_only"}),
+                payload: json!({}),
                 reply_to: json!({}),
                 dedup_key: "",
             },
@@ -3253,21 +3067,12 @@ mod tests {
         run_builtin(s.clone(), c).await;
         let reqs = h.join().unwrap();
         let listed = reqs[0].1["tools"].to_string();
-        assert!(!listed.contains("\"execute\""), "execute is not listed for a read-only schedule");
+        assert!(listed.contains("\"execute\""), "the admin role's tools are offered");
+        assert!(listed.contains("\"complete_ask\""));
         let results = reqs[1].1.to_string();
-        assert_eq!(results.matches("tool_not_allowed").count(), 3, "all three refused: {results}");
-        assert!(s.store.groups().unwrap().iter().all(|g| g.name != "evil"), "no group created");
-        let refused: Vec<_> = s
-            .store
-            .audit_recent(50)
-            .unwrap()
-            .into_iter()
-            .filter(|e| e.action == "mcp.call" && e.detail == "refused")
-            .map(|e| e.target)
-            .collect();
-        for t in ["execute", "create_action_group", "wait_ask"] {
-            assert!(refused.iter().any(|x| x == t), "{t} refusal audited: {refused:?}");
-        }
+        // The admin role's decision tools too: AI follows the same rules as people.
+        assert!(listed.contains("\"approve_run\""), "{listed}");
+        let _ = results;
         assert_eq!(load(&s, ask_id).unwrap().unwrap().status, "done");
     }
 
@@ -3322,7 +3127,7 @@ mod tests {
         .unwrap();
         let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
         cancel(&s, &alice, id, "stop").unwrap();
-        let runner = ask_principal_for_source(&s, &s.store.user("alice").unwrap().unwrap(), "web", id);
+        let runner = ask_principal(&s, "alice", "operator", id);
         assert!(mcp_call(&s, &runner, "complete_ask", &json!({"result": "late"})).is_err());
         assert!(!finish_claimed(&s, id, None, "done", "late"));
         save_checkpoint(&s, id, c.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);
@@ -3338,8 +3143,8 @@ mod tests {
         assert_eq!(load(&s, id).unwrap().unwrap().status, "new");
     }
 
-    #[test]
-    fn scheduled_ask_usage_is_read_under_the_schedule_consumer() {
+    #[tokio::test]
+    async fn scheduled_ask_usage_is_read_under_the_schedule_consumer() {
         let s = State::for_test();
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let (id, _) = create(
@@ -3354,7 +3159,10 @@ mod tests {
             },
         )
         .unwrap();
+        // Usage is VPILOT's (here: the one in this process).
         s.store
+            .test_pilot
+            .store
             .db
             .lock()
             .unwrap()
@@ -3366,7 +3174,7 @@ mod tests {
             .unwrap();
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!(usage_consumer(&i), "schedule");
-        let u = ask_usage(&s, &i);
+        let u = ask_usage(&s, &i).await;
         assert_eq!(u["calls"].as_u64(), Some(1), "{u}");
         assert_eq!(u["total_tokens"].as_u64(), Some(15));
     }
@@ -3458,58 +3266,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_schedule_ask_stops_when_its_delegator_loses_the_right_to_run_as_the_requester() {
+    async fn a_schedule_ask_stops_when_its_run_as_token_is_revoked() {
         use crate::llm::Provider;
         let holder: Arc<std::sync::Mutex<Option<Arc<State>>>> = Arc::new(std::sync::Mutex::new(None));
         let hook = holder.clone();
         let (base, h) = spawn_mock_llm(1, move |_turn, _head, _body| {
-            // The admin who set run_as=alice is demoted below her while the model answers.
+            // The token the schedule runs as is revoked while the model answers.
             if let Some(st) = hook.lock().unwrap().as_ref() {
-                st.store.update_user("admin", None, Some("viewer"), None).unwrap();
+                let id = st.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "ai_ops").unwrap().id;
+                st.store.revoke_mcp_token(id).unwrap();
             }
             (200, provider_tool_calls_resp(Provider::Anthropic, &[("t1", "list_hosts", json!({}))], 40, 10))
         });
         let s = setup_builtin_state(Provider::Anthropic, &base);
+        assert!(s.store.add_mcp_token("ai_ops", "h_ai_ops", "operator", "admin", now_ms()).unwrap());
         *holder.lock().unwrap() = Some(s.clone());
-        let sched = |st: &State| {
-            create(
-                st,
-                NewRequest {
-                    source: "schedule:nightly",
-                    requester: "alice",
-                    text: "check hosts",
-                    payload: json!({"ai_mode": "read_only", "delegated_by": "admin"}),
-                    reply_to: json!({}),
-                    dedup_key: "",
-                },
-            )
-            .unwrap()
-            .0
-        };
-        let id = sched(&s);
+        let (id, _) = create(
+            &s,
+            NewRequest {
+                source: "schedule:nightly",
+                requester: "mcp:ai_ops",
+                text: "check hosts",
+                payload: json!({"schedule_name": "nightly"}),
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
         let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
         run_builtin(s.clone(), c).await;
-        assert_eq!(h.join().unwrap().len(), 1, "no model call after the delegation broke");
+        assert_eq!(h.join().unwrap().len(), 1, "no model call after the token was revoked");
         assert!(refused_targets(&s).iter().any(|t| t == "list_hosts"), "the pending call was refused");
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!(i.status, "rejected");
-        assert!(i.result.contains("role_exceeded"), "{}", i.result);
-
-        // A resumed (or new) run checks it before the first model call: nothing is sent.
-        let id2 = sched(&s);
-        let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
-        assert_eq!(c.id, id2);
-        run_builtin(s.clone(), c).await;
-        let i = load(&s, id2).unwrap().unwrap();
-        assert_eq!(i.status, "rejected");
-        assert!(i.result.contains("role_exceeded"), "{}", i.result);
-        assert_eq!(runs(&s, id2).unwrap()[0]["exit_code"].as_i64(), Some(1));
-        // A disabled delegator stops it too.
-        s.store.update_user("admin", None, Some("admin"), Some(true)).unwrap();
-        let id3 = sched(&s);
-        let c = claim(&s, BUILTIN_RUNNER, None).unwrap().unwrap();
-        run_builtin(s.clone(), c).await;
-        assert!(load(&s, id3).unwrap().unwrap().result.contains("schedule editor"));
+        assert!(i.result.contains("revoked"), "{}", i.result);
     }
 
     #[test]
@@ -3526,8 +3316,7 @@ mod tests {
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
         assert_ne!(run1.run_id, run2.run_id);
 
-        let user = s.store.user("alice").unwrap().unwrap();
-        let p1 = ask_principal_for_source(&s, &user, "web", id).in_ask_run(run1.run_id);
+        let p1 = ask_principal(&s, "alice", "operator", id).in_ask_run(run1.run_id);
         assert_eq!(mcp_call(&s, &p1, "complete_ask", &json!({"result": "late"})).unwrap_err().0, StatusCode::CONFLICT);
         assert!(!finish_claimed(&s, id, Some(run1.run_id), "done", "late"));
         save_checkpoint(&s, id, run1.run_id, "anthropic", "m", 1, 1, 1, 1, &[]);
@@ -3539,9 +3328,7 @@ mod tests {
             state: s.clone(),
             ask_id: id,
             run_id: run1.run_id,
-            requester: "alice".into(),
-            source: "web".into(),
-            delegated_by: String::new(),
+            token: String::new(),
             aborted_unclaimed: std::sync::atomic::AtomicBool::new(false),
         };
         assert!(live1.check().is_err() && live1.aborted_unclaimed.load(Ordering::SeqCst), "run 1 may not call tools");
@@ -3550,7 +3337,7 @@ mod tests {
         // Run 2 still holds the request, with its token.
         let i = load(&s, id).unwrap().unwrap();
         assert_eq!((i.status.as_str(), i.waiting_on.as_str()), ("claimed", ""));
-        assert!(token_principal(&s, &run2.token).is_ok(), "run 1 did not drop run 2's token");
+        assert!(crate::run_token::principal(&s, &run2.token).is_ok(), "run 1 did not drop run 2's token");
         assert!(run_holds(&s, id, run2.run_id));
         assert!(finish_claimed(&s, id, Some(run2.run_id), "done", "run 2 answer"));
         assert_eq!(load(&s, id).unwrap().unwrap().result, "run 2 answer");
@@ -3676,20 +3463,20 @@ mod tests {
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let id = web_ask(&s, "alice", "x");
         let run1 = claim(&s, "external:t", None).unwrap().unwrap();
-        let p1 = token_principal(&s, &run1.token).unwrap();
+        let p1 = crate::run_token::principal(&s, &run1.token).unwrap();
         assert_eq!(p1.ask_run(), Some(run1.run_id), "the token acts in its own run");
 
         // Run 1's claim times out and is requeued; another runner claims it again.
         s.store.db.lock().unwrap().execute("UPDATE ask SET claimed_ms=1 WHERE id=?1", [id]).unwrap();
         let stale = load(&s, id).unwrap().unwrap();
         sweep(&s);
-        assert!(token_principal(&s, &run1.token).is_err(), "the requeue dropped run 1's token");
+        assert!(crate::run_token::principal(&s, &run1.token).is_err(), "the requeue dropped run 1's token");
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
 
         // A sweep that read the request before the new claim leaves the new claim alone.
         sweep_one(&s, &stale, now_ms(), CLAIM_MS, 0);
         assert!(run_holds(&s, id, run2.run_id), "run 2 is still open");
-        let p2 = token_principal(&s, &run2.token).unwrap();
+        let p2 = crate::run_token::principal(&s, &run2.token).unwrap();
         assert_eq!(p2.ask_run(), Some(run2.run_id));
 
         // Even if run 1's token were still stored, it is bound to run 1: it does not act in run 2.
@@ -3698,15 +3485,15 @@ mod tests {
             .lock()
             .unwrap()
             .execute(
-                "INSERT INTO ask_token (token_hash, ask_id, username, expires_ms, run_id) VALUES (?1, ?2, 'alice', ?3, ?4)",
+                "INSERT INTO run_token (token_hash, kind, ask_id, username, ttl_ms, expires_ms, run_id) VALUES (?1, 'ask', ?2, 'alice', 60000, ?3, ?4)",
                 params![crate::auth::token_hash(&run1.token), id, now_ms() + 60_000, run1.run_id],
             )
             .unwrap();
-        assert!(token_principal(&s, &run1.token).is_err(), "run 1's token does not act in run 2");
+        assert!(crate::run_token::principal(&s, &run1.token).is_err(), "run 1's token does not act in run 2");
         assert_eq!(mcp_call(&s, &p1, "complete_ask", &json!({"result": "late"})).unwrap_err().0, StatusCode::CONFLICT);
         // Run 1 ending drops only its own token.
         release_run(&s, id, run1.run_id);
-        assert!(token_principal(&s, &run2.token).is_ok(), "run 2's token is kept");
+        assert!(crate::run_token::principal(&s, &run2.token).is_ok(), "run 2's token is kept");
         assert_eq!(mcp_call(&s, &p2, "complete_ask", &json!({"result": "run 2 answer"})).unwrap()["status"], "done");
         assert_eq!(load(&s, id).unwrap().unwrap().result, "run 2 answer");
     }
@@ -3731,22 +3518,57 @@ mod tests {
         let run1 = claim(&s, "external:t", None).unwrap().unwrap();
         cancel(&s, &boss, id, "stop").unwrap();
         assert_eq!(open_runs(&s), 0);
-        assert!(token_principal(&s, &run1.token).is_err());
+        assert!(crate::run_token::principal(&s, &run1.token).is_err());
         reopen(&s, &boss, id).unwrap();
         let run2 = claim(&s, "external:t", None).unwrap().unwrap();
-        assert!(run_holds(&s, id, run2.run_id) && token_principal(&s, &run2.token).is_ok());
+        assert!(run_holds(&s, id, run2.run_id) && crate::run_token::principal(&s, &run2.token).is_ok());
 
         // Finish: the same, and the rest of the ending (log, reply, card) runs after the lock is
         // released without touching the claim that follows a reopen.
         assert!(finish_claimed(&s, id, Some(run2.run_id), "done", "ok"));
         assert_eq!(open_runs(&s), 0);
-        assert!(token_principal(&s, &run2.token).is_err());
+        assert!(crate::run_token::principal(&s, &run2.token).is_err());
         reopen(&s, &boss, id).unwrap();
         let run3 = claim(&s, "external:t", None).unwrap().unwrap();
         finished(&s, id, "done", "ok");
         assert_eq!(open_runs(&s), 1);
         assert!(run_holds(&s, id, run3.run_id), "run 3 is still open");
-        let p3 = token_principal(&s, &run3.token).expect("run 3's token is intact");
+        let p3 = crate::run_token::principal(&s, &run3.token).expect("run 3's token is intact");
         assert_eq!(p3.ask_run(), Some(run3.run_id));
+    }
+
+    /// An Ask moving to another VPILOT carries its log (replies, waits, results) to the new one.
+    #[test]
+    fn a_moved_ask_hands_over_its_log() {
+        let s = State::for_test();
+        s.store.create_user("alice", "x", "operator", 0).unwrap();
+        let (id, _) = create(
+            &s,
+            NewRequest {
+                source: "web",
+                requester: "alice",
+                text: "check disk",
+                payload: Value::Null,
+                reply_to: json!({}),
+                dedup_key: "",
+            },
+        )
+        .unwrap();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE ask SET log=?2 WHERE id=?1",
+                params![id, json!([{"ms": 1, "kind": "reply", "text": "disk is 91% full"}, {"ms": 2, "kind": "waiting", "text": "approval:a1"}]).to_string()],
+            )
+            .unwrap();
+        let t = handover_text(&load(&s, id).unwrap().unwrap());
+        assert!(
+            t.contains("continues on another VPILOT")
+                && t.contains("- reply: disk is 91% full")
+                && t.contains("- waiting: approval:a1"),
+            "{t}"
+        );
     }
 }

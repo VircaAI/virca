@@ -440,12 +440,6 @@ impl Store {
         Ok(Ok(()))
     }
 
-    /// Writes a request row as it is, for tests that need rows the API would not make.
-    #[cfg(test)]
-    pub fn put_deploy_request(&self, d: &DeployRequest) -> anyhow::Result<()> {
-        Ok(insert_deploy_request_in(&self.db.lock().unwrap(), d)?)
-    }
-
     pub fn deploy_request(&self, id: &str) -> anyhow::Result<Option<DeployRequest>> {
         let db = self.db.lock().unwrap();
         db.query_row(&format!("SELECT {DR_COLS} FROM deploy_request WHERE id=?1"), [id], dr_row)
@@ -2021,6 +2015,7 @@ mod tests {
             description: String::new(),
             permissions,
             decide_max: "normal".into(),
+            run_max: String::new(),
             builtin: false,
         };
         s.store.put_role(&r, "boss", 0).unwrap();

@@ -1,0 +1,180 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# VPILOT console DB Explorer: what each table and column of pilot.db means. Same format as
+# vserv's admin_db_schema.yaml. The explorer is read-only; `secret` columns and sealed setting
+# values are masked on the server. A test checks that every column of every table has an entry.
+
+pilot:
+  pilot_meta:
+    description: "VPILOT's own bookkeeping values"
+    group: "System"
+    screens: ["#settings"]
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "multiline", "label": "Value"}
+  setting:
+    description: "AI settings (provider, model, budgets, routes, switch); sealed values are masked"
+    group: "Settings"
+    screens: ["#settings"]
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "multiline", "label": "Value"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  pilot_audit:
+    description: "VPILOT's audit: every change (old -> new, secrets only as changed) and other events"
+    group: "Audit"
+    screens: ["#audit", "#history"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      at_ms: {"kind": "timestamp_ms", "label": "At ms"}
+      actor: {"kind": "text", "label": "Actor"}
+      action: {"kind": "text", "label": "Action"}
+      target: {"kind": "text", "label": "Target"}
+      detail: {"kind": "multiline", "label": "Detail"}
+      old_value: {"kind": "multiline", "label": "Old value"}
+      new_value: {"kind": "multiline", "label": "New value"}
+      secret: {"kind": "bool", "label": "Secret"}
+  llm_usage:
+    description: "Model call tokens, cost and budget reservations"
+    group: "Usage"
+    screens: ["#settings"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      day: {"kind": "text", "label": "Day"}
+      consumer: {"kind": "text", "label": "Consumer"}
+      ref_id: {"kind": "text", "label": "Ref id"}
+      requester: {"kind": "text", "label": "Requester"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      status: {"kind": "text", "label": "Status"}
+      reserved_tokens: {"kind": "integer", "label": "Reserved tokens"}
+      reserved_micros: {"kind": "integer", "label": "Reserved micros"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cache_read: {"kind": "integer", "label": "Cache read"}
+      cache_write: {"kind": "integer", "label": "Cache write"}
+      actual_micros: {"kind": "integer", "label": "Actual micros"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+  ai_profile:
+    description: "Named model profiles; API keys are sealed and never shown"
+    group: "Settings"
+    screens: ["#settings"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      base_url: {"kind": "text", "label": "Base url"}
+      api_key_sealed: {"kind": "secret", "label": "Api key sealed"}
+      key_hint: {"kind": "text", "label": "Key hint"}
+      tier: {"kind": "text", "label": "Tier"}
+      price_in: {"kind": "number", "label": "Price in"}
+      price_out: {"kind": "number", "label": "Price out"}
+      fallback_profile: {"kind": "text", "label": "Fallback profile"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_turn:
+    description: "One row per model turn of a run (trace index)"
+    group: "Traces"
+    screens: ["#traces"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      run_id: {"kind": "text", "label": "Run id"}
+      turn_no: {"kind": "integer", "label": "Turn no"}
+      consumer: {"kind": "text", "label": "Consumer"}
+      owner: {"kind": "text", "label": "Owner"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      prompt_hash: {"kind": "text", "label": "Prompt hash"}
+      stop_reason: {"kind": "text", "label": "Stop reason"}
+      latency_ms: {"kind": "duration_ms", "label": "Latency ms"}
+      ttft_ms: {"kind": "duration_ms", "label": "Ttft ms"}
+      tool_ms: {"kind": "duration_ms", "label": "Tool ms"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cache_read: {"kind": "integer", "label": "Cache read"}
+      cache_write: {"kind": "integer", "label": "Cache write"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      tool_count: {"kind": "integer", "label": "Tool count"}
+      error: {"kind": "multiline", "label": "Error"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  ai_tool_span:
+    description: "Tool calls of a traced turn"
+    group: "Traces"
+    screens: ["#traces"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      turn_id: {"kind": "integer", "label": "Turn id"}
+      call_id: {"kind": "text", "label": "Call id"}
+      tool_name: {"kind": "text", "label": "Tool name"}
+      duration_ms: {"kind": "duration_ms", "label": "Duration ms"}
+      is_error: {"kind": "bool", "label": "Is error"}
+      output_bytes: {"kind": "integer", "label": "Output bytes"}
+      truncated: {"kind": "bool", "label": "Truncated"}
+      linked_ref: {"kind": "text", "label": "Linked ref"}
+  run_checkpoint:
+    description: "Conversation state of Ask and incident runs, kept across waits"
+    group: "Runs"
+    screens: ["#traces"]
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      provider: {"kind": "text", "label": "Provider"}
+      model: {"kind": "text", "label": "Model"}
+      turns: {"kind": "integer", "label": "Turns"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      messages_json: {"kind": "json", "label": "Messages json"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_thread:
+    description: "Web AI chat threads"
+    group: "Chat"
+    screens: ["#traces"]
+    columns:
+      id: {"kind": "text", "label": "Id"}
+      kind: {"kind": "text", "label": "Kind"}
+      owner: {"kind": "text", "label": "Owner"}
+      title: {"kind": "text", "label": "Title"}
+      external_ref: {"kind": "text", "label": "External ref"}
+      status: {"kind": "text", "label": "Status"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_message:
+    description: "Messages of Web AI chat threads"
+    group: "Chat"
+    screens: ["#traces"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      thread_id: {"kind": "text", "label": "Thread id"}
+      seq: {"kind": "integer", "label": "Seq"}
+      run_id: {"kind": "text", "label": "Run id"}
+      role: {"kind": "text", "label": "Role"}
+      text: {"kind": "multiline", "label": "Text"}
+      blocks_json: {"kind": "json", "label": "Blocks json"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+  ai_run:
+    description: "Runs of Web AI chat threads"
+    group: "Chat"
+    screens: ["#traces"]
+    columns:
+
+      id: {"kind": "text", "label": "Id"}
+      thread_id: {"kind": "text", "label": "Thread id"}
+      trigger: {"kind": "text", "label": "Trigger"}
+      status: {"kind": "text", "label": "Status"}
+      waiting_ref: {"kind": "text", "label": "Waiting ref"}
+      waiting_json: {"kind": "json", "label": "Waiting json"}
+      profile: {"kind": "text", "label": "Profile"}
+      requested_profile: {"kind": "text", "label": "Requested profile"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      prompt_hash: {"kind": "text", "label": "Prompt hash"}
+      messages_json: {"kind": "json", "label": "Messages json"}
+      turns: {"kind": "integer", "label": "Turns"}
+      input_tokens: {"kind": "integer", "label": "Input tokens"}
+      output_tokens: {"kind": "integer", "label": "Output tokens"}
+      cost_micros: {"kind": "integer", "label": "Cost micros"}
+      error: {"kind": "multiline", "label": "Error"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}

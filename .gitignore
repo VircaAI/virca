@@ -10,6 +10,7 @@ vserv.conf.local
 .omc/
 web/node_modules/
 web/dist/
+web/dist-pilot/
 *.tsbuildinfo
 packages/*/node_modules/
 packages/*/dist/

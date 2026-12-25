@@ -29,7 +29,15 @@ pub(crate) fn embedded_files_for_test() -> &'static [(&'static str, &'static str
     embedded::PROMPTS
 }
 
-const MAX_OVERLAY_BYTES: usize = 8_000;
+pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
+
+/// The overlay editor assistant's prompt.
+pub const ASSIST: &str = "harness_assist";
+/// The ActionPage editor assistant's prompt.
+pub const PAGE_ASSIST: &str = "page_assist";
+/// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
+/// policy is never added (a bad site policy must not steer the tools used to write and fix things).
+pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST];
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS ai_prompt_overlay (
@@ -66,6 +74,9 @@ pub struct RenderedPrompt {
     pub builtin_ver: u32,
     #[allow(dead_code)]
     pub overlay_ver: i64,
+    /// Versions of the `site_policy` and `task:<id>` overlays composed in (0: none).
+    pub site_policy_ver: i64,
+    pub task_ver: i64,
     #[allow(dead_code)]
     pub prompt_sha256: String,
 }
@@ -93,7 +104,7 @@ pub fn validate_scope(scope: &str) -> ApiResult<()> {
         return Ok(());
     }
     if let Some(task_id) = s.strip_prefix("task:") {
-        if task_id != "base" && catalog().contains(task_id) {
+        if task_id != "base" && !ASSISTANTS.contains(&task_id) && catalog().contains(task_id) {
             return Ok(());
         }
     }
@@ -130,6 +141,15 @@ pub fn latest_overlay(s: &State, scope: &str) -> Option<OverlayVersion> {
     .flatten()
 }
 
+/// The full system prompt of a task prompt in the catalog (base, task, language rule, site and task
+/// overlays), or None for an unknown name or the base itself.
+pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
+    if prompt_id == "base" || ASSISTANTS.contains(&prompt_id) || catalog().get(prompt_id).is_none() {
+        return None;
+    }
+    Some(compose_for_task(s, prompt_id))
+}
+
 pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
     let cat = catalog();
     let base = cat.get("base").expect("embedded base prompt");
@@ -148,11 +168,32 @@ pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
         ta.as_ref().map(|o| o.content.as_str()),
     );
     let prompt_sha256 = sha256_hex(&system);
-    RenderedPrompt { system, prompt_id: prompt_id.to_string(), builtin_ver, overlay_ver, prompt_sha256 }
+    let site_policy_ver = sp.as_ref().map(|o| o.version).unwrap_or(0);
+    let task_ver = ta.as_ref().map(|o| o.version).unwrap_or(0);
+    // Traces carry only the hash; the harness page resolves it back to these versions.
+    crate::ai::harness::record(s, &prompt_sha256, prompt_id, builtin_ver, site_policy_ver, task_ver);
+    RenderedPrompt {
+        system,
+        prompt_id: prompt_id.to_string(),
+        builtin_ver,
+        overlay_ver,
+        prompt_sha256,
+        site_policy_ver,
+        task_ver,
+    }
+}
+
+/// Prompts and overlays are readable with `view` or with `ai.harness.view` (the AI harness page).
+fn need_read(p: &Principal) -> ApiResult<()> {
+    if p.has(crate::ai::harness::VIEW) {
+        Ok(())
+    } else {
+        p.need("view")
+    }
 }
 
 pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
-    p.need("view")?;
+    need_read(p)?;
     let cat = catalog();
     let builtins: Vec<Value> = cat
         .list()
@@ -171,7 +212,7 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 
     let mut scopes = vec!["site_policy".to_string()];
     for d in cat.list() {
-        if d.id != "base" {
+        if d.id != "base" && !ASSISTANTS.contains(&d.id.as_str()) {
             scopes.push(format!("task:{}", d.id));
         }
     }
@@ -194,7 +235,7 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 }
 
 pub fn history(s: &State, p: &Principal, scope: &str) -> ApiResult<Value> {
-    p.need("view")?;
+    need_read(p)?;
     validate_scope(scope)?;
     let db = s.store.db.lock().unwrap();
     let mut stmt = db
@@ -248,6 +289,12 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
         next
     };
     s.store.audit(&by, "ai.prompt_overlay.put", scope, &format!("v{version} ({note})"), now);
+    // Record every task's new composed hash now, so a trace's hash resolves even before a run.
+    for d in catalog().list() {
+        if d.id != "base" {
+            compose_for_task(s, &d.id);
+        }
+    }
     Ok(OverlayVersion {
         scope: scope.to_string(),
         version,
@@ -299,7 +346,7 @@ mod tests {
     #[test]
     fn embedded_catalog_has_all_core_prompts() {
         let cat = catalog();
-        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_readonly", "schedule_propose"] {
+        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_work", ASSIST, PAGE_ASSIST] {
             let doc = cat.get(id).unwrap_or_else(|| panic!("missing prompt {id}"));
             assert!(doc.version >= 1);
             assert!(!doc.body.is_empty());
@@ -311,8 +358,9 @@ mod tests {
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
             ("base", "base"),
-            ("schedule_propose", "schedule_propose"),
-            ("schedule_readonly", "schedule_readonly"),
+            ("harness_assist", "harness_assist"),
+            ("page_assist", "page_assist"),
+            ("schedule_work", "schedule_work"),
             ("work_ask", "ask"),
             ("work_incident", "incident"),
             ("work_interactive", "ask_interactive"),

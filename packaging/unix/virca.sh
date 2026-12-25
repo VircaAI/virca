@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Starts and stops this package's program (vserv or vgent) in the background with nohup, as the
+# Starts and stops this package's program (vserv, vgent or vpilot) in the background with nohup, as the
 # user who runs this script. No root, no service manager: the unpacked directory is the program's
 # home and nothing is written outside it. To start at boot or restart after a crash, register the
 # program with systemd or launchd yourself (doc/INSTALL.md shows how).
@@ -12,6 +12,9 @@
 #   bin/virca.sh stop                    stop it (TERM, then KILL after 15 s)
 #   bin/virca.sh restart [--vserv ADDR] [--conf FILE]
 #   bin/virca.sh status                  running or not, PID, log files
+#   In the vserv package (vserv and vpilot in one home), start/stop/restart/status take a program:
+#   bin/virca.sh start|stop|restart|status [vserv|vpilot|all]   default all: VPILOT starts first
+#   (VSERV reads its address and secret from conf/vpilot.conf) and stops last.
 #   bin/virca.sh setup [--conf FILE] [options]  set up vserv: ports, folders, how it runs, first admin
 #                                       (asks in a terminal; bin/vserv setup --help lists the options)
 #
@@ -22,13 +25,34 @@
 set -eu
 
 HOME_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-if [ -x "$HOME_DIR/bin/vserv" ]; then PROG=vserv; ROLE=VSERV
+
+# The vserv package carries two programs, vserv and vpilot. A target after the command picks one:
+#   bin/virca.sh start|stop|restart|status [vserv|vpilot|all]   (default: all)
+if [ $# -ge 2 ]; then
+  case "$2" in
+    vserv|vpilot|all)
+      t_cmd="$1"; t_target="$2"; shift 2; set -- "$t_cmd" "$@"
+      case "$t_cmd" in start|stop|restart|status) ;; *) echo "a program name goes with start, stop, restart or status" >&2; exit 2 ;; esac
+      if [ ! -x "$HOME_DIR/bin/vserv" ]; then echo "this home has no vserv and vpilot to choose from" >&2; exit 2; fi
+      case "$t_target" in
+        vpilot)
+          [ -x "$HOME_DIR/bin/vpilot" ] || { echo "no bin/vpilot in this home" >&2; exit 1; }
+          VIRCA_PROG=vpilot exec "$HOME_DIR/bin/virca.sh" "$@" ;;
+        vserv) VIRCA_ONLY=1 ;;
+      esac ;;
+  esac
+fi
+# VIRCA_PROG picks one program of a home that has several (the vserv package also carries vpilot).
+if [ -n "${VIRCA_PROG:-}" ] && [ -x "$HOME_DIR/bin/$VIRCA_PROG" ]; then
+  PROG="$VIRCA_PROG"; ROLE="$(echo "$PROG" | tr '[:lower:]' '[:upper:]')"
+elif [ -x "$HOME_DIR/bin/vserv" ]; then PROG=vserv; ROLE=VSERV
 elif [ -x "$HOME_DIR/bin/vgent" ]; then PROG=vgent; ROLE=VGENT
-else echo "no vserv or vgent next to this script in bin/" >&2; exit 1; fi
+elif [ -x "$HOME_DIR/bin/vpilot" ]; then PROG=vpilot; ROLE=VPILOT
+else echo "no vserv, vgent or vpilot next to this script in bin/" >&2; exit 1; fi
 EXE="$HOME_DIR/bin/$PROG"
 PIDFILE="$HOME_DIR/var/$PROG.pid"
 
-usage() { echo "usage: bin/virca.sh start [--vserv ADDR] [--conf FILE] | stop | restart [--vserv ADDR] [--conf FILE] | status | setup [--conf FILE] [options]" >&2; exit 2; }
+usage() { echo "usage: bin/virca.sh start [vserv|vpilot|all] [--vserv ADDR] [--conf FILE] | stop [vserv|vpilot|all] | restart [vserv|vpilot|all] [--vserv ADDR] [--conf FILE] | status [vserv|vpilot|all] | setup [--conf FILE] [options]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 CMD="$1"; shift
 VSERV_ADDR=""
@@ -57,6 +81,8 @@ elif [ -s "$CONF_SAVED" ]; then
   CONF_FILE="$(cat "$CONF_SAVED")"
 elif [ "$PROG" = vserv ]; then
   CONF_FILE="$HOME_DIR/conf/vserv.conf"
+elif [ "$PROG" = vpilot ]; then
+  CONF_FILE="$HOME_DIR/conf/vpilot.conf"
 else
   CONF_FILE="$HOME_DIR/vgent.conf"
 fi
@@ -145,7 +171,10 @@ open_outfile() {
   exec 3>>"$OUTFILE"
   fd="$(ls -lnL /dev/fd/3 2>/dev/null || true)"
   [ -n "$fd" ] || return 0
-  if [ "$(echo "$fd" | cut -c1-10)" != "-rw-------" ] || [ "$(echo "$fd" | awk '{print $3}')" != "$(id -u)" ]; then
+  # Type and group/other bits only: some macOS versions show the descriptor's open mode (--w-------)
+  # instead of the file's owner bits.
+  if [ "$(echo "$fd" | cut -c1)" != "-" ] || [ "$(echo "$fd" | cut -c5-10)" != "------" ] ||
+    [ "$(echo "$fd" | awk '{print $3}')" != "$(id -u)" ]; then
     exec 3>&-
     echo "$OUTFILE changed while it was opened; not starting" >&2
     return 1
@@ -244,6 +273,8 @@ do_start() {
   open_outfile || exit 1
   if [ "$PROG" = vserv ]; then
     VSERV_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
+  elif [ "$PROG" = vpilot ]; then
+    VPILOT_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
   else
     VGENT_HOME="$HOME_DIR" nohup "$@" >&3 2>&1 3>&- </dev/null &
   fi
@@ -265,6 +296,14 @@ do_start() {
     echo "  Web UI    http://$(conf_get http.host 127.0.0.1):$(conf_get http.port 7801)"
     echo "  Admin     the first one needs the setup code (the last one is current): $(setup_code_hint)"
     echo "  VGENT     hosts connect to port $(conf_get server.port 7800)"
+  elif [ "$PROG" = vpilot ]; then
+    echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV sends AI work here)"
+    echo "  VSERV MCP $(conf_get vserv.mcp.url http://127.0.0.1:7801/mcp)"
+    if [ -x "$HOME_DIR/bin/vserv" ]; then
+      echo "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $CONF_FILE) as VPILOT local on first start"
+    else
+      echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOT instances"
+    fi
   else
     addr="$VSERV_ADDR"
     [ -n "$addr" ] || addr="$(conf_get server.address 127.0.0.1:7800)"
@@ -322,11 +361,21 @@ do_setup() {
   VSERV_HOME="$HOME_DIR" "$EXE" -c "$CONF_FILE" setup "$@"
 }
 
+# The vserv package also carries VPILOT (bin/vpilot, conf/vpilot.conf in the same home): start,
+# stop, restart and status handle it too, each with its own PID and output. VPILOT starts first,
+# because VSERV reads its address and secret from conf/vpilot.conf (written on its first start);
+# it stops after VSERV.
+with_pilot() {
+  [ "$PROG" = vserv ] && [ -z "${VIRCA_PROG:-}" ] && [ -z "${VIRCA_ONLY:-}" ] && [ -x "$HOME_DIR/bin/vpilot" ] || return 0
+  VIRCA_PROG=vpilot "$HOME_DIR/bin/virca.sh" "$1" || true
+  echo ""
+}
+
 case "$CMD" in
   setup) do_setup "$@" ;;
-  start) do_start ;;
-  stop) do_stop ;;
-  restart) do_stop; do_start ;;
-  status) do_status ;;
+  start) with_pilot start; do_start ;;
+  stop) do_stop; with_pilot stop ;;
+  restart) do_stop; with_pilot stop; with_pilot start; do_start ;;
+  status) with_pilot status; do_status ;;
   *) usage ;;
 esac

@@ -4,10 +4,9 @@
 //!
 //! The server checks what it can before sending (host, book, functions deployed to the host's group),
 //! signs the request with the expected hash of every imported function file, and records progress
-//! events from vgent in `<data>/actions/book/<br_exid>.jsonl`. Refusals and failures are values, not errors.
+//! events from vgent in the run log (`runlog`). Refusals and failures are values, not errors.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -311,9 +310,7 @@ fn finish(
             data: serde_json::Value::Null,
             time_ms: now_ms(),
         };
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(events_path(s, br_exid)) {
-            let _ = writeln!(f, "{}", serde_json::to_string(&ev).unwrap_or_default());
-        }
+        write_line(s, &ev);
     }
     if let Some(w) = s.execs.lock().unwrap().remove(br_exid) {
         let _ = w.send(status.to_string());
@@ -335,9 +332,7 @@ fn write_outcome(s: &State, br_exid: &str, status: &str, code: &str, msg: &str, 
         data: serde_json::Value::Null,
         time_ms: if ended > 0 { ended } else { now_ms() },
     };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(events_path(s, br_exid)) {
-        let _ = writeln!(f, "{}", serde_json::to_string(&ev).unwrap_or_default());
-    }
+    write_line(s, &ev);
     if status != "completed" {
         let e = s.store.execution(br_exid).ok().flatten();
         let (book, host) = e.as_ref().map(|e| (e.book.as_str(), e.hostname.as_str())).unwrap_or(("", ""));
@@ -345,24 +340,17 @@ fn write_outcome(s: &State, br_exid: &str, status: &str, code: &str, msg: &str, 
     }
 }
 
-fn events_path(s: &State, br_exid: &str) -> std::path::PathBuf {
-    crate::ids::book_run_log(&s.data_dir, br_exid)
+/// One line of a book run's log.
+fn write_line(s: &State, ev: &ExecEvent) {
+    match serde_json::to_value(ev) {
+        Ok(v) => crate::runlog::append(s, crate::runlog::RunKind::Book, &ev.br_exid, &v),
+        Err(e) => tracing::warn!(target: "exec", br_exid = %ev.br_exid, "log line not written: {e}"),
+    }
 }
 
-/// Seq of the newest event line in a run's log (notes written by vserv itself use u64::MAX and
-/// u64::MAX - 1 and are skipped).
+/// Seq of the newest event line in a run's log (notes written by vserv itself are skipped).
 fn last_logged_seq(s: &State, br_exid: &str) -> Option<u64> {
-    #[derive(serde::Deserialize)]
-    struct Seq {
-        seq: u64,
-    }
-    let f = std::fs::File::open(events_path(s, br_exid)).ok()?;
-    std::io::BufRead::lines(std::io::BufReader::new(f))
-        .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str::<Seq>(&l).ok())
-        .map(|x| x.seq)
-        .filter(|q| *q < u64::MAX - 1)
-        .max()
+    crate::runlog::max_seq(s, br_exid)
 }
 
 /// The first seq of an open run vserv has not stored yet. Kept in memory; after a restart it is
@@ -423,18 +411,13 @@ pub fn on_event(s: &State, host_id: &str, ev: ExecEvent) -> anyhow::Result<()> {
         tracing::warn!(target: "exec", br_exid = %ev.br_exid, book = %e.book, host = %e.hostname, step = %ev.step, "runtime: {}", ev.text);
     }
     let (note, ev) = s.log_meters.admit(s, ev);
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(events_path(s, &br_of(&note, &ev)))?;
     if let Some(n) = note {
-        writeln!(f, "{}", serde_json::to_string(&n)?)?;
+        write_line(s, &n);
     }
     if let Some(ev) = ev {
-        writeln!(f, "{}", serde_json::to_string(&ev)?)?;
+        write_line(s, &ev);
     }
     Ok(())
-}
-
-fn br_of(note: &Option<ExecEvent>, ev: &Option<ExecEvent>) -> String {
-    note.as_ref().or(ev.as_ref()).map(|e| e.br_exid.clone()).unwrap_or_default()
 }
 
 /// Returns true when the host's lib must be re-synced (a run was refused for `lib_mismatch`).
@@ -734,11 +717,8 @@ pub async fn cancel(s: &State, br_exid: &str, by: &str) -> anyhow::Result<bool> 
 /// Signs of life of a run for the UI: when its log last grew, and (open runs only) whether its
 /// host is connected or since when it is offline.
 pub fn alive(s: &State, e: &crate::repo::Execution) -> serde_json::Value {
-    let last_event_ms = std::fs::metadata(events_path(s, &e.br_exid))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as i64);
+    let last_event_ms =
+        crate::runlog::time_range(s, crate::runlog::RunKind::Book, &e.br_exid).map_or(0, |(_, last)| last);
     let open = is_open(&e.status);
     let connected = s.connected(&e.host_id);
     let offline_since = if open && !connected { s.offline_since(&e.host_id).unwrap_or(0) } else { 0 };
@@ -752,11 +732,7 @@ pub fn alive(s: &State, e: &crate::repo::Execution) -> serde_json::Value {
 
 /// Recorded progress events of a run.
 pub fn events(s: &State, br_exid: &str) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(events_path(s, br_exid))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+    crate::runlog::lines(s, crate::runlog::RunKind::Book, br_exid)
 }
 
 #[cfg(test)]
@@ -963,7 +939,7 @@ mod resilience_tests {
         assert_eq!(restore_open_runs(&s, now_ms()), 1);
         assert_eq!(next_seq(&s, "r1"), 5);
         s.run_seq.lock().unwrap().clear();
-        std::fs::remove_file(events_path(&s, "r1")).unwrap();
+        crate::runlog::delete_run(&s, crate::runlog::RunKind::Book, "r1").unwrap();
         assert_eq!(next_seq(&s, "r1"), 4, "the incident event seq is remembered in the database");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,6 +14,7 @@
 //! [`describe_channel`] for the source API. Adapters, grouping, rules and actions do not change.
 
 pub mod book;
+pub mod watcher;
 pub mod webhook;
 
 use std::collections::HashMap;
@@ -83,7 +84,7 @@ pub async fn enqueue(ev: Event) -> Result<(), Refused> {
         stats().rejected_full.fetch_add(1, Ordering::Relaxed);
         return Err(Refused::QueueFull);
     }
-    let res = match WRITER.get() {
+    let res = match writer() {
         Some(tx) => {
             let (done, wait) = tokio::sync::oneshot::channel();
             if tx.send(Job { ev, done }).await.is_err() {
@@ -128,27 +129,48 @@ struct Job {
     done: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
-static WRITER: OnceLock<tokio::sync::mpsc::Sender<Job>> = OnceLock::new();
+/// The writer's channel; replaced when the writer is restarted.
+static WRITER: OnceLock<Mutex<Option<tokio::sync::mpsc::Sender<Job>>>> = OnceLock::new();
+const WRITER_CAP: usize = 4096;
 
-/// Starts the writer that commits queued events together every `event.commit.ms`.
+fn writer() -> Option<tokio::sync::mpsc::Sender<Job>> {
+    WRITER.get().and_then(|w| w.lock().unwrap().clone())
+}
+
+/// Starts the writer that commits queued events together every `event.commit.ms`, under the
+/// pipeline supervisor: a writer that stops is started again with a fresh channel.
 pub(super) fn spawn_writer() {
     let Some(st) = STORE.get() else { return };
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Job>(4096);
-    let _ = WRITER.set(tx);
     let commit = std::time::Duration::from_millis(st.conf.commit_ms);
-    tokio::spawn(async move {
-        while let Some(first) = rx.recv().await {
-            let mut jobs = vec![first];
-            let until = tokio::time::Instant::now() + commit;
-            while let Ok(Some(j)) = tokio::time::timeout_at(until, rx.recv()).await {
-                jobs.push(j);
-            }
-            let events: Vec<Event> = jobs.iter().map(|j| j.ev.clone()).collect();
-            let res = tokio::task::spawn_blocking(move || write_batch(STORE.get().expect("incidents store"), &events))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            for j in jobs {
-                let _ = j.done.send(res.clone());
+    super::health::supervise("writer", move || {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Job>(WRITER_CAP);
+        *WRITER.get_or_init(Default::default).lock().unwrap() = Some(tx);
+        async move {
+            while let Some(first) = rx.recv().await {
+                let started = Instant::now();
+                let at = virca_proto::now_ms();
+                let mut jobs = vec![first];
+                let until = tokio::time::Instant::now() + commit;
+                while let Ok(Some(j)) = tokio::time::timeout_at(until, rx.recv()).await {
+                    jobs.push(j);
+                }
+                super::health::writer_fill(rx.len(), WRITER_CAP);
+                let events: Vec<Event> = jobs.iter().map(|j| j.ev.clone()).collect();
+                let n = events.len() as u64;
+                let res =
+                    tokio::task::spawn_blocking(move || write_batch(STORE.get().expect("incidents store"), &events))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                super::health::record(
+                    "writer",
+                    at,
+                    started.elapsed().as_millis() as u64,
+                    n,
+                    res.as_ref().err().map(String::as_str),
+                );
+                for j in jobs {
+                    let _ = j.done.send(res.clone());
+                }
             }
         }
     });
@@ -186,6 +208,7 @@ pub(super) fn describe_channel(db: &Connection, channel: &str, source: &str) -> 
     match channel {
         "webhook" => webhook::describe(db, source),
         book::SOURCE => serde_json::json!({"built_in": "info(), warn() and fatal() in ActionBooks running on hosts"}),
+        watcher::SOURCE => serde_json::json!({"built_in": "warning and critical findings of AI schedules (watchers)"}),
         _ => Value::Null,
     }
 }

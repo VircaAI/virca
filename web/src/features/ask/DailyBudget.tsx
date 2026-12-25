@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+
 export interface DailyBudgetStatus {
   used_tokens: number;
   used_cost_usd: number;
@@ -40,7 +42,7 @@ export function DailyBudget({ budget: b, remaining = false, canConfigure }: {
       )}
       {remaining ? "Remaining today" : "Today"} · {values.join(" · ")} · resets {b.reset_at} {b.timezone}
       {b.exhausted && canConfigure && (
-        <a className="ml-2 text-[var(--accent)] underline" href="#settings/ai">Review AI limits</a>
+        <a className="ml-2 text-[var(--accent)] underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>Review AI limits</a>
       )}
     </div>
   );

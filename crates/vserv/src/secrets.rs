@@ -9,9 +9,8 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use rand::RngCore;
 
 static CIPHER: OnceLock<ChaCha20Poly1305> = OnceLock::new();
 
@@ -20,9 +19,7 @@ pub fn init(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join("data.key");
     if !path.exists() {
-        let mut b = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut b);
-        write_private(&path, &b)?;
+        write_private(&path, &ChaCha20Poly1305::generate_key(&mut OsRng))?;
     }
     let raw = std::fs::read(&path)?;
     anyhow::ensure!(raw.len() == 32, "{} must be 32 bytes", path.display());
@@ -50,11 +47,8 @@ fn cipher() -> anyhow::Result<&'static ChaCha20Poly1305> {
 }
 
 pub fn seal(plain: &str) -> anyhow::Result<String> {
-    let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
-    let ct = cipher()?
-        .encrypt(Nonce::from_slice(&nonce), plain.as_bytes())
-        .map_err(|_| anyhow::anyhow!("encryption failed"))?;
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let ct = cipher()?.encrypt(&nonce, plain.as_bytes()).map_err(|_| anyhow::anyhow!("encryption failed"))?;
     Ok(format!("v1:{}{}", hex::encode(nonce), hex::encode(ct)))
 }
 
@@ -71,7 +65,8 @@ pub fn open(sealed: &str) -> anyhow::Result<String> {
 
 #[cfg(test)]
 pub fn init_for_test() {
-    let _ = CIPHER.set(ChaCha20Poly1305::new(Key::from_slice(&[3u8; 32])));
+    // A fresh random key per process: tests seal and open within one run.
+    let _ = CIPHER.set(ChaCha20Poly1305::new(&ChaCha20Poly1305::generate_key(&mut OsRng)));
 }
 
 #[cfg(test)]

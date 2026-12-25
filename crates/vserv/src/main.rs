@@ -36,9 +36,11 @@ mod llm;
 mod mcp;
 mod notify;
 mod overview;
+mod page_assist;
 mod page_query;
 mod pages;
 mod perms;
+mod pilot_host;
 mod proposals;
 mod reference;
 mod registry;
@@ -46,6 +48,8 @@ mod repo;
 mod requests;
 mod retention;
 mod review;
+mod run_token;
+mod runlog;
 mod schedules;
 mod secrets;
 mod server_log;
@@ -54,9 +58,14 @@ mod setup_cli;
 mod smtp;
 mod store;
 mod templates;
+#[cfg(test)]
+mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;
+mod vpilot_affinity;
+mod vpilots;
+mod watch;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -203,12 +212,6 @@ fn main() -> anyhow::Result<()> {
     }
     // AI cleanup runs before durable flows resume: stale budget reservations are expired here, so a
     // resumed flow's fresh AI reservation must not be swept by it.
-    let abandoned_ai = ai::thread_store::abandon_open_runs(&state);
-    if abandoned_ai > 0 {
-        tracing::warn!(target: "boot", count = abandoned_ai, "marked orphaned ai_run rows as failed");
-    }
-    llm::abandon_stale_reservations(&state);
-    let _ = ai::trace_store::purge_expired_traces(&state);
     // Durable flow runs (@durable) replay their journal and go on where they stopped; they need the runtime.
     let resumed = {
         let _rt = rt.enter();
@@ -236,10 +239,18 @@ fn main() -> anyhow::Result<()> {
                 t.tick().await;
                 let now = virca_proto::now_ms();
                 let _ = purge.store.purge_sessions(now - purge.auth.session_idle_ms, now - purge.auth.session_max_ms);
-                let _ = ai::trace_store::purge_expired_traces(&purge);
                 crate::chat::purge_seen_events(&purge, now - 24 * 3_600_000);
             }
         });
+        // VPILOTs: the table (seeded once from this home's conf/vpilot.conf) makes the pool.
+        crate::vpilots::seed_local(&state, &home);
+        crate::vpilots::reload(&state);
+        match crate::pilot_host::pool(&state) {
+            Ok(p) => tracing::info!(target: "boot", runners = ?p.addrs(), "AI work goes to the enabled VPILOTs"),
+            Err(_) => tracing::info!(target: "boot", "no VPILOT is enabled: AI features are unavailable (Settings -> VPILOT instances)"),
+        }
+        crate::ai::profiles::spawn_refresh(state.clone());
+        crate::vpilot_affinity::spawn(state.clone());
         crate::schedules::spawn(state.clone());
         crate::chat::spawn(state.clone());
         crate::chat_socket::spawn(state.clone());
@@ -247,6 +258,7 @@ fn main() -> anyhow::Result<()> {
         crate::incidents::spawn(state.clone());
         crate::notify::spawn(state.clone());
         crate::retention::spawn(state.clone());
+        crate::runlog::spawn(state.clone());
         let run_sweep = state.clone();
         tokio::spawn(async move {
             let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -357,7 +369,6 @@ fn build_state(
     let keys_dir = conf_dir(conf, home, "keys.dir", "./keys");
     let keys = auth::Keys::load_or_create(&keys_dir)?;
     secrets::init(&keys_dir)?;
-    std::fs::create_dir_all(ids::book_runs_dir(&data_dir))?;
     std::fs::create_dir_all(ids::flow_runs_dir(&data_dir))?;
     Ok(registry::State::with_data_dir(store, settings, keys, auth, data_dir))
 }

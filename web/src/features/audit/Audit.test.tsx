@@ -66,6 +66,29 @@ describe("audit query state", () => {
     expect(all.has("from_ms")).toBe(false);
   });
 
+  it("opens one entry by id and shows a configuration change old to new", async () => {
+    window.location.hash = "#audit?id=7";
+    const calls = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/audit/actions") return json({ actions: [] });
+      return json({
+        items: [
+          { id: 7, at_ms: 1, actor: "boss", action: "user.changed", target: "kim", detail: "roles", old_value: "roles=operator", new_value: "roles=supervisor" },
+          { id: 6, at_ms: 1, actor: "boss", action: "user.password_changed", target: "kim", detail: "self", old_value: "", new_value: "", secret: true },
+          { id: 5, at_ms: 1, actor: "boss", action: "pilot.setting", target: "ask_wait_timeout_hours", detail: "127.0.0.1:7803 · pilot/1/#audit" },
+        ],
+        total: 2, offset: 0, limit: 50,
+      });
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><AuditPage me={me} route={parseHash("#audit?id=7")} /></QueryClientProvider>);
+    expect(await screen.findByTestId("change-7")).toHaveTextContent("roles=operator → roles=supervisor");
+    expect(screen.getByText(/changed \(secret/)).toBeInTheDocument();
+    expect(screen.getByTestId("audit-one-entry")).toHaveTextContent("Entry #7 only");
+    expect(screen.getByRole("link", { name: "VPILOT console Audit Log" })).toHaveAttribute("href", "pilot/1/#audit");
+    expect(calls.mock.calls.some(([u]) => String(u).includes("id=7"))).toBe(true);
+  });
+
   it("groups actions by prefix", () => {
     const o = actionOptions([{ action: "ai.call", count: 3 }, { action: "ai.enabled", count: 1 }, { action: "logout", count: 2 }]);
     expect(o[0]).toEqual({ value: "ai.*", label: "ai.* (4)" });

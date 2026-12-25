@@ -1,0 +1,48 @@
+[package]
+name = "vpilot"
+description = "VPILOT: runs VIRCA's AI work. Talks to VSERV only over MCP; VSERV calls it through the pilot API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "vpilot"
+path = "src/main.rs"
+
+[dependencies]
+virca-ai.workspace = true
+virca-conf.workspace = true
+virca-log.workspace = true
+virca-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+rand.workspace = true
+hex.workspace = true
+tonic.workspace = true
+tokio-stream.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+sha2.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
+reqwest.workspace = true
+chacha20poly1305.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde_yaml.workspace = true
+axum.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tokio.workspace = true

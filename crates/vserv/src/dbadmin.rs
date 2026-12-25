@@ -40,7 +40,7 @@ type S = AxState<Arc<State>>;
 
 pub const PERM: &str = "db.manage";
 /// The databases this tool can open, by the name used in the API.
-pub const DATABASES: &[&str] = &["main", "incidents"];
+pub const DATABASES: &[&str] = &["main", "incidents", "runlog"];
 pub const PAGE_MAX: i64 = 500;
 pub const QUERY_MAX_ROWS: usize = 1000;
 pub const QUERY_TIMEOUT_SEC: u64 = 10;
@@ -104,6 +104,7 @@ fn conn_of<'a>(s: &'a State, db: &str) -> ApiResult<&'a Mutex<Connection>> {
         "incidents" => {
             crate::incidents::admin_db().ok_or_else(|| err(StatusCode::NOT_FOUND, "incidents database is not open"))
         }
+        "runlog" => s.runlog.admin_db(s).ok_or_else(|| err(StatusCode::NOT_FOUND, "run log database is not open")),
         _ => Err(err(StatusCode::NOT_FOUND, format!("unknown database {db}"))),
     }
 }

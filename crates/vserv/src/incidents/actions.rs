@@ -2,13 +2,14 @@
 
 //! Rule actions that do work (docs/incidents.md): `flow` runs a reviewed ActionFlow with the
 //! incident as data, `ai` hands the incident to the built-in AI agent (VSERV calling the model of
-//! the `incident_remediate` route), which continues one conversation per group key. Both act as the incident processor's principal, under its permissions
-//! and approval lines. Results go to the incident's timeline and, as notification `incident.handled`,
-//! to the incident's Slack thread.
+//! the `incident_remediate` route), which continues one conversation per group key. Each acts as
+//! its own Run-as MCP token (`run_as`, required): that token's role decides what it may do, and its
+//! run ceiling (`run_max`) caps what it may start (see [`super::action_approval`]). Results go to the
+//! incident's timeline and, as notification `incident.handled`, to the incident's Slack thread.
 //!
-//! The AI agent acts as the processor principal bound to that incident while it handles it: the
-//! incident tools (`get_incident`, `note_incident`, `complete_incident`) work, and every other tool
-//! works under the processor principal's permissions, its runs linked to the incident.
+//! The AI agent acts as its Run-as token bound to that incident while it handles it: the incident
+//! tools (`get_incident`, `note_incident`, `complete_incident`) work, and every other tool works
+//! under the token role's permissions, its runs linked to the incident.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -99,17 +100,9 @@ pub(super) fn queue(
 
 // ---- the principal ----------------------------------------------------------------------------
 
-/// The incident processor's principal (`user` or `mcp:<token>`) as it stands now.
+/// An action's Run-as token (`mcp:<token>`) as it stands now.
 pub(super) fn acting(s: &State, who: &str) -> Result<Principal, String> {
-    Principal::load(s, who).map_err(
-        |e| {
-            if who.starts_with("mcp:") {
-                format!("the incident processor's {e}")
-            } else {
-                e
-            }
-        },
-    )
+    Principal::load(s, who).map_err(|e| format!("Run-as {who}: {e}"))
 }
 
 // ---- incident data ----------------------------------------------------------------------------
@@ -235,20 +228,23 @@ pub fn spawn(s: Arc<State>) {
     if STORE.get().is_none() {
         return;
     }
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = wake_signal().notified() => {}
-                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-            }
-            let st2 = s.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                if let Err(e) = pass(&st2, now_ms()) {
-                    tracing::warn!(target: "incident", error = %e, "alert actions pass failed");
+    super::health::supervise("actions", move || {
+        let s = s.clone();
+        async move {
+            loop {
+                tokio::select! {
+                    _ = wake_signal().notified() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
                 }
-            })
-            .await;
-            start_ai(&s).await;
+                let st2 = s.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = pass(&st2, now_ms()) {
+                        tracing::warn!(target: "incident", error = %e, "alert actions pass failed");
+                    }
+                })
+                .await;
+                start_ai(&s).await;
+            }
         }
     });
 }
@@ -256,15 +252,35 @@ pub fn spawn(s: Arc<State>) {
 /// Starts queued flows and follows started ones. Public for tests.
 pub fn pass(s: &Arc<State>, now: i64) -> anyhow::Result<()> {
     let Some(st) = STORE.get() else { return Ok(()) };
-    let setting = processor(s);
-    if setting.enabled {
-        start_flows(s, st, &setting, now)?;
-    }
-    follow(s, st, now)?;
-    Ok(())
+    let started = std::time::Instant::now();
+    let r = (|| -> anyhow::Result<u64> {
+        let n = if processor(s).enabled { start_flows(s, st, now)? } else { 0 };
+        follow(s, st, now)?;
+        Ok(n)
+    })();
+    let running: i64 = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM incident_action WHERE kind='flow' AND status IN ('running','approval')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    super::health::in_flight("actions", running.max(0) as u64);
+    let err = r.as_ref().err().map(|e| e.to_string());
+    super::health::record(
+        "actions",
+        now,
+        started.elapsed().as_millis() as u64,
+        *r.as_ref().unwrap_or(&0),
+        err.as_deref(),
+    );
+    r.map(drop)
 }
 
-fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64) -> anyhow::Result<()> {
+fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<u64> {
     let queued: Vec<(i64, i64, String, String)> = {
         let db = st.db.lock().unwrap();
         let busy: i64 = db.query_row(
@@ -277,6 +293,7 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
         let v = q.query_map([room], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.flatten().collect();
         v
     };
+    let mut started = 0u64;
     for (aid, iid, rule, spec) in queued {
         let Some(inc) = load(&st.db.lock().unwrap(), iid) else { continue };
         let f: rules::FlowAction = match serde_json::from_str(&spec) {
@@ -286,13 +303,24 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
                 continue;
             }
         };
-        let p = match acting(s, &setting.principal) {
-            Ok(p) => p,
+        let run_as = f.run_as();
+        if run_as.is_empty() {
+            fail(s, st, aid, &inc, &format!("flow {} names no run_as token", f.name), now);
+            continue;
+        }
+        let p = match acting(s, &run_as) {
+            Ok(p) => capped_principal(p, &rule),
             Err(why) => {
                 fail(s, st, aid, &inc, &why, now);
                 continue;
             }
         };
+        let gate =
+            super::action_approval::missing(s, &st.db.lock().unwrap(), &rule, &super::action_approval::Act::flow(&f));
+        if let Some(why) = gate {
+            fail(s, st, aid, &inc, &why, now);
+            continue;
+        }
         let mut params = f.params.clone();
         params.insert("incident".into(), incident_value(&inc).to_string());
         params.insert("incident_id".into(), inc.id.to_string());
@@ -307,6 +335,11 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
         }
         let purpose = format!("alert incident #{} (rule {rule}): {}", inc.id, inc.title);
         let res = crate::api_ops::run_flow(s, &p, &f.name, params, &purpose);
+        let outcome = match &res {
+            Ok(v) => v["fw_exid"].as_str().map(|r| format!("run {r}")).unwrap_or_else(|| "approval".into()),
+            Err(e) => format!("refused: {}", e.1),
+        };
+        s.store.audit(&format!("{} (incident #{}, flow)", p.who(), inc.id), "incident.flow", &f.name, &outcome, now);
         let db = st.db.lock().unwrap();
         match res {
             Ok(v) if v["fw_exid"].is_string() => {
@@ -316,6 +349,7 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
                     params![aid, run, now],
                 )?;
                 log(&db, iid, "flow", &format!("flow {} started as {}: run {run}", f.name, p.who()), now);
+                started += 1;
             }
             Ok(v) if v["approval_id"].is_string() => {
                 let ap = v["approval_id"].as_str().unwrap_or("").to_string();
@@ -345,7 +379,7 @@ fn start_flows(s: &Arc<State>, st: &Store, setting: &ProcessorSetting, now: i64)
             }
         }
     }
-    Ok(())
+    Ok(started)
 }
 
 fn fail(s: &State, st: &Store, aid: i64, inc: &Incident, why: &str, now: i64) {
@@ -446,6 +480,15 @@ fn follow(s: &State, st: &Store, now: i64) -> anyhow::Result<()> {
                 )?;
                 log(&db, iid, "flow", &text, now);
             }
+            if ok && super::lifecycle::says_resolved(&r.result) {
+                let _ = super::lifecycle::resolve(
+                    s,
+                    st,
+                    iid,
+                    &format!("flow {} run {}", r.name, r.fw_exid),
+                    "the check found it resolved",
+                );
+            }
             emit_handled(
                 s,
                 &inc,
@@ -475,27 +518,32 @@ pub(super) struct AiJob {
     continuing: bool,
 }
 
-fn builtin_msgs_key(gk: &str) -> String {
-    format!("ai_builtin_msgs:{gk}")
-}
-
 /// Claims queued AI actions up to action.ai.max and starts the agent for each.
 async fn start_ai(s: &Arc<State>) {
     let Some(st) = STORE.get() else { return };
-    let setting = processor(s);
-    if !setting.enabled {
-        return;
+    let at = now_ms();
+    let t0 = std::time::Instant::now();
+    let mut started = 0u64;
+    if processor(s).enabled {
+        started = claim_and_start(s, st).await;
     }
+    super::health::in_flight("ai", AI_RUNNING.load(Ordering::SeqCst) as u64);
+    super::health::record("ai", at, t0.elapsed().as_millis() as u64, started, None);
+}
+
+/// Claims queued AI actions up to action.ai.max and starts each; returns how many it started.
+async fn claim_and_start(s: &Arc<State>, st: &Store) -> u64 {
     let c = st.conf.clone();
+    let mut started = 0u64;
     loop {
         if AI_RUNNING.load(Ordering::SeqCst) >= c.ai_max {
-            return;
+            return started;
         }
         let s2 = s.clone();
-        let who = setting.principal.clone();
         let c2 = c.clone();
-        let job = tokio::task::spawn_blocking(move || claim_ai(&s2, &c2, &who, now_ms())).await.ok().flatten();
-        let Some(job) = job else { return };
+        let job = tokio::task::spawn_blocking(move || claim_ai(&s2, &c2, now_ms())).await.ok().flatten();
+        let Some(job) = job else { return started };
+        started += 1;
         AI_RUNNING.fetch_add(1, Ordering::SeqCst);
         let s3 = s.clone();
         tokio::spawn(async move {
@@ -506,7 +554,28 @@ async fn start_ai(s: &Arc<State>) {
     }
 }
 
-pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob> {
+/// The rule, AI action and acting principal (its `run_as` token) of one queued or running AI action.
+fn ai_setup(st: &Store, aid: i64) -> Option<(String, rules::AiAction, String)> {
+    let (rule, spec): (String, String) = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT rule, spec FROM incident_action WHERE id=?1", [aid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .ok()
+        .flatten()?;
+    let a: rules::AiAction = serde_json::from_str(&spec).ok()?;
+    let who = a.run_as();
+    (!who.is_empty()).then_some((rule, a, who))
+}
+
+/// Why the AI action may not run yet: a Run-as run ceiling above the no-approval level not
+/// approved (or approved for a lower ceiling).
+fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> Option<String> {
+    super::action_approval::missing(s, &st.db.lock().unwrap(), rule, &super::action_approval::Act::ai(a))
+}
+
+pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     let st = STORE.get()?;
     let (aid, iid, gk): (i64, i64, String) = st
         .db
@@ -519,7 +588,16 @@ pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob
         .ok()
         .flatten()?;
     let inc = load(&st.db.lock().unwrap(), iid)?;
+    let Some((rule, a, who)) = ai_setup(st, aid) else {
+        fail(s, st, aid, &inc, "the AI action names no run_as token", now);
+        return None;
+    };
+    let who = who.as_str();
     if let Err(why) = acting(s, who) {
+        fail(s, st, aid, &inc, &why, now);
+        return None;
+    }
+    if let Some(why) = approval_missing(s, st, &rule, &a) {
         fail(s, st, aid, &inc, &why, now);
         return None;
     }
@@ -533,6 +611,9 @@ pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob
     };
     // Within action.ai.session.hours the same group key continues its conversation.
     let continuing = last > 0 && now - last < c.ai_session_hours * 3_600_000;
+    let runs_up_to = super::action_approval::run_max(s, &super::action_approval::Act::ai(&a))
+        .map(|m| m.as_str())
+        .unwrap_or("nothing: its role cannot run");
     let db = st.db.lock().unwrap();
     db.execute("UPDATE incident_action SET status='running', started_ms=?2 WHERE id=?1", params![aid, now]).ok()?;
     state_set(&db, &format!("ai_last:{gk}"), &now.to_string());
@@ -541,7 +622,7 @@ pub(super) fn claim_ai(s: &State, c: &Conf, who: &str, now: i64) -> Option<AiJob
         iid,
         "ai",
         &format!(
-            "ai agent started as {who}{}",
+            "ai agent started as {who} (runs up to {runs_up_to}){}",
             if continuing { " (continuing this group key's conversation)" } else { " (new conversation)" }
         ),
         now,
@@ -558,9 +639,9 @@ fn still_running(st: &Store, aid: i64) -> bool {
 }
 
 /// The principal the built-in agent acts as right now: refused once the action stopped running,
-/// the processor was turned off, or the processor's principal can no longer act. Checked before
+/// the processor was turned off, or the Run-as token can no longer act. Checked before
 /// each turn and again right before each tool call (the model may answer long after the turn began).
-pub(super) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id: i64) -> Result<Principal, String> {
+pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id: i64) -> Result<Principal, String> {
     let st = STORE.get().ok_or("incident store not initialized")?;
     if !still_running(st, aid) {
         return Err("incident action is no longer running".into());
@@ -569,41 +650,46 @@ pub(super) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     if !proc_cfg.enabled {
         return Err("the incident processor is off".into());
     }
-    if proc_cfg.principal != who {
-        return Err("the incident processor principal changed".into());
+    let (rule, a, expected) = ai_setup(st, aid).ok_or("the AI action names no run_as token")?;
+    if expected != who {
+        return Err(format!("the principal changed: this AI action now acts as {expected}, not {who}"));
     }
-    Ok(acting(s, who)?.for_incident(incident_id))
+    if let Some(why) = approval_missing(s, st, &rule, &a) {
+        return Err(why);
+    }
+    Ok(capped_principal(acting(s, who)?, &rule).for_incident(incident_id))
 }
 
-struct IncidentRunHooks {
-    state: Arc<State>,
-    who: String,
-    incident_id: i64,
-    aid: i64,
-    group_key: String,
-    principal: Arc<std::sync::RwLock<Principal>>,
-    trace_meta: crate::ai::trace_store::TraceRunMeta,
+/// An incident run's principal: its role as it is (AI follows the same rules as people); within
+/// the role's run ceiling its runs need no per-run approval, recorded under the rule.
+fn capped_principal(p: Principal, rule: &str) -> Principal {
+    p.with_ai_run(Some(crate::api_ops::AiRun { owner: "incident rule", name: rule.to_string() }))
 }
 
-impl virca_ai::RunHooks for IncidentRunHooks {
-    fn before_turn<'a>(&'a self, _turn: u32) -> virca_ai::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let p = incident_run_principal(&self.state, self.aid, &self.who, self.incident_id)?;
-            *self.principal.write().unwrap() = p;
-            Ok(())
-        })
-    }
-
-    fn on_turn_complete<'a>(&'a self, snap: virca_ai::TurnSnapshot<'a>) -> virca_ai::BoxFuture<'a, ()> {
-        Box::pin(async move {
-            let actor = self.principal.read().unwrap().mcp_audit_actor();
-            crate::ai::trace_store::record_turn(&self.state, &self.trace_meta, &actor, &snap);
-            if let Some(st) = STORE.get() {
-                let json = virca_ai::serialize_checkpoint_messages(snap.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-                state_set(&st.db.lock().unwrap(), &builtin_msgs_key(&self.group_key), &json);
-            }
-        })
-    }
+/// What a VPILOT taking over a group key's session is told: the incident's timeline (AI notes,
+/// actions and outcomes) as VSERV keeps it.
+pub(super) fn incident_handover(st: &Store, incident_id: i64) -> String {
+    let lines: Vec<String> = {
+        let db = st.db.lock().unwrap();
+        let mut q =
+            match db.prepare("SELECT kind, text FROM incident_log WHERE incident_id=?1 ORDER BY id DESC LIMIT 30") {
+                Ok(q) => q,
+                Err(_) => return String::new(),
+            };
+        let mut v: Vec<String> = q
+            .query_map([incident_id], |r| Ok(format!("- {}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+        v.reverse();
+        v
+    };
+    virca_ai::wrap_untrusted_data(
+        &format!("incident:{incident_id}:handover"),
+        &format!(
+            "This incident's AI session continues on another VPILOT: the earlier conversation is not available here. get_incident shows the earlier incidents of this group key and what was done. The timeline so far:\n{}",
+            lines.join("\n")
+        ),
+    )
 }
 
 pub(super) async fn run_ai(s: &Arc<State>, j: AiJob) {
@@ -620,11 +706,8 @@ async fn run_builtin_ai(
     who: &str,
     continuing: bool,
 ) {
-    use crate::ai::bridge::{VservLlmClient, VservToolExecutor};
-    use virca_ai::{AgentRuntime, CanonicalMsg, RunOutcome, RuntimeConfig, RuntimeState};
-
     let Some(inc) = load(&st.db.lock().unwrap(), incident_id) else { return };
-    let initial_p = match acting(s, who) {
+    let initial_p = match incident_run_principal(s, aid, who, incident_id) {
         Ok(p) => p.for_incident(incident_id),
         Err(why) => {
             fail(s, st, aid, &inc, &why, now_ms());
@@ -632,112 +715,96 @@ async fn run_builtin_ai(
         }
     };
 
-    let rendered = crate::ai::prompt_store::compose_for_task(s, "work_incident");
-    let system = rendered.system;
-    let trace_run_id = format!("inc_{incident_id}_{aid}");
-    let (rule, guide) = current_action(st, incident_id)
-        .map(|(_, r, spec)| {
-            (
-                r,
-                serde_json::from_str::<Value>(&spec)
-                    .ok()
-                    .and_then(|v| v["guide"].as_str().map(str::to_string))
-                    .unwrap_or_default(),
-            )
-        })
-        .unwrap_or_default();
-    let inc_hosts = hosts_of(&inc);
-    let card = crate::ai::context::build_turn0_context_card(
-        s,
-        &initial_p,
-        crate::ai::context::ContextFocus::Incident { hosts: &inc_hosts, rule: &rule, guide: &guide },
-    );
+    let held =
+        match crate::run_token::Held::issue(s, crate::run_token::RunRef::Incident { action_id: aid, incident_id, who })
+        {
+            Ok(h) => h,
+            Err(e) => {
+                fail(s, st, aid, &inc, &format!("could not issue a run token: {e:#}"), now_ms());
+                return;
+            }
+        };
     let inc_data = serde_json::to_string_pretty(&incident_value(&inc)).unwrap_or_default();
-    let user_msg = format!(
-        "{card}\n\n{}\n\n{}",
-        if continuing { CONTINUE_PROMPT } else { START_PROMPT },
-        virca_ai::wrap_untrusted_data(&format!("incident:{incident_id}"), &inc_data)
-    );
-
-    let mut messages: Vec<CanonicalMsg> = if continuing {
-        let raw = state_get(&st.db.lock().unwrap(), &builtin_msgs_key(group_key)).unwrap_or_default();
-        let mut prev: Vec<CanonicalMsg> = serde_json::from_str(&raw).unwrap_or_default();
-        if !prev.is_empty() {
-            virca_ai::compact_old_tool_results(&mut prev, 3, 256);
-        }
-        prev
-    } else {
-        Vec::new()
-    };
-    messages.push(CanonicalMsg::User { text: user_msg });
-
-    let init_state = RuntimeState {
-        messages,
-        turns: 0,
-        input_tokens: 0,
-        output_tokens: 0,
-        cost_micros: 0,
-        last_provider: crate::ai::provider(s).as_str().to_string(),
-        last_model: crate::ai::model(s),
-        ui_blocks: Vec::new(),
-    };
-
-    let shared_p = Arc::new(std::sync::RwLock::new(initial_p));
-    let cfg = RuntimeConfig {
-        run_id: trace_run_id.clone(),
+    let req = vpilot::runs::RunIncidentReq {
+        prompt_id: crate::ai::harness::INCIDENT.prompt_id.into(),
+        action_id: aid,
+        incident_id,
+        token: held.token.clone(),
+        group_key: group_key.to_string(),
+        continuing,
+        user_text: format!(
+            "{}\n\n{}",
+            if continuing { CONTINUE_PROMPT } else { START_PROMPT },
+            virca_ai::wrap_untrusted_data(&format!("incident:{incident_id}"), &inc_data)
+        ),
+        who: who.to_string(),
+        actor: initial_p.mcp_audit_actor(),
+        trace_run_id: format!("inc_{incident_id}_{aid}"),
         max_turns: crate::ai::ask_max_turns(s),
         max_tokens: crate::ai::ask_max_tokens(s),
         max_cost_micros: crate::ai::ask_max_cost_micros(s),
         max_tool_output_bytes: crate::ai::max_tool_output_bytes(s),
-        skip_transition_msg: "skipped: incident transitioned".into(),
-        ..RuntimeConfig::default()
     };
-
-    let llm = VservLlmClient {
-        state: s.clone(),
-        consumer: "incident".into(),
-        ref_id: format!("incident:{incident_id}"),
-        requester: who.to_string(),
-        task: Some("incident_remediate".into()),
-        profile: None,
-        cancel: None,
-    };
-    let executor = VservToolExecutor {
-        state: s.clone(),
-        principal: shared_p.clone(),
-        policy: crate::mcp::TaskToolPolicy::Incident,
-        completion_tools: &["complete_incident"],
-        interactive_tools: false,
-        interceptor: None,
-        guard: Some({
-            let (s, who) = (s.clone(), who.to_string());
-            Arc::new(move || incident_run_principal(&s, aid, &who, incident_id))
-        }),
-    };
-    let hooks = IncidentRunHooks {
-        state: s.clone(),
-        who: who.to_string(),
-        incident_id,
-        aid,
-        group_key: group_key.to_string(),
-        principal: shared_p,
-        trace_meta: crate::ai::trace_store::TraceRunMeta {
-            run_id: trace_run_id,
-            consumer: "incident".into(),
-            owner: who.to_string(),
-            prompt_id: rendered.prompt_id,
-            prompt_hash: rendered.prompt_sha256,
-        },
-    };
-
-    match AgentRuntime::run(&system, init_state, &cfg, &llm, &executor, &hooks).await {
-        RunOutcome::CompletedByTool { state } => {
-            let json = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-            state_set(&st.db.lock().unwrap(), &builtin_msgs_key(group_key), &json);
+    // VPILOT drives the handling (model, conversation for this group key, tool calls over MCP with
+    // this handling's token); VSERV records what it reports.
+    let pool = match crate::pilot_host::pool(s) {
+        Ok(p) => p.clone(),
+        Err(why) => {
+            fail(s, st, aid, &inc, &why, now_ms());
+            return;
         }
-        RunOutcome::CompletedText { text, state } => {
-            let json = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
-            state_set(&st.db.lock().unwrap(), &builtin_msgs_key(group_key), &json);
+    };
+    pool.ensure_local_mcp(s);
+    let body = serde_json::to_string(&req).unwrap_or_default();
+    // A group key's AI session stays on one VPILOT for action.ai.session.hours; moved, the new one
+    // starts fresh with the incident's timeline (get_incident has the earlier incidents too).
+    let handover = {
+        let mut moved = req.clone();
+        moved.continuing = false;
+        moved.user_text = format!("{}\n\n{}", req.user_text, incident_handover(st, incident_id));
+        serde_json::to_string(&moved).unwrap_or_default()
+    };
+    let routed = crate::vpilot_affinity::call_or_hand_over(
+        s,
+        &format!("incident:{group_key}"),
+        st.conf.ai_session_hours * 3_600_000,
+        virca_proto::pilot::method::RUN_INCIDENT,
+        body,
+        Some(handover),
+        None,
+    )
+    .await;
+    let resp: vpilot::runs::RunResp = match routed.answer {
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                fail(s, st, aid, &inc, &format!("bad VPILOT answer: {e}"), now_ms());
+                return;
+            }
+        },
+        Err(e) => {
+            fail(s, st, aid, &inc, &format!("{}: {e}", crate::ai::profiles::AI_UNAVAILABLE), now_ms());
+            return;
+        }
+    };
+    for a in &resp.unreported {
+        let n = |k: &str| a[k].as_u64().unwrap_or(0);
+        crate::ai::trace_store::audit_ai_call(
+            s,
+            &initial_p.mcp_audit_actor(),
+            "incident",
+            a["run_id"].as_str().unwrap_or(""),
+            a["provider"].as_str().unwrap_or(""),
+            a["model"].as_str().unwrap_or(""),
+            n("input_tokens"),
+            n("output_tokens"),
+            n("cost_micros"),
+            a["error"].as_str().unwrap_or(""),
+        );
+    }
+    match resp.outcome {
+        vpilot::runs::Outcome::Completed => {}
+        vpilot::runs::Outcome::CompletedText(text) => {
             if !still_running(st, aid) {
                 return;
             }
@@ -765,22 +832,41 @@ async fn run_builtin_ai(
                 &format!("a{aid}"),
             );
         }
-        RunOutcome::Paused { reason, .. } => {
+        vpilot::runs::Outcome::Paused(reason) => {
             if still_running(st, aid) {
-                fail(s, st, aid, &inc, &format!("incident agent paused unexpectedly: {reason:?}"), now_ms());
+                fail(s, st, aid, &inc, &format!("incident agent paused unexpectedly: {reason}"), now_ms());
             }
         }
-        RunOutcome::Canceled { .. } => {
+        vpilot::runs::Outcome::Canceled => {
             if still_running(st, aid) {
                 fail(s, st, aid, &inc, "incident agent canceled", now_ms());
             }
         }
-        RunOutcome::Failed { reason, .. } => {
+        vpilot::runs::Outcome::Failed { reason, .. } => {
             if still_running(st, aid) {
                 fail(s, st, aid, &inc, &reason, now_ms());
             }
         }
     }
+}
+
+/// What the context card of an incident handling shows: the incident's hosts, and the rule and guide
+/// of its current AI action.
+pub(crate) fn context_parts(incident_id: i64) -> Option<(Vec<String>, String, String)> {
+    let st = STORE.get()?;
+    let inc = load(&st.db.lock().unwrap(), incident_id)?;
+    let (rule, guide) = current_action(st, incident_id)
+        .map(|(_, r, spec)| {
+            (
+                r,
+                serde_json::from_str::<Value>(&spec)
+                    .ok()
+                    .and_then(|v| v["guide"].as_str().map(str::to_string))
+                    .unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    Some((hosts_of(&inc), rule, guide))
 }
 
 // ---- incident tools (the incident AI agent only) -------------------------------------------------------
@@ -943,6 +1029,15 @@ pub fn incident_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResu
                 for x in list.iter().take(10) {
                     text.push_str(&format!("\n- {}", x.as_str().unwrap_or("")));
                 }
+            }
+            if outcome == "recovered" {
+                let _ = super::lifecycle::resolve(
+                    s,
+                    st,
+                    iid,
+                    &p.mcp_audit_actor(),
+                    "the AI agent checked and found it recovered",
+                );
             }
             let level = if outcome == "recovered" { "info" } else { "warning" };
             emit_handled(

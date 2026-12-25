@@ -174,7 +174,7 @@ pub struct ProviderRequest {
     pub json_schema: Option<Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatResponse {
     pub provider: Provider,
     pub model: String,
@@ -185,7 +185,7 @@ pub struct ChatResponse {
     pub usage: Usage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum LlmError {
     #[error("{0}")]
     NotConfigured(String),

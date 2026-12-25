@@ -185,7 +185,7 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
                     </td>
                     <td>
                       <ScheduleStatusPill isAsk={x.kind === "ask"} status={x.last_status} />
-                      {x.kind === "ask" && <div className="text-xs"><AskReference me={me} schedule={x} value={x.last_ref} /></div>}
+                      {x.kind === "ask" && <div className="text-xs"><AskReference me={me} value={x.last_ref} /></div>}
                       {x.last_fire_ms ? (
                         <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{when(x.last_fire_ms)}</div>
                       ) : null}

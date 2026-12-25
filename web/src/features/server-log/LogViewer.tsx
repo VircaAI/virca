@@ -2,8 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ChevronsLeft } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { api } from "../../api/client";
+import { useEffect, useState, type ReactNode } from "react";
+import { api, appPath } from "../../api/client";
 import type { ServerLogPage as Page } from "../../api/types";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle } from "../../components/ui/Card";
@@ -25,10 +25,20 @@ const tone: Record<string, string> = {
 };
 
 const initial = { q: "", level: "" };
+/** A cursor at the end of a day file: its newest page. */
+const dayEnd = (day: string) => `${day}:9007199254740991`;
+/** Lines kept on screen while following. */
+const FOLLOW_KEEP = 500;
 
-/** A program log (VSERV's or one VGENT's): newest lines first, text and level filters, Older pages
- * back into earlier days. `endpoint` answers with a ServerLogPage. */
-export function LogViewer({ endpoint, title, description }: { endpoint: string; title: ReactNode; description: ReactNode }) {
+/** A program log (VSERV's, one VGENT's or VPILOT's): newest lines first, text and level filters, a day
+ * picker, Older pages back into earlier days. `endpoint` answers with a ServerLogPage; `follow`, when
+ * given, is a Server-Sent Events endpoint of new lines (one JSON line per event) for Follow. */
+export function LogViewer({ endpoint, title, description, follow }: {
+  endpoint: string;
+  title: ReactNode;
+  description: ReactNode;
+  follow?: string;
+}) {
   const [form, setForm] = useState(initial);
   const [filters, setFilters] = useState(initial);
   // Cursors of the pages shown so far; "" is the newest page.
@@ -53,8 +63,36 @@ export function LogViewer({ endpoint, title, description }: { endpoint: string; 
     setFilters(trimmed);
     setStack([""]);
   }
+  const [following, setFollowing] = useState(false);
+  const [live, setLive] = useState<Page["lines"]>([]);
+  const [liveError, setLiveError] = useState("");
+  useEffect(() => {
+    if (!following || !follow || typeof EventSource === "undefined") return;
+    setLive([]);
+    setLiveError("");
+    const src = new EventSource(appPath(`${follow}?${new URLSearchParams(filters)}`), { withCredentials: true });
+    src.onmessage = (e) => {
+      try {
+        const line = JSON.parse(e.data) as Page["lines"][number];
+        setLive((prev) => [line, ...prev].slice(0, FOLLOW_KEEP));
+      } catch {
+        // Not a line: ignore.
+      }
+    };
+    src.addEventListener("end", () => {
+      src.close();
+      setFollowing(false);
+    });
+    src.onerror = () => {
+      src.close();
+      setLiveError("Following stopped: the log stream closed.");
+      setFollowing(false);
+    };
+    return () => src.close();
+  }, [following, follow, filters]);
   const { data } = query;
-  const lines = data?.lines ?? [];
+  const lines = following ? [...live, ...(data?.lines ?? [])] : (data?.lines ?? []);
+  const day = cursor.endsWith(":9007199254740991") ? cursor.split(":")[0] : "";
   const older = data?.has_more ? data.next_cursor : null;
   const pager = data && (
     <div className="flex items-center gap-1 whitespace-nowrap">
@@ -100,11 +138,37 @@ export function LogViewer({ endpoint, title, description }: { endpoint: string; 
               ))}
             </Select>
           </div>
+          {data && data.files.length > 0 && (
+            <div>
+              <Label htmlFor="day">Day</Label>
+              <Select id="day" value={day} onChange={(e) => setStack(e.target.value ? [dayEnd(e.target.value)] : [""])}>
+                <option value="">Newest</option>
+                {data.files.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
           <Button type="submit" variant="primary">
             Search
           </Button>
+          {follow && (
+            <Button
+              variant={following ? "danger" : "secondary"}
+              aria-pressed={following}
+              onClick={() => {
+                if (!following) setStack([""]);
+                setFollowing(!following);
+              }}
+            >
+              {following ? "Stop following" : "Follow"}
+            </Button>
+          )}
         </form>
-        <FieldError message={query.error?.message} />
+        <FieldError message={query.error?.message || liveError} />
+        {following && <span role="status">Following new lines…</span>}
         {query.isFetching && <span role="status">Reading…</span>}
         <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--ink-2)]">
           {data && (

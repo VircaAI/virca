@@ -118,6 +118,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         true,
         "A schedule could not start its run (failed, overlap, missed, approval expired)",
     ),
+    (
+        "schedule.observation",
+        "info",
+        "view",
+        true,
+        "An AI schedule saw something new, worse or recovered, or finished without reporting what it saw",
+    ),
     ("approval.requested", "info", "view", false, "A run or schedule waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
     ("deploy.requested", "info", "view", false, "A function deploy waits for a decision"),
@@ -133,11 +140,26 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         "Alerts of one time window with the same group key made an incident",
     ),
     (
+        "incident.resolved",
+        "info",
+        "incident.view",
+        true,
+        "An incident was closed: by a person, by a check that found it resolved, or by its sender's resolved events",
+    ),
+    ("incident.reopened", "warning", "incident.view", true, "A resolved incident was opened again"),
+    (
         "incident.handled",
         "info",
         "incident.view",
         true,
         "A rule's ActionFlow or the AI agent reported on an incident (progress, result or failure)",
+    ),
+    (
+        "incident.pipeline",
+        "warning",
+        "incident.view",
+        true,
+        "The incident pipeline stalled, filled up or got dead events, or recovered from it",
     ),
     ("host.online", "info", "view", true, "A VGENT connected again"),
     ("host.new", "info", "host.accept", true, "A new host registered"),
@@ -643,9 +665,13 @@ fn perm_holders(s: &State, perm: &str) -> Vec<String> {
         .collect()
 }
 
-fn changed(s: &State, p: &Principal, what: &str) {
+/// Tells settings managers about a notification change. `audit`: false when the change is a
+/// setting write, which the store already audits with its old and new value.
+fn changed(s: &State, p: &Principal, what: &str, audit: bool) {
     let actor = p.who();
-    s.store.audit(&actor, "notify.change", what, "", now_ms());
+    if audit {
+        s.store.audit(&actor, "notify.change", what, "", now_ms());
+    }
     emit(
         s,
         Event {
@@ -728,7 +754,7 @@ fn save_rules_inner(
     let value = serde_json::to_string(&out).unwrap_or_default();
     s.store.set_setting(RULES, &value, &p.who(), now_ms())?;
     history_add(s, RULES, &value, &p.who(), note);
-    changed(s, p, &format!("{} rules", out.len()));
+    changed(s, p, &format!("{} rules", out.len()), false);
     Ok(json!({ "rules": out }))
 }
 
@@ -990,7 +1016,7 @@ pub fn set_connection(s: &State, p: &Principal, b: &ConnBody) -> ApiResult<Value
         s.store.set_setting(WEBHOOKS, &serde_json::to_string(&out).unwrap_or_default(), &by, now)?;
     }
     drop(_serial);
-    changed(s, p, "connections");
+    changed(s, p, "connections", false);
     view(s, p)
 }
 
@@ -1217,7 +1243,7 @@ pub fn silence(s: &State, p: &Principal, b: &SilenceBody) -> ApiResult<Value> {
         .map_err(anyhow::Error::from)?;
         db.last_insert_rowid()
     };
-    changed(s, p, &format!("silence #{id} until {}", fmt_ms(until)));
+    changed(s, p, &format!("silence #{id} until {}", fmt_ms(until)), true);
     Ok(json!({"id": id, "scope": sc, "until_ms": until}))
 }
 
@@ -1235,7 +1261,7 @@ pub fn end_silence(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
         db.execute("UPDATE notify_silence SET ended_ms=?2 WHERE id=?1", rusqlite::params![id, now_ms()])
             .map_err(anyhow::Error::from)?;
     }
-    changed(s, p, &format!("silence #{id} ended"));
+    changed(s, p, &format!("silence #{id} ended"), true);
     Ok(json!({"ended": id}))
 }
 
@@ -2665,10 +2691,10 @@ mod tests {
         st.store.create_user("boss", "x", "admin", 0).unwrap();
         st.store.create_user("kim", "x", "operator", 0).unwrap();
         st.store.create_user("park", "x", "viewer", 0).unwrap();
-        st.store.add_mcp_token("setup", "h1", "ai-setup", "boss", 0).unwrap();
+        st.store.add_mcp_token("setup", "h1", "test-setup", "boss", 0).unwrap();
         st.store.add_mcp_token("ai_op", "h2", "operator", "boss", 0).unwrap();
         let boss = Principal::for_test(&st, "boss", "admin", false);
-        let ai = Principal::for_test(&st, "setup", "ai-setup", true);
+        let ai = Principal::for_test(&st, "setup", "test-setup", true);
         let kim = Principal::for_test(&st, "kim", "operator", false);
         let park = Principal::for_test(&st, "park", "viewer", false);
 
@@ -2924,9 +2950,10 @@ mod tests {
         crate::secrets::init_for_test();
         let st = State::for_test();
         st.store.create_user("boss", "x", "admin", 0).unwrap();
-        st.store.add_mcp_token("setup", "h1", "ai-setup", "boss", 0).unwrap();
+        // An AI token whose role may write notification rules.
+        st.store.add_mcp_token("setup", "h1", "test-setup", "boss", 0).unwrap();
         st.store.add_mcp_token("ops", "h2", "operator", "boss", 0).unwrap();
-        let ai = Principal::for_test(&st, "setup", "ai-setup", true);
+        let ai = Principal::for_test(&st, "setup", "test-setup", true);
         let op = Principal::for_test(&st, "ops", "operator", true);
         let names: Vec<String> = mcp_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
         assert!(
@@ -3761,7 +3788,7 @@ mod tests {
         for by_name in [false, true] {
             let s = State::for_test();
             s.store.create_user("boss", "x", "admin", 0).unwrap();
-            for (name, role) in [("lead", "ai-supervisor"), ("setup", "ai-setup"), ("gone", "operator")] {
+            for (name, role) in [("lead", "supervisor"), ("setup", "test-setup"), ("gone", "operator")] {
                 assert!(s.store.add_mcp_token(name, name, role, "boss", 0).unwrap());
             }
             let lead = Principal::load(&s, "mcp:lead").unwrap();

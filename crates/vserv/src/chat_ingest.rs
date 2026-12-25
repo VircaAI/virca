@@ -1503,6 +1503,7 @@ mod tests {
                     description: String::new(),
                     permissions: vec!["notify.self".into()],
                     decide_max: String::new(),
+                    run_max: String::new(),
                     builtin: false,
                 },
                 "boss",

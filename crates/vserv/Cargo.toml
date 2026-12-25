@@ -16,6 +16,7 @@ virca-log.workspace = true
 virca-proto.workspace = true
 virca-incident.workspace = true
 virca-ai.workspace = true
+vpilot.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tokio-tungstenite.workspace = true
@@ -48,6 +49,9 @@ flate2.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "0.26"
 base64 = "0.22"
+reqwest.workspace = true
+tower = { version = "0.5", features = ["util"] }
+parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
 
 [build-dependencies]
 flate2.workspace = true
@@ -57,5 +61,4 @@ sha2.workspace = true
 [dev-dependencies]
 # TypeScript bindings for the web UI (web/src/api/generated), checked and written by src/ts_bindings.rs.
 ts-rs = "12"
-tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

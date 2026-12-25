@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, BookOpen, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, BookOpen, RefreshCw, ShieldAlert, Workflow } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { IncidentList as IncidentListResponse } from "../../api/types";
@@ -49,7 +49,7 @@ export interface DeadEvent {
 }
 
 export interface IncidentStatusResponse {
-  processor?: { enabled: boolean; principal: string };
+  processor?: { enabled: boolean };
   queued: number;
   in_open_windows: number;
   dead: DeadEvent[];
@@ -66,6 +66,9 @@ const RANGE_SPAN_MS: Record<string, number> = {
   "30d": 30 * 86_400_000,
   all: 0,
 };
+
+/** The one browser tab the Incident pipeline page opens in (a second click brings it back). */
+export const INCIDENT_PIPELINE_WINDOW = "incident-pipeline";
 
 export function IncidentsPage({ me, route }: RoutePageProps) {
   const canView = me.permissions.includes("incident.view");
@@ -248,10 +251,16 @@ function IncidentsListView({
               decide what happens.
             </p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
-            <BookOpen className="h-3.5 w-3.5" />
-            Incident rules
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => window.open("#incident-pipeline", INCIDENT_PIPELINE_WINDOW)}>
+              <Workflow className="h-3.5 w-3.5" />
+              Incident pipeline
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
+              <BookOpen className="h-3.5 w-3.5" />
+              Incident rules
+            </Button>
+          </div>
         </CardHeader>
 
         <CardBody className="space-y-4">
@@ -260,11 +269,6 @@ function IncidentsListView({
               <Badge tone={proc?.enabled ? "ok" : "warn"}>
                 {proc?.enabled ? "processor on" : "processor off"}
               </Badge>
-              {proc?.principal && (
-                <span className="text-[var(--text-secondary)]">
-                  as <span className="font-mono">{proc.principal}</span>
-                </span>
-              )}
               <span className="text-[var(--text-muted)]">
                 · {statusQ.data.queued} queued · {statusQ.data.in_open_windows} in open windows
               </span>
@@ -392,8 +396,9 @@ function IncidentsListView({
                                 {inc.title}
                               </button>
                             </td>
-                            <td>
+                            <td className="space-x-1">
                               <SeverityPill severity={inc.max_severity} />
+                              {inc.opened && inc.state === "resolved" && <Badge tone="ok">resolved</Badge>}
                             </td>
                             <td>{inc.count}</td>
                             <td className="font-mono">{(inc.sources ?? []).join(", ") || "—"}</td>

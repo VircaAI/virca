@@ -65,10 +65,11 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 
 | Concept | What it is |
 |---|---|
-| **Ask** | A request from a person or system ("check why disk is full on web-03") arriving from the Web UI, Slack `/virca ask` or a webhook. An AI runner handles it with the requester's own permissions: the built-in runner inside VSERV, or an external runner with a temporary token owned by the requester. |
+| **Ask** | A request from a person or system ("check why disk is full on web-03") arriving from the Web UI, Slack `/virca ask` or a webhook. A VPILOT handles it with the requester's own permissions: the built-in runner inside VSERV, or an external runner with a temporary token owned by the requester. |
 | **Event → Alert → Incident** | Monitoring sends **events**; an **adapter** turns them into **alerts**; alerts with the same group key inside a time window form an **incident**. |
 | **Incident rule** | Says what to do with an incident: notify, run an ActionFlow, start an AI agent, or just record it. |
-| **Schedule** | Runs a book, flow, or AI Ask (`read_only` or approved `propose`) on a cron expression. |
+| **Schedule** | Runs a book, flow, or AI Ask (as an MCP token, within its role's run ceiling) on a cron expression. |
+| **What an AI run may do** | Its acting principal's role (requester, Run-as MCP token, or person), under the same rules as people, including the role's run ceiling (`run_max`) on the ActionBooks and ActionFlows it may start. No other tool filter. |
 | **Notification** | Everything VIRCA sends to people: failed runs, approval requests, incident results. Routed by rules to Slack, email, webhooks or an MCP feed. |
 | **Library** | Base for every group, add-ons for software (nginx, MySQL, PostgreSQL, Redis, Kafka, Docker, security scans and more), function files and ActionBooks under `library/`, Apache-2.0. |
 | **Audit log** | Every review, approval, deploy, run, token change and settings change; every AI tool call that changes something or inspects a host; every model API call. |

@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* The Web UI's tokens and Tailwind setup. The console's Vite root is web/pilot, so Tailwind is told
+   to scan the shared components in web/src as well; otherwise their utility classes are missing. */
+@import "../../src/styles/tokens.css";
+@source "../../src";

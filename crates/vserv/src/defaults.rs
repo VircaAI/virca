@@ -15,7 +15,7 @@ http.host=127.0.0.1
 http.port=7801
 
 # Directories. Relative paths are under VSERV_HOME, ~/ is the user's home, absolute paths are used
-# as is. data.dir: databases (main.db, incidents.db) and run logs (exec/, flow/). keys.dir: the
+# as is. data.dir: databases (main.db, incidents.db, runlog.db) and run logs (actions/archive/ Parquet). keys.dir: the
 # password pepper, the data encryption key and the VGENT TLS certificate - back it up with data.dir,
 # and keep it apart from the data when you can. log.dir: see Logging below.
 data.dir=./data
@@ -46,7 +46,7 @@ page.max.concurrent=4
 vgent.auto.register=true
 
 # AI (Ask requests, AI schedules, the incident AI agent) runs inside VSERV against an AI model API.
-# Profiles, routes and budgets are set in the Web UI: Settings -> AI. Without a profile, new Ask
+# Profiles, routes and budgets are set in the Web UI: VPILOT console -> AI settings. Without a profile, new Ask
 # requests are refused and incident AI actions fail with "ai not configured". An admin can turn all
 # AI off there too ("ai disabled").
 
@@ -74,7 +74,7 @@ incident.keep.days=90
 # action.*: what incident rules start. flow: reviewed ActionFlows at the same time.
 action.rerun.min=30
 action.flow.max=4
-# ai: the built-in AI agent (model of the incident_remediate route in Settings -> AI; without one the
+# ai: the built-in AI agent (model of the incident_remediate route in VPILOT console -> AI settings; without one the
 # action fails with the reason). max: agents at the same time; timeout: seconds before it fails.
 # Each group key continues its conversation (kept in the incident DB) for action.ai.session.hours.
 action.ai.max=2

@@ -12,6 +12,7 @@ import { inviteToken, navigate } from "../../router/hashRouter";
 import { InviteForm } from "./InviteForm";
 import { LoginForm } from "./LoginForm";
 import { SetupForm } from "./SetupForm";
+import { setSessionPermissions } from "../../lib/session";
 
 type AuthState =
   | { phase: "loading" }
@@ -31,6 +32,7 @@ export function AuthGate({
 
   const acceptSession = useCallback((me: MeResponse) => {
     setCsrfToken(me.csrf);
+    setSessionPermissions(me.permissions);
     setState({ phase: "authenticated", me });
     if (me.welcome_seen === false) {
       api.post("/api/me/welcome-seen", undefined, { suppressUnauthorized: true }).catch(() => {});

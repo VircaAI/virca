@@ -8,6 +8,8 @@ import {
   CalendarClock,
   FileText,
   CheckSquare,
+  Cpu,
+  ExternalLink,
   Database,
   FileCode2,
   GitBranch,
@@ -25,12 +27,13 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Workflow } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
 import { cn } from "../../lib/format";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 import { navigate } from "../../router/hashRouter";
 
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -38,6 +41,7 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   approvals: CheckSquare,
   requests: Send,
   incidents: AlertTriangle,
+  "incident-pipeline": Workflow,
   ask: MessageSquareMore,
   runs: Activity,
   "action-logs": ScrollText,
@@ -234,7 +238,7 @@ export function Sidebar({
             )}
             {(!pillar.label || openGroups[`section:${pillar.id}`] !== false) && (
             <ul className="space-y-0.5 list-none m-0 p-0">
-              {groupItems(pillar.items).map((entry) => {
+              {groupItems(pillar.items.filter((i) => !i.hidden)).map((entry) => {
                 if (!("group" in entry)) return renderItem(entry.item);
                 const holdsActive = entry.items.some((i) => i.view === activeView);
                 const open = openGroups[entry.group] === true;
@@ -266,6 +270,20 @@ export function Sidebar({
           </div>
         ))}
       </nav>
+
+      {canOpenPilot(me.permissions) && (
+        <div className="shrink-0 px-3 pb-1">
+          <a
+            href={pilotHref("#settings")} target={PILOT_WINDOW}
+            data-testid="pilot-link"
+            className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
+          >
+            <Cpu className="h-[15px] w-[15px] shrink-0" />
+            <span className="truncate">VPILOT console</span>
+            <ExternalLink className="ml-auto h-3 w-3 text-[var(--ink-3)]" />
+          </a>
+        </div>
+      )}
 
       <div className="shrink-0 px-3 pt-1.5 pb-1 flex items-center gap-1 border-t border-[var(--line-subtle)]">
         <a

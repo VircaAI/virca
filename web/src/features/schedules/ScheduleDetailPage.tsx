@@ -14,6 +14,8 @@ import { FieldError } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { AiOffHint, TextOrAiOff } from "../../components/ai/AiOffHint";
 
 export interface ScheduleStage {
   step: string;
@@ -29,7 +31,8 @@ export interface ScheduleRecord {
   kind: "book" | "flow" | "ask";
   prompt: string;
   run_as: string;
-  ai_mode: string;
+  /** AI schedules: the Run-as role's run ceiling now ("" = it only inspects). */
+  run_max?: string;
   ai_limits: { max_turns?: number; max_tokens?: number; max_cost_micros?: number };
   target: string;
   group: string;
@@ -70,10 +73,101 @@ export interface ScheduleRunRecord {
   detail: string;
 }
 
+export interface ObservationFinding {
+  key: string;
+  severity: "notice" | "warning" | "critical";
+  host: string;
+  text: string;
+}
+
+export interface ScheduleObservation {
+  id: number;
+  ask_id: number;
+  at_ms: number;
+  status: "ok" | "notice" | "warning" | "critical";
+  summary: string;
+  findings: ObservationFinding[];
+}
+
 export interface ScheduleDetailResponse {
   schedule: ScheduleRecord;
   upcoming: number[];
   runs: ScheduleRunRecord[];
+  observations?: ScheduleObservation[];
+}
+
+const OBSERVATION_TONE: Record<string, BadgeTone> = { ok: "ok", notice: "neutral", warning: "warn", critical: "danger" };
+
+export function ObservationPill({ status }: { status: string }) {
+  return <Badge tone={OBSERVATION_TONE[status] ?? "neutral"}>{status}</Badge>;
+}
+
+/** What an AI schedule saw: the latest observation with its findings, then earlier ones. */
+export function Observations({ items, me }: {
+  items: ScheduleObservation[];
+  me: MeResponse;
+}) {
+  const [latest, ...earlier] = items;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Observations ({items.length})</CardTitle>
+      </CardHeader>
+      {!latest ? (
+        <CardBody>
+          <EmptyState title="No observation yet" description="Each run reports what it saw with report_observation." />
+        </CardBody>
+      ) : (
+        <>
+          <CardBody className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">Now</span>
+              <ObservationPill status={latest.status} />
+              <span className="text-xs text-[var(--text-muted)]">{when(latest.at_ms)}</span>
+              <AskReference me={me} value={`ask:${latest.ask_id}`} />
+            </div>
+            <p className="m-0 text-sm text-[var(--text-primary)]">{latest.summary}</p>
+            {latest.findings.length > 0 && (
+              <ul className="m-0 pl-0 list-none space-y-1" aria-label="Findings">
+                {latest.findings.map((f) => (
+                  <li key={f.key} className="flex flex-wrap items-center gap-2 text-sm">
+                    <ObservationPill status={f.severity} />
+                    <span className="font-mono text-xs text-[var(--text-secondary)]">{f.key}</span>
+                    {f.host && <span className="text-xs text-[var(--text-muted)]">on {f.host}</span>}
+                    <span>{f.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardBody>
+          {earlier.length > 0 && (
+            <div className="overflow-x-auto" role="region" aria-label="Earlier observations" tabIndex={0}>
+              <table className="virca-table">
+                <thead>
+                  <tr>
+                    <th>Reported</th>
+                    <th>Status</th>
+                    <th>Findings</th>
+                    <th>Summary</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {earlier.map((o) => (
+                    <tr key={o.id}>
+                      <td className="text-xs text-[var(--text-muted)] whitespace-nowrap">{when(o.at_ms)}</td>
+                      <td><ObservationPill status={o.status} /></td>
+                      <td className="text-xs">{o.findings.length}</td>
+                      <td className="text-[var(--text-secondary)]">{o.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
 }
 
 export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?: boolean }) {
@@ -82,7 +176,7 @@ export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?:
   const tone: BadgeTone =
     status === "started"
       ? "ok"
-      : ["failed", "approval_expired", "role_exceeded", "owner_inactive"].includes(status)
+      : ["failed", "approval_expired", "role_exceeded", "owner_inactive", "ai_disabled"].includes(status)
         ? "danger"
         : "warn";
   return <Badge tone={tone}>{status.replace(/_/g, " ")}</Badge>;
@@ -110,50 +204,59 @@ export function ScheduleApprovalPill({ schedule }: { schedule: ScheduleRecord })
 
 export function useRunnerWarning(enabled: boolean) {
   const { data, error } = useQuery({
-    queryKey: ["governance", "settings", "llm"],
+    queryKey: ["ai", "status"],
     queryFn: () => api.get<{
+      ai_enabled?: boolean;
       ask_configured?: boolean;
       configured: boolean;
-      schedule_read_only_configured?: boolean;
-      schedule_propose_configured?: boolean;
-    }>("/api/settings/llm"),
+      schedule_configured?: boolean;
+    }>("/api/ai/status"),
     enabled,
     refetchInterval: 30_000,
   });
-  return (schedule: ScheduleRecord) => {
+  return (_schedule: ScheduleRecord) => {
     if (error) return "Unable to check the AI settings.";
     if (!data) return null;
+    if (data.ai_enabled === false) return AI_OFF;
     if (data.ask_configured === false) return "Cannot run until the AI API is configured.";
-    const routeConfigured = schedule.ai_mode === "propose"
-      ? (data.schedule_propose_configured ?? data.configured)
-      : (data.schedule_read_only_configured ?? data.configured);
-    return routeConfigured ? null : "Cannot run until an AI provider is configured.";
+    return (data.schedule_configured ?? data.configured) ? null : "Cannot run until an AI provider is configured.";
   };
 }
 
+/** The warning reason while AI (LLM) is turned off in VIRCA: the schedule is skipped. */
+const AI_OFF = "ai-off";
+
 export function RunnerWarning({ reason, me }: { reason: string | null; me: MeResponse }) {
   if (!reason) return null;
+  if (reason === AI_OFF) {
+    return (
+      <div className="my-1 w-fit max-w-md whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
+        Skipped while AI is off (status ai_disabled). <AiOffHint />
+      </div>
+    );
+  }
   return (
     <div className="my-1 w-fit max-w-xs whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
-      {reason} {me.permissions.includes("settings.manage")
-        ? <a className="font-medium underline" href="#settings/ai">AI settings</a>
+      {reason} {canOpenPilot(me.permissions)
+        ? <a className="font-medium underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>AI settings</a>
         : "Contact an administrator."}
     </div>
   );
 }
 
-function policyLabel(mode: string) {
-  return mode === "read_only" ? "Read-only policy" : mode === "propose" ? "Propose changes" : mode;
+/** How an AI schedule's Run-as run ceiling reads. */
+export function severityCapLabel(runMax: string | undefined) {
+  return runMax ? `Runs up to ${runMax}` : "Inspects only";
 }
 
-export function AskReference({ value, me, schedule }: {
+export function AskReference({ value, me }: {
   value: string;
   me: MeResponse;
-  schedule: ScheduleRecord;
 }) {
   const id = /^ask:(\d+)$/.exec(value)?.[1];
   if (!id) return null;
-  if (!me.permissions.includes("ask.view") && schedule.run_as !== me.username) {
+  // The Ask is requested by the schedule's MCP token, so only ask.view shows it.
+  if (!me.permissions.includes("ask.view")) {
     return <span className="text-[var(--text-muted)]">Ask #{id} (restricted)</span>;
   }
   return <a className="text-[var(--accent)] hover:underline" href={`#ask/${id}`}>Ask #{id}</a>;
@@ -161,7 +264,7 @@ export function AskReference({ value, me, schedule }: {
 
 export function ScheduleWhat({ schedule }: { schedule: ScheduleRecord }) {
   if (schedule.kind === "ask") {
-    return <span><Badge tone="neutral">Ask</Badge> {policyLabel(schedule.ai_mode)} · as {schedule.run_as}</span>;
+    return <span><Badge tone="neutral">Ask</Badge> {severityCapLabel(schedule.run_max)} · as {schedule.run_as}</span>;
   }
   if (schedule.kind === "flow") {
     return (
@@ -237,7 +340,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
   }
 
   const isAsk = x.kind === "ask";
-  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${policyLabel(x.ai_mode)})` : x.target;
+  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${severityCapLabel(x.run_max)})` : x.target;
   const needsApproval =
     x.approval_state !== "not_needed" && !(x.approval_state === "approved" && x.approval_valid);
   const canApprove = x.can_decide ?? me.permissions.includes("run.approve");
@@ -328,12 +431,11 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
 
           {isAsk && (
             <div className="space-y-2 text-sm">
-              <p className="font-medium">AI schedule fields are read-only because this editor only supports books and flows.</p>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
                 <dt>Prompt</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">{x.prompt}</dd>
                 <dt>Run as</dt><dd>{x.run_as}</dd>
-                <dt>AI policy</dt><dd>{policyLabel(x.ai_mode)}</dd>
+                <dt>Run-as role runs</dt><dd>{severityCapLabel(x.run_max)}</dd>
                 <dt>AI limits</dt>
                 <dd>
                   {x.ai_limits?.max_turns || "Default"} turns · {x.ai_limits?.max_tokens || "Default"} tokens ·{" "}
@@ -342,8 +444,8 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 <dt>Last dispatch</dt>
                 <dd className="space-x-2">
                   <ScheduleStatusPill isAsk status={x.last_status} />
-                  <AskReference me={me} schedule={x} value={x.last_ref} />
-                  {x.last_detail && <span>{x.last_detail}</span>}
+                  <AskReference me={me} value={x.last_ref} />
+                  {x.last_detail && <span><TextOrAiOff text={x.last_detail} /></span>}
                 </dd>
               </dl>
             </div>
@@ -455,7 +557,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 Approve schedule
               </Button>
             )}
-            {canManage && !isAsk && (
+            {canManage && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -481,6 +583,8 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
           </div>
         </CardBody>
       </Card>
+
+      {isAsk && <Observations items={detailQ.data?.observations ?? []} me={me} />}
 
       <Card>
         <CardHeader>
@@ -510,7 +614,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                         {refs.length === 0
                           ? "—"
                           : isAsk
-                            ? refs.map((ref) => <AskReference me={me} schedule={x} key={ref} value={ref} />)
+                            ? refs.map((ref) => <AskReference me={me} key={ref} value={ref} />)
                             : x.kind === "flow"
                               ? (
                               <button
@@ -532,7 +636,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                                 </button>
                               ))}
                       </td>
-                      <td className="text-[var(--text-secondary)]">{r.detail || "—"}</td>
+                      <td className="text-[var(--text-secondary)]">{r.detail ? <TextOrAiOff text={r.detail} /> : "—"}</td>
                     </tr>
                   );
                 })

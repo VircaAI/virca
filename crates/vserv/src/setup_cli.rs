@@ -349,7 +349,7 @@ pub fn run(a: SetupArgs, home: &Path, conf_path: &Path) -> anyhow::Result<()> {
     }
 
     let http = format!("http://{}:{}", conf.get_or("http.host", "127.0.0.1"), conf.get_or("http.port", "7801"));
-    println!("\nAI (Ask requests and incident AI actions) is set up in the Web UI: Settings -> AI.");
+    println!("\nAI (Ask requests and incident AI actions) is set up in the Web UI: VPILOT console -> AI settings.");
     // The control script by its full path, so the hint works from any folder.
     let abs_home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     let script = abs_home.join("bin").join(if cfg!(windows) { "virca.ps1" } else { "virca.sh" });

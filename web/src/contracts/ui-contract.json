@@ -25,6 +25,7 @@
       "items": [
         { "view": "ask", "label": "Ask", "permissions": [] },
         { "view": "incidents", "label": "Incidents", "permissions": ["incident.view"] },
+        { "view": "incident-pipeline", "label": "Incident pipeline", "permissions": ["incident.view"], "hidden": true },
         { "view": "pages", "label": "Reports", "permissions": [] }
       ]
     },
@@ -82,7 +83,8 @@
           "key": "proposals",
           "label": "Proposals",
           "permissions": ["settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"]
-        }
+        },
+        { "key": "history", "label": "Settings history", "permissions": ["settings.manage"], "reads": ["/api/settings/history"] }
       ]
     },
     {
@@ -103,14 +105,24 @@
       "group": "System",
       "items": [
         { "key": "general", "label": "General", "permissions": ["settings.manage"] },
-        { "key": "ai", "label": "AI", "permissions": ["settings.manage"] },
         { "key": "limits", "label": "Action log limits", "permissions": ["settings.manage"] }
+      ]
+    },
+    {
+      "group": "AI",
+      "items": [
+        { "key": "vpilots", "label": "VPILOT instances", "permissions": ["vpilot.manage"], "reads": ["/api/vpilots"] },
+        {
+          "key": "aiharness",
+          "label": "AI harness",
+          "permissions": ["ai.harness.view"],
+          "reads": ["/api/ai/harness", "/api/ai/harness/compose/work_ask", "/api/ai/prompts/overlays/site_policy/history"]
+        }
       ]
     }
   ],
   "routeAliases": {
-    "settings/alert": "settings/event",
-    "settings/llm": "settings/ai"
+    "settings/alert": "settings/event"
   },
   "serverDeepLinks": [
     { "link": "approvals", "view": "approvals" },
@@ -161,6 +173,9 @@
     "approvers.manage",
     "settings.propose",
     "settings.manage",
+    "ai.harness.view",
+    "pilot.view",
+    "pilot.manage",
     "lines.manage",
     "notify.self",
     "notify.silence",

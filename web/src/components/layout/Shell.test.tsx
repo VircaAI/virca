@@ -90,6 +90,15 @@ describe("Sidebar & Topbar", () => {
     expect(screen.queryByTestId("sidebar-pending-requests")).toBeNull();
   });
 
+  it("opens the VPILOT console in its own tab, only for pilot.view", () => {
+    const { rerender } = render(<Sidebar me={makeMe("viewer", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByTestId("pilot-link")).toBeNull();
+    rerender(<Sidebar me={makeMe("admin", ["view", "pilot.view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    const link = screen.getByTestId("pilot-link");
+    expect(link).toHaveAttribute("href", "/pilot/#settings");
+    expect(link).toHaveAttribute("target", "vpilot");
+  });
+
   it("folds a section and opens it again for a page inside it", () => {
     window.localStorage.clear();
     const me = makeMe("admin", ["view", "log.read"]);
@@ -184,7 +193,7 @@ describe("Sidebar & Topbar", () => {
 });
 
 it("assigns a layout to every route including the combined inbox", () => {
-  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(25);
+  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(26);
   expect(Object.keys(ROUTE_ARCHETYPES).sort()).toEqual(Object.keys(ROUTE_COMPONENTS).sort());
   expect(Object.keys(ROUTE_ARCHETYPES).filter((key) => Reflect.get(ROUTE_ARCHETYPES, key) === "workspace"))
     .toEqual(["approvals", "requests", "decisions"]);

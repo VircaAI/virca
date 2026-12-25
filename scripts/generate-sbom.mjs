@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Writes an SPDX 2.3 JSON SBOM for vserv or vgent from Cargo.lock and web/package-lock.json.
+// Writes an SPDX 2.3 JSON SBOM for vserv, vgent or vpilot from Cargo.lock and web/package-lock.json.
 //
-//   node scripts/generate-sbom.mjs --target vserv|vgent [--platform TRIPLE] [--name NAME] [--out FILE]
+//   node scripts/generate-sbom.mjs --target vserv|vgent|vpilot [--platform TRIPLE] [--name NAME] [--out FILE]
 //
 // TRIPLE is the Rust target the binary is built for, e.g. aarch64-apple-darwin; crates that only
 // other platforms link are left out. Without it the SBOM covers every platform. NAME defaults to virca-<target>-<version>; packaging uses the archive name, e.g.
@@ -73,7 +73,7 @@ export function buildSbom({
   root = ROOT,
   collected = collect(target, { root, platform }),
 }) {
-  if (target !== "vserv" && target !== "vgent") throw new Error(`SBOMs are per program: --target vserv or vgent, got ${target}`);
+  if (!["vserv", "vgent", "vpilot"].includes(target)) throw new Error(`SBOMs are per program: --target vserv, vgent or vpilot, got ${target}`);
   const cargoSums = cargoLockChecksums(root);
   const { rust, npm } = collected;
   const rootPkg = rust.packages.find((p) => p.workspace && p.name === target);
@@ -165,8 +165,8 @@ if (isMain) {
       process.exit(2);
     }
   }
-  if (target !== "vserv" && target !== "vgent") {
-    console.error("usage: generate-sbom.mjs --target vserv|vgent [--platform TRIPLE] [--name NAME] [--out FILE]");
+  if (!["vserv", "vgent", "vpilot"].includes(target)) {
+    console.error("usage: generate-sbom.mjs --target vserv|vgent|vpilot [--platform TRIPLE] [--name NAME] [--out FILE]");
     process.exit(2);
   }
   const sourceUrl = process.env.VSERV_SOURCE_URL?.trim() || DEFAULT_SOURCE_URL;

@@ -3,7 +3,7 @@
 import { Answer } from "./Answer";
 import { DailyBudget, type DailyBudgetStatus } from "./DailyBudget";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Ban, RotateCcw } from "lucide-react";
+import { ArrowLeft, Ban, RotateCcw, ScrollText } from "lucide-react";
 import { Fragment, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
@@ -16,6 +16,7 @@ import { FieldError, Input, Label } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 export interface AskWaitingInfo {
   kind: "approval" | "deploy" | string;
@@ -261,7 +262,7 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
                 {(usage.input_tokens + usage.output_tokens).toLocaleString()} tokens · ${usage.cost_usd.toFixed(4)}
               </p>
             )}
-            <DailyBudget budget={detailQ.data?.budget} remaining canConfigure={me.permissions.includes("settings.manage")} />
+            <DailyBudget budget={detailQ.data?.budget} remaining canConfigure={canOpenPilot(me.permissions)} />
             <AskWaitingIndicator item={item} detailed />
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -275,6 +276,12 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
               <Button variant="secondary" size="sm" onClick={() => void handleReopen()} disabled={busy}>
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reopen
+              </Button>
+            )}
+            {canOpenPilot(me.permissions) && (
+              <Button variant="secondary" size="sm" onClick={() => window.open(pilotHref(`#traces?ref=ask:${item.id}`), PILOT_WINDOW)}>
+                <ScrollText className="h-3.5 w-3.5" />
+                View trace
               </Button>
             )}
             <Button variant="secondary" size="sm" onClick={() => navigate("ask")}>

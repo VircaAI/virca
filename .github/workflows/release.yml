@@ -177,12 +177,12 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run build
-          cargo build --release --locked -p vserv -p vgent
+          cargo build --release --locked -p vserv -p vgent -p vpilot
       # Not signed with an Apple Developer ID yet (planned for v0.1.1), but the linker's ad-hoc
       # signature must be intact or Apple silicon refuses to run the binary.
       - name: Check the binaries are arm64 with an intact ad-hoc signature
         run: |
-          for p in vserv vgent; do
+          for p in vserv vgent vpilot; do
             grep -q 'Mach-O 64-bit executable arm64' <<< "$(file "target/release/$p")"
             codesign --verify --strict --verbose=2 "target/release/$p"
           done

@@ -15,6 +15,8 @@ import { useToast } from "../../components/ui/Toast";
 import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { pageErrorsFrom, pageKeys, pagesApi, splitRunError, type PageError, type PageParam } from "./api";
+import { AssistColumn } from "../../components/assist/AssistPanel";
+import { PageAssistPanel } from "./PageAssistPanel";
 import { RunPageDialog } from "./RunPageDialog";
 
 const NAME = /^[a-z0-9_][a-z0-9_/-]*$/;
@@ -179,8 +181,8 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
 
   if (editing) {
     return (
-      <div className="space-y-4 max-w-6xl">
-        <Card>
+      <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1fr)_26rem]">
+        <Card className="min-w-0">
           <CardHeader className="flex-wrap">
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => (isNew ? navigate("#pages") : setEditing(false))}>
@@ -239,7 +241,7 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
                 onChange={setContent}
                 language="page"
                 diagnostics={diagnostics}
-                minHeight="420px"
+                minHeight="max(420px, calc(100vh - 380px))"
                 ariaLabel="ActionPage template editor"
               />
             </div>
@@ -257,6 +259,13 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
             <FieldError message={formError} />
           </CardBody>
         </Card>
+        <AssistColumn>
+          <PageAssistPanel
+            source={content}
+            lastError={(errors ?? []).map((e) => `line ${e.line}:${e.col}: ${e.message}`).join("\n")}
+            onApply={setContent}
+          />
+        </AssistColumn>
       </div>
     );
   }

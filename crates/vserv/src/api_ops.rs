@@ -52,6 +52,18 @@ pub struct Principal {
     model: bool,
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
+    /// Set for an AI schedule's or incident rule's run: within the role's run ceiling it runs
+    /// without a per-run approval, recorded under this schedule or rule.
+    pub ai_run: Option<AiRun>,
+}
+
+/// The AI schedule or incident AI action a run acts for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiRun {
+    /// "AI schedule" or "incident rule".
+    pub owner: &'static str,
+    /// The schedule's or rule's name, for the no-approval record.
+    pub name: String,
 }
 
 impl Principal {
@@ -96,6 +108,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            ai_run: None,
         }
     }
 
@@ -110,6 +123,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            ai_run: None,
         }
     }
 
@@ -129,6 +143,7 @@ impl Principal {
             incident: None,
             model: true,
             external_runner: false,
+            ai_run: None,
         }
     }
 
@@ -137,6 +152,33 @@ impl Principal {
         self.incident = Some(incident_id);
         self.model = true;
         self
+    }
+
+    /// The same principal, acting for an AI schedule or incident AI action.
+    pub fn with_ai_run(mut self, run: Option<AiRun>) -> Self {
+        self.ai_run = run;
+        self
+    }
+
+    /// The run ceiling of the principal's role, for people and AI alike: refuses a run above it
+    /// (never sent for approval). For an AI schedule's or incident rule's run, returns the rule to
+    /// record for running it without a per-run approval; `None` otherwise (normal approval rules).
+    pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
+        let roles = self.perms.roles.join(",");
+        let Some(max) = self.perms.run_max else {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("run_max: role {roles} cannot run ActionBooks or ActionFlows"),
+            ));
+        };
+        if sev.severity() > max {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("above the run ceiling of role {roles} ({}): {what} is {}", max.as_str(), sev.as_str()),
+            ));
+        }
+        let Some(c) = &self.ai_run else { return Ok(None) };
+        Ok(Some(format!("{} {} approved up to {}", c.owner, c.name, max.as_str())))
     }
 
     /// The same principal, acting in one builtin `ask_run`.
@@ -180,6 +222,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
+            ai_run: None,
         }
     }
 
@@ -574,9 +617,14 @@ pub fn run_flow(
     let reviewed = s.store.flow_review(&f.name, &f.sha256)?.is_some();
     // Judge by the books the flow references now, not the severity stored when it was saved.
     let sev = crate::flow::live_severity(s, &f);
+    let cap_rule = p.severity_cap(&f.name, sev)?;
     if f.valid && reviewed && crate::approval::needs_approval(s, sev) {
-        crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-        return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+        if let Some(rule) = cap_rule {
+            crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule);
+        } else {
+            crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
+            return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+        }
     }
     match crate::flow::start(s.clone(), f, params, &principal, None) {
         Ok(fw_exid) => Ok(json!(FlowRunStarted { fw_exid })),
@@ -649,6 +697,7 @@ pub async fn execute_book(
         let resolved_host = exec::resolve_host(s, host)?;
         let grp_os = resolved_host.as_ref().map(|h| (h.action_group.as_str(), content::fn_os(&h.os_type)));
         let sev = content::live_book_severity(s, &b, grp_os);
+        let cap_rule = p.severity_cap(&b.name, sev)?;
         if b.valid && crate::approval::needs_approval(s, sev) {
             let Some(h) = resolved_host else {
                 return Err(not_found(format!("no host {host}")));
@@ -683,12 +732,16 @@ pub async fn execute_book(
                 vids: vec![h.virca_id.clone()],
                 groups: vec![],
             };
-            match crate::approval::needs_approval_for(s, sev, &t) {
-                (true, _) => return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose),
-                (false, Some(rule)) => {
-                    crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), &rule)
+            if let Some(rule) = &cap_rule {
+                crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), rule);
+            } else {
+                match crate::approval::needs_approval_for(s, sev, &t) {
+                    (true, _) => return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose),
+                    (false, Some(rule)) => {
+                        crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), &rule)
+                    }
+                    (false, None) => {}
                 }
-                (false, None) => {}
             }
         }
     }
@@ -777,17 +830,21 @@ pub async fn execute_in_group(
         vids: vids.clone(),
         groups: vec![],
     };
-    match crate::approval::needs_approval_for(s, sev, &t) {
-        (true, _) => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
-        (false, Some(rule)) => crate::approval::record_no_approval(
-            s,
-            &principal,
-            &b.name,
-            &format!("group {}", g.name),
-            sev.as_str(),
-            &rule,
-        ),
-        (false, None) => {}
+    if let Some(rule) = p.severity_cap(&b.name, sev)? {
+        crate::approval::record_no_approval(s, &principal, &b.name, &format!("group {}", g.name), sev.as_str(), &rule);
+    } else {
+        match crate::approval::needs_approval_for(s, sev, &t) {
+            (true, _) => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
+            (false, Some(rule)) => crate::approval::record_no_approval(
+                s,
+                &principal,
+                &b.name,
+                &format!("group {}", g.name),
+                sev.as_str(),
+                &rule,
+            ),
+            (false, None) => {}
+        }
     }
     let mut runs = Vec::new();
     for vid in &vids {

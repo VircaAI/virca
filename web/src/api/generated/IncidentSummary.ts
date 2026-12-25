@@ -11,4 +11,12 @@ opened: boolean, root_id: number, prev_id: number,
 /**
  * Names of the rules that matched.
  */
-rules: Array<string>, created_ms: number, sources: Array<string>, notified: boolean, actions: Array<IncidentAction>, runs: Array<IncidentRun>, };
+rules: Array<string>, created_ms: number, sources: Array<string>, notified: boolean, actions: Array<IncidentAction>, runs: Array<IncidentRun>, 
+/**
+ * `open` or `resolved` (meaningful when `opened`).
+ */
+state: string, resolved_ms: number, 
+/**
+ * A person, `source:<name>`, an AI run or a flow run.
+ */
+resolved_by: string, resolved_note: string, };

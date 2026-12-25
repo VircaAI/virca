@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Starts and stops this package's program (vserv or vgent) in the background as the user who runs
+# Starts and stops this package's program (vserv, vgent or vpilot) in the background as the user who runs
 # this script. No administrator rights, no service: the unpacked folder is the program's home and
 # nothing is written outside it. To start at boot or restart after a crash, register a scheduled
 # task yourself (doc\INSTALL.md shows how).
@@ -11,6 +11,9 @@
 #   bin\virca.ps1 stop                   stop it
 #   bin\virca.ps1 restart [-Vserv ADDR] [-Conf FILE]
 #   bin\virca.ps1 status                 running or not, PID, log files
+#   In the vserv package (vserv.exe and vpilot.exe in one home), start/stop/restart/status take a
+#   program: bin\virca.ps1 start|stop|restart|status [vserv|vpilot|all]   (default all: VPILOT starts
+#   first, as VSERV reads its address and secret from conf\vpilot.conf, and stops last)
 #   bin\virca.ps1 setup [-Conf FILE] [options]  set up vserv: ports, folders, how it runs, first admin
 #                                    (asks in a terminal; bin\vserv.exe setup --help lists the options)
 #
@@ -28,7 +31,22 @@ param(
 $ErrorActionPreference = "Stop"
 
 $HomeDir = Split-Path -Parent $PSScriptRoot
-if (Test-Path "$HomeDir\bin\vserv.exe") { $Prog = "vserv"; $Role = "VSERV" }
+
+# A program name after start/stop/restart/status picks vserv or vpilot in the vserv package.
+$Target = "all"
+if ($Command -ne "setup" -and $Rest.Count -gt 0) {
+  if ($Rest.Count -eq 1 -and $Rest[0] -in @("vserv", "vpilot", "all")) { $Target = $Rest[0] }
+  else { throw "unknown argument: $($Rest -join ' ') (a program name: vserv, vpilot or all)" }
+  if (-not (Test-Path "$HomeDir\bin\vserv.exe")) { throw "this home has no vserv and vpilot to choose from" }
+}
+if ($Target -eq "vpilot" -and -not $env:VIRCA_PROG) {
+  if (-not (Test-Path "$HomeDir\bin\vpilot.exe")) { throw "no bin\vpilot.exe in this home" }
+  $env:VIRCA_PROG = "vpilot"
+  try { & $PSCommandPath $Command } finally { $env:VIRCA_PROG = $null }
+  exit $LASTEXITCODE
+}
+if ($env:VIRCA_PROG -and (Test-Path "$HomeDir\bin\$($env:VIRCA_PROG).exe")) { $Prog = $env:VIRCA_PROG; $Role = $Prog.ToUpper() }
+elseif (Test-Path "$HomeDir\bin\vserv.exe") { $Prog = "vserv"; $Role = "VSERV" }
 elseif (Test-Path "$HomeDir\bin\vgent.exe") { $Prog = "vgent"; $Role = "VGENT" }
 else { throw "no vserv.exe or vgent.exe next to this script in bin\" }
 if ($Vserv -and $Prog -ne "vgent") { throw "-Vserv is for vgent" }
@@ -40,6 +58,7 @@ $ConfSaved = "$HomeDir\var\$Prog.conf-file"
 if ($Conf) { $ConfFile = [System.IO.Path]::GetFullPath($Conf) }
 elseif ((Test-Path $ConfSaved) -and (Get-Content $ConfSaved -ErrorAction SilentlyContinue)) { $ConfFile = (Get-Content $ConfSaved | Select-Object -First 1).Trim() }
 elseif ($Prog -eq "vserv") { $ConfFile = "$HomeDir\conf\vserv.conf" }
+elseif ($Prog -eq "vpilot") { $ConfFile = "$HomeDir\conf\vpilot.conf" }
 else { $ConfFile = "$HomeDir\vgent.conf" }
 
 # Our running process, or $null. The PID must still belong to this folder's exe, so a stale file
@@ -89,7 +108,7 @@ License: AGPL-3.0-only, or a commercial license from Whatap Global Inc.
 https://virca.ai
 "@
   New-Item -ItemType Directory -Force -Path "$HomeDir\run", $LogDir | Out-Null
-  $env:VSERV_HOME = $null; $env:VGENT_HOME = $null
+  $env:VSERV_HOME = $null; $env:VGENT_HOME = $null; $env:VPILOT_HOME = $null
   Set-Item -Path "env:$($Role)_HOME" -Value $HomeDir
   # vgent saves -s to vgent.conf, so the address is needed only on the first start or to change it.
   $a = @{ FilePath = $Exe; WorkingDirectory = $HomeDir; WindowStyle = "Hidden"; PassThru = $true
@@ -120,6 +139,10 @@ https://virca.ai
     Write-Host "  Web UI    http://$(Get-Conf 'http.host' '127.0.0.1'):$(Get-Conf 'http.port' '7801')"
     Write-Host "  Admin     the first one needs the setup code: Select-String 'Setup code' $OutFile"
     Write-Host "  VGENT     hosts connect to port $(Get-Conf 'server.port' '7800') (allow it in Windows Defender Firewall)"
+  } elseif ($Prog -eq "vpilot") {
+    Write-Host "  Pilot API $(Get-Conf 'listen' '127.0.0.1:7802')  (VSERV sends AI work here)"
+    Write-Host "  VSERV MCP $(Get-Conf 'vserv.mcp.url' 'http://127.0.0.1:7801/mcp')"
+    Write-Host "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $ConfFile) as VPILOT local on first start"
   } else {
     $addr = $Vserv
     if (-not $addr) { $addr = Get-Conf 'server.address' '127.0.0.1:7800' }
@@ -162,10 +185,19 @@ function Invoke-Setup {
   exit $LASTEXITCODE
 }
 
+# The vserv package also carries VPILOT: start, stop, restart and status handle it too (VPILOT starts
+# first and stops last), unless "vserv" alone was asked for.
+function Invoke-Pilot([string]$cmd) {
+  if ($Prog -ne "vserv" -or $env:VIRCA_PROG -or $Target -eq "vserv" -or -not (Test-Path "$HomeDir\bin\vpilot.exe")) { return }
+  $env:VIRCA_PROG = "vpilot"
+  try { & $PSCommandPath $cmd } finally { $env:VIRCA_PROG = $null }
+  Write-Host ""
+}
+
 switch ($Command) {
   "setup" { Invoke-Setup }
-  "start" { Start-Prog }
-  "stop" { Stop-Prog }
-  "restart" { Stop-Prog; Start-Prog }
-  "status" { Show-Status }
+  "start" { Invoke-Pilot "start"; Start-Prog }
+  "stop" { Stop-Prog; Invoke-Pilot "stop" }
+  "restart" { Stop-Prog; Invoke-Pilot "restart"; Start-Prog }
+  "status" { Invoke-Pilot "status"; Show-Status }
 }

@@ -842,9 +842,19 @@ fn workspace_crates_inherit_workspace_license() {
         names.push(name.to_string());
     }
     assert!(checked >= 5, "expected >=5 workspace crates, checked {checked}");
-    // cargo-deny may accept AGPL-3.0-only only for the workspace's own crates.
-    let excepted: Vec<&str> =
-        deny_toml.lines().filter_map(|l| l.split("crate = \"").nth(1)?.split('"').next()).collect();
+    // cargo-deny may accept AGPL-3.0-only only for the workspace's own crates; the other
+    // exceptions are the third-party ones listed in CRATE_LICENSE_EXCEPTIONS.
+    let excepted: Vec<&str> = deny_toml
+        .lines()
+        .filter(|l| l.contains("\"AGPL-3.0-only\""))
+        .filter_map(|l| l.split("crate = \"").nth(1)?.split('"').next())
+        .collect();
+    for (name, lic) in CRATE_LICENSE_EXCEPTIONS {
+        assert!(
+            deny_toml.contains(&format!("{{ allow = [\"{lic}\"], crate = \"{name}\" }}")),
+            "deny.toml must list the exception for {name} ({lic})"
+        );
+    }
     names.sort();
     let mut excepted_sorted = excepted.clone();
     excepted_sorted.sort();
@@ -900,6 +910,13 @@ fn gitignore_blocks_secrets_and_none_are_tracked() {
             (code, _, err) => panic!("git ls-files --exclude {pattern} failed ({code:?}): {err}"),
         }
     }
+}
+
+/// Per-crate license exceptions, the same as the `exceptions` of deny.toml.
+const CRATE_LICENSE_EXCEPTIONS: &[(&str, &str)] = &[("tiny-keccak", "CC0-1.0")];
+
+fn crate_exception_allowed(name: &str, lic: &str) -> bool {
+    CRATE_LICENSE_EXCEPTIONS.iter().any(|(n, l)| *n == name && *l == lic)
 }
 
 fn license_expr_allowed(expr: &str) -> bool {
@@ -1021,7 +1038,7 @@ fn third_party_dependency_licenses_are_permissive() {
         let name = pkg["name"].as_str().unwrap_or("?");
         let version = pkg["version"].as_str().unwrap_or("?");
         let lic = pkg["license"].as_str().unwrap_or("");
-        if !license_expr_allowed(lic) {
+        if !license_expr_allowed(lic) && !crate_exception_allowed(name, lic) {
             violations.push(format!(
                 "{name} {version}: disallowed or missing license `{lic}` (see CONTRIBUTING.md and deny.toml)"
             ));
@@ -1036,4 +1053,35 @@ fn third_party_dependency_licenses_are_permissive() {
     assert!(!license_expr_allowed("MIT AND GPL-3.0-only"));
     assert!(!license_expr_allowed(""));
     assert!(license_expr_allowed("MIT OR GPL-3.0-only"));
+}
+
+/// The VPILOT boundary: AI runs reach VSERV only over MCP. `vpilot` does not depend on vserv, and
+/// vserv starts AI runs only through `vpilot::run` (never `AgentRuntime` itself).
+#[test]
+fn vpilot_keeps_its_boundary() {
+    let root = repo_root();
+    let manifest = std::fs::read_to_string(root.join("crates/vpilot/Cargo.toml")).expect("read vpilot Cargo.toml");
+    let keys: Vec<&str> = manifest.lines().filter_map(|l| l.split(['=', '.']).next()).map(str::trim).collect();
+    assert!(!keys.contains(&"vserv"), "crates/vpilot must not depend on vserv");
+    let mut offenders = Vec::new();
+    let mut stack = vec![root.join("crates/vserv/src")];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).expect("read dir") {
+            let path = e.expect("entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read source");
+                // AI runs start through vpilot::run, and model providers are called only by VPILOT
+                // (VSERV holds no LLM key).
+                if ["AgentRuntime::run", "send_provider", "list_provider_models"].iter().any(|x| text.contains(x)) {
+                    offenders.push(path.strip_prefix(&root).unwrap_or(&path).display().to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "start AI runs through vpilot::run and call model providers only from VPILOT: {offenders:?}"
+    );
 }

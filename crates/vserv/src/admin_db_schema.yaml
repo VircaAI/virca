@@ -19,6 +19,7 @@ main:
       description: {"kind": "multiline", "label": "Description"}
       permissions: {"kind": "json", "label": "Permissions"}
       decide_max: {"kind": "text", "label": "Decide max", "description": "'' = no decisions"}
+      run_max: {"kind": "text", "label": "Run max", "description": "highest severity holders may start; '' = cannot run"}
       builtin: {"kind": "bool", "label": "Builtin"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
@@ -122,17 +123,21 @@ main:
       claimed_ms: {"kind": "timestamp_ms", "label": "Claimed ms"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
-  ask_token:
-    description: "Short-lived tokens for ask runners"
+  run_token:
+    description: "Short-lived tokens an AI run acts with (ask request, incident handling, Web AI chat run)"
     group: "Ask"
     screens: ["#settings/ask", "#ask"]
-    protected: "ask runner tokens"
+    protected: "AI run tokens"
     columns:
       token_hash: {"kind": "secret", "label": "Token hash"}
+      kind: {"kind": "enum", "label": "Kind", "values": ["ask", "incident", "thread"]}
       ask_id: {"kind": "integer", "label": "Ask id"}
-      username: {"kind": "text", "label": "Username"}
-      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
       run_id: {"kind": "integer", "label": "Run id", "description": "the ask_run this token was issued for"}
+      ref: {"kind": "text", "label": "Ref", "description": "incident_action id or ai_run id"}
+      subject: {"kind": "integer", "label": "Incident id"}
+      username: {"kind": "text", "label": "Username"}
+      ttl_ms: {"kind": "duration_ms", "label": "Idle lifetime"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
   ask_run:
     description: "Attempts at answering an ask request"
     group: "Ask"
@@ -253,6 +258,9 @@ main:
       action: {"kind": "text", "label": "Action"}
       target: {"kind": "text", "label": "Target"}
       detail: {"kind": "multiline", "label": "Detail"}
+      old_value: {"kind": "multiline", "label": "Old value"}
+      new_value: {"kind": "multiline", "label": "New value"}
+      secret: {"kind": "bool", "label": "Secret"}
   schedule:
     description: "Schedules for ActionBooks, ActionFlows and asks"
     group: "Automation"
@@ -286,7 +294,6 @@ main:
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
       prompt: {"kind": "multiline", "label": "Prompt"}
       run_as: {"kind": "text", "label": "Run as"}
-      ai_mode: {"kind": "text", "label": "Ai mode"}
       ai_limits: {"kind": "json", "label": "Ai limits"}
       delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last chose run_as (create/update), never a toggle"}
       stages: {"kind": "json", "label": "Stages"}
@@ -299,9 +306,29 @@ main:
       schedule_id: {"kind": "text", "label": "Schedule id"}
       planned_ms: {"kind": "timestamp_ms", "label": "Planned ms"}
       fired_ms: {"kind": "timestamp_ms", "label": "Fired ms"}
-      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "failed"]}
+      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "ai_disabled", "failed"]}
       ref: {"kind": "text", "label": "Ref"}
       detail: {"kind": "multiline", "label": "Detail"}
+  schedule_observation:
+    description: "What each run of an AI schedule (prompt job) reported with report_observation"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      id: {"kind": "integer", "label": "Id"}
+      schedule_id: {"kind": "text", "label": "Schedule id"}
+      ask_id: {"kind": "integer", "label": "Ask id"}
+      at_ms: {"kind": "timestamp_ms", "label": "Reported ms"}
+      status: {"kind": "enum", "label": "Status", "values": ["ok", "notice", "warning", "critical"]}
+      summary: {"kind": "multiline", "label": "Summary"}
+      findings: {"kind": "json", "label": "Findings", "description": "key, severity, host, text per problem"}
+      fingerprint: {"kind": "text", "label": "Fingerprint", "description": "sha256 of the sorted key:severity list"}
+  schedule_watch:
+    description: "Per AI schedule: the run that finished without report_observation (told once until a run reports)"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      schedule_id: {"kind": "text", "label": "Schedule id"}
+      no_report_ask: {"kind": "integer", "label": "Run without report"}
   proposal:
     description: "Changes proposed by AI tokens, waiting for a person"
     group: "Approvals"
@@ -734,7 +761,7 @@ main:
   llm_usage:
     description: "LLM token and cost usage and reservations"
     group: "AI"
-    screens: ["#settings/llm"]
+    screens: ["#ask"]
     columns:
       id: {"kind": "id", "label": "Id"}
       day: {"kind": "text", "label": "Day"}
@@ -756,7 +783,7 @@ main:
   ai_prompt_overlay:
     description: "Admin edits layered on built-in prompts"
     group: "AI"
-    screens: ["#settings/ai"]
+    screens: ["#settings/aiharness"]
     columns:
       id: {"kind": "id", "label": "Id"}
       scope: {"kind": "text", "label": "Scope"}
@@ -766,10 +793,47 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
+  vpilot_affinity:
+    description: "Which VPILOT keeps each conversation (chat thread and its runs, Ask, incident AI session), so it always goes there"
+    group: "AI"
+    screens: ["#settings/vpilots"]
+    columns:
+      key: {"kind": "text", "label": "Key", "description": "thread:<id> | run:<id> | ask:<id> | incident:<group key>"}
+      vpilot: {"kind": "text", "label": "VPILOT"}
+      alias: {"kind": "text", "label": "Alias", "description": "a moved chat thread's id on the VPILOT it moved to"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last used"}
+      expires_ms: {"kind": "timestamp_ms", "label": "Expires", "description": "0 = until removed (an Ask a week after it closes)"}
+  vpilot_node:
+    description: "VPILOTs VSERV sends AI work to; the enabled ones make the round-robin pool"
+    group: "AI"
+    screens: ["#settings/vpilots"]
+    protected: "VPILOT instances: use Settings > VPILOT instances (secrets are sealed)"
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      addr: {"kind": "text", "label": "Address", "description": "host:port or https://host:port"}
+      fingerprint: {"kind": "readonly", "label": "Pinned certificate", "description": "SHA-256, captured on first contact when empty"}
+      ca_path: {"kind": "text", "label": "CA file", "description": "instead of a pinned fingerprint"}
+      secret_sealed: {"kind": "secret", "label": "Shared secret", "description": "the runner's pilot.secret, sealed"}
+      enabled: {"kind": "bool", "label": "Enabled"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+  ai_prompt_hash:
+    description: "Hashes of composed AI system prompts and the prompt and overlay versions behind each"
+    group: "AI"
+    screens: ["#settings/aiharness"]
+    columns:
+      hash: {"kind": "readonly", "label": "Hash"}
+      prompt_id: {"kind": "text", "label": "Prompt id"}
+      builtin_ver: {"kind": "integer", "label": "Built-in version"}
+      site_policy_ver: {"kind": "integer", "label": "Site policy version"}
+      task_ver: {"kind": "integer", "label": "Task overlay version"}
+      first_ms: {"kind": "timestamp_ms", "label": "First composed"}
+      last_ms: {"kind": "timestamp_ms", "label": "Last composed"}
   ai_profile:
     description: "LLM provider profiles"
     group: "AI"
-    screens: ["#settings/llm", "#settings/ai"]
+    screens: ["#ask"]
     columns:
       name: {"kind": "text", "label": "Name"}
       provider: {"kind": "text", "label": "Provider"}
@@ -882,6 +946,25 @@ incidents:
       builtin: {"kind": "bool", "label": "Builtin"}
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
+  incident_action_approval:
+    description: "Approvals of incident rule actions (ai, flow) whose Run-as role run ceiling is above the no-approval level"
+    group: "Incidents"
+    screens: ["#settings/incidentrules", "#decisions"]
+    protected: "approvals: decide them in the Decisions Inbox or on the Incident rules page"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      rule: {"kind": "text", "label": "Rule"}
+      sha256: {"kind": "readonly", "label": "Sha256", "description": "of kind, rule, guide or flow name, and run_as"}
+      kind: {"kind": "enum", "label": "Kind", "values": ["ai", "flow"]}
+      subject: {"kind": "multiline", "label": "Guide or flow"}
+      run_as: {"kind": "text", "label": "Run as"}
+      run_max: {"kind": "enum", "label": "Approved run ceiling", "values": ["normal", "minor", "warning", "major", "critical"]}
+      status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
+      requested_by: {"kind": "text", "label": "Requested by"}
+      requested_ms: {"kind": "timestamp_ms", "label": "Requested"}
+      decided_by: {"kind": "text", "label": "Decided by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
+      note: {"kind": "multiline", "label": "Note"}
   incident_rules:
     description: "Incident rule versions (YAML)"
     group: "Incidents"
@@ -909,6 +992,11 @@ incidents:
       rules: {"kind": "json", "label": "Rules"}
       members: {"kind": "json", "label": "Members"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      state: {"kind": "enum", "label": "State", "values": ["open", "resolved"], "description": "Only for incidents that opened"}
+      resolved_ms: {"kind": "timestamp_ms", "label": "Resolved ms"}
+      resolved_by: {"kind": "text", "label": "Resolved by", "description": "a person, source:<name>, an AI run or a flow run"}
+      resolved_note: {"kind": "multiline", "label": "Resolved note"}
+      resolved_members: {"kind": "json", "label": "Resolved members", "description": "source|fingerprint of alerts their sender reported resolved"}
   incident_log:
     description: "Incident timeline"
     group: "Incidents"
@@ -949,13 +1037,14 @@ incidents:
       content_type: {"kind": "text", "label": "Content type"}
       raw: {"kind": "readonly", "label": "Raw"}
   alert_trace:
-    description: "Links from alerts to raw events and incidents"
+    description: "Links from alerts to raw events and incidents, with why an alert opened none (the pipeline trace)"
     group: "Alerts"
-    screens: ["#incidents"]
+    screens: ["#incidents", "#incident-pipeline"]
     columns:
       item_id: {"kind": "integer", "label": "Item id"}
       raw_id: {"kind": "integer", "label": "Raw id"}
       incident_id: {"kind": "integer", "label": "Incident id"}
+      note: {"kind": "text", "label": "Note", "description": "below the open level / min_count, a repeat, or what a resolved alert closed"}
   incident_state:
     description: "Incident processor state"
     group: "Incidents"
@@ -963,3 +1052,58 @@ incidents:
     columns:
       key: {"kind": "text", "label": "Key"}
       value: {"kind": "multiline", "label": "Value"}
+
+runlog:
+  action_log_live:
+    description: "Run log lines of book, flow and page runs, one row per line, until they move to Parquet"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      run_kind: {"kind": "enum", "label": "Run kind", "values": ["book", "flow", "page"]}
+      run_id: {"kind": "ref", "label": "Run", "description": "br_exid, fw_exid or pg_exid"}
+      line_no: {"kind": "integer", "label": "Line", "description": "order of the line in its run log, from 0"}
+      seq: {"kind": "integer", "label": "Seq", "description": "vgent event seq of a book line; -1/-2 for vserv's own notes; empty for flow and page lines"}
+      time_ms: {"kind": "timestamp_ms", "label": "Time"}
+      kind: {"kind": "text", "label": "Kind", "description": "step_start, step_end, log, report, outcome, ... (flow lines put the level here)"}
+      level: {"kind": "text", "label": "Level"}
+      step: {"kind": "text", "label": "Step"}
+      text: {"kind": "multiline", "label": "Text"}
+      data: {"kind": "json", "label": "Data", "description": "report payload"}
+  action_log_file:
+    description: "Parquet files under data/actions/archive that hold moved run log lines"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      path: {"kind": "text", "label": "Path", "description": "relative to data/actions/archive"}
+      from_ms: {"kind": "timestamp_ms", "label": "From"}
+      to_ms: {"kind": "timestamp_ms", "label": "To"}
+      rows: {"kind": "integer", "label": "Rows"}
+      bytes: {"kind": "integer", "label": "Bytes"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+  action_log_index:
+    description: "Which row group of which Parquet file holds which lines of a run"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      run_kind: {"kind": "enum", "label": "Run kind", "values": ["book", "flow", "page"]}
+      run_id: {"kind": "ref", "label": "Run"}
+      first_line: {"kind": "integer", "label": "First line"}
+      last_line: {"kind": "integer", "label": "Last line"}
+      file_id: {"kind": "ref", "label": "File", "description": "action_log_file.id"}
+      row_group: {"kind": "integer", "label": "Row group"}
+      rows: {"kind": "integer", "label": "Rows"}
+      bytes: {"kind": "integer", "label": "Bytes", "description": "Approximate size of these lines as JSON, before compression"}
+      from_ms: {"kind": "timestamp_ms", "label": "From"}
+      to_ms: {"kind": "timestamp_ms", "label": "To"}
+  action_log_meta:
+    description: "Run log bookkeeping: last Parquet pass, one-time .jsonl import"
+    group: "Run logs"
+    screens: ["#runs", "#action-logs"]
+    protected: "run logs are written by vserv"
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      value: {"kind": "text", "label": "Value"}

@@ -69,7 +69,7 @@ pub fn list_incidents(s: &State, p: &Principal, f: &ViewQuery) -> ApiResult<Valu
     let st = store()?;
     let db = st.db.lock().unwrap();
     let mut sql = String::from(
-        "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms FROM incident WHERE 1=1",
+        "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms, state, resolved_ms, resolved_by, resolved_note FROM incident WHERE 1=1",
     );
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
     if f.before > 0 {
@@ -136,6 +136,10 @@ pub fn list_incidents(s: &State, p: &Principal, f: &ViewQuery) -> ApiResult<Valu
                 created_ms: r["created_ms"].as_i64().unwrap_or(0),
                 sources,
                 notified: opened && notified(&db, id),
+                state: str_of(&r["state"]),
+                resolved_ms: r["resolved_ms"].as_i64().unwrap_or(0),
+                resolved_by: str_of(&r["resolved_by"]),
+                resolved_note: str_of(&r["resolved_note"]),
                 actions: actions::actions_of(&db, id)
                     .into_iter()
                     .map(|a| IncidentAction {
@@ -190,6 +194,12 @@ pub struct IncidentSummary {
     pub notified: bool,
     pub actions: Vec<IncidentAction>,
     pub runs: Vec<IncidentRun>,
+    /// `open` or `resolved` (meaningful when `opened`).
+    pub state: String,
+    pub resolved_ms: i64,
+    /// A person, `source:<name>`, an AI run or a flow run.
+    pub resolved_by: String,
+    pub resolved_note: String,
 }
 
 /// A flow or AI action an incident rule started.

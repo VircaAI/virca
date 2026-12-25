@@ -29,24 +29,14 @@ pub fn new_run_id() -> String {
     }
 }
 
-/// Folder of book run event logs: `<data>/actions/book`.
+/// Folder of book run logs before `runlog.db` (read once by `runlog::import_jsonl`): `<data>/actions/book`.
 pub fn book_runs_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("actions").join("book")
 }
 
-/// Folder of flow run logs: `<data>/actions/flow`.
+/// Folder of flow run journals and variable snapshots (and, before `runlog.db`, logs): `<data>/actions/flow`.
 pub fn flow_runs_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("actions").join("flow")
-}
-
-/// Event log of one book run: `<data>/actions/book/<br_exid>.jsonl`.
-pub fn book_run_log(data_dir: &Path, br_exid: &str) -> PathBuf {
-    book_runs_dir(data_dir).join(format!("{br_exid}.jsonl"))
-}
-
-/// Log of one flow run: `<data>/actions/flow/<fw_exid>.jsonl`.
-pub fn flow_run_log(data_dir: &Path, fw_exid: &str) -> PathBuf {
-    flow_runs_dir(data_dir).join(format!("{fw_exid}.jsonl"))
 }
 
 /// Folder of ActionPage results: `<data>/actions/page`.
@@ -55,11 +45,6 @@ pub fn page_runs_dir(data_dir: &Path) -> PathBuf {
 }
 
 /// Markdown of one page run: `<data>/actions/page/<pg_exid>.md`.
-/// Log of one page run: its log()/info()/warn()/fatal() lines and outcome, as in book and flow logs.
-pub fn page_run_log(data_dir: &Path, pg_exid: &str) -> PathBuf {
-    page_runs_dir(data_dir).join(format!("{pg_exid}.jsonl"))
-}
-
 pub fn page_run_doc(data_dir: &Path, pg_exid: &str) -> PathBuf {
     page_runs_dir(data_dir).join(format!("{pg_exid}.md"))
 }

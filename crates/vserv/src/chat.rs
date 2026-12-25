@@ -521,27 +521,22 @@ pub fn update(s: &State, p: &Principal, b: &SettingsBody) -> ApiResult<Value> {
     let actor = p.who();
     if let Some(parsed) = parsed_mode {
         s.store.set_setting(MODE, parsed.as_str(), &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", &format!("mode={}", parsed.as_str()), now);
     }
     if b.remove_secrets {
         s.store.set_setting(BOT_TOKEN, "", &actor, now)?;
         s.store.set_setting(APP_TOKEN, "", &actor, now)?;
         s.store.set_setting(SIGNING_SECRET, "", &actor, now)?;
         clear_cached_workspace(s, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", "secrets removed", now);
     }
     if let Some(v) = &sealed_bot {
         s.store.set_setting(BOT_TOKEN, v, &actor, now)?;
         clear_cached_workspace(s, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", "bot token set", now);
     }
     if let Some(v) = &sealed_app {
         s.store.set_setting(APP_TOKEN, v, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", "app token set", now);
     }
     if let Some(v) = &sealed_signing {
         s.store.set_setting(SIGNING_SECRET, v, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", "signing secret set", now);
     }
     if let Some(v) = &clean_api_base {
         s.store.set_setting(API_BASE, v, &actor, now)?;
@@ -556,15 +551,12 @@ pub fn update(s: &State, p: &Principal, b: &SettingsBody) -> ApiResult<Value> {
     }
     if let Some(em) = b.allow_email_match {
         s.store.set_setting(ALLOW_EMAIL_MATCH, if em { "true" } else { "false" }, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", &format!("allow_email_match={em}"), now);
     }
     if let Some(ahm) = &clean_app_home_max {
         s.store.set_setting(APP_HOME_DECIDE_MAX, ahm, &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "slack", &format!("app_home_decide_max={ahm}"), now);
     }
     if let Some(clean) = &clean_rules {
         s.store.set_setting(RULES, &serde_json::to_string(clean).unwrap_or_default(), &actor, now)?;
-        s.store.audit(&actor, "chat.settings", "rules", &format!("{} channel rules", clean.len()), now);
     }
     s.chat.trigger_reload();
     view(s, p)
@@ -4447,8 +4439,8 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_mode: String::new(),
             ai_limits: Value::Null,
+            removed_severity: None,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap_or_else(|e| panic!("{}", e.1));
         let sid = v["schedule"]["id"].as_str().unwrap().to_string();
@@ -5309,8 +5301,8 @@ mod tests {
             enabled: None,
             prompt: String::new(),
             run_as: String::new(),
-            ai_mode: String::new(),
             ai_limits: Value::Null,
+            removed_severity: None,
         };
         let v = crate::schedules::create(&st, &op, &sb).unwrap();
         let sid = v["schedule"]["id"].as_str().unwrap().to_string();

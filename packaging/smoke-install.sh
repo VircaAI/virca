@@ -3,10 +3,13 @@
 #
 # Installs a release from its archives the way the README.txt says and checks that it runs, on the
 # platform itself (needs curl and python3):
-#   - unpacks the vserv and vgent archives of <platform> into a new directory;
+#   - unpacks the vserv and vgent archives of <platform> into a new directory (the vserv archive also
+#     carries vpilot, which bin/virca.sh starts with vserv);
 #   - `version` names the program, version, platform and source line (VSERV_SOURCE_URL /
 #     VSERV_SOURCE_REV, as for the build), vserv embeds the Web UI, and on macOS the ad-hoc code
 #     signature is intact;
+#   - VPILOT: started with vserv on a free loopback port, VSERV reaches it over the pilot API
+#     (/api/pilot/status answers ok) and pins its certificate;
 #   - first admin through the Web UI: bin/virca.sh starts vserv on two free loopback ports (never
 #     7800 or 7801) and the first admin is created with the setup code vserv printed to
 #     logs/vserv.out (a wrong code is refused);
@@ -76,6 +79,12 @@ wait_until() {
 }
 # vserv_conf <home> <grpc port> <http port>: listen on loopback only, on these ports.
 vserv_conf() {
+  # VPILOT in the same home: a free loopback port, VSERV's MCP on its HTTP port, its own secret.
+  pilot_port="$(free_port)"
+  while [ "$pilot_port" = "$2" ] || [ "$pilot_port" = "$3" ]; do pilot_port="$(free_port)"; done
+  mkdir -p "$1/conf"
+  printf '%s\n' "listen=127.0.0.1:$pilot_port" "vserv.mcp.url=http://127.0.0.1:$3/mcp" "pilot.secret=$(password)$(password)" \
+    > "$1/conf/vpilot.conf"
   mkdir -p "$1/conf"
   printf '%s\n' server.host=127.0.0.1 "server.port=$2" http.host=127.0.0.1 "http.port=$3" > "$1/conf/vserv.conf"
 }
@@ -96,13 +105,27 @@ post() {
 stop_cleanly() {
   pid="$(cat "$1/var/$2.pid" 2>/dev/null || true)"
   case "$pid" in '' | *[!0-9]*) fail "$1/var/$2.pid holds no PID" ;; esac
-  out="$("$1/bin/virca.sh" stop 2>&1)" || fail "bin/virca.sh stop failed for $2: $out"
+  # The vserv home has two programs: stop the one asked for by name.
+  which=""
+  [ ! -x "$1/bin/vpilot" ] || which="$2"
+  # shellcheck disable=SC2086 # $which is empty or one program name
+  out="$("$1/bin/virca.sh" stop $which 2>&1)" || fail "bin/virca.sh stop failed for $2: $out"
   [ "$out" = "$2 stopped (PID $pid)" ] || fail "$2 did not stop on its own: $out"
   ! kill -0 "$pid" 2>/dev/null || fail "$2 (PID $pid) still exists after bin/virca.sh stop"
-  ! "$1/bin/virca.sh" status >/dev/null 2>&1 || fail "$2 still runs after bin/virca.sh stop"
+  # shellcheck disable=SC2086
+  ! "$1/bin/virca.sh" status $which >/dev/null 2>&1 || fail "$2 still runs after bin/virca.sh stop"
   home="$1"; prog="$2"; shift 2
   for port in "$@"; do wait_until 10 "$prog to release port $port" port_free "$port"; done
   [ ! -f "$home/var/$prog.pid" ] || fail "bin/virca.sh stop left $home/var/$prog.pid"
+}
+# pilot_ok <url> <user> <password>: VSERV reaches its VPILOT over the pilot API (signed in as admin).
+pilot_ok() {
+  jar="$(mktemp)"
+  printf '{"username":"%s","password":"%s"}' "$2" "$3" |
+    curl -sS -o /dev/null -c "$jar" -H 'Content-Type: application/json' --data-binary @- "$1/api/login"
+  st="$(curl -sS -b "$jar" "$1/api/pilot/status")"
+  rm -f "$jar"
+  printf '%s' "$st" | grep -q '"ok":true'
 }
 password() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 
@@ -118,6 +141,11 @@ for prog in vserv vgent; do
   [ "$PLAT" != darwin-arm64 ] || codesign --verify --strict "$WORK/$prog/bin/$prog" || fail "$prog lost its ad-hoc code signature"
   echo "ok  $prog version: $prog $VER ($OSARCH), $SOURCE_LINE"
 done
+[ -x "$WORK/vserv/bin/vpilot" ] || fail "the vserv archive lacks an executable bin/vpilot"
+out="$("$WORK/vserv/bin/vpilot" version)" || fail "vpilot version failed"
+[ "$(printf '%s\n' "$out" | sed -n 1p)" = "vpilot $VER ($OSARCH)" ] || fail "vpilot version says '$(printf '%s\n' "$out" | sed -n 1p)'"
+[ "$PLAT" != darwin-arm64 ] || codesign --verify --strict "$WORK/vserv/bin/vpilot" || fail "vpilot lost its ad-hoc code signature"
+echo "ok  vpilot in the vserv archive: vpilot $VER ($OSARCH)"
 
 # 1. The first admin through the Web UI, with the setup code.
 GRPC_PORT="$(free_port)"
@@ -140,6 +168,9 @@ PASSWORD="$(password)"
 [ "$(post "$URL" smoke-admin "$PASSWORD" "$CODE")" = 201 ] || fail "POST /api/setup with the printed setup code did not create the first admin"
 curl -fsS "$URL/api/setup" | grep -q '"needs_setup":false' || fail "GET /api/setup still asks for the first admin"
 echo "ok  first admin created with the setup code from logs/vserv.out (a wrong code is refused)"
+wait_until 30 "VSERV to reach its VPILOT" pilot_ok "$URL" smoke-admin "$PASSWORD"
+grep -q '^pilot\.tls\.fingerprint=[0-9a-f]\{64\}$' "$WORK/vserv/conf/vserv.conf" || fail "VSERV did not pin VPILOT's certificate"
+echo "ok  VPILOT started with vserv; VSERV reaches it over the pilot API and pinned its certificate"
 
 # 2. vgent over TLS: the handshake's certificate is the one vserv announced and vgent pinned.
 "$WORK/vgent/bin/virca.sh" start --vserv "127.0.0.1:$GRPC_PORT" >/dev/null 2>&1 || fail "bin/virca.sh start failed for vgent"
@@ -165,6 +196,7 @@ echo "ok  vgent connected over TLS and was accepted; ${handshake#* } handshake c
 # 3. Clean stop, then vserv again on the same ports with its admin.
 stop_cleanly "$WORK/vgent" vgent
 stop_cleanly "$WORK/vserv" vserv "$GRPC_PORT" "$HTTP_PORT"
+stop_cleanly "$WORK/vserv" vpilot
 ! healthy "$URL" || fail "vserv still answers on $URL after stop"
 echo "ok  bin/virca.sh stopped vgent and vserv: processes ended without KILL, ports $GRPC_PORT and $HTTP_PORT free"
 codes="$(grep -c 'Setup code for the first admin' "$OUTFILE" || true)"
@@ -174,6 +206,7 @@ curl -fsS "$URL/api/setup" | grep -q '"needs_setup":false' || fail "vserv lost i
 [ "$(post "$URL" smoke-admin "$PASSWORD")" = 200 ] || fail "the first admin cannot sign in after the restart"
 [ "$(grep -c 'Setup code for the first admin' "$OUTFILE" || true)" = "$codes" ] || fail "vserv printed a new setup code although an admin exists"
 stop_cleanly "$WORK/vserv" vserv "$GRPC_PORT" "$HTTP_PORT"
+stop_cleanly "$WORK/vserv" vpilot
 echo "ok  vserv started again on the same ports with its admin (signed in), then stopped cleanly"
 
 # 4. The first admin from the command line, before the first start of a new vserv home.
@@ -196,5 +229,6 @@ curl -fsS "$CLI_URL/api/setup" | grep -q '"needs_setup":false' || fail "GET /api
 [ "$(post "$CLI_URL" smoke-cli "$(password)")" = 401 ] || fail "a wrong password for the CLI admin was not refused with 401"
 [ "$(post "$CLI_URL" smoke-cli "$CLI_PASSWORD")" = 200 ] || fail "the admin made by vserv admin create cannot sign in"
 stop_cleanly "$CLI/vserv" vserv "$CLI_GRPC" "$CLI_HTTP"
+stop_cleanly "$CLI/vserv" vpilot
 echo "ok  first admin from 'vserv admin create' before the first start: no setup code, signs in; stopped cleanly"
 echo "smoke-install: $PLAT $VER passed"

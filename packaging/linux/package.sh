@@ -4,7 +4,7 @@
 # Builds the Linux packages from the binaries that build.sh left in target/linux/<arch>/, after
 # checking that each vserv embeds the Web UI of the current sources and that both programs carry the
 # workspace version, architecture and source line (needs Node.js):
-#   virca-vserv-<ver>-linux-<arch>.tar.gz   VSERV (server)
+#   virca-vserv-<ver>-linux-<arch>.tar.gz   VSERV (server, with VPILOT: bin/vpilot)
 #   virca-vgent-<ver>-linux-<arch>.tar.gz   VGENT (runs functions on a host)
 # plus an SPDX 2.3 SBOM (<package>.spdx.json) per package and SHA256SUMS in the output directory
 # (not with --no-sha256sums: a release writes one SHA256SUMS over every platform's files).
@@ -42,7 +42,7 @@ cpu_of() {
 
 for a in $ARCHES; do
   node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$ROOT/target/linux/$a/vserv" "$VER"
-  for p in vserv vgent; do
+  for p in vserv vgent vpilot; do
     release_check_version "$ROOT/target/linux/$a/$p" "$p" "$VER" "linux/$(cpu_of "$a")"
     release_check_source "$ROOT/target/linux/$a/$p"
   done
@@ -63,6 +63,11 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   install -m 0755 "$bin" "$d/bin/$prog"
+  # VPILOT ships in the vserv package and runs from the same home.
+  if [ "$prog" = vserv ]; then
+    [ -x "$ROOT/target/linux/$arch/vpilot" ] || { echo "missing $ROOT/target/linux/$arch/vpilot" >&2; exit 1; }
+    install -m 0755 "$ROOT/target/linux/$arch/vpilot" "$d/bin/vpilot"
+  fi
   install -m 0755 "$ROOT/packaging/unix/virca.sh" "$d/bin/"
   install -m 0644 "$ROOT/packaging/linux/INSTALL.md" "$d/doc/"
   install -m 0644 "$ROOT/LICENSE" "$ROOT/COMMERCIAL.md" "$ROOT/NOTICE" "$d/doc/"

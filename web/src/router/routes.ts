@@ -48,6 +48,9 @@ const DatabasePage = lazy(() =>
 const AskPage = lazy(() =>
   import("../features/ask/AskPage").then((m) => ({ default: m.AskPage })),
 );
+const IncidentPipelinePage = lazy(() =>
+  import("../features/incident-pipeline/IncidentPipelinePage").then((m) => ({ default: m.IncidentPipelinePage })),
+);
 const IncidentsPage = lazy(() =>
   import("../features/incidents/IncidentsPage").then((m) => ({ default: m.IncidentsPage })),
 );
@@ -96,6 +99,7 @@ export const ROUTE_COMPONENTS = {
   database: DatabasePage,
   ask: AskPage,
   incidents: IncidentsPage,
+  "incident-pipeline": IncidentPipelinePage,
   users: UsersPage,
   mcp: McpPage,
   audit: AuditPage,
@@ -130,6 +134,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   pages: "fluid",
   ask: "fluid",
   incidents: "fluid",
+  "incident-pipeline": "fluid",
   users: "fluid",
   mcp: "fluid",
   audit: "fluid",
@@ -148,6 +153,7 @@ export const VIEW_TITLES: Record<string, string> = {
   requests: "Requests",
   decisions: "Decisions Inbox",
   incidents: "Incidents",
+  "incident-pipeline": "Incident pipeline",
   ask: "Ask",
   runs: "Runs",
   "action-logs": "Action Logs",

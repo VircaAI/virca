@@ -2,6 +2,7 @@
 
 import type { InputHTMLAttributes, LabelHTMLAttributes, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { cn } from "../../lib/format";
+import { AiOffHint, isAiOff } from "../ai/AiOffHint";
 
 // Value-first controls use Astryx. Native fields retain event and form semantics.
 export { VircaTextInput } from "@virca/ui/components";
@@ -39,7 +40,7 @@ export function FieldError({ message }: { message?: string | null }) {
   if (!message) return null;
   return (
     <p role="alert" className="mt-1 text-xs font-medium text-[var(--major-ink)]">
-      {message}
+      {isAiOff(message) ? <AiOffHint /> : message}
     </p>
   );
 }

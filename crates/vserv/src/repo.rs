@@ -184,17 +184,18 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::requests::SCHEMA)?;
     db.execute_batch(crate::groups::SCHEMA)?;
     db.execute_batch(crate::schedules::SCHEMA)?;
+    db.execute_batch(crate::watch::SCHEMA)?;
     db.execute_batch(crate::lines::SCHEMA)?;
     db.execute_batch(crate::proposals::SCHEMA)?;
     db.execute_batch(crate::chat::SCHEMA)?;
     db.execute_batch(crate::notify::SCHEMA)?;
     db.execute_batch(crate::ask::SCHEMA)?;
+    db.execute_batch(crate::run_token::SCHEMA)?;
     db.execute_batch(crate::pages::SCHEMA)?;
-    db.execute_batch(crate::llm::SCHEMA)?;
-    db.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
     db.execute_batch(crate::ai::prompt_store::SCHEMA)?;
-    db.execute_batch(crate::ai::thread_store::SCHEMA)?;
-    db.execute_batch(crate::ai::trace_store::SCHEMA)?;
+    db.execute_batch(crate::vpilots::SCHEMA)?;
+    db.execute_batch(crate::vpilot_affinity::SCHEMA)?;
+    db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
     for sql in [
@@ -212,7 +213,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE schedule ADD COLUMN stages TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE schedule ADD COLUMN prompt TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE schedule ADD COLUMN run_as TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE schedule ADD COLUMN ai_mode TEXT NOT NULL DEFAULT 'read_only'",
         "ALTER TABLE schedule ADD COLUMN ai_limits TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE mcp_token ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE user ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",
@@ -228,9 +228,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE flow_run ADD COLUMN sha256 TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE flow_run ADD COLUMN pins TEXT NOT NULL DEFAULT 'null'",
         "ALTER TABLE flow_run ADD COLUMN resumed_ms INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE ask_token ADD COLUMN run_id INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE schedule ADD COLUMN delegated_by TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE ai_run ADD COLUMN requested_profile TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN bundle TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN file_sha256 TEXT NOT NULL DEFAULT ''",
     ] {
@@ -1215,14 +1213,10 @@ impl Store {
         db.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional().map_err(Into::into)
     }
 
+    /// Every setting write goes through here or [`Self::set_settings`], which audit the change with
+    /// its old and new value in the same transaction (see [`record_setting_change`]).
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
-        let db = self.db.lock().unwrap();
-        db.execute(
-            "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(key) DO UPDATE SET value=?2, updated_by=?3, updated_ms=?4",
-            params![key, value, by, now],
-        )?;
-        Ok(())
+        self.set_settings(&[(key, value.to_string())], by, now)
     }
 
     /// Writes several settings in one transaction: all of them or none.
@@ -1230,6 +1224,9 @@ impl Store {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         for (key, value) in entries {
+            let old: Option<String> =
+                tx.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional()?;
+            record_setting_change(&tx, key, old.as_deref(), Some(value), by, now)?;
             tx.execute(
                 "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(key) DO UPDATE SET value=?2, updated_by=?3, updated_ms=?4",
@@ -1609,6 +1606,54 @@ impl Store {
         let db = self.db.lock().unwrap();
         Ok(db.execute("UPDATE mcp_token SET revoked=1 WHERE id=?1 AND revoked=0", [id])? > 0)
     }
+}
+
+/// Bookkeeping VSERV keeps in the setting table that nobody configures: not listed in history.
+pub fn is_state_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "vpilots.seeded"
+            | "retention.last_sweep"
+            | "chat.slack.team_id"
+            | "chat.slack.team_name"
+            | "chat.slack.bot_user_id"
+            | "chat.slack.bot_id"
+            | "chat.slack.bot_name"
+    ) || key.starts_with("welcome.seen.")
+        || key.starts_with("notify.read.")
+        || key.starts_with("migration")
+}
+
+/// A secret setting: the shared rule ([`virca_proto::change::is_secret`]).
+pub fn is_secret_setting(key: &str, value: &str) -> bool {
+    virca_proto::change::is_secret(key, value)
+}
+
+/// Audits one setting change (`setting.change`, target = key) when `key` really changed: old -> new,
+/// or only "changed" for a secret. Bookkeeping keys are not audited.
+pub fn record_setting_change(
+    db: &rusqlite::Connection,
+    key: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    by: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if old == new || is_state_setting(key) {
+        return Ok(());
+    }
+    let secret = is_secret_setting(key, old.unwrap_or("")) || is_secret_setting(key, new.unwrap_or(""));
+    crate::store::audit_change_in(
+        db,
+        by,
+        virca_proto::change::SETTING_CHANGE,
+        key,
+        "",
+        old,
+        new.unwrap_or(""),
+        secret,
+        now,
+    )
 }
 
 #[cfg(test)]

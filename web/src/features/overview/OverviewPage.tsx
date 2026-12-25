@@ -14,6 +14,7 @@ import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../
 import { ago } from "../../lib/format";
 import { isRouteAllowed, navigate, parseHash } from "../../router/hashRouter";
 import type { RoutePageProps } from "../../router/routes";
+import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 
 function formatCpuPct(cpuSec: number, cores: number): string {
   if (!cores) return "—";
@@ -131,16 +132,23 @@ export function OverviewPage({ me }: RoutePageProps) {
       detail: `${d.people.ai_tokens} live tokens`,
       target: "#help/start",
     },
-    ...(me.permissions.includes("settings.manage") ? [{
+    ...(canOpenPilot(me.permissions) ? [{
       done: d.ai_configured,
       label: "Let ActionBooks ask AI (optional)",
       detail: d.ai_configured ? "Configured" : "Open",
-      target: "#settings/ai",
+      target: pilotHref("#settings"),
     }] : []),
-  ].filter(({ target }) => allowed(target));
+  ].filter(({ target }) => !target.startsWith("#") || allowed(target));
 
   return (
     <PageLayout archetype="dashboard" className="space-y-5" data-testid="overview-page">
+      {d.ai_enabled === false && (
+        <div role="alert" className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn-ink)]">
+          <strong>AI (LLM) is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
+          ActionBooks and ActionFlows are refused until an admin turns it on (MCP clients with a token keep working)
+          {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOT instances</a></> : ""}.
+        </div>
+      )}
       {/* Typographic 4-KPI Strip (Prototype A + DS1-DS5) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <KpiCard href={canOpenInbox ? "#decisions" : undefined}>
@@ -398,7 +406,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               <button
                 key={item.label}
                 type="button"
-                onClick={() => navigate(item.target)}
+                onClick={() => (item.target.startsWith("#") ? navigate(item.target) : window.open(item.target, PILOT_WINDOW))}
                 className="w-full flex items-center justify-between gap-3 py-2.5 text-left hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <span className="flex items-center gap-2.5 min-w-0">

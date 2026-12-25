@@ -15,8 +15,10 @@
 //!
 //! Actions: `notify: {to?, level?}` (Activity incident.opened, then the notification rules plus the
 //! `to` destinations, at the highest `level` of the hit rules), `record` (keep the
-//! incident, tell nobody), `flow: {name, params?}` (run a reviewed ActionFlow with the incident as
-//! data) and `ai: {guide}` (hand the incident to the AI agent with this guide).
+//! incident, tell nobody), `flow: {name, run_as, params?}` (run a reviewed ActionFlow, as the
+//! `run_as` MCP token, with the incident as
+//! data) and `ai: {guide, run_as}` (hand the incident to the AI agent with this guide, acting as
+//! the `run_as` MCP token: that token's role decides what it may do).
 
 use std::collections::BTreeMap;
 
@@ -119,13 +121,33 @@ pub struct Action {
     pub ai: Option<serde_json::Value>,
 }
 
-/// `flow: {name, params?}`: params are passed to the ActionFlow as strings, next to `incident`.
+/// `flow: {name, run_as, params?}`: the ActionFlow runs as the `run_as` MCP token (required), whose
+/// role decides what it may do; params are passed to it as strings, next to `incident`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowAction {
     pub name: String,
     #[serde(default)]
+    pub run_as: String,
+    #[serde(default)]
     pub params: BTreeMap<String, String>,
+}
+
+impl FlowAction {
+    /// `run_as` as `mcp:<name>` ("" when missing, which the rules refuse).
+    pub fn run_as(&self) -> String {
+        mcp_name(&self.run_as)
+    }
+}
+
+fn mcp_name(raw: &str) -> String {
+    let raw = raw.trim();
+    let name = raw.strip_prefix("mcp:").unwrap_or(raw).trim();
+    if name.is_empty() {
+        String::new()
+    } else {
+        format!("mcp:{name}")
+    }
 }
 
 /// `notify: {to?, level?}`: `to` adds destinations next to what the notification rules pick (each entry
@@ -150,11 +172,22 @@ impl NotifyAction {
     }
 }
 
-/// `ai: {guide}`: what the agent should look at and may do, written by a person.
+/// `ai: {guide, run_as}`: what the agent should look at and may do, written by a person, and the
+/// MCP token it acts as (`run_as`, required). That token's role decides the rest, including the
+/// highest severity it may start (the role's run ceiling); there is no severity field.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiAction {
     pub guide: String,
+    #[serde(default)]
+    pub run_as: String,
+}
+
+impl AiAction {
+    /// `run_as` as `mcp:<name>` ("" when missing, which the rules refuse).
+    pub fn run_as(&self) -> String {
+        mcp_name(&self.run_as)
+    }
 }
 
 impl Action {
@@ -224,9 +257,12 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
             }
             if let Some(v) = &a.flow {
                 let f: FlowAction = serde_json::from_value(v.clone())
-                    .map_err(|e| format!("{}: flow needs {{name, params?}}: {e}", r.name))?;
+                    .map_err(|e| format!("{}: flow needs {{name, run_as, params?}}: {e}", r.name))?;
                 if f.name.trim().is_empty() {
                     return Err(format!("{}: flow needs the name of an ActionFlow", r.name));
+                }
+                if f.run_as().is_empty() {
+                    return Err(format!("{}: flow needs run_as: the MCP token the ActionFlow runs as", r.name));
                 }
                 if f.params.contains_key("incident") {
                     return Err(format!("{}: flow param incident is set by VIRCA", r.name));
@@ -272,6 +308,9 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                     serde_json::from_value(v.clone()).map_err(|e| format!("{}: ai needs {{guide}}: {e}", r.name))?;
                 if g.guide.trim().is_empty() {
                     return Err(format!("{}: ai needs a guide: what to look at and what it may do", r.name));
+                }
+                if g.run_as().is_empty() {
+                    return Err(format!("{}: ai needs run_as: the MCP token the AI acts as", r.name));
                 }
             }
         }
@@ -390,7 +429,7 @@ mod tests {
     #[test]
     fn status_separates_firing_from_resolved() {
         let rules = parse(
-            "- name: fix\n  when: {name: Disk, status: firing}\n  do: [{flow: {name: clean}}]\n\
+            "- name: fix\n  when: {name: Disk, status: firing}\n  do: [{flow: {name: clean, run_as: ops}}]\n\
              - name: recovered\n  when: {status: resolved}\n  do: [{notify: {}}]\n\
              - name: any\n  do: [{record: {}}]\n",
         )
@@ -424,13 +463,24 @@ mod tests {
 
     #[test]
     fn validation() {
-        let r = parse("- name: a\n  do: [{flow: {name: x, params: {mode: quick}}}, {ai: {guide: look}}]\n").unwrap();
+        let r =
+            parse("- name: a\n  do: [{flow: {name: x, run_as: ops, params: {mode: quick}}}, {ai: {guide: look, run_as: ops_ai}}]\n")
+                .unwrap();
         assert_eq!(r[0].actions[0].flow_action().unwrap().params["mode"], "quick");
         assert_eq!(r[0].actions[1].ai_action().unwrap().guide, "look");
         assert!(parse("- name: a\n  do: [{flow: {}}]\n").is_err(), "flow needs a name");
+        let e = parse("- name: a\n  do: [{flow: {name: x}}]\n").unwrap_err();
+        assert!(e.contains("flow needs run_as"), "{e}");
+        assert_eq!(
+            parse("- name: a\n  do: [{flow: {name: x, run_as: ops}}]\n").unwrap()[0].actions[0]
+                .flow_action()
+                .unwrap()
+                .run_as(),
+            "mcp:ops"
+        );
         assert!(parse("- name: a\n  do: [{ai: {guide: ' '}}]\n").is_err(), "ai needs a guide");
         assert!(
-            parse("- name: a\n  do: [{flow: {name: x, params: {incident: y}}}]\n").is_err(),
+            parse("- name: a\n  do: [{flow: {name: x, run_as: ops, params: {incident: y}}}]\n").is_err(),
             "incident is reserved"
         );
         assert!(parse("- name: a\n  do: []\n").unwrap_err().contains("at least one action"));

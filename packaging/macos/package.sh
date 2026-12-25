@@ -3,7 +3,7 @@
 #
 # Builds the two macOS packages from release binaries, after checking that vserv embeds the Web UI
 # of the current sources and that both carry the workspace version and source line (needs Node.js):
-#   virca-vserv-<ver>-darwin-arm64.tar.gz   VSERV (server)
+#   virca-vserv-<ver>-darwin-arm64.tar.gz   VSERV (server, with VPILOT: bin/vpilot)
 #   virca-vgent-<ver>-darwin-arm64.tar.gz   VGENT (runs functions on a host)
 # plus an SPDX 2.3 SBOM (<package>.spdx.json) per package and SHA256SUMS in the output directory
 # (not with --no-sha256sums: a release writes one SHA256SUMS over every platform's files).
@@ -43,9 +43,15 @@ printf '%s\n' "$VSERV_VER_OUT" | grep -q '^web-ui: embedded$' || {
   exit 1
 }
 node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$BIN/vserv" "$VER"
+# The VPILOT console (web/dist-pilot) is embedded in vpilot; a release build refuses to build without it.
+VPILOT_VER_OUT="$("$BIN/vpilot" version)"
+printf '%s\n' "$VPILOT_VER_OUT" | grep -q '^console-web: embedded$' || {
+  echo "$BIN/vpilot was built without the VPILOT console: run 'npm --prefix web run build' and rebuild with 'cargo build --release --locked -p vpilot'" >&2
+  exit 1
+}
 # macOS packages are Apple silicon only.
 ARCH=arm64
-for p in vserv vgent; do
+for p in vserv vgent vpilot; do
   file "$BIN/$p" | grep -q arm64 || { echo "$BIN/$p is not an arm64 binary: build with the arm64 toolchain" >&2; exit 1; }
   release_check_version "$BIN/$p" "$p" "$VER" macos/aarch64
   release_check_source "$BIN/$p"
@@ -63,6 +69,8 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   install -m 0755 "$BIN/$prog" "$d/bin/$prog"
+  # VPILOT ships in the vserv package and runs from the same home.
+  [ "$prog" != vserv ] || install -m 0755 "$BIN/vpilot" "$d/bin/vpilot"
   install -m 0755 "$ROOT/packaging/unix/virca.sh" "$d/bin/"
   install -m 0644 "$ROOT/packaging/macos/INSTALL.md" "$d/doc/"
   install -m 0644 "$ROOT/LICENSE" "$ROOT/COMMERCIAL.md" "$ROOT/NOTICE" "$d/doc/"

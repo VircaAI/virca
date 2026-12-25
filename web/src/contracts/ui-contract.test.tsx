@@ -5,15 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { api } from "../api/client";
-import { ToastProvider } from "../components/ui/Toast";
+import { describe, expect, it } from "vitest";
 import { BUTTON_LABELS, canAccessSettings, getVisiblePillars, getVisibleSettingsPages, UI_CONTRACT } from "./index";
 import { inviteToken, isRouteAllowed, navigate, parseHash } from "../router/hashRouter";
 import { ROUTE_COMPONENTS, VIEW_TITLES } from "../router/routes";
-import { ALL_SETTINGS_PAGES, SettingsLayout } from "../features/settings/SettingsLayout";
+import { ALL_SETTINGS_PAGES } from "../features/settings/SettingsLayout";
 import { checkLockfileLicenses, checkSpdxAndCdn, isLicenseExprAllowed } from "../../scripts/check-web-policy.mjs";
 
 describe("ui-contract completeness lock (PR9)", () => {
@@ -21,22 +17,22 @@ describe("ui-contract completeness lock (PR9)", () => {
     expect(UI_CONTRACT.pillars.map((p) => p.id)).toEqual(["primary", "operations", "automation", "admin"]);
     expect(UI_CONTRACT.pillars.map((p) => p.items.map((i) => i.view))).toEqual([
       ["overview", "hosts", "approvals", "requests"],
-      ["ask", "incidents", "pages"],
+      ["ask", "incidents", "incident-pipeline", "pages"],
       ["runs", "schedules", "action-logs", "groups", "functions", "books", "flows"],
       ["mcp", "users", "settings", "audit", "server-log", "vgent-log", "database"],
     ]);
     const allViews = [...UI_CONTRACT.pillars.flatMap((p) => p.items.map((i) => i.view)), ...UI_CONTRACT.utilityViews];
-    expect(allViews).toHaveLength(24);
+    expect(allViews).toHaveLength(25);
     for (const view of allViews) {
       expect(Object.hasOwn(ROUTE_COMPONENTS, view), `Missing ROUTE_COMPONENTS entry for view "${view}"`).toBe(true);
       expect(VIEW_TITLES[view], `Missing VIEW_TITLES entry for view "${view}"`).toBeTruthy();
     }
   });
 
-  it("maps all 12 settings pages across 5 groups to real SettingsLayout page components", () => {
-    expect(UI_CONTRACT.settingsPages).toHaveLength(5);
+  it("maps all 14 settings pages across 6 groups to real SettingsLayout page components", () => {
+    expect(UI_CONTRACT.settingsPages).toHaveLength(6);
     const keys = UI_CONTRACT.settingsPages.flatMap((g) => g.items.map((i) => i.key));
-    expect(keys).toHaveLength(12);
+    expect(keys).toHaveLength(14);
     for (const key of keys) {
       expect(ALL_SETTINGS_PAGES[key], `Missing SettingsLayout component for settings page "${key}"`).toBeDefined();
     }
@@ -51,7 +47,6 @@ describe("ui-contract completeness lock (PR9)", () => {
       ["#decisions/proposals", "decisions", ["proposals"]],
       ["#settings/proposals", "settings", ["proposals"]],
       ["#settings/notifications", "settings", ["notifications"]],
-      ["#settings/llm", "settings", ["ai"]],
       ["#settings/alert", "settings", ["event"]],
       ["#runs/exec/ex-1", "runs", ["exec", "ex-1"]],
       ["#runs/flow/fl-1", "runs", ["flow", "fl-1"]],
@@ -81,34 +76,6 @@ describe("ui-contract completeness lock (PR9)", () => {
       expect(parsed.view, hash).toBe(view);
       expect(Object.hasOwn(ROUTE_COMPONENTS, parsed.view), `route for ${hash}`).toBe(true);
       expect(parsed.segments, hash).toHaveLength(link.split("/").length - 1);
-    }
-  });
-
-  it("replaces the legacy LLM hash without adding a history entry", () => {
-    const { href } = window.location;
-    const { state } = window.history;
-    const client = new QueryClient();
-    const get = vi.spyOn(api, "get").mockReturnValue(new Promise(() => {}));
-    let view: ReturnType<typeof render> | undefined;
-    try {
-      navigate("settings/llm", true);
-      const length = window.history.length;
-      const me = {
-        username: "admin", permissions: ["settings.manage"], roles: [], role: "admin",
-        decide_max: "", csrf: "", welcome_seen: true, vgent_port: 7800,
-      };
-      view = render(
-        <QueryClientProvider client={client}>
-          <ToastProvider><SettingsLayout me={me} route={parseHash(window.location.hash)} /></ToastProvider>
-        </QueryClientProvider>,
-      );
-      expect(window.location.hash).toBe("#settings/ai");
-      expect(window.history.length).toBe(length);
-    } finally {
-      view?.unmount();
-      get.mockRestore();
-      client.clear();
-      window.history.replaceState(state, "", href);
     }
   });
 

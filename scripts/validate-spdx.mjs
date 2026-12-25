@@ -7,7 +7,7 @@
 //      download locations, license expressions, checksum lengths, purls, and relationships and
 //      documentDescribes whose ends exist.
 // --release also checks that a release SBOM describes what its file name says: the document name,
-// the one described package (vserv or vgent) and its version, and the platform's Rust target.
+// the one described package (vserv, vgent or vpilot) and its version, and the platform's Rust target.
 // generate-sbom.mjs checks every document it writes; a release checks the downloaded ones again.
 //
 //   node scripts/validate-spdx.mjs [--release] FILE...    exit 1 and one line per problem when any is invalid
@@ -258,14 +258,14 @@ export function spdxProblems(doc) {
 
 /**
  * The problems that make `doc`, valid per spdxProblems, not the SBOM its release file name
- * virca-<vserv|vgent>-<version>-<platform>.spdx.json says: the document name is the archive name,
+ * virca-<vserv|vgent|vpilot>-<version>-<platform>.spdx.json says: the document name is the archive name,
  * the document describes exactly that program at that version (in documentDescribes and in
  * every DESCRIBES or DESCRIBED_BY relationship of the document), and it was made for the
  * platform's Rust target (generate-sbom.mjs --platform).
  */
 export function releaseSbomProblems(doc, fileName) {
-  const m = /^(virca-(vserv|vgent)-(.+)-([a-z]+-[a-z0-9]+))\.spdx\.json$/.exec(fileName);
-  if (!m || !PLATFORM_TARGETS[m[4]]) return [`${fileName} is not named virca-<vserv|vgent>-<version>-<platform>.spdx.json`];
+  const m = /^(virca-(vserv|vgent|vpilot)-(.+)-([a-z]+-[a-z0-9]+))\.spdx\.json$/.exec(fileName);
+  if (!m || !PLATFORM_TARGETS[m[4]]) return [`${fileName} is not named virca-<vserv|vgent|vpilot>-<version>-<platform>.spdx.json`];
   const [, stem, prog, version, platform] = m;
   const problems = [];
   if (doc.name !== stem) problems.push(`name is ${JSON.stringify(doc.name)}, not ${stem} as the file name says`);

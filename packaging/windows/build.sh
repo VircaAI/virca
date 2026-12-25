@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Builds Windows x64 release binaries in Docker (MinGW-w64, x86_64-pc-windows-gnu).
-# Output: target/windows/amd64/{vserv,vgent}.exe
+# Output: target/windows/amd64/{vserv,vgent,vpilot}.exe
 #
 #   packaging/windows/build.sh
 set -eu
@@ -30,8 +30,8 @@ docker run --rm -v "$ROOT":/src -w /src \
   -v virca-cargo-registry:/usr/local/cargo/registry \
   -e CARGO_TARGET_DIR=/src/target/windows-build \
   -e VSERV_REQUIRE_WEB=1 -e VSERV_SOURCE_URL -e VSERV_SOURCE_REV -e VSERV_OFFICIAL_RELEASE -e SOURCE_DATE_EPOCH \
-  "$IMAGE" cargo build --release --locked --target "$T" -p vserv -p vgent
+  "$IMAGE" cargo build --release --locked --target "$T" -p vserv -p vgent -p vpilot
 mkdir -p "$ROOT/target/windows/amd64"
-cp "$ROOT/target/windows-build/$T/release/vserv.exe" "$ROOT/target/windows-build/$T/release/vgent.exe" "$ROOT/target/windows/amd64/"
+cp "$ROOT/target/windows-build/$T/release/vserv.exe" "$ROOT/target/windows-build/$T/release/vgent.exe" "$ROOT/target/windows-build/$T/release/vpilot.exe" "$ROOT/target/windows/amd64/"
 node "$ROOT/web/scripts/web-fingerprint.mjs" check-binary "$ROOT/target/windows/amd64/vserv.exe" "$VER"
 echo "$ROOT/target/windows/amd64"

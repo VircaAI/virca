@@ -224,6 +224,28 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
+/// One raw line of a `<stem>.log.<date>` file, parsed and masked as [`read`] does (for a viewer
+/// that follows new lines as they are written).
+pub fn parse_line(date: &str, raw: &str) -> Option<LogLine> {
+    parse(date, raw)
+}
+
+/// Whether `l` passes a [`LogQuery`]'s level and text filters.
+pub fn matches(l: &LogLine, q: &LogQuery) -> Result<bool, BadQuery> {
+    let min = match q.level.trim() {
+        "" => None,
+        v => Some(severity(v).ok_or_else(|| bad("level must be error, warn, info, debug or trace"))?),
+    };
+    let needle = q.q.trim().to_lowercase();
+    Ok(min.is_none_or(|m| severity(&l.level).is_some_and(|s| s <= m))
+        && (needle.is_empty() || l.text.to_lowercase().contains(&needle) || l.target.contains(&needle)))
+}
+
+/// Dates of the `<stem>.log.<date>` files in `dir`, newest first.
+pub fn day_files(dir: &FsPath, stem: &str) -> Vec<String> {
+    files(dir, &format!("{stem}.log."))
+}
+
 /// One line of the text format (`<time> <LEVEL> <target>: <message>`) or the JSON format.
 fn parse(date: &str, raw: &str) -> Option<LogLine> {
     // Files written before masking, or by an older build, may still hold secrets.
