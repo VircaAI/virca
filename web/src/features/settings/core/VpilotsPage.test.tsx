@@ -41,7 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("VPILOTs", () => {
+describe("VPILOT instances", () => {
   it("lists VPILOTs with trust, secret state and live status, never a secret value", async () => {
     mount(["vpilot.manage"]);
     expect(await screen.findByText("127.0.0.1:7802")).toBeInTheDocument();

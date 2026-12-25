@@ -146,7 +146,7 @@ export function OverviewPage({ me }: RoutePageProps) {
         <div role="alert" className="rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn-ink)]">
           <strong>AI (LLM) is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
           ActionBooks and ActionFlows are refused until an admin turns it on (MCP clients with a token keep working)
-          {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOTs</a></> : ""}.
+          {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOT instances</a></> : ""}.
         </div>
       )}
       {/* Typographic 4-KPI Strip (Prototype A + DS1-DS5) */}

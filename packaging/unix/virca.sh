@@ -302,7 +302,7 @@ do_start() {
     if [ -x "$HOME_DIR/bin/vserv" ]; then
       echo "  Secret    VSERV in this home registers this VPILOT (pilot.secret from $CONF_FILE) as VPILOT local on first start"
     else
-      echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOTs"
+      echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOT instances"
     fi
   else
     addr="$VSERV_ADDR"

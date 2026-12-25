@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! AI settings as VSERV sees them. The one AI switch (`ai.enabled`) is VSERV's own setting
-//! (Settings -> VPILOTs); everything else is VPILOT's, changed in the VPILOT console (`/pilot/`).
+//! (Settings -> VPILOT instances); everything else is VPILOT's, changed in the VPILOT console (`/pilot/`).
 //! VSERV keeps a summary of VPILOT's settings
 //! (`ai.info`): the switch, limits, which task routes can run, the shared provider and model, the
 //! profiles.
@@ -21,7 +21,7 @@ use crate::registry::State;
 /// The one "no key" reason, everywhere AI is refused for it.
 pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in VPILOT console -> AI settings";
 /// The one "an admin turned AI off" reason, checked before anything contacts a VPILOT.
-pub const AI_DISABLED: &str = "ai disabled: AI is turned off in VIRCA (Settings → VPILOTs)";
+pub const AI_DISABLED: &str = "ai disabled: AI is turned off in VIRCA (Settings → VPILOT instances)";
 /// VSERV's setting for the one AI switch (default on).
 pub const AI_ENABLED_KEY: &str = "ai.enabled";
 /// VSERV cannot reach a VPILOT, so no AI work can run.

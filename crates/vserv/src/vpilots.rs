@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! VPILOTs: where VSERV sends AI work (VPILOTs today; the wording stays agent-agnostic), and the
-//! one AI switch. Settings -> VPILOTs (`vpilot.manage`, admin only).
+//! one AI switch. Settings -> VPILOT instances (`vpilot.manage`, admin only).
 //!
 //! The `vpilot_node` table is the only source: name, address, TLS trust (a pinned certificate
 //! fingerprint, captured on first contact when empty, or a CA file), the shared secret (sealed

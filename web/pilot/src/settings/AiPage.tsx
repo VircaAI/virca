@@ -72,7 +72,7 @@ export function AiPage({ me }: { me: MeResponse }) {
 
 const offFails = "Ask requests (Web, Slack, Webhook), AI schedules, incident AI actions, AI threads, and ai_ask / ai_struct in ActionBooks and ActionFlows";
 
-/** The one AI switch is VIRCA's (Settings → VPILOTs); the console only says when it is off. */
+/** The one AI switch is VIRCA's (Settings → VPILOT instances); the console only says when it is off. */
 function AiOffNotice({ affected }: { affected: string[] }) {
   const status = useQuery({
     queryKey: ["vserv", "ai-status"],
@@ -81,7 +81,7 @@ function AiOffNotice({ affected }: { affected: string[] }) {
   if (status.data?.ai_enabled !== false) return null;
   return (
     <div role="alert" className="rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] p-2 text-xs text-[var(--warn-ink)] [overflow-wrap:anywhere]">
-      <strong>AI is off in VIRCA.</strong> An admin turns it on in VIRCA under Settings → VPILOTs. Until then these fail
+      <strong>AI is off in VIRCA.</strong> An admin turns it on in VIRCA under Settings → VPILOT instances. Until then these fail
       at once with "ai disabled": {offFails}.
       {affected.length > 0 && ` ${affected.length} enabled AI ${affected.length === 1 ? "schedule" : "schedules"} will be skipped.`}
     </div>

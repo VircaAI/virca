@@ -54,9 +54,7 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
   const settings = canConfigure
     ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>VPILOT console → AI settings</a>
     : "VPILOT console → AI settings";
-  const vpilots = me.permissions.includes("vpilot.manage")
-    ? <a className="text-[var(--accent)] hover:underline" href="#settings/vpilots">Settings → VPILOTs</a>
-    : "Settings → VPILOTs";
+  const canSwitch = me.permissions.includes("vpilot.manage");
   const qc = useQueryClient();
   const toast = useToast();
 
@@ -136,7 +134,14 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
             {runner.disabled ? (
               <>
                 <Badge tone="danger">AI (LLM) off</Badge>
-                <span>New requests are refused. An admin turns AI on in {vpilots}.</span>
+                <span>
+                  New requests are refused; MCP clients with a token are not affected.{" "}
+                  {canSwitch ? (
+                    <>Turn AI on in <a className="text-[var(--accent)] hover:underline" href="#settings/vpilots">Settings → VPILOT instances</a>.</>
+                  ) : (
+                    <>Ask an admin to turn AI on (Settings → VPILOT instances).</>
+                  )}
+                </span>
               </>
             ) : !runner.configured ? (
               <>

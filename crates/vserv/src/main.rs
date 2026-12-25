@@ -247,7 +247,7 @@ fn main() -> anyhow::Result<()> {
         crate::vpilots::reload(&state);
         match crate::pilot_host::pool(&state) {
             Ok(p) => tracing::info!(target: "boot", runners = ?p.addrs(), "AI work goes to the enabled VPILOTs"),
-            Err(_) => tracing::info!(target: "boot", "no VPILOT is enabled: AI features are unavailable (Settings -> VPILOTs)"),
+            Err(_) => tracing::info!(target: "boot", "no VPILOT is enabled: AI features are unavailable (Settings -> VPILOT instances)"),
         }
         crate::ai::profiles::spawn_refresh(state.clone());
         crate::vpilot_affinity::spawn(state.clone());

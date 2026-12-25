@@ -135,7 +135,7 @@ function VpilotDialog({ open, onOpenChange, editing, onSaved }: {
   );
 }
 
-/** Settings → VPILOTs: where VIRCA sends AI work, and the one AI switch. */
+/** Settings → VPILOT instances: where VIRCA sends AI work, and the one AI switch. */
 export function VpilotsPage({ me }: SettingsSubPageProps) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -207,7 +207,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>VPILOTs</CardTitle>
+            <CardTitle>VPILOT instances</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
               Where VIRCA sends AI work. New conversations go to the enabled VPILOTs in turn (one that is down or busy
               is skipped); a conversation then stays on its VPILOT (sticky sessions) and moves only when that one is
@@ -225,7 +225,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
           {q.data.vpilots.length === 0 ? (
             <p className="m-4 text-xs text-[var(--text-muted)]">No VPILOT. AI features are unavailable until one is added.</p>
           ) : (
-            <div className="overflow-x-auto" role="region" aria-label="VPILOTs" tabIndex={0}>
+            <div className="overflow-x-auto" role="region" aria-label="VPILOT instances" tabIndex={0}>
               <table className="virca-table">
                 <thead><tr><th>Name</th><th>Address</th><th>Trust</th><th>Secret</th><th>Enabled</th><th>Status</th><th title="Conversations that always go to this VPILOT: chat threads, Asks and incident AI sessions">Sticky sessions</th><th /></tr></thead>
                 <tbody>

@@ -414,14 +414,16 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(screen.queryByText(/CLI runner/)).not.toBeInTheDocument();
   });
 
-  it("shows AI (LLM) off on the Ask page with one message pointing to Settings → VPILOTs", async () => {
+  it("shows AI (LLM) off on the Ask page with one message pointing to Settings → VPILOT instances", async () => {
     const runner = { configured: true, llm_configured: true, disabled: true, error: "ai disabled", provider: "gemini", model: "flash", running: 0, max: 4 };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ items: [], runner }));
     renderWithProviders(<AskPage me={ADMIN_ME} route={parseHash("#ask")} />);
     expect(await screen.findByText("AI (LLM) off")).toBeInTheDocument();
     expect(screen.queryByText("AI on")).not.toBeInTheDocument();
     expect(screen.queryByText(/VPILOT console → AI settings/)).toBeNull();
-    expect(screen.getByText(/An admin turns AI on in/)).toHaveTextContent("Settings → VPILOTs");
+    // Without vpilot.manage: ask an admin, no link.
+    expect(screen.getByText(/Ask an admin to turn AI on \(Settings → VPILOT instances\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /VPILOT instances/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
   });
 

@@ -297,7 +297,7 @@ pub fn pool(s: &State) -> Result<&Arc<Pool>, String> {
     s.pilot
         .get()
         .filter(|p| !p.is_empty())
-        .ok_or_else(|| "ai_unavailable: no VPILOT is enabled (Settings -> VPILOTs)".into())
+        .ok_or_else(|| "ai_unavailable: no VPILOT is enabled (Settings -> VPILOT instances)".into())
 }
 
 /// Health of one node (the runners page's Test button).
@@ -448,7 +448,7 @@ async fn console(
     let Some(node) = nodes.get(index).cloned() else {
         return console_error(
             StatusCode::NOT_FOUND,
-            format!("no VPILOT #{index} (Settings -> VPILOTs has {} enabled)", nodes.len()),
+            format!("no VPILOT #{index} (Settings -> VPILOT instances has {} enabled)", nodes.len()),
         );
     };
     let mut perms: Vec<String> = vec!["view".into(), "trace.all".into()];

@@ -164,7 +164,7 @@ The requester's own permissions and approval line apply. When the AI must wait f
 | `data/main.db` | users, roles, functions, books, approvals, runs, audit, AI profiles, budgets, threads, checkpoints |
 | `data/incidents.db` | events, alerts, incidents |
 | `data/ai/traces/` | redacted per-run AI JSONL traces (`<run_id>.jsonl`, 14-day retention) |
-| `data/main.db` → `vpilot_node` | The VPILOTs VSERV sends AI work to (Settings → VPILOTs), with sealed shared secrets; seeded once with this home's VPILOT. |
+| `data/main.db` → `vpilot_node` | The VPILOTs VSERV sends AI work to (Settings → VPILOT instances), with sealed shared secrets; seeded once with this home's VPILOT. |
 | `pilot-data/pilot.db` | VPILOT's own database (AI settings and encrypted API keys, usage, traces, conversations), apart from VSERV's `data/`; VPILOT ships in the vserv package and runs from the same home |
 | `data/runlog.db` | run logs of book, flow and page runs while fresh: one row per line (`action_log_live`), plus the list of Parquet files and which lines of which run each holds |
 | `data/actions/archive/YYYY/MM/DD/HH/part-<n>.parquet` | older run log lines, one file per time slice; each run in row groups of up to 2,000 lines |

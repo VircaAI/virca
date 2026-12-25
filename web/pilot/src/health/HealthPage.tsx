@@ -67,7 +67,7 @@ function Nodes() {
   if (!nodes.data || nodes.data.length < 2) return null;
   return (
     <Card>
-      <CardHeader><CardTitle>VPILOTs</CardTitle></CardHeader>
+      <CardHeader><CardTitle>VPILOT instances</CardTitle></CardHeader>
       <CardBody className="p-0">
         <table className="virca-table">
           <thead><tr><th>VPILOT</th><th>Address</th><th>State</th><th>Version</th><th>Runs</th></tr></thead>

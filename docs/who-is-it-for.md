@@ -55,7 +55,7 @@ See [use case 6](use-cases.md#6-a-small-devops-team-hands-server-work-to-develop
 
 **Today:** AI is attractive, but every action must show who approved it and what ran, and data cannot leave the building.
 
-**With VIRCA:** self-hosted, so VIRCA itself keeps its data inside. What leaves is up to you: point VPILOT console → AI settings at a model served inside your network (or turn AI off in Settings → VPILOTs), check for older shared `llm.*` settings, and keep the MCP clients your people use inside your rules too ([what is sent](security-model.md#data-sent-to-an-ai-model-provider)). Approval lines with several stages (an AI supervisor, then a person), group policies per environment or team, signed runs and an audit log of every change, written best effort, so monitor it for write errors ([audit log](security-model.md#audit-log)).
+**With VIRCA:** self-hosted, so VIRCA itself keeps its data inside. What leaves is up to you: point VPILOT console → AI settings at a model served inside your network (or turn AI off in Settings → VPILOT instances), check for older shared `llm.*` settings, and keep the MCP clients your people use inside your rules too ([what is sent](security-model.md#data-sent-to-an-ai-model-provider)). Approval lines with several stages (an AI supervisor, then a person), group policies per environment or team, signed runs and an audit log of every change, written best effort, so monitor it for write errors ([audit log](security-model.md#audit-log)).
 
 **Uses:** approval lines, group policies, roles and decision ceilings, audit.
 **Gets:** AI automation with a record of who requested, approved and ran each change.
