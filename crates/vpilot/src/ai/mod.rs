@@ -239,7 +239,7 @@ mod tests {
             let (mut c, _) = l.accept().unwrap();
             let req = read_http_request(&mut c);
             let resp = format!(
-                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             );
             c.write_all(resp.as_bytes()).unwrap();
@@ -260,7 +260,7 @@ mod tests {
                 let req = read_http_request(&mut c);
                 reqs.push(req);
                 let resp = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\n\r\n{body}",
                     body.len()
                 );
                 c.write_all(resp.as_bytes()).unwrap();
