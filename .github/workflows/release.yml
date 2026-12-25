@@ -178,7 +178,7 @@ jobs:
           npm --prefix web ci
           npm --prefix web run build
           cargo build --release --locked -p vserv -p vgent -p vpilot
-      # Not signed with an Apple Developer ID yet (planned for v0.1.1), but the linker's ad-hoc
+      # Not signed with an Apple Developer ID yet (planned for v0.2.1), but the linker's ad-hoc
       # signature must be intact or Apple silicon refuses to run the binary.
       - name: Check the binaries are arm64 with an intact ad-hoc signature
         run: |

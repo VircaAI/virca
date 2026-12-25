@@ -46,7 +46,7 @@ Use the same commands with the names of the other archives you run. Every file i
 
 ## macOS: the binaries are not notarized yet
 
-The macOS binaries are not signed with an Apple Developer ID and not notarized; that is planned for a later patch release (target v0.1.1). A browser download is quarantined, so macOS blocks the first start. Only after every check above has passed:
+The macOS binaries are not signed with an Apple Developer ID and not notarized; that is planned for a later patch release (target v0.2.1). A browser download is quarantined, so macOS blocks the first start. Only after every check above has passed:
 
 1. Unpack the verified archives into a new, empty directory, never over an existing install (`mkdir` fails when the directory exists; then choose another name):
 
