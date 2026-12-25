@@ -50,7 +50,7 @@ const SETTINGS_KEY_ALIASES: Record<string, string> = {
 };
 
 const SETTINGS_DENSITY: Record<string, "form" | "table"> = {
-  general: "form", limits: "form", aiharness: "table", vpilots: "table", aiapprover: "form",
+  general: "form", limits: "form", aiharness: "table", vpilots: "table", aiapprover: "table",
   roles: "table", chain: "table", lines: "table", proposals: "table", history: "table",
   notifications: "table", chat: "table", ask: "table", event: "table", incidentrules: "table",
 };
