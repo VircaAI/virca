@@ -31,6 +31,8 @@ curl -s http://127.0.0.1:7801/api/health
 
 `mkdir` without `-p` makes the program's own directory and fails when it already exists, which stops the line before anything is unpacked: a fresh install never lands on an existing one (to upgrade, follow the Upgrade section of your platform guide).
 
+`bin/virca.sh start` also starts VPILOT (`bin/vpilot`, on `127.0.0.1:7802`), which runs the AI work. VSERV registers it as `local` under Settings → AI → VPILOT instances. To use AI, add a model key in the VPILOT console (`/pilot/`, linked from the Web UI).
+
 `setup` asks its questions in the terminal, and Enter keeps the value shown. Skip it to run with the defaults; you can run it later.
 
 Open `http://127.0.0.1:7801` and create the first admin with the one-time setup code. VSERV prints it only on its console when it starts with no account yet, never in its program log: `grep 'Setup code' vserv/logs/vserv.out` (the last line is the current one; `bin/virca.sh start` creates this file readable only by you), or the journal when systemd runs VSERV (`sudo journalctl -u vserv`, or `journalctl --user -u vserv`). `setup` can also create the admin, without a code. For remote access, put VSERV behind an HTTPS reverse proxy and set `http.secure_cookie=true` in `vserv/conf/vserv.conf`.
@@ -96,6 +98,7 @@ vserv/bin/virca.sh setup --yes --run-mode systemd-user --admin admin --admin-pas
 |---|---|
 | VGENT → VSERV gRPC | `0.0.0.0:7800`: TLS, and plaintext for VGENTs set to `server.tls=false`; allow it in the firewall only from your hosts |
 | Web UI, REST, MCP | `127.0.0.1:7801`, plain HTTP: put an HTTPS proxy in front for remote access |
+| VPILOT (pilot API and console) | `127.0.0.1:7802`, TLS with a pinned certificate and a shared secret; only VSERV connects to it |
 | Server settings | `vserv/conf/vserv.conf` (created on first run) |
 | Host settings | `vgent/vgent.conf` (created on first run) |
 | Server data and keys | `vserv/data/`, `vserv/keys/` (back up together) |

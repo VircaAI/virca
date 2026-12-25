@@ -125,21 +125,28 @@ Read the language guide in [ActionBook](docs/actionbook.md). The built-in [libra
 |---|---|---|---|
 | VIRCA Action Server (VSERV) | `vserv` | One server or VM | Registers, reviews, approves, deploys, and runs; serves Web UI, REST, MCP, and Slack |
 | VIRCA Action Agent (VGENT) | `vgent` | Every managed host | Runs approved functions and ActionBooks; performs read-only inspection |
-| VPILOT | `vpilot` | Ships in the vserv package, next to VSERV | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Its own console (AI settings, run traces) opens through VSERV at `/pilot/` |
+| VIRCA PILOT (VPILOT) | `vpilot` | Ships in the vserv package, next to VSERV; one or more instances | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Registered in VSERV under Settings → AI → VPILOT instances; its own console (AI settings, traces, usage, audit log) opens through VSERV at `/pilot/` |
 
 ```mermaid
 flowchart LR
   AI["AI tool"] -- MCP --> S["VSERV"]
-  S -- "pilot API (TLS)" --> P["VPILOT"]
-  P -- "MCP (run token)" --> S
-  P -- HTTPS --> LLM["AI model provider"]
   U["Web UI / Slack"] --> S
   M["Monitoring"] -- webhook --> S
+  S -- "pilot API (TLS)" --> P1["VPILOT"]
+  S -- "pilot API (TLS)" --> P2["VPILOT"]
+  P1 -- "MCP (run token)" --> S
+  P2 -- "MCP (run token)" --> S
+  P1 -- HTTPS --> LLM["AI model provider"]
+  P2 -- HTTPS --> LLM
   S -- "signed (TLS by default)" --> G1["VGENT"]
   S -- "signed (TLS by default)" --> G2["VGENT"]
 ```
 
 Single binaries, SQLite storage, and no external services required. VSERV holds no LLM keys and never calls a model provider: only VPILOT does, and only when an admin configures AI in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), which VSERV forwards to VPILOT after checking the session; keys go to VPILOT only.
+
+- **One or more VPILOTs.** VSERV keeps the list (Settings → AI → VPILOT instances: address, pinned certificate, secret, on/off). A new conversation goes to the next enabled VPILOT in turn, skipping one that is down or busy; a conversation then stays on its VPILOT (an Ask, a Web chat thread, an incident session) and moves, with its context, only when that VPILOT is turned off, removed or unreachable.
+- **One AI switch, in VSERV.** Turning AI off stops every LLM call VIRCA makes, without contacting a VPILOT. MCP stays on for AI clients with a token.
+- **One change record each.** VSERV's audit log and each VPILOT's audit log record every configuration change once, with old → new; Settings history is a view of it.
 
 ## Quick start
 
