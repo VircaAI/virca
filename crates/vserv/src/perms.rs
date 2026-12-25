@@ -851,27 +851,24 @@ mod tests {
 
     #[test]
     fn later_permissions_reach_existing_built_in_roles_once() {
-        let st = Store::memory();
         let later = ["incident.resolve", "ai.harness.view", "pilot.view"];
-        // Roles saved before these permissions existed.
+        // A database whose built-in roles were saved before these permissions existed.
+        let dir = std::env::temp_dir().join(format!("vserv-perms-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.db");
         {
-            let db = st.db.lock().unwrap();
-            for (name, _, _, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
-                let cur: String =
-                    db.query_row("SELECT permissions FROM role_def WHERE name=?1", [name], |r| r.get(0)).unwrap();
-                let mut list: Vec<String> = serde_json::from_str(&cur).unwrap();
-                list.retain(|p| !later.contains(&p.as_str()));
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            for (name, _, perms, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
+                let list: Vec<&str> = perms.iter().copied().filter(|p| !later.contains(p)).collect();
                 db.execute(
-                    "UPDATE role_def SET permissions=?1 WHERE name=?2",
-                    params![serde_json::to_string(&list).unwrap(), name],
+                    "INSERT INTO role_def (name, permissions, builtin) VALUES (?1, ?2, 1)",
+                    params![name, serde_json::to_string(&list).unwrap()],
                 )
                 .unwrap();
             }
-            for p in later {
-                db.execute("DELETE FROM setting WHERE key LIKE ?1", [format!("perms.added.{p}@%")]).unwrap();
-            }
         }
-        migrate(&st.db.lock().unwrap()).unwrap();
+        let st = Store::open(&path).unwrap();
         for (name, _, perms, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
             let now = st.role(name).unwrap().unwrap().permissions;
             for p in later {
