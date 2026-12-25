@@ -2,7 +2,7 @@
 
 ## 1. Get the packages
 
-Download the release packages, or build them. v0.1.0 publishes packages for Linux amd64, Linux arm64 and macOS arm64; the macOS ones are not notarized yet, so verify and allow them as the [macOS guide](../packaging/macos/INSTALL.md#v010-is-not-notarized-verify-first-then-allow) shows. Windows x64 has no v0.1.0 package: build it from source.
+Download the release packages, or build them. v0.2.0 publishes packages for Linux amd64, Linux arm64 and macOS arm64; the macOS ones are not notarized yet, so verify and allow them as the [macOS guide](../packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) shows. Windows x64 has no v0.2.0 package: build it from source.
 
 ```sh
 npm --prefix web ci && npm --prefix web run build           # Node.js 22: the Web UI vserv embeds
@@ -23,7 +23,7 @@ On the server machine, with the verified release files in their own directory (h
 
 ```sh
 mkdir -p ~/virca && mkdir ~/virca/vserv && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vserv-0.1.0-linux-amd64.tar.gz    # fills the new ./vserv
+  tar xzf ~/virca-download/virca-vserv-0.2.0-linux-amd64.tar.gz    # fills the new ./vserv
 vserv/bin/virca.sh setup      # optional: ports, folders, start at boot, first admin
 vserv/bin/virca.sh start
 curl -s http://127.0.0.1:7801/api/health
@@ -39,7 +39,7 @@ Open `http://127.0.0.1:7801` and create the first admin with the one-time setup 
 
 ```sh
 mkdir -p ~/virca && mkdir ~/virca/vgent && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vgent-0.1.0-linux-amd64.tar.gz    # fills the new ./vgent
+  tar xzf ~/virca-download/virca-vgent-0.2.0-linux-amd64.tar.gz    # fills the new ./vgent
 vgent/bin/virca.sh start --vserv SERVER:7800    # SERVER: the VSERV host's address
 vgent/bin/virca.sh status
 ```

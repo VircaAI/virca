@@ -92,6 +92,6 @@ These are planned but not in this release:
 - per-host keys or mTLS so that VSERV can authenticate results from each VGENT;
 - two-factor login;
 - sealed credentials for functions (database passwords encrypted to each host's public key, never stored in plain text on VSERV);
-- Apple Developer ID signing and notarization of the macOS binaries (v0.1.0 macOS packages are not notarized; verify them as the [macOS guide](../packaging/macos/INSTALL.md) shows).
+- Apple Developer ID signing and notarization of the macOS binaries (v0.2.0 macOS packages are not notarized; verify them as the [macOS guide](../packaging/macos/INSTALL.md) shows).
 
 Report vulnerabilities privately as described in [SECURITY.md](../SECURITY.md), not in public issues.

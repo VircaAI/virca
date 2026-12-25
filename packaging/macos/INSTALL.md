@@ -11,26 +11,26 @@ This guide covers how to start VIRCA with `bin/virca.sh`, where every file goes,
 
 Packages are for Apple silicon (arm64) Macs only.
 
-### v0.1.0 is not notarized: verify first, then allow
+### v0.2.0 is not notarized: verify first, then allow
 
-The v0.1.0 macOS binaries are not signed with an Apple Developer ID and not notarized by Apple; Developer ID signing and notarization are planned for a follow-up patch release. A package downloaded with a browser is quarantined, and Gatekeeper blocks `vserv` and `vgent` the first time they run. Verify the download before you allow it.
+The v0.2.0 macOS binaries are not signed with an Apple Developer ID and not notarized by Apple; Developer ID signing and notarization are planned for a follow-up patch release. A package downloaded with a browser is quarantined, and Gatekeeper blocks `vserv` and `vgent` the first time they run. Verify the download before you allow it.
 
 1. Download into a new, empty directory, kept apart from where VIRCA will live: the packages, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the release. `mkdir` without `-p` fails if the directory already exists:
 
    ```sh
    mkdir ~/virca-download && cd ~/virca-download
-   gh release download v0.1.0 -R VircaAI/virca      # or save the release files here from a browser
+   gh release download v0.2.0 -R VircaAI/virca      # or save the release files here from a browser
    ```
 
 2. In `~/virca-download`, verify the signature on `SHA256SUMS`, the hash of each package and its build provenance:
 
    ```sh
    cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-     --certificate-identity "https://github.com/VircaAI/virca/.github/workflows/release.yml@refs/tags/v0.1.0" \
+     --certificate-identity "https://github.com/VircaAI/virca/.github/workflows/release.yml@refs/tags/v0.2.0" \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    shasum -a 256 -c SHA256SUMS --ignore-missing
-   gh attestation verify virca-vserv-0.1.0-darwin-arm64.tar.gz --repo VircaAI/virca
-   gh attestation verify virca-vgent-0.1.0-darwin-arm64.tar.gz --repo VircaAI/virca
+   gh attestation verify virca-vserv-0.2.0-darwin-arm64.tar.gz --repo VircaAI/virca
+   gh attestation verify virca-vgent-0.2.0-darwin-arm64.tar.gz --repo VircaAI/virca
    ```
 
    Stop if any command fails.
@@ -54,12 +54,12 @@ Unpack each package where you want it to live. The archive creates a directory n
 
 ```sh
 mkdir -p ~/virca && mkdir ~/virca/vserv && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vserv-0.1.0-darwin-arm64.tar.gz    # fills the new ./vserv
+  tar xzf ~/virca-download/virca-vserv-0.2.0-darwin-arm64.tar.gz    # fills the new ./vserv
 vserv/bin/virca.sh setup   # optional: ports, folders, start at login, first admin; offers to start
 vserv/bin/virca.sh start
 
 mkdir -p ~/virca && mkdir ~/virca/vgent && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vgent-0.1.0-darwin-arm64.tar.gz    # fills the new ./vgent
+  tar xzf ~/virca-download/virca-vgent-0.2.0-darwin-arm64.tar.gz    # fills the new ./vgent
 ```
 
 Then start VGENT with the one line that matches where VSERV runs:
