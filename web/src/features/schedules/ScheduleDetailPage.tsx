@@ -15,7 +15,7 @@ import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
-import { TextOrAiOff } from "../../components/ai/AiOffHint";
+import { AiOffHint, TextOrAiOff } from "../../components/ai/AiOffHint";
 
 export interface ScheduleStage {
   step: string;
@@ -206,6 +206,7 @@ export function useRunnerWarning(enabled: boolean) {
   const { data, error } = useQuery({
     queryKey: ["ai", "status"],
     queryFn: () => api.get<{
+      ai_enabled?: boolean;
       ask_configured?: boolean;
       configured: boolean;
       schedule_configured?: boolean;
@@ -216,13 +217,24 @@ export function useRunnerWarning(enabled: boolean) {
   return (_schedule: ScheduleRecord) => {
     if (error) return "Unable to check the AI settings.";
     if (!data) return null;
+    if (data.ai_enabled === false) return AI_OFF;
     if (data.ask_configured === false) return "Cannot run until the AI API is configured.";
     return (data.schedule_configured ?? data.configured) ? null : "Cannot run until an AI provider is configured.";
   };
 }
 
+/** The warning reason while AI (LLM) is turned off in VIRCA: the schedule is skipped. */
+const AI_OFF = "ai-off";
+
 export function RunnerWarning({ reason, me }: { reason: string | null; me: MeResponse }) {
   if (!reason) return null;
+  if (reason === AI_OFF) {
+    return (
+      <div className="my-1 w-fit max-w-md whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
+        Skipped while AI is off (status ai_disabled). <AiOffHint />
+      </div>
+    );
+  }
   return (
     <div className="my-1 w-fit max-w-xs whitespace-normal rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-1 text-xs text-[var(--warn-ink)]">
       {reason} {canOpenPilot(me.permissions)

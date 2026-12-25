@@ -918,6 +918,15 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     if (route === "#schedules") expect(warnings.some((w) => w.closest("tr")?.textContent?.includes("weekly"))).toBe(true);
   });
 
+  it("says an AI schedule is skipped while AI (LLM) is off in VIRCA", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
+      url === "/api/ai/status" ? { ai_enabled: false, ask_configured: true, configured: true, schedule_configured: true } : { schedules: [aiSchedule] },
+    ));
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules")} />);
+    expect(await screen.findByText(/Skipped while AI is off/)).toBeInTheDocument();
+    expect(screen.getByTestId("ai-off-hint")).toHaveTextContent("MCP clients with a token are not affected");
+  });
+
   it("restricts the token's Ask and links missing provider settings independently", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => jsonResponse(
       url === "/api/ai/status" ? { ask_configured: true, configured: false } :
