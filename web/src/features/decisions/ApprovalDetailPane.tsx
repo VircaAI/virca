@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { AiApproverLabel, type AiApproverState } from "./AiApproverLabel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DetailPaneFrame, KvGrid, StickyActionBar } from "@virca/ui/components";
 import { ExternalLink, Terminal } from "lucide-react";
@@ -50,6 +51,8 @@ export interface ApprovalRecord {
   stages: ApprovalStage[];
   stage: number;
   can_decide?: boolean;
+  /** The AI approver's part, when it had one. */
+  ai_approver?: AiApproverState | null;
 }
 
 export interface ApprovalTargetHost {
@@ -65,6 +68,7 @@ export interface ApprovalDetailResponse {
   review?: ReviewAnalysis;
   familiarity?: FamiliarityFacts;
   can_trust?: boolean;
+  ai_approver?: AiApproverState | null;
 }
 
 export interface ApprovalDetailPaneProps {
@@ -413,6 +417,7 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
           )}
         </div>
 
+        <AiApproverLabel ai={query.data.ai_approver ?? a.ai_approver} />
         <div>
           <h2 className="text-[length:var(--fs-page)] font-bold tracking-[-0.015em] text-[var(--ink-1)] m-0">
             {a.name} v{a.version}

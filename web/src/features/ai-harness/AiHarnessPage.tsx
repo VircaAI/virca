@@ -261,11 +261,11 @@ function PromptsTab({ h }: { h: Harness }) {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Editor assistants</CardTitle>
+              <CardTitle>Built-in-only prompts</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                The prompts behind Ask AI in the editors: built-in only. They have no overlay and the site policy is never
-                added to them, so a bad overlay cannot steer the tools used to write and fix things. One completion with no
-                tools each; not runs.
+                The prompts behind Ask AI in the editors and the AI approver: built-in only. They have no overlay and the
+                site policy is never added to them, so a bad overlay cannot steer the tools used to write and fix things or
+                the approvals (the AI approver adds only its own page's guide). One completion with no tools each; not runs.
               </p>
             </div>
           </CardHeader>

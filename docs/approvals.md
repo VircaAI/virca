@@ -118,6 +118,15 @@ Requester `ai-op` (upper `ai-sup`, then `kim`):
 - a host that joined last week → `kim` decides;
 - anything else → `ai-sup`, then `kim`.
 
+## The AI approver
+
+Settings → AI → AI approver (`#settings/aiapprover`, `settings.manage`) lets an MCP token decide run approvals in place of a person, at once and under the same rules as people:
+
+- **What it takes.** When it is on, a run request from a requester in its scope (MCP tokens by name or role; both empty: every MCP token; requests from people always go to people) gives the first step of its approval line to the AI approver's Run-as token, if that token's role covers the severity (`run.approve` up to its `decide_max`). The step's people are kept. The approver never decides its own request.
+- **How it decides.** The request id goes into a bounded queue (the request never waits); one consumer, supervised like the incident pipeline's tasks, reads the request again from the database, skips it when it is already decided or taken, checks the same rules as for a person, and asks a VPILOT once (built-in prompt `approve_work` plus the page's guide, route `approval`). The answer is approve or reject with a reason, which VSERV records as the token through the usual decide path, or defer.
+- **When a person decides instead (escalation).** The severity is above the token's `decide_max`, the requester is the token itself, the token is not live, AI is off or no VPILOT answers, the model defers or fails, or no decision came within the timeout (default 10 minutes). The step goes back to its people, and why is kept with the request.
+- **Records.** Each decision is audited as `mcp:<token> (ai approver)` (`approval.ai.approved`, `approval.ai.rejected`, `approval.escalate`) with the reason and a link to the trace in the VPILOT console. The Decisions Inbox shows "Decided by AI approver" or "Escalated by AI approver: <reason>". On start and every 30 seconds, requests still waiting for it are queued again (and the ones past the timeout escalated). The settings are audited old -> new like every setting.
+
 ## Self-decision
 
 Deciding your own request needs `self.decide`, for people and tokens alike. No built-in role holds it except `admin`, which holds every permission, so a token with the `admin` role can decide its own requests. It is allowed when granted (and recorded as a self-decision), because a one-person team must be able to work. The other checks still apply: you must be an assignee of the current stage (or its delegate), your deciding permission must cover the severity, and within one line whoever approved an earlier stage cannot also approve a later one.

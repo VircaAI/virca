@@ -35,9 +35,11 @@ pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
 pub const ASSIST: &str = "harness_assist";
 /// The ActionPage editor assistant's prompt.
 pub const PAGE_ASSIST: &str = "page_assist";
+/// The AI approver's prompt (built-in only, plus the AI approver page's guide).
+pub const APPROVE_WORK: &str = "approve_work";
 /// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
 /// policy is never added (a bad site policy must not steer the tools used to write and fix things).
-pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST];
+pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST, APPROVE_WORK];
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS ai_prompt_overlay (
@@ -357,6 +359,7 @@ mod tests {
     #[test]
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
+            ("approve_work", "approve_work"),
             ("base", "base"),
             ("harness_assist", "harness_assist"),
             ("page_assist", "page_assist"),

@@ -739,6 +739,16 @@ function AskHelpView() {
           <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
           again when it recovers.
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
+        <p className="m-0">
+          Settings → AI → AI approver lets an MCP token decide run approvals in place of a person, under the same rules: a
+          request from an MCP token in its scope gives the first approval step to it when its role covers the severity, and
+          it never decides its own request. It approves or rejects with a reason, or defers, after one AI call on a VPILOT
+          (prompt <code className="font-mono">approve_work</code>). Above its decide_max, when it defers or fails, when AI is
+          off and after the timeout, the step goes back to the people of the approval line. The Decisions Inbox shows
+          "Decided by AI approver" or "Escalated by AI approver" with the reason, and the page shows the queue, the consumer
+          and the recent decisions.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">
           An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}

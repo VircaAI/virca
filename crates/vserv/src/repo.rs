@@ -195,6 +195,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::ai::prompt_store::SCHEMA)?;
     db.execute_batch(crate::vpilots::SCHEMA)?;
     db.execute_batch(crate::vpilot_affinity::SCHEMA)?;
+    db.execute_batch(crate::ai_approver::SCHEMA)?;
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.

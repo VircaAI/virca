@@ -154,6 +154,12 @@ pub const PROMPT_USES: &[PromptUse] = &[
         entries: &[e("Ask AI in the overlay editor (this page)", "#settings/aiharness")],
     },
     PromptUse {
+        id: crate::ai::prompt_store::APPROVE_WORK,
+        route: "approval",
+        overlays: &[],
+        entries: &[e("AI approver (decides run approvals routed to it)", "#settings/aiapprover")],
+    },
+    PromptUse {
         id: crate::ai::prompt_store::PAGE_ASSIST,
         route: ASSIST_ROUTE,
         overlays: &[],
@@ -257,10 +263,10 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
         .map(|mut d| {
             let id = d["id"].as_str().unwrap_or("").to_string();
             d["body"] = json!(crate::ai::prompt_store::prompt_body(&id).unwrap_or(""));
-            d["used_by"] = json!(if id == crate::ai::prompt_store::ASSIST {
-                "Ask AI in the overlay editor"
-            } else {
-                "Ask AI in the ActionPage editor"
+            d["used_by"] = json!(match id.as_str() {
+                crate::ai::prompt_store::ASSIST => "Ask AI in the overlay editor",
+                crate::ai::prompt_store::APPROVE_WORK => "The AI approver",
+                _ => "Ask AI in the ActionPage editor",
             });
             d["uses"] = prompt_use(&id).unwrap_or(Value::Null);
             d

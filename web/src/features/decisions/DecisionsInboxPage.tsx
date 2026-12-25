@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { aiApproverText } from "./AiApproverLabel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueueItem, SplitInboxLayout } from "@virca/ui/components";
 import { Layers, Plus, RefreshCw, Search } from "lucide-react";
@@ -123,7 +124,7 @@ export function normalizeDecisionItems(input: {
       kind: "approval",
       id: a.id,
       title: `${a.name} v${a.version}`,
-      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}`,
+      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}${aiApproverText(a.ai_approver) ? ` · ${aiApproverText(a.ai_approver)}` : ""}`,
       status: a.status,
       severity: a.severity,
       requester: a.requester,
