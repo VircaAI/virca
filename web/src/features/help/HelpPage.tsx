@@ -651,6 +651,9 @@ function AskHelpView() {
           what each kind of run may do and the context card. Any agent, VPILOT today or another one later, receives them
           only over MCP (prompts/get with the prompt VIRCA names, the run token's role, get_context_card). A trace's prompt hash opens
           the AI harness page, which tells which overlay versions produced it.
+          Each built-in prompt says where it is used: the screens and entry points (with links), its VPILOT route and
+          the overlays added to it; LLM calls that use no harness prompt (ai_ask and ai_struct in ActionBooks and
+          ActionFlows) are listed apart.
         </p>
         <p className="m-0">
           In the overlay editor, Ask AI drafts or revises an overlay from what you ask, or reviews your draft for conflicts

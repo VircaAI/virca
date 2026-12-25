@@ -15,7 +15,16 @@ import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import type { SettingsSubPageProps } from "../settings/SettingsLayout";
 
+/** Where a built-in prompt is used (VSERV's one map, `PROMPT_USES`). */
+export interface PromptUses {
+  id: string;
+  route: string;
+  overlays: string[];
+  entries: { label: string; href: string }[];
+}
+
 interface Prompt {
+  uses?: PromptUses | null;
   id: string;
   version: number;
   task: string;
@@ -50,6 +59,8 @@ export interface Harness {
   assistants?: (Omit<Prompt, "used_by"> & { used_by: string })[];
   overlays: { scope: string; active: OverlayVersion | null }[];
   run_kinds: RunKind[];
+  /** LLM calls with no harness prompt (the caller writes the prompt). */
+  no_prompt?: PromptUses[];
   tools: string;
   tools_by_role: { role: string; builtin: boolean; run_max?: string; decide_max?: string; categories: Record<string, { name: string; guard: Guard }[]> }[];
   context_card: {
@@ -61,6 +72,35 @@ export interface Harness {
   };
   can_edit: boolean;
   transport: string;
+}
+
+/** Screens and entry points (links when they have a screen), route key and overlays of one prompt. */
+function UsedBy({ u, overlays }: { u?: PromptUses | null; overlays: Harness["overlays"] }) {
+  if (!u) return <span className="text-[var(--text-muted)]">-</span>;
+  return (
+    <div className="space-y-0.5 text-xs" data-testid={`uses-${u.id}`}>
+      <div>
+        {u.entries.map((x, i) => (
+          <span key={x.label}>
+            {i > 0 && " · "}
+            {x.href ? <a className="text-[var(--accent)] hover:underline" href={x.href}>{x.label}</a> : x.label}
+          </span>
+        ))}
+      </div>
+      <div className="text-[var(--text-muted)]">
+        route <span className="font-mono">{u.route}</span> · overlays{" "}
+        {u.overlays.length === 0 ? "none (built-in only)" : u.overlays.map((o, i) => {
+          const active = overlays.find((x) => x.scope === o)?.active;
+          return (
+            <span key={o}>
+              {i > 0 && ", "}
+              <span className="font-mono">{o}</span>{active ? ` v${active.version}` : " (empty)"}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 type Guard = "read" | "severity" | "own_approval" | "decision" | "run" | "role_only";
@@ -175,7 +215,7 @@ function PromptsTab({ h }: { h: Harness }) {
                   <td className="font-mono text-xs">{p.id}</td>
                   <td>v{p.version}</td>
                   <td className="font-mono text-xs" title={p.sha256}>{short(p.sha256)}</td>
-                  <td>{p.id === "base" ? "every run" : p.used_by.join(", ") || "-"}</td>
+                  <td><UsedBy u={p.uses} overlays={h.overlays} /></td>
                   <td className="text-right">
                     <Button size="sm" variant="ghost" aria-expanded={open === p.id} onClick={() => setOpen(open === p.id ? null : p.id)}>
                       {open === p.id ? "Hide" : "Show"}
@@ -192,6 +232,31 @@ function PromptsTab({ h }: { h: Harness }) {
           )}
         </CardBody>
       </Card>
+      {(h.no_prompt ?? []).length > 0 && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>No harness prompt</CardTitle>
+              <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                LLM calls that use no prompt from this page: the ActionBook or ActionFlow writes the whole prompt. No overlay
+                and no site policy is added.
+              </p>
+            </div>
+          </CardHeader>
+          <CardBody className="p-0">
+            <div className="overflow-x-auto" role="region" aria-label="No harness prompt" tabIndex={0}>
+              <table className="virca-table">
+                <thead><tr><th>Call</th><th>Used by</th></tr></thead>
+                <tbody>
+                  {(h.no_prompt ?? []).map((u) => (
+                    <tr key={u.id}><td className="text-xs">{u.id}</td><td><UsedBy u={u} overlays={h.overlays} /></td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardBody>
+        </Card>
+      )}
       {(h.assistants ?? []).length > 0 && (
         <Card>
           <CardHeader>
@@ -209,8 +274,9 @@ function PromptsTab({ h }: { h: Harness }) {
               <div key={a.id} className="space-y-1">
                 <p className="m-0 text-xs" data-testid={`assistant-${a.id}`}>
                   <span className="font-mono">{a.id}</span> · v{a.version} ·{" "}
-                  <span className="font-mono" title={a.sha256}>{short(a.sha256)}</span> · {a.used_by}
+                  <span className="font-mono" title={a.sha256}>{short(a.sha256)}</span>
                 </p>
+                {a.uses ? <UsedBy u={a.uses} overlays={h.overlays} /> : <p className="m-0 text-xs">{a.used_by}</p>}
                 <pre className="m-0 max-h-72 overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-surface-2)] p-3 text-xs">{a.body}</pre>
               </div>
             ))}

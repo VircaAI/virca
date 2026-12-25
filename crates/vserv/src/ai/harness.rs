@@ -83,7 +83,7 @@ pub const INTERACTIVE: RunKind = RunKind {
     kind: "interactive",
     label: "Web AI chat",
     prompt_id: "work_interactive",
-    task_route: "interactive",
+    task_route: "ask_interactive",
     consumer: "interactive",
     acts_as: "The person chatting.",
     cap: "The person's role run ceiling (run_max); within it the normal approval rules apply.",
@@ -91,6 +91,101 @@ pub const INTERACTIVE: RunKind = RunKind {
 };
 
 pub const RUN_KINDS: &[RunKind] = &[ASK, SCHEDULE, INCIDENT, INTERACTIVE];
+
+/// A screen or entry point that leads to an LLM call; `href` is a Web UI hash ("" when it has no screen).
+#[derive(Debug, Clone, Copy)]
+pub struct Entry {
+    pub label: &'static str,
+    pub href: &'static str,
+}
+
+const fn e(label: &'static str, href: &'static str) -> Entry {
+    Entry { label, href }
+}
+
+/// Where a built-in prompt is used: the screens and entry points, the VPILOT route key that picks
+/// the model, and which overlays are added to it. The one map the harness page and Help read.
+#[derive(Debug, Clone, Copy)]
+pub struct PromptUse {
+    pub id: &'static str,
+    pub route: &'static str,
+    pub overlays: &'static [&'static str],
+    pub entries: &'static [Entry],
+}
+
+/// Editor assistants call VPILOT's one-shot completion: the book_ai route, overridden by tier strong.
+const ASSIST_ROUTE: &str = "book_ai (tier strong)";
+
+pub const PROMPT_USES: &[PromptUse] = &[
+    PromptUse {
+        id: "base",
+        route: "the run kind's route",
+        overlays: &["site_policy"],
+        entries: &[e("Every AI run: Ask, AI schedules, incident AI actions and AI chat", "")],
+    },
+    PromptUse {
+        id: ASK.prompt_id,
+        route: ASK.task_route,
+        overlays: &["site_policy", "task:work_ask"],
+        entries: &[e("Ask page", "#ask"), e("Slack /virca ask", "#settings/chat"), e("Webhook - Ask", "#settings/ask")],
+    },
+    PromptUse {
+        id: SCHEDULE.prompt_id,
+        route: SCHEDULE.task_route,
+        overlays: &["site_policy", "task:schedule_work"],
+        entries: &[e("Schedules (AI schedules)", "#schedules")],
+    },
+    PromptUse {
+        id: INCIDENT.prompt_id,
+        route: INCIDENT.task_route,
+        overlays: &["site_policy", "task:work_incident"],
+        entries: &[e("Incident rules (ai: actions)", "#settings/incidentrules"), e("Incidents", "#incidents")],
+    },
+    PromptUse {
+        id: INTERACTIVE.prompt_id,
+        route: INTERACTIVE.task_route,
+        overlays: &["site_policy", "task:work_interactive"],
+        entries: &[e("AI chat API (/api/ai/threads); no VIRCA screen yet", "")],
+    },
+    PromptUse {
+        id: crate::ai::prompt_store::ASSIST,
+        route: ASSIST_ROUTE,
+        overlays: &[],
+        entries: &[e("Ask AI in the overlay editor (this page)", "#settings/aiharness")],
+    },
+    PromptUse {
+        id: crate::ai::prompt_store::PAGE_ASSIST,
+        route: ASSIST_ROUTE,
+        overlays: &[],
+        entries: &[e("Ask AI in the ActionPage (report template) editor", "#reports")],
+    },
+];
+
+/// LLM calls made with no harness prompt: the caller writes the whole prompt.
+pub const NO_PROMPT: &[PromptUse] = &[
+    PromptUse {
+        id: "ai_ask / ai_struct in ActionBooks",
+        route: "book_ai",
+        overlays: &[],
+        entries: &[e("ActionBooks run on a Host Worker", "#library")],
+    },
+    PromptUse {
+        id: "ai_ask / ai_struct in ActionFlows",
+        route: "book_ai",
+        overlays: &[],
+        entries: &[e("ActionFlows run in VSERV", "#library")],
+    },
+];
+
+fn use_json(u: &PromptUse) -> Value {
+    let entries: Vec<Value> = u.entries.iter().map(|x| json!({"label": x.label, "href": x.href})).collect();
+    json!({"id": u.id, "route": u.route, "overlays": u.overlays, "entries": entries})
+}
+
+/// The `used_by` map for one built-in prompt (`None`: not mapped, which a test forbids).
+pub fn prompt_use(id: &str) -> Option<Value> {
+    PROMPT_USES.iter().find(|u| u.id == id).map(use_json)
+}
 
 /// How a tool's effect is held back, beyond the role that may call it.
 fn guard(name: &str, read_only: bool, rule: crate::mcp::PermRule) -> &'static str {
@@ -167,6 +262,7 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
             } else {
                 "Ask AI in the ActionPage editor"
             });
+            d["uses"] = prompt_use(&id).unwrap_or(Value::Null);
             d
         })
         .collect();
@@ -181,6 +277,7 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
                 RUN_KINDS.iter().filter(|k| k.prompt_id == id).map(|k| k.kind).collect()
             };
             d["used_by"] = json!(used);
+            d["uses"] = prompt_use(&id).unwrap_or(Value::Null);
             d["body"] = json!(crate::ai::prompt_store::prompt_body(&id).unwrap_or(""));
             d
         })
@@ -198,6 +295,7 @@ pub fn describe(s: &State, p: &Principal) -> ApiResult<Value> {
         "assistants": assistants,
         "overlays": prompts["layer1_overlays"],
         "run_kinds": kinds,
+        "no_prompt": NO_PROMPT.iter().map(use_json).collect::<Vec<_>>(),
         "tools": "An AI run is offered the MCP tools its acting principal's role allows, like any MCP client; nothing else filters them.",
         "context_card": context_card(),
         "tools_by_role": tools_by_role(s),
@@ -297,6 +395,39 @@ pub fn routes() -> Router<Arc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_built_in_prompt_says_where_it_is_used() {
+        let ids: Vec<String> = crate::ai::prompt_store::embedded_files_for_test()
+            .iter()
+            .filter_map(|(path, _)| path.rsplit('/').next()?.strip_suffix(".md").map(str::to_string))
+            .collect();
+        assert!(ids.len() >= 7, "{ids:?}");
+        for id in &ids {
+            let u = PROMPT_USES
+                .iter()
+                .find(|u| u.id == id)
+                .unwrap_or_else(|| panic!("prompt {id} has no PROMPT_USES entry"));
+            assert!(!u.route.is_empty() && !u.entries.is_empty(), "{id}");
+            for o in u.overlays {
+                assert!(*o == "site_policy" || crate::ai::prompt_store::validate_scope(o).is_ok(), "{id}: {o}");
+            }
+        }
+        for u in PROMPT_USES {
+            assert!(ids.iter().any(|i| i == u.id), "PROMPT_USES names {} which is not a built-in prompt", u.id);
+        }
+        // The run kinds' routes are VPILOT route keys.
+        for k in RUN_KINDS {
+            assert!(vpilot::ai::profiles::KNOWN_TASKS.contains(&k.task_route), "{}: {}", k.kind, k.task_route);
+        }
+        let s = State::for_test();
+        let d = describe(&s, &Principal::for_test(&s, "admin", "admin", false)).unwrap();
+        let ask = d["layer0"].as_array().unwrap().iter().find(|p| p["id"] == "work_ask").unwrap();
+        assert_eq!(ask["uses"]["route"], "ask_ticket");
+        assert!(ask["uses"]["entries"].to_string().contains("#ask"));
+        assert!(d["assistants"][0]["uses"]["entries"].is_array());
+        assert_eq!(d["no_prompt"].as_array().unwrap().len(), NO_PROMPT.len());
+    }
 
     #[test]
     fn every_run_kind_names_a_built_in_prompt_and_says_what_it_may_do() {

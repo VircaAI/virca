@@ -16,13 +16,15 @@ const me = (permissions: string[]): MeResponse => ({
 const harness = (canEdit: boolean): Harness => ({
   layer0: [
     { id: "base", version: 3, task: "", sha256: "a".repeat(64), used_by: ["ask"], body: "You are VIRCA's agent." },
-    { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask." },
+    { id: "work_ask", version: 2, task: "ask", sha256: "b".repeat(64), used_by: ["ask"], body: "Handle the Ask.",
+      uses: { id: "work_ask", route: "ask_ticket", overlays: ["site_policy", "task:work_ask"], entries: [{ label: "Ask page", href: "#ask" }, { label: "Slack /virca ask", href: "#settings/chat" }] } },
   ],
   assistants: [
     { id: "harness_assist", version: 1, task: "harness_assist", sha256: "c".repeat(64), used_by: "Ask AI in the overlay editor", body: "You help a VIRCA admin write a prompt overlay." },
     { id: "page_assist", version: 1, task: "page_assist", sha256: "d".repeat(64), used_by: "Ask AI in the ActionPage editor", body: "You help a VIRCA user write an ActionPage." },
   ],
   overlays: [{ scope: "site_policy", active: null }, { scope: "task:work_ask", active: null }],
+  no_prompt: [{ id: "ai_ask / ai_struct in ActionFlows", route: "book_ai", overlays: [], entries: [{ label: "ActionFlows run in VSERV", href: "#library" }] }],
   run_kinds: [
     { kind: "ask", label: "Ask request", prompt_id: "work_ask", task_route: "ask_ticket", acts_as: "The requester.", cap: "None.", decisions: "Kept for a person's own request." },
     { kind: "schedule", label: "AI schedule", prompt_id: "schedule_work", task_route: "schedule", acts_as: "The schedule's Run-as MCP token.", cap: "The Run-as role's run ceiling.", decisions: "The same rules as people." },
@@ -80,7 +82,7 @@ describe("AI harness", () => {
     expect(screen.queryByRole("tab", { name: "Tool policies" })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Prompts" }));
     expect(screen.getByTestId("assistant-harness_assist")).toHaveTextContent("harness_assist · v1");
-    expect(screen.getByTestId("assistant-page_assist")).toHaveTextContent("Ask AI in the ActionPage editor");
+    expect(screen.getByText("Ask AI in the ActionPage editor")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Tools by role" }));
     expect(screen.getByLabelText("Role")).toHaveValue("ai-operator");
     expect(screen.getByTestId("tools-FleetRead")).toHaveTextContent("list_hosts");
@@ -88,6 +90,15 @@ describe("AI harness", () => {
     expect(screen.getByTestId("tools-ActionExec")).toHaveTextContent("execute");
     fireEvent.click(screen.getByRole("tab", { name: "Context card" }));
     expect(screen.getByText(/At most 4,096 bytes/)).toBeInTheDocument();
+  });
+
+  it("says where each prompt is used, with links, its route and overlays", async () => {
+    mount(false);
+    const uses = await screen.findByTestId("uses-work_ask");
+    expect(within(uses).getByRole("link", { name: "Ask page" })).toHaveAttribute("href", "#ask");
+    expect(uses).toHaveTextContent("route ask_ticket");
+    expect(uses).toHaveTextContent("task:work_ask (empty)");
+    expect(within(screen.getByRole("region", { name: "No harness prompt" })).getByText("ai_ask / ai_struct in ActionFlows")).toBeInTheDocument();
   });
 
   it("edits overlays with a note, diffs versions, reverts and previews the composed prompt", async () => {
