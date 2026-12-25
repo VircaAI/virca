@@ -340,6 +340,28 @@ fn all_perms() -> Vec<String> {
 pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.execute_batch(SCHEMA)?;
     let ser = |v: &Vec<String>| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
+    // role_def from before run ceilings: add the column and set each existing role once to what it
+    // could start before (any role with run.execute could start anything).
+    let has_run_max: i64 =
+        db.query_row("SELECT COUNT(*) FROM pragma_table_info('role_def') WHERE name='run_max'", [], |r| r.get(0))?;
+    if has_run_max == 0 {
+        db.execute("ALTER TABLE role_def ADD COLUMN run_max TEXT NOT NULL DEFAULT ''", [])?;
+        let rows: Vec<(String, String, bool)> = db
+            .prepare("SELECT name, permissions, builtin FROM role_def")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))?
+            .collect::<Result<_, _>>()?;
+        for (name, perms, builtin) in rows {
+            let run_max = if builtin {
+                builtin_run_max(&name)
+            } else if serde_json::from_str::<Vec<String>>(&perms).unwrap_or_default().iter().any(|p| p == "run.execute")
+            {
+                Severity::Critical.as_str()
+            } else {
+                ""
+            };
+            db.execute("UPDATE role_def SET run_max=?1 WHERE name=?2", params![run_max, name])?;
+        }
+    }
     for (name, desc, perms, max) in BUILTIN {
         let list: Vec<String> =
             if *name == "admin" { all_perms() } else { perms.iter().map(|s| s.to_string()).collect() };
@@ -377,6 +399,11 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("tokens.own", "operator"),
         ("tokens.own", "supervisor"),
         ("ask.view", "supervisor"),
+        ("incident.resolve", "ai-operator"),
+        ("incident.resolve", "supervisor"),
+        ("incident.resolve", "ai-setup"),
+        ("ai.harness.view", "ai-setup"),
+        ("pilot.view", "ai-setup"),
     ];
     for (perm, role) in added {
         let key = if *perm == "approval.trust" {
@@ -820,5 +847,90 @@ mod tests {
         let admin = st.perms_of("admin");
         assert!(CATALOG.iter().all(|c| admin.has(c.0)));
         assert_eq!(admin.decide_max, Some(Severity::Critical));
+    }
+
+    #[test]
+    fn later_permissions_reach_existing_built_in_roles_once() {
+        let later = ["incident.resolve", "ai.harness.view", "pilot.view"];
+        // A database whose built-in roles were saved before these permissions existed.
+        let dir = std::env::temp_dir().join(format!("vserv-perms-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.db");
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            for (name, _, perms, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
+                let list: Vec<&str> = perms.iter().copied().filter(|p| !later.contains(p)).collect();
+                db.execute(
+                    "INSERT INTO role_def (name, permissions, builtin) VALUES (?1, ?2, 1)",
+                    params![name, serde_json::to_string(&list).unwrap()],
+                )
+                .unwrap();
+            }
+        }
+        let st = Store::open(&path).unwrap();
+        for (name, _, perms, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
+            let now = st.role(name).unwrap().unwrap().permissions;
+            for p in later {
+                assert_eq!(now.iter().any(|x| x == p), perms.contains(&p), "{p} on {name} as on a fresh install");
+            }
+        }
+        // Taken away by an admin afterwards, it stays away.
+        let mut sup = st.role("supervisor").unwrap().unwrap();
+        sup.permissions.retain(|p| p != "incident.resolve");
+        st.put_role(&sup, "admin", 2).unwrap();
+        migrate(&st.db.lock().unwrap()).unwrap();
+        assert!(!st.role("supervisor").unwrap().unwrap().permissions.contains(&"incident.resolve".to_string()));
+    }
+
+    /// main.db tables as the first release created them, where they differ from now.
+    const FIRST_RELEASE_TABLES: &str = "
+CREATE TABLE role_def (
+  name        TEXT PRIMARY KEY,
+  description TEXT NOT NULL DEFAULT '',
+  permissions TEXT NOT NULL DEFAULT '[]',
+  decide_max  TEXT NOT NULL DEFAULT '',     -- '' = no decisions
+  builtin     INTEGER NOT NULL DEFAULT 0,
+  updated_by  TEXT NOT NULL DEFAULT '',
+  updated_ms  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE audit_log (
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  at_ms   INTEGER NOT NULL,
+  actor   TEXT NOT NULL,
+  action  TEXT NOT NULL,
+  target  TEXT NOT NULL DEFAULT '',
+  detail  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX audit_log_at ON audit_log(at_ms);
+INSERT INTO role_def (name, permissions, builtin) VALUES
+  ('operator', '[\"view\",\"book.write\",\"run.execute\"]', 1),
+  ('ai-supervisor', '[\"view\",\"run.approve\"]', 1),
+  ('runs-all', '[\"view\",\"run.execute\"]', 0),
+  ('looks', '[\"view\"]', 0);
+";
+
+    #[test]
+    fn first_release_main_db_opens_with_run_ceilings_back_filled_once() {
+        let dir = std::env::temp_dir().join(format!("vserv-perms-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.db");
+        rusqlite::Connection::open(&path).unwrap().execute_batch(FIRST_RELEASE_TABLES).unwrap();
+        let st = Store::open(&path).unwrap();
+        let run_max = |r: &str| st.role(r).unwrap().unwrap().run_max;
+        assert_eq!(run_max("operator"), "critical", "a built-in role gets its own ceiling");
+        assert_eq!(run_max("ai-supervisor"), "");
+        assert_eq!(run_max("runs-all"), "critical", "a custom role with run.execute could start anything");
+        assert_eq!(run_max("looks"), "");
+        st.audit("boss", "test", "x", "", 0);
+        let n: i64 = st.db.lock().unwrap().query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "audit_log has its new columns");
+        // Once the column exists, a later open keeps what an admin set.
+        let mut r = st.role("runs-all").unwrap().unwrap();
+        r.run_max = "minor".into();
+        st.put_role(&r, "boss", 1).unwrap();
+        drop(st);
+        let st = Store::open(&path).unwrap();
+        assert_eq!(st.role("runs-all").unwrap().unwrap().run_max, "minor");
     }
 }

@@ -383,7 +383,11 @@ const LOCAL_SECRET: &str = "in-process-console-secret";
 
 /// The path after `/pilot`: which VPILOT (`/pilot/<n>/…`, else the first) and the path to ask it.
 /// None: the address needs a trailing slash first (`/pilot` and `/pilot/<n>`).
+/// None also for a path VPILOT could read as leaving `/pilot/` (see [`unsafe_console_path`]).
 fn console_target(rest: &str) -> Option<(usize, String)> {
+    if unsafe_console_path(rest) {
+        return None;
+    }
     let rest = rest.strip_prefix('/')?;
     let (first, tail) = rest.split_once('/').map(|(a, b)| (a, Some(b))).unwrap_or((rest, None));
     if !first.is_empty() && first.len() <= 3 && first.bytes().all(|b| b.is_ascii_digit()) {
@@ -391,6 +395,31 @@ fn console_target(rest: &str) -> Option<(usize, String)> {
         return Some((first.parse().ok()?, format!("/pilot/{tail}")));
     }
     Some((0, format!("/pilot/{rest}")))
+}
+
+/// A segment that is `.` or `..` once percent-decoded (`%2e`, `%2E`, mixed), or that holds an
+/// encoded slash or a backslash: the path is forwarded as it is, and VPILOT or a proxy in between
+/// might resolve it outside `/pilot/`. Dots inside a name (`app.js`, `a..b`) are fine.
+fn unsafe_console_path(rest: &str) -> bool {
+    rest.split('/').any(|seg| {
+        let b = seg.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+                (b'%', Some(h), Some(l)) => {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                }
+                (c, _, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        out == b"." || out == b".." || out.contains(&b'/') || out.contains(&b'\\')
+    })
 }
 
 #[cfg(test)]
@@ -438,6 +467,9 @@ async fn console(
         return console_error(StatusCode::FORBIDDEN, "missing permission pilot.manage");
     }
     let Some((index, target)) = console_target(rest) else {
+        if unsafe_console_path(rest) {
+            return console_error(StatusCode::NOT_FOUND, "not found");
+        }
         let last = path.rsplit('/').next().unwrap_or("pilot");
         return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, format!("{last}/"))]).into_response();
     };
@@ -649,6 +681,33 @@ mod tests {
         assert_eq!(console_target("/2/api/traces"), Some((2, "/pilot/api/traces".into())));
         assert_eq!(console_target("/1"), None, "needs a trailing slash");
         assert_eq!(console_target(""), None);
+    }
+
+    #[test]
+    fn console_paths_with_dot_segments_are_refused() {
+        for p in [
+            "/..",
+            "/../api",
+            "/api/../../x",
+            "/1/../x",
+            "/./api",
+            "/%2e%2e/x",
+            "/%2E%2E/x",
+            "/%2e./x",
+            "/.%2E/x",
+            "/%2e/x",
+            "/api/..%2fx",
+            "/api/..%2Fx",
+            "/api/..%5cx",
+            "/api/a\\..",
+        ] {
+            assert_eq!(console_target(p), None, "{p}");
+            assert!(unsafe_console_path(p), "{p}");
+        }
+        assert_eq!(console_target("/assets/app.js"), Some((0, "/pilot/assets/app.js".into())));
+        assert_eq!(console_target("/a..b/c.d.e"), Some((0, "/pilot/a..b/c.d.e".into())));
+        assert_eq!(console_target("/1/x%20y"), Some((1, "/pilot/x%20y".into())));
+        assert!(!unsafe_console_path("/1"), "only needs a trailing slash");
     }
 
     /// VSERV with a pool of a dead VPILOT and a live one over the network, and its router.

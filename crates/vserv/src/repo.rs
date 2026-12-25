@@ -231,6 +231,9 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE schedule ADD COLUMN delegated_by TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN bundle TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN file_sha256 TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE audit_log ADD COLUMN old_value TEXT",
+        "ALTER TABLE audit_log ADD COLUMN new_value TEXT",
+        "ALTER TABLE audit_log ADD COLUMN secret INTEGER NOT NULL DEFAULT 0",
     ] {
         if let Err(e) = db.execute(sql, []) {
             if !e.to_string().contains("duplicate column") {
@@ -1726,5 +1729,40 @@ mod tests {
         s.exec_done("e1", "failed", &serde_json::Value::Null, "", "", 0, 4).unwrap();
         let e = s.execution("e1").unwrap().unwrap();
         assert_eq!((e.status.as_str(), e.started_ms, e.ended_ms), ("completed", 2, 3));
+    }
+
+    /// A main.db from before audit values: the audit row a settings save writes in the same
+    /// transaction needs old_value, new_value and secret.
+    #[test]
+    fn settings_save_audits_on_a_main_db_from_before_audit_values() {
+        let dir = std::env::temp_dir().join(format!("vserv-repo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE audit_log (
+                   id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                   at_ms   INTEGER NOT NULL,
+                   actor   TEXT NOT NULL,
+                   action  TEXT NOT NULL,
+                   target  TEXT NOT NULL DEFAULT '',
+                   detail  TEXT NOT NULL DEFAULT ''
+                 );",
+            )
+            .unwrap();
+        let st = Store::open(&path).unwrap();
+        st.set_setting(crate::approval::FREE_MAX_KEY, "minor", "boss", 1).unwrap();
+        let (old, new): (Option<String>, Option<String>) = st
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT old_value, new_value FROM audit_log WHERE target=?1",
+                [crate::approval::FREE_MAX_KEY],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((old, new.as_deref()), (None, Some("minor")));
     }
 }
