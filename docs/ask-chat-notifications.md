@@ -13,7 +13,7 @@ An **Ask** is a request to VIRCA from a person or a system, such as "find out wh
 ### How an Ask runs
 
 1. VIRCA Action Server (VSERV) stores the Ask and replies "received as #42" right away.
-2. The **runner** (the built-in runner VPILOT, which VSERV hands the request to with a run token, or an external runner claiming over the API) picks it up under the requester's own role, approval line and upper approver. VPILOT enforces daily and per-Ask token/USD budgets and checkpoints conversation state in its own database across `wait_ask` pauses.
+2. A **VPILOT** (VSERV hands the request to the next enabled VPILOT with a run token, and the Ask stays on that VPILOT until it ends; or an external agent claims it over the API) picks it up under the requester's own role, approval line and upper approver. VPILOT enforces daily and per-Ask token/USD budgets and checkpoints conversation state in its own database across `wait_ask` pauses.
 3. The agent reads the Ask with `get_ask`, investigates, builds or runs what is needed, posts optional progress updates with `reply_ask`, pauses on approvals or deploys with `wait_ask`, and finishes with `complete_ask`.
 4. The answer goes back to the source: the Slack thread, the callback URL or the Web UI.
 

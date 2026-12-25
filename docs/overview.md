@@ -2,7 +2,7 @@
 
 > AI creates. Humans approve. VIRCA executes.
 
-VIRCA is a self-hosted platform for operations automation. Your AI coding tool (Claude Code, Codex or any MCP client) writes the operational code. People review and approve it on the web or in Slack. The **VIRCA Action Agent (VGENT)** on each server runs only what was approved, and the **VIRCA Action Server (VSERV)** records every step.
+VIRCA is a self-hosted platform for operations automation. Your AI coding tool (Claude Code, Codex or any MCP client) writes the operational code. People review and approve it on the web or in Slack. The **VIRCA Action Agent (VGENT)** on each server runs only what was approved, and the **VIRCA Action Server (VSERV)** records every step. The built-in AI work (Asks, AI schedules, incident AI) runs in **VIRCA PILOT (VPILOT)**, which holds the AI keys and acts only through VSERV's MCP under the same permissions and approvals as everyone else.
 
 ## The problem
 
