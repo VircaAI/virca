@@ -217,6 +217,8 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     let who = p.who();
     let now = now_ms();
     let mut writes: Vec<(&str, String)> = Vec::new();
+    // The keys this save really changed (names only): what VSERV's pilot.setting line lists.
+    let mut changed: Vec<&str> = Vec::new();
 
     // Check the stored key against the stored endpoint and write every setting in one transaction
     // under the database lock, so no reader or failure ever pairs a key with another save's
@@ -280,9 +282,19 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
             put(ASK_WAIT_TIMEOUT_HOURS, b.ask_wait_timeout_hours.map(|h| h.to_string()));
             put(crate::ai::trace_store::RETENTION_KEY, b.trace_retention_days.map(|d| d.to_string()));
 
-            // Each write is audited old -> new in this transaction (the store's one audit point).
+            // Unchanged values are skipped; each other write is audited old -> new in this
+            // transaction (the store's one audit point).
             for (k, v) in &writes {
+                let cur: Option<String> = db
+                    .query_row("SELECT value FROM setting WHERE key=?1", [k], |r| r.get(0))
+                    .map(Some)
+                    .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })
+                    .map_err(db_err)?;
+                if cur.as_deref() == Some(v.as_str()) {
+                    continue;
+                }
                 crate::store::write_setting_in(&db, k, v, &who, now).map_err(db_err)?;
+                changed.push(k);
             }
             Ok(())
         })();
@@ -293,39 +305,11 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     }
 
     // A new profile or key may make queued requests runnable: VSERV wakes its queue after the call.
-    view(s, p)
-}
-
-impl Update {
-    /// The settings this update changes, by name (for the audit; never values).
-    pub fn named_fields(&self) -> Vec<&'static str> {
-        let mut v = Vec::new();
-        macro_rules! named {
-            ($($f:ident),*) => { $( if self.$f.is_some() { v.push(stringify!($f)); } )* };
-        }
-        named!(
-            provider,
-            api_key,
-            model,
-            base_url,
-            max_calls_per_run,
-            daily_max_tokens,
-            daily_max_cost_usd,
-            daily_schedule_share_pct,
-            ask_max_turns,
-            ask_max_tokens,
-            ask_max_cost_usd,
-            max_tool_output_bytes,
-            price_input_per_1m,
-            price_output_per_1m,
-            ask_wait_timeout_hours,
-            trace_retention_days
-        );
-        if self.remove_key {
-            v.push("remove_key");
-        }
-        v
-    }
+    changed.sort_unstable();
+    changed.dedup();
+    let mut v = view(s, p)?;
+    v["changed_keys"] = serde_json::json!(changed);
+    Ok(v)
 }
 
 #[derive(Default, Deserialize)]

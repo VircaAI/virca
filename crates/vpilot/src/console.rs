@@ -190,9 +190,12 @@ async fn settings_view(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
     call(&ctx, &h, Call::View, None).await
 }
 
+/// The audit header lists the setting keys the save really changed (none: no header).
 async fn settings_update(AxState(ctx): AxState<Ctx>, h: HeaderMap, Json(b): Json<ai::Update>) -> Response {
-    let names = audit_names(b.named_fields());
-    call(&ctx, &h, Call::Update(b), Some(names)).await
+    let a = ctx.app.settings(caller(&h), Call::Update(b)).await;
+    let names =
+        a.body["changed_keys"].as_array().map(|v| audit_names(v.iter().filter_map(|k| k.as_str()))).unwrap_or_default();
+    answer(a, Some(names))
 }
 
 async fn settings_test(AxState(ctx): AxState<Ctx>, h: HeaderMap, b: Option<Json<ai::TestRequest>>) -> Response {
@@ -502,14 +505,17 @@ mod tests {
         let change = json!({"daily_max_tokens": 5000, "api_key": "sk-test-secret-value-1234"});
         let (st, _, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(viewer), Some(change.clone())).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        let (st, h, v) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(change)).await;
+        let (st, h, v) =
+            send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(change.clone())).await;
         assert_eq!(st, StatusCode::OK, "{v}");
         assert_eq!(v["key_hint"], "1234");
         let audit = h.get(AUDIT_HEADER).unwrap().to_str().unwrap();
-        assert!(
-            audit.contains("daily_max_tokens") && audit.contains("api_key") && !audit.contains("sk-test"),
-            "{audit}"
-        );
+        assert_eq!(audit, "llm.api_key,llm.api_key.hint,llm.daily.max_tokens", "the keys that changed, never values");
+        // The same value again changes nothing: no header, so VSERV writes no pilot.setting line.
+        let same = json!({"daily_max_tokens": 5000});
+        let (st, h, _) = send(&r, "PUT", "/pilot/api/settings", Some(SECRET), Some(admin.clone()), Some(same)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(h.get(AUDIT_HEADER).is_none());
         let (_, _, info) = send(&r, "GET", "/pilot/api/info", Some(SECRET), Some(admin), None).await;
         assert_eq!((info["name"].clone(), info["can_manage"].clone()), (json!("ada"), json!(true)));
     }

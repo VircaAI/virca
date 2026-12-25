@@ -53,7 +53,10 @@ function dayStartMs(day: string): number | null {
  * Settings history: the changes in the audit log, newest first, old → new (secrets only as
  * changed). VSERV and each VPILOT console show it with this page; `description` says whose.
  */
-export function SettingsHistoryPage({ description }: Partial<SettingsSubPageProps> & { description?: ReactNode }) {
+export function SettingsHistoryPage({
+  description,
+  prefixPlaceholder = "notify.",
+}: Partial<SettingsSubPageProps> & { description?: ReactNode; prefixPlaceholder?: string }) {
   const empty: Filters = { prefix: "", actor: "", from: "", to: "" };
   const [filters, setFilters] = useState<Filters>(empty);
   const [draft, setDraft] = useState<Filters>(empty);
@@ -111,7 +114,7 @@ export function SettingsHistoryPage({ description }: Partial<SettingsSubPageProp
           <form onSubmit={apply} className="flex flex-wrap items-end gap-3" aria-label="History filters">
             <div>
               <Label htmlFor="sh-prefix">Key starts with</Label>
-              <Input id="sh-prefix" placeholder="notify." value={draft.prefix} onChange={(e) => setDraft({ ...draft, prefix: e.target.value })} />
+              <Input id="sh-prefix" placeholder={prefixPlaceholder} value={draft.prefix} onChange={(e) => setDraft({ ...draft, prefix: e.target.value })} />
             </div>
             <div>
               <Label htmlFor="sh-actor">Who</Label>

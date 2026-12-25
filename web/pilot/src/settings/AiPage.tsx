@@ -133,15 +133,29 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
     setBusy(null);
   }
 
+  function changedFields(form: FormData): Record<string, unknown> {
+    const c = connection();
+    const out: Record<string, unknown> = {};
+    if (switching) Object.assign(out, { provider: c.provider, model: c.model, base_url: c.base_url });
+    else {
+      if (c.model !== settings.model) out.model = c.model;
+      if (c.base_url !== settings.base_url) out.base_url = c.base_url;
+    }
+    if (c.api_key) out.api_key = c.api_key;
+    for (const [key] of limits) {
+      const v = Number(form.get(key));
+      if (v !== Number(settings[key])) out[key] = v;
+    }
+    return out;
+  }
+
   async function save(form?: FormData) {
     setBusy(form ? "save" : "remove");
     setError("");
     setTest(null);
     try {
-      const body = form ? {
-        ...connection(),
-        ...Object.fromEntries(limits.map(([key]) => [key, Number(form.get(key))])),
-      } : { remove_key: true };
+      // Only what the person changed: a save that changes nothing records nothing.
+      const body: Record<string, unknown> = form ? changedFields(form) : { remove_key: true };
       const saved = await api.put<LlmSettings>(endpoint, body);
       qc.setQueryData(settingsKey, saved);
       if (form) onSaved();

@@ -778,7 +778,7 @@ mod tests {
         let audit = s.store.audit_recent(20).unwrap();
         let line = audit.iter().find(|e| e.action == "pilot.setting").expect("audited");
         assert_eq!(line.actor, "ada");
-        assert!(line.target.contains("api_key") && line.target.contains("ask_wait_timeout_hours"), "{line:?}");
+        assert!(line.target.contains("llm.api_key") && line.target.contains("ask.wait_timeout_hours"), "{line:?}");
         assert!(line.detail.ends_with("pilot/1/#audit"), "links that console's Audit Log: {line:?}");
         assert!(!format!("{audit:?}").contains("sk-test-never"), "no value in VSERV's audit");
         assert!(s.store.setting("llm.api_key").unwrap().is_none(), "VSERV keeps no LLM key");

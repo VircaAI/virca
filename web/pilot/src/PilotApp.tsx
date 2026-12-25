@@ -241,6 +241,7 @@ export function PilotApp() {
               ) : view === "history" ? (
                 <PageLayout archetype="fluid">
                   <SettingsHistoryPage
+                    prefixPlaceholder="llm."
                     description={
                       <>
                         The changes in this VPILOT's <a className="text-[var(--accent)] hover:underline" href="#audit">Audit Log</a>,
