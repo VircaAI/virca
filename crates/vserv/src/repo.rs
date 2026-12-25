@@ -125,6 +125,17 @@ CREATE TABLE IF NOT EXISTS setting (
   updated_by  TEXT NOT NULL,
   updated_ms  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS setting_history (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  at_ms       INTEGER NOT NULL,
+  actor       TEXT NOT NULL,              -- a person, or mcp:<token>
+  key         TEXT NOT NULL,              -- a setting key, or vpilot.<name> for a VPILOT instance
+  old_value   TEXT NOT NULL DEFAULT '',   -- '' when secret
+  new_value   TEXT NOT NULL DEFAULT '',   -- '' when secret
+  secret      INTEGER NOT NULL DEFAULT 0, -- 1: the value is a secret, shown only as changed
+  existed     INTEGER NOT NULL DEFAULT 1  -- 0: the setting had no value before
+);
+CREATE INDEX IF NOT EXISTS setting_history_key ON setting_history(key, id);
 CREATE TABLE IF NOT EXISTS approval (
   id          TEXT PRIMARY KEY,
   kind        TEXT NOT NULL,              -- book | flow
@@ -1213,14 +1224,10 @@ impl Store {
         db.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional().map_err(Into::into)
     }
 
+    /// Every setting write goes through here or [`Self::set_settings`], which record the change in
+    /// `setting_history` in the same transaction (see [`record_setting_change`]).
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
-        let db = self.db.lock().unwrap();
-        db.execute(
-            "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(key) DO UPDATE SET value=?2, updated_by=?3, updated_ms=?4",
-            params![key, value, by, now],
-        )?;
-        Ok(())
+        self.set_settings(&[(key, value.to_string())], by, now)
     }
 
     /// Writes several settings in one transaction: all of them or none.
@@ -1228,6 +1235,9 @@ impl Store {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         for (key, value) in entries {
+            let old: Option<String> =
+                tx.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional()?;
+            record_setting_change(&tx, key, old.as_deref(), Some(value), by, now)?;
             tx.execute(
                 "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
                  ON CONFLICT(key) DO UPDATE SET value=?2, updated_by=?3, updated_ms=?4",
@@ -1236,6 +1246,47 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Records a change of something that is not a `setting` row (a VPILOT instance), so it shows
+    /// in Settings history next to the settings.
+    pub fn record_config_change(&self, key: &str, old: Option<&str>, new: Option<&str>, by: &str, now: i64) {
+        let db = self.db.lock().unwrap();
+        let _ = record_setting_change(&db, key, old, new, by, now);
+    }
+
+    /// Settings history, newest first: `(entries, next before-id)`.
+    pub fn setting_history(&self, f: &SettingHistoryFilter) -> anyhow::Result<(Vec<SettingChange>, Option<i64>)> {
+        let db = self.db.lock().unwrap();
+        let limit = f.limit.clamp(1, 200);
+        let mut st = db.prepare(
+            "SELECT id, at_ms, actor, key, old_value, new_value, secret, existed FROM setting_history
+             WHERE (?1='' OR key LIKE ?1 || '%' ESCAPE '\\') AND (?2='' OR actor LIKE '%' || ?2 || '%')
+               AND (?3=0 OR at_ms>=?3) AND (?4=0 OR at_ms<?4) AND (?5=0 OR id<?5)
+             ORDER BY id DESC LIMIT ?6",
+        )?;
+        let prefix = f.prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut rows = st
+            .query_map(params![prefix, f.actor, f.since_ms, f.until_ms, f.before, limit + 1], |r| {
+                Ok(SettingChange {
+                    id: r.get(0)?,
+                    at_ms: r.get(1)?,
+                    actor: r.get(2)?,
+                    key: r.get(3)?,
+                    old: r.get(4)?,
+                    new: r.get(5)?,
+                    secret: r.get::<_, i64>(6)? != 0,
+                    existed: r.get::<_, i64>(7)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = if rows.len() as i64 > limit {
+            rows.truncate(limit as usize);
+            rows.last().map(|r| r.id)
+        } else {
+            None
+        };
+        Ok((rows, next))
     }
 
     // ---- approvals -----------------------------------------------------------
@@ -1680,4 +1731,86 @@ mod tests {
         let e = s.execution("e1").unwrap().unwrap();
         assert_eq!((e.status.as_str(), e.started_ms, e.ended_ms), ("completed", 2, 3));
     }
+}
+
+/// Filters for [`Store::setting_history`]; 0 / "" means no filter.
+#[derive(Debug, Default, Clone)]
+pub struct SettingHistoryFilter {
+    pub prefix: String,
+    pub actor: String,
+    pub since_ms: i64,
+    pub until_ms: i64,
+    pub before: i64,
+    pub limit: i64,
+}
+
+/// One row of Settings history. A secret's values are always empty.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SettingChange {
+    pub id: i64,
+    pub at_ms: i64,
+    pub actor: String,
+    pub key: String,
+    pub old: String,
+    pub new: String,
+    pub secret: bool,
+    pub existed: bool,
+}
+
+/// Bookkeeping VSERV keeps in the setting table that nobody configures: not listed in history.
+pub fn is_state_setting(key: &str) -> bool {
+    matches!(
+        key,
+        "vpilots.seeded"
+            | "retention.last_sweep"
+            | "chat.slack.team_id"
+            | "chat.slack.team_name"
+            | "chat.slack.bot_user_id"
+            | "chat.slack.bot_id"
+            | "chat.slack.bot_name"
+    ) || key.starts_with("welcome.seen.")
+        || key.starts_with("notify.read.")
+        || key.starts_with("migration")
+}
+
+/// A secret by its key's name (token, secret, password, api key) or a sealed / hashed value.
+pub fn is_secret_setting(key: &str, value: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    let words: Vec<&str> = k.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words.iter().any(|w| matches!(*w, "token" | "secret" | "password" | "passwd" | "apikey" | "sealed"))
+        || (words.contains(&"api") && words.contains(&"key"))
+        // Webhook URLs carry their own credentials (Slack, Teams), and the list holds sealed secrets.
+        || k == "notify.webhooks"
+        || contains_sealed(value)
+        || value.starts_with("$argon2")
+        || value.strip_prefix("v1:").is_some_and(|h| h.len() >= 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A `v1:<hex>` sealed value anywhere in `v` (also inside a JSON value).
+fn contains_sealed(v: &str) -> bool {
+    v.match_indices("v1:").any(|(i, _)| {
+        let rest = &v.as_bytes()[i + 3..];
+        rest.len() >= 32 && rest[..32].iter().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// Writes one history row when `key` really changed; secrets are stored without their values.
+pub fn record_setting_change(
+    db: &rusqlite::Connection,
+    key: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    by: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if old == new || is_state_setting(key) {
+        return Ok(());
+    }
+    let secret = is_secret_setting(key, old.unwrap_or("")) || is_secret_setting(key, new.unwrap_or(""));
+    let (o, n) = if secret { ("", "") } else { (old.unwrap_or(""), new.unwrap_or("")) };
+    db.execute(
+        "INSERT INTO setting_history (at_ms, actor, key, old_value, new_value, secret, existed) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![now, by, key, o, n, secret as i64, old.is_some() as i64],
+    )?;
+    Ok(())
 }

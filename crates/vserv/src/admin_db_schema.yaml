@@ -534,6 +534,20 @@ main:
       value: {"kind": "multiline", "label": "Value"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  setting_history:
+    description: "Every setting change (and VPILOT instance change): who, when, old and new value; secrets only as changed"
+    group: "System"
+    screens: ["#settings/history"]
+    protected: "settings history: written by every setting change"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      at_ms: {"kind": "timestamp_ms", "label": "At"}
+      actor: {"kind": "text", "label": "Who"}
+      key: {"kind": "text", "label": "Key"}
+      old_value: {"kind": "multiline", "label": "Old value"}
+      new_value: {"kind": "multiline", "label": "New value"}
+      secret: {"kind": "bool", "label": "Secret"}
+      existed: {"kind": "bool", "label": "Existed before"}
   approval:
     description: "Run approvals"
     group: "Approvals"

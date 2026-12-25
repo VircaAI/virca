@@ -460,6 +460,42 @@ pub fn targets(s: &State, a: &crate::repo::Approval) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct SettingHistoryQuery {
+    pub prefix: String,
+    pub actor: String,
+    pub since_ms: i64,
+    pub until_ms: i64,
+    pub before: i64,
+    pub limit: i64,
+}
+
+/// Configuration with its own versioned history; Settings history links to it.
+const OWN_HISTORY: &[(&str, &str, &str)] = &[
+    ("Incident rules", "Versions with diff and revert", "#settings/incidentrules"),
+    ("Approval lines", "Versions with revert", "#settings/lines"),
+    ("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness"),
+];
+
+/// `GET /api/settings/history`: every setting change, newest first (secrets only as changed).
+pub fn setting_history(s: &State, p: &Principal, q: &SettingHistoryQuery) -> ApiResult<Value> {
+    p.need("settings.manage")?;
+    let f = crate::repo::SettingHistoryFilter {
+        prefix: q.prefix.trim().to_string(),
+        actor: q.actor.trim().to_string(),
+        since_ms: q.since_ms.max(0),
+        until_ms: q.until_ms.max(0),
+        before: q.before.max(0),
+        limit: if q.limit <= 0 { 50 } else { q.limit },
+    };
+    let (entries, next) =
+        s.store.setting_history(&f).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let own: Vec<Value> =
+        OWN_HISTORY.iter().map(|(label, what, href)| json!({"label": label, "what": what, "href": href})).collect();
+    Ok(json!({"entries": entries, "next": next, "own_history": own}))
+}
+
 pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
     crate::lines::need_read(p)?;
     Ok(json!({
@@ -601,6 +637,12 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/approvals/:id/cancel",
             post(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { cancel(&s, &(&a).into(), &id).map(Json) }),
+        )
+        .route(
+            "/api/settings/history",
+            get(|AxState(s): S, a: Auth, Query(q): Query<SettingHistoryQuery>| async move {
+                setting_history(&s, &(&a).into(), &q).map(Json)
+            }),
         )
         .route(
             "/api/settings",
@@ -804,3 +846,151 @@ mod line_tests {
 
 /// What an approver does in the Web UI; the button names must match web/src/contracts/ui-contract.json.
 pub const RUN_PERSON_STEP: &str = "The approver of the current step (assignees) signs in to the Web UI as themselves, opens Approvals, opens this run, and clicks \"Approve and run\" (or \"Approve step N of M\" when more steps follow), or Reject with a reason.";
+
+#[cfg(test)]
+mod setting_history_tests {
+    use super::*;
+    use crate::api_ops::Principal;
+
+    fn history(s: &State, p: &Principal, prefix: &str) -> Vec<Value> {
+        let q = SettingHistoryQuery { prefix: prefix.into(), ..Default::default() };
+        setting_history(s, p, &q).unwrap()["entries"].as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn every_setting_write_is_in_settings_history_old_to_new_and_secrets_only_as_changed() {
+        crate::secrets::init_for_test();
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        set_free_max(&s, &admin, "minor").unwrap();
+        set_free_max(&s, &admin, "minor").unwrap(); // unchanged: no row
+        let mcp = Principal::for_test(&s, "ops_ai", "admin", true);
+        set_free_max(&s, &mcp, "warning").unwrap();
+        let rows = history(&s, &admin, FREE_MAX_KEY);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            (rows[0]["actor"].as_str(), rows[0]["old"].as_str(), rows[0]["new"].as_str()),
+            (Some("mcp:ops_ai"), Some("minor"), Some("warning"))
+        );
+        assert_eq!(rows[1]["existed"], false);
+
+        // Secrets: by name or by a sealed value, never their values.
+        s.store.set_setting("chat.slack.bot_token", "xoxb-plain-value", "boss", 1).unwrap();
+        s.store.set_setting("x.y", &crate::secrets::seal("hidden").unwrap(), "boss", 1).unwrap();
+        s.store
+            .set_setting("notify.webhooks", r#"[{"name":"a","url":"https://hooks.example/T/B/X"}]"#, "boss", 1)
+            .unwrap();
+        for k in ["chat.slack.bot_token", "x.y", "notify.webhooks"] {
+            let r = &history(&s, &admin, k)[0];
+            assert_eq!(
+                (r["secret"].as_bool(), r["old"].as_str(), r["new"].as_str()),
+                (Some(true), Some(""), Some("")),
+                "{k}"
+            );
+        }
+        let all: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT group_concat(old_value || new_value, '') FROM setting_history", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+            .unwrap_or_default();
+        assert!(!all.contains("xoxb") && !all.contains("hooks.example") && !all.contains("v1:"), "{all}");
+
+        // Bookkeeping is not history.
+        s.store.set_setting("retention.last_sweep", "5", "system", 1).unwrap();
+        assert!(history(&s, &admin, "retention.last_sweep").is_empty());
+
+        // The AI switch and a VPILOT instance.
+        crate::ai::profiles::set_ai_enabled(&s, &admin, false).unwrap();
+        assert_eq!(history(&s, &admin, "ai.enabled")[0]["new"], "false");
+
+        // Settings history needs settings.manage, like the settings pages.
+        let viewer = Principal::for_test(&s, "vera", "viewer", false);
+        assert!(setting_history(&s, &viewer, &SettingHistoryQuery::default()).is_err());
+    }
+
+    #[test]
+    fn settings_history_pages_and_filters() {
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        for i in 0..5 {
+            s.store.set_setting("a.k", &i.to_string(), if i % 2 == 0 { "kim" } else { "lee" }, 100 + i).unwrap();
+        }
+        let page = |q: SettingHistoryQuery| setting_history(&s, &admin, &q).unwrap();
+        let p1 = page(SettingHistoryQuery { prefix: "a.".into(), limit: 2, ..Default::default() });
+        assert_eq!(p1["entries"].as_array().unwrap().len(), 2);
+        let next = p1["next"].as_i64().unwrap();
+        let p2 = page(SettingHistoryQuery { prefix: "a.".into(), limit: 2, before: next, ..Default::default() });
+        assert_eq!(p2["entries"][0]["new"], "2");
+        assert_eq!(
+            page(SettingHistoryQuery { actor: "lee".into(), prefix: "a.".into(), ..Default::default() })["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            page(SettingHistoryQuery { prefix: "a.".into(), since_ms: 103, ..Default::default() })["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            page(SettingHistoryQuery { prefix: "a_".into(), ..Default::default() })["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "_ is literal"
+        );
+        assert!(p1["own_history"].to_string().contains("#settings/incidentrules"));
+    }
+
+    /// Every write to the setting table goes through Store::set_settings (which records history);
+    /// only one-time migrations may write it directly.
+    #[test]
+    fn no_setting_write_bypasses_the_history() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let full = std::fs::read_to_string(&path).unwrap();
+                // This test's own patterns are not writes.
+                let text = full.split("mod setting_history_tests").next().unwrap_or("");
+                for (n, line) in text.lines().enumerate() {
+                    let l = line.to_ascii_uppercase();
+                    let writes = ["INTO SETTING ", "INTO SETTING(", "UPDATE SETTING ", "DELETE FROM SETTING"]
+                        .iter()
+                        .any(|w| l.contains(w));
+                    let in_store = path.ends_with("repo.rs")
+                        && line.contains(
+                            "\"INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)",
+                        );
+                    let allowed = in_store || line.contains("'migration") || line.contains("migration.");
+                    if writes && !allowed {
+                        offenders.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "write settings with Store::set_setting(s) so Settings history sees them:\n{}",
+            offenders.join("\n")
+        );
+    }
+}

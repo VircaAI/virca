@@ -83,7 +83,8 @@
           "key": "proposals",
           "label": "Proposals",
           "permissions": ["settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"]
-        }
+        },
+        { "key": "history", "label": "Settings history", "permissions": ["settings.manage"], "reads": ["/api/settings/history"] }
       ]
     },
     {

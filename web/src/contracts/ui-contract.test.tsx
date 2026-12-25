@@ -29,10 +29,10 @@ describe("ui-contract completeness lock (PR9)", () => {
     }
   });
 
-  it("maps all 13 settings pages across 6 groups to real SettingsLayout page components", () => {
+  it("maps all 14 settings pages across 6 groups to real SettingsLayout page components", () => {
     expect(UI_CONTRACT.settingsPages).toHaveLength(6);
     const keys = UI_CONTRACT.settingsPages.flatMap((g) => g.items.map((i) => i.key));
-    expect(keys).toHaveLength(13);
+    expect(keys).toHaveLength(14);
     for (const key of keys) {
       expect(ALL_SETTINGS_PAGES[key], `Missing SettingsLayout component for settings page "${key}"`).toBeDefined();
     }

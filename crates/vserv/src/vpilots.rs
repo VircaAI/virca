@@ -72,6 +72,18 @@ fn rows(s: &State) -> Vec<Row> {
     .unwrap_or_default()
 }
 
+/// How one VPILOT reads in Settings history (never its secret).
+fn history_line(addr: &str, enabled: bool, fingerprint: &str, ca_path: &str) -> String {
+    let trust = if !ca_path.is_empty() {
+        format!("CA {ca_path}")
+    } else if !fingerprint.is_empty() {
+        format!("pinned {}", &fingerprint[..fingerprint.len().min(16)])
+    } else {
+        "pin on first contact".into()
+    };
+    format!("{addr} · {} · {trust}", if enabled { "on" } else { "off" })
+}
+
 /// The pool node of one row, or why it cannot be one.
 fn node_of(s: &Arc<State>, r: &Row) -> Result<Node, String> {
     let secret = crate::secrets::open(&r.secret_sealed).map_err(|_| "no secret set".to_string())?;
@@ -258,6 +270,12 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
         if ca_path.is_empty() { "" } else { ", CA file" }
     );
     s.store.audit(&p.who(), if existing.is_some() { "vpilot.update" } else { "vpilot.add" }, name, &what, now);
+    let old = existing.as_ref().map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
+    let mut new = history_line(addr, enabled, &fingerprint, &ca_path);
+    if secret.is_some() && existing.is_some() {
+        new.push_str(" · secret changed");
+    }
+    s.store.record_config_change(&format!("vpilot.{name}"), old.as_deref(), Some(&new), &p.who(), now);
     reload(s);
     Ok(view(s, &[]))
 }
@@ -265,6 +283,7 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
 /// `DELETE /api/vpilots/:name`.
 pub fn delete_vpilot(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Value> {
     p.need(PERM)?;
+    let old = rows(s).into_iter().find(|r| r.name == name);
     let n = s
         .store
         .db
@@ -275,7 +294,10 @@ pub fn delete_vpilot(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Val
     if n == 0 {
         return Err(err(StatusCode::NOT_FOUND, format!("no VPILOT {name}")));
     }
-    s.store.audit(&p.who(), "vpilot.delete", name, "", now_ms());
+    let now = now_ms();
+    s.store.audit(&p.who(), "vpilot.delete", name, "", now);
+    let old = old.map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
+    s.store.record_config_change(&format!("vpilot.{name}"), old.as_deref(), Some("(removed)"), &p.who(), now);
     reload(s);
     Ok(view(s, &[]))
 }
@@ -422,6 +444,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(audits, 4);
+        // Settings history: added, turned off, removed; old -> new, never the secret.
+        let f = crate::repo::SettingHistoryFilter { prefix: "vpilot.".into(), limit: 50, ..Default::default() };
+        let (h, _) = s.store.setting_history(&f).unwrap();
+        let lines: Vec<(String, String, String)> =
+            h.iter().rev().map(|c| (c.key.clone(), c.old.clone(), c.new.clone())).collect();
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(
+            lines[2],
+            (
+                "vpilot.two".into(),
+                "https://127.0.0.1:7902 · on · pin on first contact".into(),
+                "https://127.0.0.1:7902 · off · pin on first contact".into()
+            )
+        );
+        assert_eq!(lines[3].2, "(removed)");
+        assert!(!format!("{lines:?}").contains("secret-"));
     }
 
     #[test]

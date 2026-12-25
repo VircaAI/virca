@@ -445,6 +445,17 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               .
             </li>
             <li>
+              See who changed which setting, from what to what, in{" "}
+              <button
+                type="button"
+                onClick={() => navigate("settings/history")}
+                className="text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Settings → Settings history
+              </button>{" "}
+              (secret values only as changed).
+            </li>
+            <li>
               Review runs in{" "}
               <button
                 type="button"

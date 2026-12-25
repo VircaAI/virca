@@ -2554,7 +2554,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 13, "ui-contract.json must declare all 13 settings pages");
+        assert_eq!(settings_count, 14, "ui-contract.json must declare all 14 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
