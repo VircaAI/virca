@@ -12,7 +12,7 @@ import { parseHash } from "../../../router/hashRouter";
 import { SettingsLayout } from "../SettingsLayout";
 import { AskSourcesPage } from "./AskSourcesPage";
 import { EventSourcesPage } from "./EventSourcesPage";
-import { IncidentRulesPage } from "./IncidentRulesPage";
+import { IncidentRulesPage, insertAction, ruleNames } from "./IncidentRulesPage";
 import { NotificationsSettingsPage } from "./NotificationsSettingsPage";
 
 vi.mock("../../../components/editor/LazyCodeEditor", async (importOriginal) => {
@@ -575,7 +575,7 @@ describe("Settings -> Integrations (PR8)", () => {
         return jsonResponse([{ username: "admin", disabled: false }]);
       }
       if (url.endsWith("/api/incident-rules/validate") && method === "POST") {
-        return jsonResponse({ valid: true });
+        return jsonResponse({ ok: true, errors: [], warnings: [], fixes: [] });
       }
       if (url.endsWith("/api/incident-rules/preview") && method === "POST") {
         return jsonResponse({
@@ -629,6 +629,57 @@ describe("Settings -> Integrations (PR8)", () => {
     await waitFor(() => {
       expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/incident-rules/revert/1"))).toBe(true);
     });
+  });
+});
+
+describe("incident rules: Add and Validate with a fix", () => {
+  const current = "- name: notify-all\n  when: {}\n  do:\n    - notify: {}\n";
+
+  it("inserts an action as valid YAML: into a rule's do, or as a new rule", () => {
+    const line = '    - ai: {guide: "Look", run_as: ops}';
+    expect(insertAction(current, "notify-all", line)).toBe(`${current}${line}\n`);
+    expect(insertAction(current, "", line)).toBe(`${current}- name: rule-1\n  when: {}\n  do:\n${line}\n`);
+    expect(insertAction("", "", line)).toBe(`- name: rule-1\n  when: {}\n  do:\n${line}\n`);
+    // A rule whose do is inline cannot take a line: it gets a new rule instead.
+    expect(insertAction("- name: a\n  do: [{notify: {}}]\n", "a", line)).toContain("- name: rule-1");
+    expect(ruleNames(`${current}- name: "b"\n`)).toEqual(["notify-all", "b"]);
+  });
+
+  it("Add validates at once; Validate shows the proposed fix and Apply fix replaces the editor text", async () => {
+    const fixed = "- name: notify-all\n  when: {}\n  do:\n  - notify: {}\n  - ai:\n      guide: x\n      run_as: ops\n";
+    const calls: Array<{ url: string; body?: { yaml?: string } }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, body });
+      if (url.endsWith("/api/incident-rules") && (init?.method ?? "GET").toUpperCase() === "GET") return jsonResponse({ version: 1, yaml: current, processor: { enabled: false } });
+      if (url.endsWith("/api/incident-rules/validate")) {
+        const bare = String(body?.yaml).includes("\n- ai:");
+        return jsonResponse(bare
+          ? { ok: false, errors: [], warnings: [], fixed_yaml: fixed, fixes: ["item 2: the bare ai action moved into the do of rule notify-all"] }
+          : { ok: true, errors: [], warnings: [], fixes: [] });
+      }
+      if (url.endsWith("/api/incident-rules/history")) return jsonResponse({ history: [] });
+      return jsonResponse({ tokens: [], approvals: [] });
+    });
+    renderWithProviders(<IncidentRulesPage me={ADMIN_ME} />);
+    const editor = await screen.findByTestId("code-editor-input");
+    await waitFor(() => expect(editor).toHaveValue(current));
+
+    fireEvent.change(screen.getByLabelText("Add to"), { target: { value: "notify-all" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/validate"))).toHaveLength(1));
+    const added = String(calls.find((c) => c.url.endsWith("/validate"))?.body?.yaml);
+    expect(added.startsWith(current)).toBe(true);
+    expect(added.split("\n")[4]).toMatch(/^ {4}- ai: \{guide: /);
+    expect(await screen.findByText("Valid.")).toBeInTheDocument();
+
+    fireEvent.change(editor, { target: { value: `${current}- ai: {guide: x, run_as: ops}\n` } });
+    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
+    expect(await screen.findByText(/moved into the do of rule notify-all/)).toBeInTheDocument();
+    expect(editor).toHaveValue(`${current}- ai: {guide: x, run_as: ops}\n`); // not applied silently
+    fireEvent.click(screen.getByRole("button", { name: "Apply fix" }));
+    await waitFor(() => expect(editor).toHaveValue(fixed));
   });
 });
 

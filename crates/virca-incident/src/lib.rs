@@ -12,6 +12,7 @@
 pub mod adapter;
 pub mod incident;
 pub mod rules;
+pub mod rules_fix;
 
 use std::collections::BTreeMap;
 
