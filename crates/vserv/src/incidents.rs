@@ -2293,7 +2293,8 @@ mod tests {
         let _in_rt = rt.enter();
         actions::pass(&s, now_ms()).unwrap();
         let rows = action_rows();
-        assert_eq!(rows[0].1, "running", "{rows:?}");
+        // The tiny flow may already have finished by the time the same pass follows it.
+        assert!(matches!(rows[0].1.as_str(), "running" | "done"), "{rows:?}");
         let rec = incident_one(&s, &admin, rows[0].0).unwrap();
         assert!(rec["timeline"].to_string().contains("flow triage (as mcp:boss_ai)"), "{}", rec["timeline"]);
         assert!(rec["timeline"].to_string().contains("started as mcp:boss_ai"), "{}", rec["timeline"]);
