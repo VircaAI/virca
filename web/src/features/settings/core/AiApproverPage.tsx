@@ -368,6 +368,12 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
 
 /** The AI approver as its own view (`#ai-approver`, below Approvals in the sidebar). */
 export function AiApproverView({ me }: RoutePageProps) {
+  // An old #settings/aiapprover link (also on a first load) shows the new address, query kept.
+  useEffect(() => {
+    if (window.location.hash.startsWith("#settings/aiapprover")) {
+      window.history.replaceState(null, "", window.location.hash.replace("#settings/aiapprover", "#ai-approver"));
+    }
+  }, []);
   return (
     <PageLayout archetype="fluid">
       <AiApproverPage me={me} />
