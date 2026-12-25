@@ -35,10 +35,17 @@ export interface AiApproverResponse {
     consumer: { last_run_ms: number; runs: number; restarts: number; last_error: string };
   };
   recent: { approval_id: string; state: string; reason: string; updated_ms: number; trace: string }[];
+  /** The configured token is no longer live or no longer has the ai-supervisor role. */
+  token_unusable?: boolean;
   can_edit: boolean;
 }
 
 const KEY = ["settings", "ai-approver"];
+
+/** Whether a comma-separated role list includes ai-supervisor (the server's split_roles). */
+export function hasSupervisorRole(roles: string): boolean {
+  return roles.split(",").map((r) => r.trim()).includes("ai-supervisor");
+}
 
 const TONE: Record<string, "ok" | "danger" | "warn" | "neutral"> = { approved: "ok", rejected: "danger", escalated: "warn" };
 
@@ -75,7 +82,9 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   if (q.error) return <ErrorNotice onRetry={() => void q.refetch()}>{q.error.message}</ErrorNotice>;
   if (!q.data || !c) return <Skeleton className="h-64 w-full" />;
   const d = q.data;
-  const picked = d.tokens.find((t) => t.name === token);
+  // Only ai-supervisor tokens may be the AI approver (the server checks it too).
+  const choices = d.tokens.filter((t) => hasSupervisorRole(t.role));
+  const picked = choices.find((t) => t.name === token);
   const consumer = d.status.consumer;
 
   return (
@@ -109,8 +118,20 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
               <Label htmlFor="aa-token">Run as (MCP token)</Label>
               <Select id="aa-token" value={token} disabled={!d.can_edit} onChange={(e) => setToken(e.target.value)}>
                 <option value="">Choose a token</option>
-                {d.tokens.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.role})</option>)}
+                {choices.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.role})</option>)}
               </Select>
+              {choices.length === 0 && (
+                <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]" data-testid="aa-no-tokens">
+                  Create an MCP token with the ai-supervisor role (view + run.approve) in{" "}
+                  <a className="text-[var(--accent)] hover:underline" href="#mcp">Settings → MCP</a>, then choose it here.
+                </p>
+              )}
+              {d.token_unusable && (
+                <p className="mt-1 mb-0 text-xs text-[var(--warn-ink)]" data-testid="aa-token-unusable">
+                  The AI approver token {c.token} is no longer live or no longer has the ai-supervisor role: its steps pass on
+                  to the next approver. Choose another token.
+                </p>
+              )}
               {picked && (
                 <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]" data-testid="aa-token-facts">
                   Role {picked.role} · decides up to {picked.decide_max ?? "nothing"} ·{" "}

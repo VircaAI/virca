@@ -7,7 +7,7 @@ import type { MeResponse } from "../../../api/types";
 import { ToastProvider } from "../../../components/ui/Toast";
 import { aiApproverText } from "../../decisions/AiApproverLabel";
 import { normalizeDecisionItems } from "../../decisions/DecisionsInboxPage";
-import { AiApproverPage, DecisionHistory, type AiApproverResponse } from "./AiApproverPage";
+import { AiApproverPage, DecisionHistory, hasSupervisorRole, type AiApproverResponse } from "./AiApproverPage";
 
 const me: MeResponse = {
   username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("AI approver page", () => {
-  it("shows the token's role facts, warns when it cannot approve, saves and switches on", async () => {
+  it("shows the token's role facts, offers only ai-supervisor tokens, saves and switches on", async () => {
     const puts: unknown[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (String(input).includes("/api/ai/prompts/overlays/")) {
@@ -47,8 +47,8 @@ describe("AI approver page", () => {
     render(<QueryClientProvider client={qc}><ToastProvider><AiApproverPage me={me} /></ToastProvider></QueryClientProvider>);
     expect(await screen.findByTestId("aa-token-facts")).toHaveTextContent("decides up to major · holds run.approve");
     expect(screen.getByRole("region", { name: "Recent AI approver decisions" })).toHaveTextContent("escalated");
-    fireEvent.change(screen.getByLabelText("Run as (MCP token)"), { target: { value: "ops_ai" } });
-    expect(screen.getByTestId("aa-token-facts")).toHaveTextContent("this role cannot approve runs");
+    // Only ai-supervisor tokens are offered.
+    expect(screen.queryByRole("option", { name: /ops_ai/ })).toBeNull();
     fireEvent.change(screen.getByLabelText("Run as (MCP token)"), { target: { value: "boss_ai" } });
     expect(screen.getByTestId("aa-where")).toHaveTextContent("where the approval line names this token");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -90,6 +90,22 @@ describe("AI approver page", () => {
     fireEvent.change(await screen.findByLabelText("Note"), { target: { value: "web1 is not a web host" } });
     fireEvent.click(screen.getByRole("button", { name: "Save flag" }));
     await waitFor(() => expect(calls.find((c) => c.url.includes("/flag"))?.body).toEqual({ verdict: "wrong", note: "web1 is not a web host" }));
+  });
+
+  it("lists only ai-supervisor tokens, explains how to make one, and warns when the token lost the role", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).includes("/api/ai/prompts/overlays/")) return Response.json({ versions: [] });
+      return Response.json({ ...data(), tokens: [{ name: "ops_ai", role: "ai-operator", decide_max: null, can_approve: false }], token_unusable: true });
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><AiApproverPage me={me} /></ToastProvider></QueryClientProvider>);
+    const hint = await screen.findByTestId("aa-no-tokens");
+    expect(hint).toHaveTextContent("Create an MCP token with the ai-supervisor role (view + run.approve)");
+    expect(screen.getByRole("link", { name: "Settings → MCP" })).toHaveAttribute("href", "#mcp");
+    expect(screen.queryByRole("option", { name: /ops_ai/ })).toBeNull();
+    expect(screen.getByTestId("aa-token-unusable")).toHaveTextContent("no longer has the ai-supervisor role");
+    expect(hasSupervisorRole("ai-operator, ai-supervisor")).toBe(true);
+    expect(hasSupervisorRole("ai-operator")).toBe(false);
   });
 
   it("labels a decision decided or escalated by the AI approver", () => {

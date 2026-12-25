@@ -194,7 +194,9 @@ pub fn notice(s: &State, id: &str) {
     }
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
     match token_perms(s, &c.token) {
-        None => escalate(s, id, &format!("the AI approver token {} is not live", c.token)),
+        None => {
+            escalate(s, id, &format!("the AI approver token {} is not live or no longer has the {ROLE} role", c.token))
+        }
         Some(p) if !p.may_decide("run.approve", sev) => escalate(
             s,
             id,
@@ -208,15 +210,27 @@ pub fn notice(s: &State, id: &str) {
     }
 }
 
-fn token_perms(s: &State, token: &str) -> Option<crate::perms::Perms> {
+/// The role an AI approver token must hold.
+pub const ROLE: &str = "ai-supervisor";
+
+/// Whether `roles` (a comma list, as tokens store it) includes the AI approver role.
+pub fn has_role(roles: &str) -> bool {
+    crate::perms::split_roles(roles).iter().any(|r| r == ROLE)
+}
+
+/// The live AI approver token, only while it holds the ai-supervisor role (otherwise it is treated
+/// as not live: its steps pass on).
+fn usable_token(s: &State, token: &str) -> Option<crate::repo::McpToken> {
     let now = now_ms();
-    let t = s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == token && s.store.token_live(t, now))?;
-    Some(s.store.perms_of(&t.role))
+    s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == token && s.store.token_live(t, now) && has_role(&t.role))
+}
+
+fn token_perms(s: &State, token: &str) -> Option<crate::perms::Perms> {
+    usable_token(s, token).map(|t| s.store.perms_of(&t.role))
 }
 
 fn principal(s: &State, token: &str) -> Option<Principal> {
-    let now = now_ms();
-    let t = s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == token && s.store.token_live(t, now))?;
+    let t = usable_token(s, token)?;
     let perms = s.store.perms_of(&t.role);
     Some(Principal::mcp_token(t.name, t.role, perms))
 }
@@ -340,7 +354,7 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
         return Ok(());
     }
     let Some(p) = principal(s, &token) else {
-        escalate(s, id, &format!("the AI approver token {token} is not live"));
+        escalate(s, id, &format!("the AI approver token {token} is not live or no longer has the {ROLE} role"));
         return Ok(());
     };
     // The same checks as for a person, before asking the model.
@@ -836,7 +850,8 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         .store
         .mcp_tokens()?
         .into_iter()
-        .filter(|t| s.store.token_live(t, now_ms()))
+        // Only live tokens with the ai-supervisor role may be the AI approver.
+        .filter(|t| s.store.token_live(t, now_ms()) && has_role(&t.role))
         .map(|t| {
             let perms = s.store.perms_of(&t.role);
             json!({"name": t.name, "role": t.role,
@@ -872,6 +887,8 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         "status": {"queue_depth": depth(), "queue_capacity": QUEUE, "consumer": task,
                     "ai_enabled": crate::ai::profiles::ai_enabled(s)},
         "recent": recent,
+        // The configured token is no longer live or no longer an ai-supervisor: its steps pass on.
+        "token_unusable": !c.token.is_empty() && usable_token(s, &c.token).is_none(),
         // The facts the AI is given, for the policy examples and anyone writing a policy.
         "fact_keys": FACT_KEYS,
         "can_edit": p.has(PERM),
@@ -890,8 +907,15 @@ pub fn put(s: &State, p: &Principal, b: &ConfigBody) -> ApiResult<Value> {
     let mut writes: Vec<(&str, String)> = Vec::new();
     if let Some(t) = &b.token {
         let t = t.trim().trim_start_matches("mcp:").to_string();
-        if !t.is_empty() && token_perms(s, &t).is_none() {
+        let live = s.store.mcp_tokens()?.into_iter().any(|x| x.name == t && s.store.token_live(&x, now_ms()));
+        if !t.is_empty() && !live {
             return Err(err(StatusCode::BAD_REQUEST, format!("no live MCP token {t}")));
+        }
+        if !t.is_empty() && usable_token(s, &t).is_none() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                format!("the AI approver must be an MCP token with the {ROLE} role; {t} does not have it"),
+            ));
         }
         writes.push((K_TOKEN, t));
     }
@@ -1075,6 +1099,18 @@ mod tests {
         assert_eq!(crate::approvers::sweep_step_timeouts(&s, now_ms()), 1);
         assert!(state(&s, &late).1.contains("no decision within 60 min"), "{:?}", state(&s, &late));
         assert_eq!(people(&late), vec!["kim".to_string()]);
+        // The token loses the ai-supervisor role: treated as not live, its steps pass on and the page warns.
+        s.store.db.lock().unwrap().execute("UPDATE mcp_token SET role='ai-operator' WHERE name='boss_ai'", []).unwrap();
+        let lost = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
+        assert_eq!(people(&lost), vec!["kim".to_string()]);
+        assert!(state(&s, &lost).1.contains("no longer has the ai-supervisor role"), "{:?}", state(&s, &lost));
+        assert_eq!(view(&s, &admin(&s)).unwrap()["token_unusable"], true);
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE mcp_token SET role='ai-supervisor' WHERE name='boss_ai'", [])
+            .unwrap();
         // Never its own request.
         let own = request(&s, "mcp:boss_ai", "warning", &["mcp:boss_ai"]);
         assert_eq!(people(&own), vec!["kim".to_string()]);
@@ -1176,6 +1212,20 @@ mod tests {
         assert!(rows.contains(&("ai_approver.run_as".into(), None, Some("boss_ai".into()))), "{rows:?}");
         assert!(rows.contains(&("ai_approver.enabled".into(), None, Some("true".into()))), "{rows:?}");
         assert!(put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("nope".into()) }).is_err());
+        // Only an ai-supervisor token may be the AI approver (a multi-role list counts).
+        token(&s, "ops_ai", "ai-operator");
+        let e = put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("ops_ai".into()) }).unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert!(e.1.contains("ai-supervisor role"), "{}", e.1);
+        token(&s, "both_ai", "ai-operator,ai-supervisor");
+        put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("both_ai".into()) }).unwrap();
+        let names: Vec<String> = view(&s, &admin(&s)).unwrap()["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(names.contains(&"both_ai".to_string()) && !names.contains(&"ops_ai".to_string()), "{names:?}");
     }
 
     const POLICY: &str =
