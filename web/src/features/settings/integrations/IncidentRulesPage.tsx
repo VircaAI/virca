@@ -571,6 +571,8 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
             }
             value={yaml}
             onChange={(val) => {
+              // The editor echoes text the page set itself (the fixed format); only a person's edit clears the check.
+              if (val === yaml) return;
               setYaml(val);
               setValidationOk(null);
               setCheck(null);
