@@ -58,9 +58,32 @@ export function ruleNames(yaml: string): string[] {
     .filter((n): n is string => Boolean(n));
 }
 
+/** Where the next action of the `do:` at `doAt` goes and its indentation; null when `do` is not a list. */
+function doListEnd(lines: string[], doAt: number, end: number): { index: number; indent: number } | null {
+  let indent: number | null = null;
+  let index = doAt + 1;
+  for (let i = doAt + 1; i < end; i++) {
+    const text = lines[i].trimStart();
+    const col = lines[i].length - text.length;
+    // A comment counts only inside an action (it may be a line of a guide written as a block).
+    if (!text || (text.startsWith("#") && (indent === null || col <= indent))) continue;
+    const item = /^-(\s|$)/.test(text);
+    if (indent === null) {
+      if (!item && col > 2) return null;
+      if (!item || col < 2) break;
+      indent = col;
+    } else if (col < indent || (col === indent && !item)) {
+      break;
+    }
+    index = i + 1;
+  }
+  return { index, indent: indent ?? 4 };
+}
+
 /**
  * Inserts one action line (`    - ai: {...}`) as valid YAML: under the `do:` list of rule `target`,
  * or, for "" (or a rule whose `do` is not a block list), as a new rule `when: {}` at the end.
+ * The line goes after the last action, before any key that follows `do:` (such as `continue: true`).
  */
 export function insertAction(yaml: string, target: string, line: string): string {
   const lines = yaml.replace(/\s*$/, "").split("\n");
@@ -70,10 +93,11 @@ export function insertAction(yaml: string, target: string, line: string): string
     if (end < 0) end = lines.length;
     const doAt = lines.findIndex((l, i) => i > start && i < end && /^ {2}do:\s*$/.test(l));
     if (doAt >= 0) {
-      let last = end - 1;
-      while (last > doAt && !lines[last].trim()) last--;
-      lines.splice(last + 1, 0, line);
-      return `${lines.join("\n")}\n`;
+      const at = doListEnd(lines, doAt, end);
+      if (at) {
+        lines.splice(at.index, 0, " ".repeat(at.indent) + line.trimStart());
+        return `${lines.join("\n")}\n`;
+      }
     }
   }
   const taken = new Set(ruleNames(yaml));

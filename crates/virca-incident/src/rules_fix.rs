@@ -8,6 +8,7 @@
 //! `name`, and misspelled keys with a close match (`run-as`, `runas` -> `run_as`, `flows` ->
 //! `flow`). The fixed text comes back as `fixed_yaml` with a line-numbered list of `fixes`; nothing
 //! is saved here. Full-line comments are kept above their rule; inline comments cannot be kept.
+//! Text over several lines (a guide) is written as a `|` block.
 //! What cannot be fixed comes back as line-numbered errors, and rules that can never match (after
 //! a catch-all `when: {}` without `continue: true`) as warnings.
 
@@ -89,6 +90,11 @@ pub fn check(yaml: &str) -> Report {
     let Some(v) = value else {
         return Report { ok: false, errors: errors_of(yaml), warnings: vec![], fixed_yaml: None, fixes: vec![] };
     };
+    // Nothing to put into the format: no rules (empty, or only comments), or not a list of rules at all.
+    if !matches!(v, Value::Sequence(_) | Value::Mapping(_)) {
+        let errors = errors_of(yaml);
+        return Report { ok: errors.is_empty(), errors, warnings: vec![], fixed_yaml: None, fixes: vec![] };
+    }
     let items = item_lines(&text);
     let (fixed, origin) = fix_value(v, &items, &mut fixes);
     let comments = comment_blocks(&text);
@@ -139,8 +145,16 @@ fn comment_blocks(text: &str) -> Comments {
     let mut c = Comments { header: vec![], per_item: vec![], inline: false, inline_line: 0 };
     let mut pending: Vec<String> = Vec::new();
     let mut in_item = false;
+    // Inside a block scalar (`guide: |`): the column its text is indented past. A `#` there is text.
+    let mut block: Option<usize> = None;
     for (i, l) in text.lines().enumerate() {
         let t = l.trim_start();
+        if let Some(at) = block {
+            if t.is_empty() || l.len() - t.len() > at {
+                continue;
+            }
+            block = None;
+        }
         if t.starts_with('#') {
             pending.push(t.to_string());
             continue;
@@ -158,12 +172,29 @@ fn comment_blocks(text: &str) -> Comments {
             c.inline = true;
             c.inline_line = i + 1;
         }
+        block = block_scalar(l);
     }
     match c.per_item.last_mut() {
         Some(last) => last.append(&mut pending),
         None => c.header.append(&mut pending),
     }
     c
+}
+
+/// When `line` starts a block scalar (`key: |`, `- >-`): the column its text is indented past.
+fn block_scalar(line: &str) -> Option<usize> {
+    let head = line.split(" #").next().unwrap_or(line).trim_end();
+    let (before, header) = head.rsplit_once(' ')?;
+    let marks = header.strip_prefix(['|', '>'])?;
+    let before = before.trim_end();
+    if !marks.chars().all(|c| matches!(c, '+' | '-' | '1'..='9')) || !before.ends_with([':', '-']) {
+        return None;
+    }
+    let mut rest = before.trim_start();
+    while let Some(r) = rest.strip_prefix("- ") {
+        rest = r.trim_start();
+    }
+    Some(before.len() - rest.len())
 }
 
 /// A ` #` outside quotes.
@@ -235,16 +266,50 @@ fn emit(v: &Value, comments: &Comments, origin: &[usize]) -> String {
     out
 }
 
-/// One action as `kind: {...}` (a null value as `{}`).
+/// One action as `kind: {...}` (a null value as `{}`), or with a key per line when a value is text
+/// over several lines, so that the text stays readable as a `|` block.
 fn action(a: &Value) -> String {
     match a.as_mapping() {
         Some(m) if m.len() == 1 => {
             let (k, v) = m.iter().next().expect("one entry");
+            if let Some(inner) = v.as_mapping().filter(|i| i.values().any(|v| literal(v).is_some())) {
+                let mut out = format!("{}:", flow(k));
+                for (ik, iv) in inner {
+                    let iv = literal(iv).unwrap_or_else(|| flow(iv));
+                    out.push_str(&format!("\n        {}: {iv}", flow(ik)));
+                }
+                return out;
+            }
             let v = if v.is_null() { "{}".to_string() } else { flow(v) };
             format!("{}: {v}", flow(k))
         }
         _ => flow(a),
     }
+}
+
+/// Text over several lines as a `|` block under a key of an action; None when it is not such text or
+/// a block would not read back as the same string (then it is quoted).
+fn literal(v: &Value) -> Option<String> {
+    let s = v.as_str()?;
+    let body = s.strip_suffix('\n').unwrap_or(s);
+    let odd = |c: char| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}');
+    if !s.contains('\n')
+        || body.is_empty()
+        || body.starts_with(char::is_whitespace)
+        || body.ends_with(char::is_whitespace)
+        || body.contains(odd)
+    {
+        return None;
+    }
+    let mut out = String::from(if body.len() < s.len() { "|" } else { "|-" });
+    for l in body.split('\n') {
+        out.push('\n');
+        if !l.is_empty() {
+            out.push_str("          ");
+            out.push_str(l);
+        }
+    }
+    Some(out)
 }
 
 /// A value in YAML flow style, on one line.
@@ -327,7 +392,8 @@ fn unreachable(yaml: &str) -> Vec<Problem> {
         .collect()
 }
 
-/// A key as one of `allowed`: itself, an alias, or the one allowed key within two edits.
+/// A key as one of `allowed`: itself, an alias, or the one allowed key within a few edits. Only one
+/// edit for a condition: `node` is two from `name`, and a guess there changes what the rule matches.
 fn close(key: &str, allowed: &[&'static str]) -> Option<&'static str> {
     let norm = key.trim().to_ascii_lowercase().replace(['-', ' '], "_");
     let pick = |k: &str| allowed.iter().copied().find(|a| *a == k);
@@ -339,8 +405,9 @@ fn close(key: &str, allowed: &[&'static str]) -> Option<&'static str> {
             return Some(a);
         }
     }
+    let edits = if allowed == WHEN_KEYS { 1 } else { 2 };
     let near: Vec<&'static str> =
-        allowed.iter().copied().filter(|a| norm.len() >= 2 && distance(&norm, a) <= 2).collect();
+        allowed.iter().copied().filter(|a| norm.len() >= 2 && distance(&norm, a) <= edits).collect();
     match near.as_slice() {
         [one] => Some(one),
         _ => None,
@@ -644,6 +711,50 @@ mod tests {
         for want in ["flows renamed to flow", "run-as renamed to run_as", "runas renamed to run_as"] {
             assert!(fixes.iter().any(|x| x.contains(want)), "{want}: {fixes:?}");
         }
+    }
+
+    #[test]
+    fn a_condition_key_is_only_renamed_for_a_small_typo() {
+        let (f, _) = fixed("- name: a\n  when: {hosts: web-1, severty: {at_least: warning}}\n  do: [{notify: {}}]\n");
+        assert_eq!(rules(&f)[0].when.host.as_deref(), Some("web-1"));
+        assert!(rules(&f)[0].when.severity.is_some(), "{f}");
+        // `node` means a host, not the alert name: an error, not a guess.
+        let r = check("- name: a\n  when: {node: web-1}\n  do:\n    - notify: {}\n");
+        assert!(!r.errors.is_empty() && !r.fixes.iter().any(|x| x.msg.contains("renamed")), "{r:?}");
+        assert!(r.fixed_yaml.unwrap().contains("    node: web-1\n"));
+    }
+
+    #[test]
+    fn no_rules_are_left_alone() {
+        for y in ["", "\n", "# - name: a\n#   when: {}\n"] {
+            let r = check(y);
+            assert!(r.ok && r.fixed_yaml.is_none() && r.fixes.is_empty() && r.errors.is_empty(), "{y:?}: {r:?}");
+        }
+        let r = check("# note\nnotify\n");
+        assert!(!r.ok && r.fixed_yaml.is_none() && !r.errors.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn a_guide_over_several_lines_stays_a_block() {
+        let y = "- name: a\n  when: {}\n  do:\n    - ai:\n        run_as: ops\n        guide: |\n          # Steps\n          check: disk # and inodes\n\n            - then report\n    - record: {}\n";
+        let r = check(y);
+        assert!(r.ok && r.fixed_yaml.is_none(), "already in the format, no comment in it: {r:?}");
+        // Re-indented and without the final newline: the same text, and # lines are not comments.
+        let (f, fixes) = fixed(
+            "- name: a\n  do:\n  - ai:\n      guide: |-\n        # Steps\n        check disk\n      run_as: ops\n  # real\n  when: {}\n",
+        );
+        assert_eq!(
+            f,
+            "# real\n- name: a\n  when: {}\n  do:\n    - ai:\n        guide: |-\n          # Steps\n          check disk\n        run_as: ops\n"
+        );
+        assert_eq!(rules(&f)[0].actions[0].ai_action().unwrap().guide, "# Steps\ncheck disk");
+        assert!(!fixes.iter().any(|x| x.contains("inline comments")), "{fixes:?}");
+        // A block of one line stays one too.
+        let y = "- name: a\n  when: {}\n  do:\n    - ai:\n        guide: |\n          look\n        run_as: ops\n";
+        assert!(check(y).fixed_yaml.is_none());
+        // Text a block cannot hold as it is stays quoted.
+        let (f, _) = fixed("- name: a\n  when: {}\n  do: [{ai: {guide: \"  x\\ny\\n\\n\", run_as: ops}}]\n");
+        assert_eq!(rules(&f)[0].actions[0].ai_action().unwrap().guide, "  x\ny\n\n");
     }
 
     #[test]

@@ -642,6 +642,19 @@ describe("incident rules: Add and Validate with a fix", () => {
     expect(insertAction("", "", line)).toBe(`- name: rule-1\n  when: {}\n  do:\n${line}\n`);
     // A rule whose do is inline cannot take a line: it gets a new rule instead.
     expect(insertAction("- name: a\n  do: [{notify: {}}]\n", "a", line)).toContain("- name: rule-1");
+    // It goes after the last action, before the keys and rules that follow do:.
+    const next = "- name: b\n  when: {}\n  do:\n    - record: {}\n";
+    expect(insertAction(`${current}  continue: true\n${next}`, "notify-all", line)).toBe(`${current}${line}\n  continue: true\n${next}`);
+    // A list at the indentation of do: keeps it.
+    expect(insertAction("- name: a\n  do:\n  - notify: {}\n  when: {}\n", "a", line)).toBe(
+      `- name: a\n  do:\n  - notify: {}\n  ${line.trim()}\n  when: {}\n`,
+    );
+    // An empty do: gets its first action; a guide written as a block stays whole.
+    expect(insertAction("- name: a\n  do:\n  continue: true\n", "a", line)).toBe(`- name: a\n  do:\n${line}\n  continue: true\n`);
+    const block = "- name: a\n  do:\n    - ai:\n        run_as: ops\n        guide: |\n          look\n\n          # then report\n";
+    expect(insertAction(`${block}  continue: true\n`, "a", line)).toBe(`${block}${line}\n  continue: true\n`);
+    // A do written as a map cannot take a list item either.
+    expect(insertAction("- name: a\n  do:\n    notify: {}\n", "a", line)).toContain("- name: rule-1");
     expect(ruleNames(`${current}- name: "b"\n`)).toEqual(["notify-all", "b"]);
   });
 
