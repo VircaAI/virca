@@ -375,12 +375,12 @@ pub(crate) fn init_for_test() {
 }
 
 /// Opened incidents since `since_ms` with an alert on one of `hosts` (newest first, at most 20):
-/// `(id, title, max_severity, created_ms)`. Used by the AI approver as facts about the targets.
-pub fn recent_on_hosts(hosts: &[String], since_ms: i64) -> Vec<(i64, String, String, i64)> {
+/// `(id, title, max_severity, created_ms, state)`. Used by the AI approver as facts about the targets.
+pub fn recent_on_hosts(hosts: &[String], since_ms: i64) -> Vec<(i64, String, String, i64, String)> {
     let Some(st) = STORE.get() else { return vec![] };
     let db = st.db.lock().unwrap();
     let Ok(mut q) = db.prepare(
-        "SELECT id, title, max_severity, created_ms, members FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id DESC LIMIT 500",
+        "SELECT id, title, max_severity, created_ms, members, state FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id DESC LIMIT 500",
     ) else {
         return vec![];
     };
@@ -391,18 +391,19 @@ pub fn recent_on_hosts(hosts: &[String], since_ms: i64) -> Vec<(i64, String, Str
             r.get::<_, String>(2)?,
             r.get::<_, i64>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
         ))
     });
     let Ok(rows) = rows else { return vec![] };
     rows.flatten()
-        .filter(|(.., members)| {
+        .filter(|(_, _, _, _, members, _)| {
             serde_json::from_str::<Vec<Value>>(members)
                 .unwrap_or_default()
                 .iter()
                 .any(|m| m["alert"]["host"].as_str().is_some_and(|h| hosts.iter().any(|x| x.eq_ignore_ascii_case(h))))
         })
         .take(20)
-        .map(|(id, t, sev, ms, _)| (id, t, sev, ms))
+        .map(|(id, t, sev, ms, _, state)| (id, t, sev, ms, state))
         .collect()
 }
 

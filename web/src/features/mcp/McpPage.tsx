@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { AiApproverLink, isAiApprover, useAiApprover } from "../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Clock, Copy, KeyRound, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -32,6 +33,7 @@ interface CreatedTokenBanner {
 }
 
 export function McpPage({ me }: RoutePageProps) {
+  const aiApprover = useAiApprover();
   const qc = useQueryClient();
   const toast = useToast();
   const canApprovers = me.permissions.includes("approvers.manage");
@@ -388,6 +390,11 @@ export function McpPage({ me }: RoutePageProps) {
                       <tr key={t.id}>
                         <td className="font-semibold font-mono text-[var(--text-primary)]">
                           {t.name}
+                          {!t.revoked && isAiApprover(aiApprover, t.name) && (
+                            <AiApproverLink className="ml-2">
+                              <Badge tone="accent">AI approver</Badge>
+                            </AiApproverLink>
+                          )}
                         </td>
                         <td>
                           <div className="flex flex-wrap gap-1">

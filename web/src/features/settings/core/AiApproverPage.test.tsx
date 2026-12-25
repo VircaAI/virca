@@ -14,7 +14,7 @@ const me: MeResponse = {
 };
 
 const data = (enabled = false): AiApproverResponse => ({
-  config: { enabled, token: "boss_ai", timeout_min: 10 },
+  config: { enabled, token: "boss_ai" },
   policy: { scope: "task:approve_work", version: 1, content: "Approve log cleanup on web hosts.", by: "ada", ms: 1 },
   tokens: [
     { name: "boss_ai", role: "ai-supervisor", decide_max: "major", can_approve: true },
@@ -53,8 +53,12 @@ describe("AI approver page", () => {
     expect(screen.getByTestId("aa-where")).toHaveTextContent("where the approval line names this token");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ token: "boss_ai", timeout_min: 10 });
+    expect(puts[0]).toEqual({ token: "boss_ai" });
     expect(await screen.findByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve log cleanup on web hosts.");
+    // An example appended into the policy editor (unsaved until Save).
+    fireEvent.change(screen.getByLabelText("Search examples"), { target: { value: "No weekend changes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Append" }));
+    expect(screen.getByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve log cleanup on web hosts.\nDefer every request made on a weekend.");
     fireEvent.click(screen.getByRole("switch", { name: "AI approver enabled" }));
     await waitFor(() => expect(puts[1]).toEqual({ enabled: true }));
   });

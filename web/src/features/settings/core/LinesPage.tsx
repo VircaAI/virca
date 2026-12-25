@@ -21,6 +21,8 @@ interface GeneralSettingsResponse {
   approval_free_ceiling: string;
   levels: string[];
   default_approvers: string[];
+  /** Minutes a run approval step may wait before it is passed to the next approver (0: never). */
+  approval_step_timeout_min?: number;
   can_edit: boolean;
 }
 
@@ -121,9 +123,11 @@ export function LinesPage({ me }: { me: MeResponse }) {
     queryFn: () => api.get<{ history: ConfigHistoryEntry[] }>("/api/config-history?key=approval.lines"),
   });
 
+  const [stepTimeout, setStepTimeout] = useState("60");
   useEffect(() => {
     if (settingsQ.data) {
       setFreeMax(settingsQ.data.approval_free_max);
+      setStepTimeout(String(settingsQ.data.approval_step_timeout_min ?? 60));
     }
   }, [settingsQ.data]);
 
@@ -152,7 +156,7 @@ export function LinesPage({ me }: { me: MeResponse }) {
     setFreeBusy(true);
     setFreeErr(null);
     try {
-      await api.put("/api/settings", { approval_free_max: freeMax });
+      await api.put("/api/settings", { approval_free_max: freeMax, approval_step_timeout_min: Number(stepTimeout) });
       toast.push("Approval-free severity saved.", "ok");
       refreshAll();
     } catch (e) {
@@ -306,12 +310,29 @@ export function LinesPage({ me }: { me: MeResponse }) {
                 ))}
               </Select>
             </div>
+            <div className="w-56">
+              <Label htmlFor="lines-step-timeout">Pass a step on after (minutes, 0 = never)</Label>
+              <Input
+                id="lines-step-timeout"
+                type="number"
+                min={0}
+                max={10080}
+                value={stepTimeout}
+                disabled={!editFree}
+                onChange={(e) => setStepTimeout(e.target.value)}
+              />
+            </div>
             {editFree && (
               <Button variant="primary" onClick={() => void saveFreeMax()} disabled={freeBusy}>
                 {freeBusy ? "Saving..." : "Save"}
               </Button>
             )}
           </div>
+          <p className="m-0 text-xs text-[var(--text-muted)]">
+            A step that waits longer than this with no decision passes to its approvers' upper approver (or the default
+            approvers), for people and AI tokens alike, and the request records why; with nobody to pass to, it stays and
+            approval.stuck is notified.
+          </p>
           <FieldError message={settingsQ.error?.message || freeErr} />
         </CardBody>
       </Card>

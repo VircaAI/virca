@@ -127,6 +127,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
     ),
     ("approval.requested", "info", "view", false, "A run or schedule waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
+    (
+        "approval.stuck",
+        "warning",
+        "lines.manage",
+        false,
+        "An approval step timed out and there is nobody to pass it to",
+    ),
     ("deploy.requested", "info", "view", false, "A function deploy waits for a decision"),
     ("deploy.done", "info", "view", true, "A function was deployed"),
     ("deploy.rejected", "info", "view", true, "A deploy request was rejected"),

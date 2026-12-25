@@ -843,7 +843,7 @@ describe("Approval lines, limits and live guides", () => {
     expect(screen.getByText(/fallback line/)).toBeInTheDocument();
     expect(screen.getByText("lead")).toBeInTheDocument();
     expect(writes).toEqual([
-      { approval_free_max: "warning" },
+      { approval_free_max: "warning", approval_step_timeout_min: 60 },
       { requester: "admin", kind: "book", name: "check", hosts: ["vid-1", "db"] },
     ]);
   });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { AiApproverLink, isAiApprover, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -23,6 +24,7 @@ import {
 } from "../../users/ApproverDialog";
 
 export function ChainPage({ me }: { me: MeResponse }) {
+  const aiApprover = useAiApprover();
   const qc = useQueryClient();
   const toast = useToast();
   const canEdit = me.permissions.includes("approvers.manage");
@@ -191,6 +193,16 @@ export function ChainPage({ me }: { me: MeResponse }) {
                         </td>
                         <td>
                           <ApproverCell principal={p} />
+                          {isAiApprover(aiApprover, p.upper) && (
+                            <p className="m-0 mt-1 text-xs text-[var(--text-muted)]" data-testid="chain-ai-approver-note">
+                              This token decides as the AI approver → <AiApproverLink />
+                            </p>
+                          )}
+                          {p.upper?.startsWith("mcp:") && !aiApprover?.token && (
+                            <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+                              An AI token decides only when it is the AI approver: <AiApproverLink>set one</AiApproverLink>.
+                            </p>
+                          )}
                         </td>
                         <td className="text-xs text-[var(--text-muted)]">
                           {p.chain.length > 0

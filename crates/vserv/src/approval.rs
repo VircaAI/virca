@@ -535,10 +535,23 @@ pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
         "host_auto_remove_hours": s.store.setting(crate::registry::AUTO_REMOVE_KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
         "run_keep_days": crate::retention::run_keep_days(s),
         "audit_keep_days": crate::retention::audit_keep_days(s),
+        "approval_step_timeout_min": crate::approvers::step_timeout_min(s),
         "retention_last_sweep": crate::retention::last_sweep(s),
         "languages": LANGUAGES.iter().map(|(c, n)| json!({"code": c, "name": n})).collect::<Vec<_>>(),
         "can_edit": p.has("settings.manage"),
     }))
+}
+
+/// The step timeout for every approver, person or token (`lines.manage` or `settings.manage`).
+pub fn set_step_timeout(s: &State, p: &Principal, m: i64) -> ApiResult<Value> {
+    if !(p.has("lines.manage") || p.has("settings.manage")) {
+        return Err(err(StatusCode::FORBIDDEN, "missing permission: lines.manage"));
+    }
+    if !(0..=10_080).contains(&m) {
+        return Err(err(StatusCode::BAD_REQUEST, "step timeout: 0 (off) to 10080 minutes"));
+    }
+    s.store.set_setting(crate::approvers::STEP_TIMEOUT_KEY, &m.to_string(), &p.who(), now_ms())?;
+    Ok(json!(m))
 }
 
 pub fn set_free_max(s: &State, p: &Principal, value: &str) -> ApiResult<Value> {
@@ -630,6 +643,8 @@ struct SettingsBody {
     run_keep_days: Option<i64>,
     #[serde(default)]
     audit_keep_days: Option<i64>,
+    #[serde(default)]
+    approval_step_timeout_min: Option<i64>,
 }
 
 pub fn routes() -> Router<Arc<State>> {
@@ -681,6 +696,9 @@ pub fn routes() -> Router<Arc<State>> {
                     }
                     if let Some(v) = &b.language {
                         out["language"] = set_language(&s, &p, v)?["language"].clone();
+                    }
+                    if let Some(m) = b.approval_step_timeout_min {
+                        out["approval_step_timeout_min"] = set_step_timeout(&s, &p, m)?;
                     }
                     Ok::<_, crate::api::ApiError>(Json(out))
                 },

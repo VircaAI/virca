@@ -258,6 +258,7 @@ fn main() -> anyhow::Result<()> {
         crate::ask::spawn(state.clone());
         crate::incidents::spawn(state.clone());
         crate::ai_approver::spawn(state.clone());
+        crate::approvers::spawn_step_timeouts(state.clone());
         crate::notify::spawn(state.clone());
         crate::retention::spawn(state.clone());
         crate::runlog::spawn(state.clone());

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { AiApproverLink } from "../../components/ai/AiApproverLink";
+
 /** The AI approver's part in a run request (`ai_approver` on an approval). */
 export interface AiApproverState {
   state: "queued" | "running" | "approved" | "rejected" | "escalated";
@@ -27,12 +29,8 @@ export function AiApproverLabel({ ai }: { ai: AiApproverState | null | undefined
   return (
     <p className="m-0 rounded border border-[var(--line-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)]" data-testid="ai-approver-label">
       {text}
-      {ai && ai.state !== "queued" && ai.state !== "running" && (
-        <>
-          {" "}·{" "}
-          <a className="text-[var(--accent)] hover:underline" href="#settings/aiapprover">AI approver</a>
-        </>
-      )}
+      {" "}·{" "}
+      <AiApproverLink tab="history">AI approver decision history</AiApproverLink>
     </p>
   );
 }

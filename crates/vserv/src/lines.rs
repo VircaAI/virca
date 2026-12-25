@@ -222,6 +222,13 @@ pub struct Stage {
     pub approver: String,
     #[serde(default)]
     pub decided_ms: i64,
+    /// When the step was last given to its assignees by a pass-on (0: when the step began).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// What a request is about, for picking its line.

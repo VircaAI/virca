@@ -15,6 +15,7 @@ import { ago } from "../../lib/format";
 import { isRouteAllowed, navigate, parseHash } from "../../router/hashRouter";
 import type { RoutePageProps } from "../../router/routes";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { AiApproverLink, useAiApprover } from "../../components/ai/AiApproverLink";
 
 function formatCpuPct(cpuSec: number, cores: number): string {
   if (!cores) return "—";
@@ -46,6 +47,8 @@ export function OverviewPage({ me }: RoutePageProps) {
     queryFn: () => api.get<OverviewResponse>("/api/overview"),
     enabled: canView,
   });
+  // Only asked while AI is off (the banner mentions a paused AI approver).
+  const aiApprover = useAiApprover(query.data?.ai_enabled === false);
 
   const hostsQuery = useQuery({
     ...hostsQueryOptions,
@@ -147,6 +150,12 @@ export function OverviewPage({ me }: RoutePageProps) {
           <strong>AI (LLM) is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
           ActionBooks and ActionFlows are refused until an admin turns it on (MCP clients with a token keep working)
           {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOT instances</a></> : ""}.
+          {aiApprover?.enabled && (
+            <span data-testid="overview-ai-approver-paused">
+              {" "}The AI approver is paused: its steps pass to the next approver (
+              <AiApproverLink className="font-medium underline">AI approver settings</AiApproverLink>).
+            </span>
+          )}
         </div>
       )}
       {/* Typographic 4-KPI Strip (Prototype A + DS1-DS5) */}

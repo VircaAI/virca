@@ -13,10 +13,11 @@
 //! - It passes the step on, as the line moves past an approver (to the token's upper approver, or
 //!   the default approvers), when the severity is above the token's decide_max, the requester is
 //!   the token itself, the token is not live, AI is off or no VPILOT answers, the model defers or
-//!   fails, or the step waited longer than the timeout. Each outcome is kept in `ai_approval` and
-//!   audited as `mcp:<token> (ai approver)`.
+//!   fails. Each outcome is kept in `ai_approval` and audited as `mcp:<token> (ai approver)`. It has
+//!   no timeout of its own: the approval system's step timeout (`approval.step.timeout.min`)
+//!   passes any approver's step on, the AI approver's included.
 //! - On start and every 30 s, a sweep finds pending steps that name the token (also ones a full
-//!   queue dropped) and escalates the ones past the timeout.
+//!   queue dropped).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -70,12 +71,10 @@ pub const PERM: &str = "settings.manage";
 pub const TASK: &str = "ai_approver";
 const QUEUE: usize = 256;
 const SWEEP_SEC: u64 = 30;
-pub const DEFAULT_TIMEOUT_MIN: i64 = 10;
 
 const K_ENABLED: &str = "ai_approver.enabled";
 // Not "...token": a key named token is treated as a secret, and this is only a token name.
 const K_TOKEN: &str = "ai_approver.run_as";
-const K_TIMEOUT: &str = "ai_approver.timeout_min";
 /// The approval policy: the `task:approve_work` overlay (history, diff and revert on both pages).
 pub const POLICY_SCOPE: &str = "task:approve_work";
 /// How long after a run an incident on its hosts counts as following it.
@@ -85,16 +84,11 @@ const INCIDENT_WINDOW_MS: i64 = 24 * 3_600_000;
 pub struct Config {
     pub enabled: bool,
     pub token: String,
-    pub timeout_min: i64,
 }
 
 pub fn config(s: &State) -> Config {
     let get = |k: &str| s.store.setting(k).ok().flatten().unwrap_or_default();
-    Config {
-        enabled: get(K_ENABLED) == "true",
-        token: get(K_TOKEN),
-        timeout_min: get(K_TIMEOUT).parse().unwrap_or(DEFAULT_TIMEOUT_MIN),
-    }
+    Config { enabled: get(K_ENABLED) == "true", token: get(K_TOKEN) }
 }
 
 // ---- queue ---------------------------------------------------------------------------------------
@@ -145,15 +139,13 @@ pub fn spawn(s: Arc<State>) {
 }
 
 /// Finds the work: every pending request whose current step names the AI approver's token. New ones
-/// are taken up (as when the step became current), waiting ones queued again, and the ones past the
-/// timeout escalated.
+/// are taken up (as when the step became current), waiting ones queued again.
 pub fn sweep(s: &State) -> usize {
     let c = config(s);
     if !c.enabled || c.token.is_empty() {
         return 0;
     }
     let me = format!("mcp:{}", c.token);
-    let now = now_ms();
     let mut n = 0;
     for a in s.store.approvals(true, 5000).unwrap_or_default() {
         if a.status != "pending" || !a.assignees.contains(&me) {
@@ -164,13 +156,9 @@ pub fn sweep(s: &State) -> usize {
                 notice(s, &a.id);
                 n += 1;
             }
-            Some((_, st, created)) if st == "queued" || st == "running" => {
-                if c.timeout_min > 0 && now - created > c.timeout_min * 60_000 {
-                    escalate(s, &a.id, &format!("no decision within {} min", c.timeout_min));
-                } else {
-                    enqueue(&a.id);
-                    n += 1;
-                }
+            Some((_, st, _)) if st == "queued" || st == "running" => {
+                enqueue(&a.id);
+                n += 1;
             }
             Some(_) => {}
         }
@@ -264,37 +252,35 @@ fn claim(s: &State, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Passes the step on, as the approval line moves past an approver: to the AI token's upline (the
-/// next who can decide the severity), or, without one, to the line's default approvers. Other
-/// assignees of the step keep it. The reason is kept with the request.
+/// Passes the step on now, for the AI approver's own reasons (above decide_max, defer, failure, AI
+/// off, no VPILOT, token not live), through the approval system's pass-on (the same as a step
+/// timeout): to the token's upper approver, or the default approvers. The reason is kept.
 pub fn escalate(s: &State, id: &str, reason: &str) {
     let Some((token, state, _)) = row(s, id) else { return };
     if !matches!(state.as_str(), "queued" | "running") {
         return;
     }
     set_state(s, id, "escalated", reason);
-    let Ok(Some(a)) = s.store.approval(id) else { return };
-    if a.status != "pending" {
-        return;
-    }
     let me = format!("mcp:{token}");
-    let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
-    let (up, _why) = crate::approvers::assign_for(s, &me, sev, crate::approvers::Decision::Run);
-    let mut people: Vec<String> = a.assignees.iter().filter(|x| **x != me).cloned().collect();
-    for p in up {
-        if p != me && p != a.requester && !people.contains(&p) {
-            people.push(p);
-        }
+    let passed = crate::approvers::pass_on(
+        s,
+        id,
+        std::slice::from_ref(&me),
+        &format!("escalated by AI approver: {reason}"),
+        &actor(&token),
+    );
+    if !matches!(passed, Ok(ref to) if !to.is_empty()) {
+        s.store.audit(&actor(&token), "approval.escalate", id, &format!("{reason}; nobody to pass it to"), now_ms());
     }
-    let mut stages = a.stages.clone();
-    if let Some(st) = stages.get_mut(a.stage) {
-        st.assignees = people.clone();
-        st.why = format!("escalated by AI approver: {reason}");
+}
+
+/// The approval system passed a step on (a step timeout, or an escalation): when it was the AI
+/// approver's, keep why.
+pub fn on_passed(s: &State, id: &str, from: &[String], reason: &str) {
+    let Some((token, state, _)) = row(s, id) else { return };
+    if matches!(state.as_str(), "queued" | "running") && from.iter().any(|f| *f == format!("mcp:{token}")) {
+        set_state(s, id, "escalated", reason.strip_prefix("escalated by AI approver: ").unwrap_or(reason));
     }
-    let _ = s.store.set_stages(id, &stages, a.stage, &people);
-    s.store.audit(&actor(&token), "approval.escalate", id, &format!("{reason} -> {}", people.join(", ")), now_ms());
-    crate::chat::approval_changed(s, id, Some(&format!("Escalated by AI approver: {reason}")));
-    crate::notify::approval_event(s, id);
 }
 
 fn actor(token: &str) -> String {
@@ -348,10 +334,6 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
     let c = config(s);
     if !c.enabled || c.token != token {
         escalate(s, id, "the AI approver was turned off or changed");
-        return Ok(());
-    }
-    if c.timeout_min > 0 && now_ms() - a.created_ms > c.timeout_min * 60_000 {
-        escalate(s, id, &format!("no decision within {} min", c.timeout_min));
         return Ok(());
     }
     if !claim(s, id) {
@@ -434,7 +416,35 @@ static LAST: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(
 /// and its reviewed content (version, sha256), the target hosts, the last 10 runs of the same item
 /// with their outcomes, and recent incidents on those hosts. Their names are kept as the checks.
 fn facts(s: &State, a: &crate::repo::Approval) -> (Value, Vec<String>) {
-    let targets = crate::approval::targets(s, a);
+    facts_at(s, a, chrono::Local::now())
+}
+
+/// The server's timezone name (TZ, or the /etc/localtime link), else its UTC offset.
+fn timezone_name(now: &chrono::DateTime<chrono::Local>) -> String {
+    if let Ok(tz) = std::env::var("TZ") {
+        if !tz.trim().is_empty() {
+            return tz.trim().trim_start_matches(':').to_string();
+        }
+    }
+    std::fs::read_link("/etc/localtime")
+        .ok()
+        .and_then(|p| p.to_str().and_then(|x| x.split("zoneinfo/").nth(1)).map(str::to_string))
+        .unwrap_or_else(|| now.format("UTC%:z").to_string())
+}
+
+/// The facts at `now` (tests pick the time). Their paths are [`FACT_KEYS`].
+fn facts_at(s: &State, a: &crate::repo::Approval, now: chrono::DateTime<chrono::Local>) -> (Value, Vec<String>) {
+    use chrono::{Datelike, Timelike};
+    let targets: Vec<Value> = crate::approval::targets(s, a)
+        .into_iter()
+        .map(|t| {
+            let h = t["vid"].as_str().and_then(|v| crate::exec::resolve_host(s, v).ok().flatten());
+            json!({"vid": t["vid"], "hostname": t["hostname"], "group": t["group"],
+                   "tags": h.as_ref().map(|h| h.tags.clone()).unwrap_or_default(),
+                   "state": h.as_ref().map(|h| h.state.clone()).unwrap_or_default(),
+                   "os": h.as_ref().map(|h| h.os_type.clone()).unwrap_or_default()})
+        })
+        .collect();
     let review = crate::review::analyze(s, &a.kind, &a.name, a.version, targets.len(), &a.deps);
     let content = s.store.book(&a.kind, &a.name, Some(a.version)).ok().flatten().map(|b| b.content).unwrap_or_default();
     let current = s.store.book(&a.kind, &a.name, None).ok().flatten().map(|b| b.version).unwrap_or(0);
@@ -443,35 +453,100 @@ fn facts(s: &State, a: &crate::repo::Approval) -> (Value, Vec<String>) {
         hex::encode(sha2::Sha256::digest(content.as_bytes()))
     };
     let hostnames: Vec<String> = targets.iter().filter_map(|t| t["hostname"].as_str().map(str::to_string)).collect();
+    let same = |h: &str| hostnames.iter().any(|x| x.eq_ignore_ascii_case(h));
     let runs: Vec<Value> = if a.kind == "flow" {
         s.store
             .flow_runs_for_flow(&a.name, 10)
             .unwrap_or_default()
             .iter()
-            .map(|r| json!({"run": r.fw_exid, "status": r.status, "error": r.error, "ms": r.created_ms}))
+            .map(|r| json!({"run": r.fw_exid, "status": r.status, "error": r.error, "ms": r.created_ms, "same_target": false}))
             .collect()
     } else {
-        s.store.executions_for_book(&a.name, 10).unwrap_or_default().iter()
-            .map(|r| json!({"run": r.br_exid, "host": r.hostname, "status": r.status, "error": r.err_msg, "ms": r.created_ms}))
+        s.store
+            .executions_for_book(&a.name, 10)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                json!({"run": r.br_exid, "host": r.hostname, "status": r.status, "error": r.err_msg, "ms": r.created_ms,
+                       "same_target": same(&r.hostname)})
+            })
             .collect()
     };
     let incidents: Vec<Value> = crate::incidents::recent_on_hosts(&hostnames, now_ms() - 7 * 86_400_000)
         .into_iter()
-        .map(|(id, title, sev, ms)| json!({"incident": id, "title": title, "severity": sev, "ms": ms}))
+        .map(|(id, title, sev, ms, state)| json!({"incident": id, "title": title, "severity": sev, "ms": ms, "state": state}))
         .collect();
+    let (kind, name) = match a.requester.strip_prefix("mcp:") {
+        Some(t) => ("token", t.to_string()),
+        None => ("person", a.requester.clone()),
+    };
+    let role = if kind == "token" {
+        s.store.mcp_tokens().ok().and_then(|v| v.into_iter().find(|t| t.name == name)).map(|t| t.role)
+    } else {
+        s.store.user(&name).ok().flatten().map(|u| u.role)
+    }
+    .unwrap_or_default();
+    let weekday = now.weekday();
     let data = json!({
         "request": {"id": a.id, "kind": a.kind, "name": a.name, "version": a.version, "severity": a.severity,
                     "params": a.params, "purpose": a.purpose, "requester": a.requester, "via": a.via},
-        "item": {"version_requested": a.version, "version_current": current, "sha256": sha,
-                 "content": content.chars().take(20_000).collect::<String>()},
+        "request_time": {"local": now.format("%Y-%m-%d %H:%M").to_string(), "date": now.format("%Y-%m-%d").to_string(),
+                         "weekday": weekday.to_string(), "local_hour": now.hour(),
+                         "weekend": matches!(weekday, chrono::Weekday::Sat | chrono::Weekday::Sun),
+                         "timezone": timezone_name(&now)},
+        "requester": {"name": name, "kind": kind, "role": role},
+        "item": {"kind": a.kind, "name": a.name, "severity": a.severity, "version_requested": a.version,
+                 "version_current": current, "sha256": sha, "content": content.chars().take(20_000).collect::<String>()},
         "review": review,
         "targets": targets,
         "recent_runs": runs,
         "recent_incidents": incidents,
     });
-    let checks = ["request", "item_version_sha", "review", "target_hosts", "recent_runs", "recent_incidents"];
+    let checks = [
+        "request",
+        "request_time",
+        "requester",
+        "item_version_sha",
+        "review",
+        "target_hosts",
+        "recent_runs",
+        "recent_incidents",
+    ];
     (data, checks.iter().map(|c| c.to_string()).collect())
 }
+
+/// Every fact the AI is given, as paths into the facts (`[]` marks a list). Policy examples may only
+/// rely on these (a test checks the AI approver page's examples, web/src/features/settings/core/approvalPolicyExamples.json, against them).
+pub const FACT_KEYS: &[&str] = &[
+    "request.severity",
+    "request.params",
+    "request.purpose",
+    "request_time.local",
+    "request_time.date",
+    "request_time.weekday",
+    "request_time.local_hour",
+    "request_time.weekend",
+    "request_time.timezone",
+    "requester.name",
+    "requester.kind",
+    "requester.role",
+    "item.kind",
+    "item.name",
+    "item.severity",
+    "item.version_requested",
+    "item.version_current",
+    "review",
+    "targets[].hostname",
+    "targets[].group",
+    "targets[].tags",
+    "targets[].state",
+    "targets[].os",
+    "recent_runs[].status",
+    "recent_runs[].same_target",
+    "recent_incidents[].severity",
+    "recent_incidents[].state",
+    "recent_incidents[].title",
+];
 
 /// The run's system prompt: base + approve_work + site_policy + the approval policy (the
 /// `task:approve_work` overlay), composed like every work prompt; and that policy's version.
@@ -797,6 +872,8 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         "status": {"queue_depth": depth(), "queue_capacity": QUEUE, "consumer": task,
                     "ai_enabled": crate::ai::profiles::ai_enabled(s)},
         "recent": recent,
+        // The facts the AI is given, for the policy examples and anyone writing a policy.
+        "fact_keys": FACT_KEYS,
         "can_edit": p.has(PERM),
     }))
 }
@@ -805,7 +882,6 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
 pub struct ConfigBody {
     pub enabled: Option<bool>,
     pub token: Option<String>,
-    pub timeout_min: Option<i64>,
 }
 
 /// `PUT /api/ai-approver`: each changed setting is audited old -> new by the store.
@@ -818,12 +894,6 @@ pub fn put(s: &State, p: &Principal, b: &ConfigBody) -> ApiResult<Value> {
             return Err(err(StatusCode::BAD_REQUEST, format!("no live MCP token {t}")));
         }
         writes.push((K_TOKEN, t));
-    }
-    if let Some(m) = b.timeout_min {
-        if !(1..=1440).contains(&m) {
-            return Err(err(StatusCode::BAD_REQUEST, "timeout: 1 to 1440 minutes"));
-        }
-        writes.push((K_TIMEOUT, m.to_string()));
     }
     if let Some(on) = b.enabled {
         let token = b.token.clone().unwrap_or_else(|| config(s).token);
@@ -845,6 +915,15 @@ pub fn routes() -> Router<Arc<State>> {
             get(|AxState(s): S, a: Auth| async move { view(&s, &(&a).into()).map(Json) }).put(
                 |AxState(s): S, a: Auth, Json(b): Json<ConfigBody>| async move { put(&s, &(&a).into(), &b).map(Json) },
             ),
+        )
+        .route(
+            // Who the AI approver is (no settings): screens use it to point at the AI approver page.
+            "/api/ai-approver/who",
+            get(|AxState(s): S, a: Auth| async move {
+                Principal::from(&a).need("view")?;
+                let c = config(&s);
+                Ok::<_, crate::api::ApiError>(Json(json!({"enabled": c.enabled, "token": c.token})))
+            }),
         )
         .route(
             "/api/ai-approver/decisions",
@@ -920,8 +999,7 @@ mod tests {
         // The approval line passes past the AI approver to its upline, kim.
         s.store.create_user("kim", "x", "admin", 0).unwrap();
         s.store.set_approvers("mcp:boss_ai", &["kim".to_string()], "boss", 1).unwrap();
-        put(&s, &admin(&s), &ConfigBody { enabled: Some(true), token: Some("boss_ai".into()), timeout_min: Some(10) })
-            .unwrap();
+        put(&s, &admin(&s), &ConfigBody { enabled: Some(true), token: Some("boss_ai".into()) }).unwrap();
         s
     }
 
@@ -991,16 +1069,11 @@ mod tests {
         let _ = handle(&s, &off).await;
         assert!(state(&s, &off).1.starts_with("ai disabled"), "{:?}", state(&s, &off));
         assert_eq!(people(&off), vec!["kim".to_string()]);
-        // Timeout: the sweep escalates what waited too long.
+        // Timeout is the approval system's, the same for every approver: it passes the step on.
         let late = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
-        s.store
-            .db
-            .lock()
-            .unwrap()
-            .execute("UPDATE ai_approval SET created_ms=1 WHERE approval_id=?1", [&late])
-            .unwrap();
-        sweep(&s);
-        assert!(state(&s, &late).1.contains("no decision within 10 min"));
+        s.store.db.lock().unwrap().execute("UPDATE approval SET created_ms=1 WHERE id=?1", [&late]).unwrap();
+        assert_eq!(crate::approvers::sweep_step_timeouts(&s, now_ms()), 1);
+        assert!(state(&s, &late).1.contains("no decision within 60 min"), "{:?}", state(&s, &late));
         assert_eq!(people(&late), vec!["kim".to_string()]);
         // Never its own request.
         let own = request(&s, "mcp:boss_ai", "warning", &["mcp:boss_ai"]);
@@ -1088,9 +1161,9 @@ mod tests {
         token(&s, "boss_ai", "ai-supervisor");
         let viewer = Principal::for_test(&s, "v", "viewer", false);
         assert!(view(&s, &viewer).is_err());
-        let b = ConfigBody { enabled: Some(true), token: None, timeout_min: None };
+        let b = ConfigBody { enabled: Some(true), token: None };
         assert_eq!(put(&s, &admin(&s), &b).unwrap_err().0, StatusCode::BAD_REQUEST, "a token first");
-        let b = ConfigBody { enabled: Some(true), token: Some("mcp:boss_ai".into()), timeout_min: Some(5) };
+        let b = ConfigBody { enabled: Some(true), token: Some("mcp:boss_ai".into()) };
         let v = put(&s, &admin(&s), &b).unwrap();
         assert_eq!(v["config"]["token"], "boss_ai");
         let t = v["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "boss_ai").unwrap().clone();
@@ -1102,10 +1175,7 @@ mod tests {
         };
         assert!(rows.contains(&("ai_approver.run_as".into(), None, Some("boss_ai".into()))), "{rows:?}");
         assert!(rows.contains(&("ai_approver.enabled".into(), None, Some("true".into()))), "{rows:?}");
-        assert!(rows.contains(&("ai_approver.timeout_min".into(), None, Some("5".into()))), "{rows:?}");
-        assert!(
-            put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("nope".into()), timeout_min: None }).is_err()
-        );
+        assert!(put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("nope".into()) }).is_err());
     }
 
     const POLICY: &str =
@@ -1132,10 +1202,8 @@ mod tests {
         assert!(system_prompt(&s).0.contains("defer every request"));
         // The facts it is given are its checks; the request text stays data.
         let (data, checks) = facts(&s, &a);
-        assert_eq!(
-            checks,
-            vec!["request", "item_version_sha", "review", "target_hosts", "recent_runs", "recent_incidents"]
-        );
+        assert_eq!(checks.len(), 8);
+        assert!(data["request_time"]["weekday"].is_string() && data["requester"]["role"] == "ai-operator", "{data}");
         assert!(data["item"]["sha256"].as_str().is_some() && data["recent_runs"].is_array());
     }
 
@@ -1175,7 +1243,7 @@ mod tests {
             assert!(
                 !row["prompt_sha"].as_str().unwrap().is_empty() && row["trace"].as_str().unwrap().contains(id.as_str())
             );
-            assert_eq!(row["checks"].as_array().unwrap().len(), 6);
+            assert_eq!(row["checks"].as_array().unwrap().len(), 8);
             assert!(row["reason"].as_str().unwrap().len() > 5);
         }
         // The run outcome is linked when the run finishes (no polling).
@@ -1246,5 +1314,40 @@ mod tests {
             crate::ai::prompt_store::put_overlay(&s, &viewer, POLICY_SCOPE, "x", "").is_err(),
             "people with settings.manage only"
         );
+    }
+
+    /// Every policy example on the AI approver page uses only facts the AI is given, and every
+    /// listed fact is in the facts.
+    #[tokio::test]
+    async fn policy_examples_use_only_facts_the_ai_gets() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        let raw = include_str!("../../../web/src/features/settings/core/approvalPolicyExamples.json");
+        let v: Value = serde_json::from_str(raw).unwrap();
+        let examples = v["examples"].as_array().unwrap();
+        assert!(examples.len() >= 25, "{}", examples.len());
+        for e in examples {
+            for f in e["facts"].as_array().unwrap() {
+                assert!(FACT_KEYS.contains(&f.as_str().unwrap()), "example {}: unknown fact {f}", e["id"]);
+            }
+            assert!(!e["title"].as_str().unwrap().is_empty() && !e["text"].as_str().unwrap().is_empty());
+        }
+        let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"])).unwrap().unwrap();
+        let (data, _) = facts(&s, &a);
+        for key in FACT_KEYS {
+            let mut cur = &data;
+            for part in key.split('.') {
+                let (name, list) = match part.strip_suffix("[]") {
+                    Some(n) => (n, true),
+                    None => (part, false),
+                };
+                cur = &cur[name];
+                assert!(!cur.is_null(), "fact {key} is missing: {data}");
+                if list {
+                    assert!(cur.is_array(), "{key}");
+                    break; // the list may be empty here; its entries are built in facts_at
+                }
+            }
+        }
     }
 }

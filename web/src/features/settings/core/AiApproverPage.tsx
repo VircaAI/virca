@@ -13,6 +13,7 @@ import { Switch } from "../../../components/ui/Switch";
 import { TabContent, Tabs } from "../../../components/ui/Tabs";
 import { useToast } from "../../../components/ui/Toast";
 import { OverlayEditor } from "../../ai-harness/AiHarnessPage";
+import { PolicyExamples } from "./PolicyExamples";
 import { when } from "../../../lib/format";
 import type { SettingsSubPageProps } from "../SettingsLayout";
 
@@ -24,7 +25,7 @@ interface TokenFacts {
 }
 
 export interface AiApproverResponse {
-  config: { enabled: boolean; token: string; timeout_min: number };
+  config: { enabled: boolean; token: string };
   policy: { scope: string; version: number; content: string; by: string; ms: number };
   tokens: TokenFacts[];
   status: {
@@ -47,15 +48,15 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   const toast = useToast();
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<AiApproverResponse>("/api/ai-approver"), refetchInterval: 15_000 });
   const [token, setToken] = useState("");
-  const [timeout, setTimeoutMin] = useState("10");
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState("settings");
+  // `#settings/aiapprover?tab=history` opens the Decision history (links from the inbox).
+  const [tab, setTab] = useState(() => (window.location.hash.includes("tab=history") ? "history" : "settings"));
+  const [insert, setInsert] = useState<{ text: string; mode: "cursor" | "append"; n: number } | null>(null);
   const [error, setError] = useState("");
   const c = q.data?.config;
   useEffect(() => {
     if (!c) return;
     setToken(c.token);
-    setTimeoutMin(String(c.timeout_min));
   }, [c]);
 
   async function save(body: Record<string, unknown>, done: string) {
@@ -91,8 +92,9 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
               decides its own request. It decides by the Approval policy below (and the site policy), with one AI call on
               a VPILOT (prompt approve_work, route approval), and quotes the policy line it relied on; with no policy, or
               when the policy does not clearly cover a request, it defers. Above its decide_max, when it defers or fails,
-              when AI is off and after the timeout, the step passes on to the token's upper approver (or the default
-              approvers), as the approval line does. Only people change the policy.
+              or when AI is off, the step passes on to the token's upper approver (or the default approvers), as the
+              approval line does; a step that waits too long is passed on by the approval line's step timeout (set in
+              Approval lines), like anyone's. Only people change the policy.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -116,10 +118,6 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
                 </p>
               )}
             </div>
-            <div>
-              <Label htmlFor="aa-timeout">Escalate after (minutes)</Label>
-              <Input id="aa-timeout" type="number" min={1} max={1440} value={timeout} disabled={!d.can_edit} onChange={(e) => setTimeoutMin(e.target.value)} />
-            </div>
           </div>
           <p className="m-0 text-xs text-[var(--text-muted)]" data-testid="aa-where">
             It acts on the approval steps where the approval line names this token, for example as the upper approver of an
@@ -129,19 +127,23 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
           <FieldError message={error} />
           {d.can_edit && (
             <Button variant="primary" disabled={busy} onClick={() => void save({
-              token, timeout_min: Number(timeout),
+              token,
             }, "AI approver saved.")}>Save</Button>
           )}
         </CardBody>
       </Card>
 
-      <OverlayEditor
-        scope={d.policy.scope}
-        title="Approval policy"
-        label="Approval policy (plain language: what may be approved, what never, what to defer)"
-        canEdit={d.can_edit}
-        onSaved={() => void q.refetch()}
-      />
+      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_30rem]">
+        <OverlayEditor
+          scope={d.policy.scope}
+          title="Approval policy"
+          label="Approval policy (plain language: what may be approved, what never, what to defer)"
+          canEdit={d.can_edit}
+          onSaved={() => void q.refetch()}
+          insert={insert}
+        />
+        <PolicyExamples canEdit={d.can_edit} onInsert={(text, mode) => setInsert((p) => ({ text, mode, n: (p?.n ?? 0) + 1 }))} />
+      </div>
 
       <Card>
         <CardHeader><CardTitle>Status</CardTitle></CardHeader>

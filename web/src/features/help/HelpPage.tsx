@@ -754,6 +754,12 @@ function AskHelpView() {
           <code className="font-mono">when: {"{}"}</code> rule without <code className="font-mono">continue: true</code>) is a
           warning.
         </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Step timeout</h3>
+        <p className="m-0">
+          In Settings → Approval lines, "Pass a step on after" (default 60 minutes, 0 = never) applies to every approval
+          step, for people and AI tokens alike: a step that waits longer passes to its approvers' upper approver, or the
+          default approvers, and the request records why. With nobody to pass it to, it stays and approval.stuck is sent.
+        </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
           Settings → AI → AI approver lets an MCP token decide the run approvals the approval line routes to it (for example
@@ -762,7 +768,8 @@ function AskHelpView() {
           "Approve log cleanup on web-* hosts. Never approve restarts on prod-* during office hours. Defer anything on
           databases."), kept with history, diff and revert, and quotes the line it relied on; without a policy, or when the
           policy does not cover a request, it defers. Above its decide_max, when it defers or fails, when AI is off and after
-          the timeout, the step passes on to its upper approver, as the approval line does. The Decision history tab shows what it
+          the step passes on to its upper approver, as the approval line does (a step that waits too long is passed on by the
+          step timeout, like anyone's). The policy editor has a gallery of examples to copy or insert. The Decision history tab shows what it
           decided, the policy line and version, the run's outcome and people's follow-up, and lets you flag a decision; only
           people change the policy.
         </p>

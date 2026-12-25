@@ -864,3 +864,182 @@ mod tests {
         s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == name).unwrap().id
     }
 }
+
+// ---- step timeout: pass a step on ---------------------------------------------------------------------
+
+/// How long a run approval step may wait for a decision before it is passed on (0: never).
+pub const STEP_TIMEOUT_KEY: &str = "approval.step.timeout.min";
+pub const STEP_TIMEOUT_DEFAULT: i64 = 60;
+
+pub fn step_timeout_min(s: &State) -> i64 {
+    s.store.setting(STEP_TIMEOUT_KEY).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(STEP_TIMEOUT_DEFAULT)
+}
+
+/// Passes the current step of run approval `id` on from `from` (some of its assignees), the way the
+/// approval line moves past an approver: to each one's upper approver (the next who can decide the
+/// severity) or, without one, the default approvers. Other assignees keep the step. Returns the new
+/// assignees, or an empty list when there is nobody to pass it to (the step is then left as it is).
+pub fn pass_on(s: &State, id: &str, from: &[String], reason: &str, actor: &str) -> anyhow::Result<Vec<String>> {
+    let Some(a) = s.store.approval(id)? else { return Ok(vec![]) };
+    if a.status != "pending" {
+        return Ok(vec![]);
+    }
+    let sev = Severity::parse(&a.severity).unwrap_or_default();
+    let mut to: Vec<String> = a.assignees.iter().filter(|x| !from.contains(x)).cloned().collect();
+    let kept = to.len();
+    for f in from {
+        for p in assign_for(s, f, sev, Decision::Run).0 {
+            if !from.contains(&p) && p != a.requester && !to.contains(&p) {
+                to.push(p);
+            }
+        }
+    }
+    if to.len() == kept && kept == 0 {
+        return Ok(vec![]);
+    }
+    let now = now_ms();
+    let mut stages = a.stages.clone();
+    if let Some(st) = stages.get_mut(a.stage) {
+        st.assignees = to.clone();
+        st.why = format!("passed on: {reason}");
+        st.assigned_ms = now;
+    }
+    s.store.set_stages(id, &stages, a.stage, &to)?;
+    s.store.audit(actor, "approval.pass_on", id, &format!("{reason}: {} -> {}", from.join(", "), to.join(", ")), now);
+    crate::ai_approver::on_passed(s, id, from, reason);
+    crate::chat::approval_changed(s, id, Some(&format!("Passed on ({reason}) to {}", to.join(" or "))));
+    crate::notify::approval_event(s, id);
+    Ok(to)
+}
+
+/// When the current step began waiting for its assignees.
+fn step_since(a: &Approval) -> i64 {
+    let st = a.stages.get(a.stage);
+    match st.map(|s| s.assigned_ms).filter(|m| *m > 0) {
+        Some(m) => m,
+        None if a.stage > 0 => {
+            a.stages.get(a.stage - 1).map(|p| p.decided_ms).filter(|m| *m > 0).unwrap_or(a.created_ms)
+        }
+        None => a.created_ms,
+    }
+}
+
+/// Passes on every pending run approval step that waited longer than the step timeout. A step with
+/// nobody to pass to stays, and `approval.stuck` is notified once per step.
+pub fn sweep_step_timeouts(s: &State, now: i64) -> usize {
+    let min = step_timeout_min(s);
+    if min <= 0 {
+        return 0;
+    }
+    let mut n = 0;
+    for a in s.store.approvals(true, 5000).unwrap_or_default() {
+        if a.status != "pending" || now - step_since(&a) <= min * 60_000 {
+            continue;
+        }
+        let reason = format!("no decision within {min} min");
+        match pass_on(s, &a.id, &a.assignees, &reason, "system") {
+            Ok(to) if !to.is_empty() => n += 1,
+            _ => {
+                // Nobody above: keep the step, warn once (the key folds repeats).
+                crate::notify::emit(
+                    s,
+                    crate::notify::Event {
+                        kind: "approval.stuck".into(),
+                        title: format!(
+                            "Approval {} waits for {} with nobody to pass it to",
+                            a.id,
+                            a.assignees.join(", ")
+                        ),
+                        text: reason.clone(),
+                        link: format!("approvals/{}", a.id),
+                        key: format!("approval.stuck:{}:{}", a.id, a.stage),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
+    n
+}
+
+/// Checks step timeouts every minute, supervised (restarted when it ends or panics).
+pub fn spawn_step_timeouts(s: std::sync::Arc<State>) {
+    crate::incidents::health::supervise("approval_timeout", move || {
+        let s = s.clone();
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let t0 = now_ms();
+                let n = sweep_step_timeouts(&s, t0);
+                crate::incidents::health::record("approval_timeout", t0, (now_ms() - t0).max(0) as u64, n as u64, None);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod step_timeout_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pending(s: &State, assignees: &[&str]) -> String {
+        let id = s
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind: "book",
+                    name: "fix_disk",
+                    version: 1,
+                    host: "",
+                    params: &json!({}),
+                    severity: "warning",
+                    requester: "mcp:ops_ai",
+                    via: "mcp",
+                    deps: &json!({}),
+                    purpose: "",
+                },
+                1,
+            )
+            .unwrap();
+        let who: Vec<String> = assignees.iter().map(|x| x.to_string()).collect();
+        let st = vec![crate::lines::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        s.store.set_stages(&id, &st, 0, &who).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_timed_out_step_passes_to_the_upline_for_people_and_tokens_alike_or_stays_and_warns() {
+        let s = State::for_test();
+        s.store.create_user("lee", "x", "supervisor", 0).unwrap();
+        s.store.create_user("kim", "x", "admin", 0).unwrap();
+        s.store.set_approvers("lee", &["kim".to_string()], "boss", 1).unwrap();
+        let id = pending(&s, &["lee"]);
+        assert_eq!(step_timeout_min(&s), STEP_TIMEOUT_DEFAULT);
+        let now = now_ms();
+        // Not yet: started just now.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE approval SET created_ms=?2 WHERE id=?1", rusqlite::params![id, now])
+            .unwrap();
+        assert_eq!(sweep_step_timeouts(&s, now), 0);
+        // Waited longer than the timeout: passed on to lee's upline, recorded as passed on by timeout.
+        assert_eq!(sweep_step_timeouts(&s, now + 61 * 60_000), 1);
+        let a = s.store.approval(&id).unwrap().unwrap();
+        assert_eq!(a.assignees, vec!["kim".to_string()]);
+        assert!(a.stages[0].why.contains("no decision within 60 min"), "{:?}", a.stages[0]);
+        let audit = s.store.audit_recent(10).unwrap();
+        assert!(audit.iter().any(|e| e.action == "approval.pass_on" && e.detail.contains("lee -> kim")), "{audit:?}");
+        // The timer restarts for the new assignee.
+        assert_eq!(sweep_step_timeouts(&s, now + 62 * 60_000), 0);
+        // Off.
+        s.store.set_setting(STEP_TIMEOUT_KEY, "0", "boss", 1).unwrap();
+        assert_eq!(sweep_step_timeouts(&s, now + 10_000 * 60_000), 0);
+        s.store.set_setting(STEP_TIMEOUT_KEY, "60", "boss", 1).unwrap();
+        // Nobody above (an admin with no upline, no default approvers but itself): the step stays.
+        let stuck = pending(&s, &["kim"]);
+        sweep_step_timeouts(&s, now_ms() + 61 * 60_000);
+        assert_eq!(s.store.approval(&stuck).unwrap().unwrap().assignees, vec!["kim".to_string()]);
+    }
+}
