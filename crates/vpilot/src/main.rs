@@ -10,7 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const VERSION_LINE: &str = env!("VPILOT_VERSION_LINE");
 
 #[derive(Parser)]
-#[command(name = "vpilot", version, about = "VPILOT - VIRCA's AI runner")]
+#[command(name = "vpilot", version, about = "VPILOT - runs VIRCA's AI work")]
 struct Cli {
     /// Config file. Default: $VPILOT_HOME/conf/vpilot.conf
     #[arg(short = 'c', long = "config")]

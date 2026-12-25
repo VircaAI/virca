@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! VPILOT: VIRCA's AI runner (Ask, incident handling, AI schedules, Web AI chat).
+//! VPILOT: runs VIRCA's AI work (Ask, incident handling, AI schedules, Web AI chat).
 //!
 //! The boundary this crate keeps (see the VPILOT plan, M0):
 //! - **To VSERV only over MCP.** Every read and action goes through [`mcp::McpClient`] with the run

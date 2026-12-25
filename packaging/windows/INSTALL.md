@@ -6,7 +6,7 @@ This guide covers how to start VIRCA with `bin\virca.ps1`, where every file goes
 
 | Package | Program | What it is |
 |---|---|---|
-| `virca-vserv-<ver>-windows-amd64.zip` | `vserv.exe`, `vpilot.exe` | VIRCA server: Web UI, API, MCP, database; VPILOT, the AI runner, in the same folder |
+| `virca-vserv-<ver>-windows-amd64.zip` | `vserv.exe`, `vpilot.exe` | VIRCA server: Web UI, API, MCP, database; VPILOT, in the same folder |
 | `virca-vgent-<ver>-windows-amd64.zip` | `vgent.exe` | VGENT: runs approved functions on the host it is installed on |
 
 Packages are for 64-bit x86 Windows (Windows 10 / Server 2016 and later). Windows on ARM is not packaged yet.
@@ -92,7 +92,7 @@ It does **not** start VIRCA after a reboot or sign-out, or again after a crash. 
 
 ```
 C:\virca\vserv\               home (where you unpacked it)
-  bin\vserv.exe, bin\vpilot.exe, bin\virca.ps1   vpilot: VPILOT, the AI runner (started and stopped with vserv)
+  bin\vserv.exe, bin\vpilot.exe, bin\virca.ps1   vpilot: VPILOT, runs AI work (started and stopped with vserv)
   conf\vpilot.conf            VPILOT settings, created on first start (pilot API address, secret)
   pilot-data\pilot.db         VPILOT's own SQLite database (AI settings and keys, usage, traces), apart from data\
   README.txt

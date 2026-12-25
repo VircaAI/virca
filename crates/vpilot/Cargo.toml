@@ -1,6 +1,6 @@
 [package]
 name = "vpilot"
-description = "VPILOT: VIRCA's AI runner. Talks to VSERV only over MCP; VSERV calls it through the pilot API"
+description = "VPILOT: runs VIRCA's AI work. Talks to VSERV only over MCP; VSERV calls it through the pilot API"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

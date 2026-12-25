@@ -63,7 +63,7 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   install -m 0755 "$bin" "$d/bin/$prog"
-  # VPILOT (the AI runner) ships in the vserv package and runs from the same home.
+  # VPILOT ships in the vserv package and runs from the same home.
   if [ "$prog" = vserv ]; then
     [ -x "$ROOT/target/linux/$arch/vpilot" ] || { echo "missing $ROOT/target/linux/$arch/vpilot" >&2; exit 1; }
     install -m 0755 "$ROOT/target/linux/$arch/vpilot" "$d/bin/vpilot"

@@ -125,7 +125,7 @@ Read the language guide in [ActionBook](docs/actionbook.md). The built-in [libra
 |---|---|---|---|
 | VIRCA Action Server (VSERV) | `vserv` | One server or VM | Registers, reviews, approves, deploys, and runs; serves Web UI, REST, MCP, and Slack |
 | VIRCA Action Agent (VGENT) | `vgent` | Every managed host | Runs approved functions and ActionBooks; performs read-only inspection |
-| VPILOT (AI runner) | `vpilot` | Ships in the vserv package, next to VSERV | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Its own console (AI settings, run traces) opens through VSERV at `/pilot/` |
+| VPILOT | `vpilot` | Ships in the vserv package, next to VSERV | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Its own console (AI settings, run traces) opens through VSERV at `/pilot/` |
 
 ```mermaid
 flowchart LR

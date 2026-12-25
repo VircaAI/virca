@@ -4,7 +4,7 @@
 # Installs a release from its archives the way the README.txt says and checks that it runs, on the
 # platform itself (needs curl and python3):
 #   - unpacks the vserv and vgent archives of <platform> into a new directory (the vserv archive also
-#     carries vpilot, the AI runner, which bin/virca.sh starts with vserv);
+#     carries vpilot, which bin/virca.sh starts with vserv);
 #   - `version` names the program, version, platform and source line (VSERV_SOURCE_URL /
 #     VSERV_SOURCE_REV, as for the build), vserv embeds the Web UI, and on macOS the ad-hoc code
 #     signature is intact;

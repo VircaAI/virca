@@ -120,7 +120,11 @@ describe("Health", () => {
     const fetch = answer({
       "/api/health": health({ state: "expiring", subject: "VIRCA vpilot", fingerprint: "abcd", not_after_ms: Date.now() + 5 * 86_400_000, days_left: 5 }),
       "/api/profiles": { profiles: [{ name: "fast", provider: "openai", model: "m-mini" }] },
-      "/api/pilot/nodes": { nodes: [{ index: 0, addr: "127.0.0.1:7802" }, { index: 1, addr: "10.0.0.5:7802" }] },
+      "/pilot/_nodes": { nodes: [
+        { index: 0, name: "local", addr: "127.0.0.1:7802", enabled: true },
+        { index: 1, name: "second", addr: "10.0.0.5:7802", enabled: true },
+        { index: null, name: "spare", addr: "10.0.0.9:7802", enabled: false },
+      ] },
       "/pilot/0/healthz": { ok: true, version: "0.1.0", running: 1, max_running: 8 },
       "/pilot/1/healthz": Response.json({ error: "VPILOT 10.0.0.5:7802 did not answer" }, { status: 502 }),
       "/api/settings/test": { provider: "openai", model: "m-mini", latency_ms: 42 },
@@ -130,6 +134,8 @@ describe("Health", () => {
     expect(screen.getByText(/VSERV does not answer at http:\/\/127\.0\.0\.1:7801\/api\/health/)).toBeInTheDocument();
     expect(screen.getByText("2.0 MiB")).toBeInTheDocument();
     expect(await screen.findByText("VPILOT 10.0.0.5:7802 did not answer")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /second #1/ })).toBeInTheDocument();
+    expect(screen.getByText("spare")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Test fast" }));
     expect(await screen.findByText("openai / m-mini · 42 ms")).toBeInTheDocument();
     const call = fetch.mock.calls.find((c) => String(c[0]) === "/api/settings/test")!;

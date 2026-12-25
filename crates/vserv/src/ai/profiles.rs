@@ -20,7 +20,7 @@ use crate::registry::State;
 
 /// The one "no key" reason, everywhere AI is refused for it.
 pub const AI_NOT_CONFIGURED: &str = "ai not configured: an admin sets the LLM API key in VPILOT console -> AI settings";
-/// The one "an admin turned AI off" reason, checked before anything contacts an VPILOT.
+/// The one "an admin turned AI off" reason, checked before anything contacts a VPILOT.
 pub const AI_DISABLED: &str = "ai disabled: AI is turned off in VIRCA (Settings → VPILOTs)";
 /// VSERV's setting for the one AI switch (default on).
 pub const AI_ENABLED_KEY: &str = "ai.enabled";

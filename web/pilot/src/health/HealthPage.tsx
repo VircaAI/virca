@@ -48,9 +48,10 @@ function Nodes() {
   const nodes = useQuery({
     queryKey: ["pilot", "health-nodes"],
     queryFn: async () => {
-      const list = await vservGet<{ nodes: { index: number; addr: string }[] }>("/api/pilot/nodes");
+      const list = await vservGet<{ nodes: { index: number | null; name: string; addr: string; enabled: boolean }[] }>("/pilot/_nodes");
       return Promise.all(
         list.nodes.map(async (n) => {
+          if (n.index === null) return { ...n, ok: false, error: n.enabled ? "not in use" : "disabled" };
           try {
             const res = await fetch(`${vservRoot()}pilot/${n.index}/healthz`, { credentials: "same-origin" });
             const body = (await res.json()) as { ok?: boolean; version?: string; running?: number; max_running?: number; error?: string };
@@ -72,10 +73,18 @@ function Nodes() {
           <thead><tr><th>VPILOT</th><th>Address</th><th>State</th><th>Version</th><th>Runs</th></tr></thead>
           <tbody>
             {nodes.data.map((n) => (
-              <tr key={n.index}>
-                <td><a href={nodeHref(n.index) + "#health"} className="text-[var(--accent)] hover:underline">#{n.index}{n.index === nodeIndex() ? " (this)" : ""}</a></td>
+              <tr key={n.name}>
+                <td>
+                  {n.index === null ? (
+                    <span>{n.name}</span>
+                  ) : (
+                    <a href={nodeHref(n.index) + "#health"} className="text-[var(--accent)] hover:underline">
+                      {n.name} <span className="text-[var(--ink-3)]">#{n.index}</span>{n.index === nodeIndex() ? " (this)" : ""}
+                    </a>
+                  )}
+                </td>
                 <td className="font-mono text-xs">{n.addr}</td>
-                <td><Badge tone={n.ok ? "ok" : "danger"}>{n.ok ? "answering" : n.error || "not answering"}</Badge></td>
+                <td><Badge tone={n.ok ? "ok" : n.index === null ? "neutral" : "danger"}>{n.ok ? "answering" : n.error || "not answering"}</Badge></td>
                 <td>{"version" in n ? n.version : "-"}</td>
                 <td>{"running" in n && n.running !== undefined ? `${n.running} / ${n.max_running}` : "-"}</td>
               </tr>

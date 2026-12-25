@@ -80,7 +80,7 @@ const HELP_SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [str
   [
     "Use",
     [
-      ["ask", "Ask and the AI runner"],
+      ["ask", "Ask and VPILOT"],
       ["vgent", "VGENT on hosts: runs and settings"],
     ],
   ],
@@ -633,12 +633,12 @@ function HowItWorksView() {
 function AskHelpView() {
   return (
     <>
-      <HelpHeader title="Ask and the AI runner" />
+      <HelpHeader title="Ask and VPILOT" />
       <div className="virca-stack text-xs text-[var(--text-secondary)]">
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Overview</h3>
         <p className="m-0">
           Ask takes requests from outside VIRCA (Slack <code className="font-mono">/virca ask</code>, webhooks, or the
-          Ask page) and lets an AI handle them with the requester's permissions. VPILOT, the AI runner that ships
+          Ask page) and lets an AI handle them with the requester's permissions. VPILOT, which ships
           with VSERV, calls the AI API of the profile routed for Ask requests (VPILOT console → AI settings) and acts through
           VSERV's MCP with a token issued for that request; without a profile, new requests are refused with
           "ai not configured", and without a running VPILOT with "ai unavailable".
@@ -672,10 +672,11 @@ function AskHelpView() {
           set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
           more capacity or as a spare. A conversation (a chat thread, an Ask, an incident's AI session) stays on the VPILOT
           that started it; only when that one is off or down does it move to another, carrying what VIRCA knows of it, and a
-          moved chat says so. The page shows each VPILOT's sticky sessions. The first runner, <code className="font-mono">local</code>, comes from this home's
-          VPILOT. The AI switch at the top of the same page turns all AI off at once: Asks, AI schedules, incident AI actions,
-          AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the editors are refused without
-          contacting any runner until it is turned on again.
+          moved chat says so. The page shows each VPILOT's sticky sessions. The first VPILOT, <code className="font-mono">local</code>, comes from this home's
+          VPILOT. The AI (LLM) switch at the top of the same page turns off the LLM calls VIRCA makes itself: Asks, AI schedules,
+          incident AI actions, AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the
+          editors are refused without contacting any VPILOT until it is turned on again. MCP stays on: AI clients with an MCP
+          token keep working under their token's role; revoke or disable tokens on the MCP page to stop them.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where AI settings live: the VPILOT console</h3>
         <p className="m-0">

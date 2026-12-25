@@ -15,7 +15,7 @@ pub const DEFAULT_PORT: u16 = 7802;
 
 const CONF_TEMPLATE: &str = r#"# ==================================================
 # VPILOT settings (vpilot.conf)
-# VPILOT is VIRCA's AI runner. VSERV sends it AI work over the pilot API (gRPC, below);
+# VPILOT runs VIRCA's AI work. VSERV sends it AI work over the pilot API (gRPC, below);
 # VPILOT acts only through VSERV's MCP endpoint with the token VSERV issued for that work.
 # Edit, then restart: bin/virca.sh restart
 # ==================================================

@@ -82,7 +82,7 @@ mkdir -p ~/virca && mkdir ~/virca/vserv ~/virca/vgent && cd ~/virca &&
 
 ```
 vserv/                        VSERV_HOME (where you unpacked it, e.g. ~/virca/vserv)
-  bin/vserv, bin/vpilot, bin/virca.sh   vpilot: VPILOT, the AI runner (started and stopped with vserv)
+  bin/vserv, bin/vpilot, bin/virca.sh   vpilot: VPILOT, runs AI work (started and stopped with vserv)
   README.txt
   doc/                        INSTALL.md, LICENSE, COMMERCIAL.md, NOTICE, LICENSES/, VERSION
   conf/vserv.conf             created with defaults on first start (main settings, with comments)

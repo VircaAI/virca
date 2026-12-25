@@ -15,7 +15,7 @@ flowchart LR
     CORE["Review · Approval · Deploy · Runs<br/>Schedules · Flows · Incidents · Notifications"]
     DB[("SQLite (main, incidents, runlog)<br/>+ Parquet run logs")]
   end
-  subgraph PILOT["VPILOT (AI runner, same package)"]
+  subgraph PILOT["VPILOT (same package)"]
     RUN["Asks · AI schedules · incident AI<br/>Web AI chat · ai_ask"]
     PDB[("pilot.db: AI settings, keys,<br/>usage, traces, conversations")]
   end

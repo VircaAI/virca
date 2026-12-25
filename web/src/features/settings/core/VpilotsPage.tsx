@@ -179,14 +179,19 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>AI</CardTitle>
+            <CardTitle>AI (LLM)</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-              The one switch for all AI in VIRCA. Off: Ask requests, AI schedules, incident AI actions, AI chat, ai_ask in
-              ActionBooks and ActionFlows and the editors' Ask AI are refused at once, without contacting any VPILOT.
+              Turns off the LLM calls VIRCA makes itself through a VPILOT: Ask requests, AI schedules, incident AI actions,
+              AI chat, ai_ask in ActionBooks and ActionFlows, and the editors' Ask AI. None of them contacts a VPILOT while it
+              is off.
+            </p>
+            <p className="mt-1.5 mb-0 text-xs text-[var(--text-muted)]">
+              MCP stays on: AI clients with an MCP token (for example Claude Desktop) keep working under their token's role.
+              Revoke or disable tokens on the <a className="font-medium underline" href="#mcp">MCP</a> page to stop them.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Badge tone={on ? "ok" : "danger"}>{on ? "AI on" : "AI off"}</Badge>
+            <Badge tone={on ? "ok" : "danger"}>{on ? "AI (LLM) on" : "AI (LLM) off"}</Badge>
             {canManage && (
               <Button
                 variant={on ? "danger" : "primary"}
@@ -291,7 +296,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
         open={confirmOff}
         onOpenChange={setConfirmOff}
         title="Turn AI off?"
-        description="Every AI entry point is refused at once until AI is turned on again. A model call already running finishes; nothing new starts."
+        description="The LLM calls VIRCA makes itself (Ask, AI schedules, incident AI, AI chat, ai_ask, Ask AI) are refused until AI is turned on again. A model call already running finishes. MCP stays on for AI clients with a token."
         confirmLabel="Turn AI off"
         confirmVariant="danger"
         busy={busy}

@@ -80,7 +80,7 @@ describe("VPILOTs", () => {
 
   it("shows read-only state without vpilot.manage", async () => {
     mount(["ai.harness.view"], false);
-    expect(await screen.findByText("AI off")).toBeInTheDocument();
+    expect(await screen.findByText("AI (LLM) off")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Turn AI/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Add VPILOT/ })).toBeNull();
   });

@@ -377,7 +377,7 @@ STEP "classify" {
 }
 ```
 
-- The call goes **through VSERV to VPILOT** (the AI runner, which holds the keys), using the provider and model profiles configured in **VPILOT console → AI settings** (Anthropic, OpenAI-compatible or loopback, or Gemini). Books cannot pass arbitrary model IDs (`opts.model` is ignored), but can select an admin-configured `profile` or `tier` (`"fast"` by default).
+- The call goes **through VSERV to VPILOT** (which holds the keys), using the provider and model profiles configured in **VPILOT console → AI settings** (Anthropic, OpenAI-compatible or loopback, or Gemini). Books cannot pass arbitrary model IDs (`opts.model` is ignored), but can select an admin-configured `profile` or `tier` (`"fast"` by default).
 - Each run may make at most `llm.max_calls_per_run` calls. Every call is audited.
 - Any failure (no key, timeout, invalid JSON) fails the step; it never returns `null`.
 - **Never pass an AI answer into a function as an argument or a command.** Compare it against values you expect and branch, as above.

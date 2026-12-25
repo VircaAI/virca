@@ -65,7 +65,7 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 
 | Concept | What it is |
 |---|---|
-| **Ask** | A request from a person or system ("check why disk is full on web-03") arriving from the Web UI, Slack `/virca ask` or a webhook. An AI runner handles it with the requester's own permissions: the built-in runner inside VSERV, or an external runner with a temporary token owned by the requester. |
+| **Ask** | A request from a person or system ("check why disk is full on web-03") arriving from the Web UI, Slack `/virca ask` or a webhook. A VPILOT handles it with the requester's own permissions: the built-in runner inside VSERV, or an external runner with a temporary token owned by the requester. |
 | **Event → Alert → Incident** | Monitoring sends **events**; an **adapter** turns them into **alerts**; alerts with the same group key inside a time window form an **incident**. |
 | **Incident rule** | Says what to do with an incident: notify, run an ActionFlow, start an AI agent, or just record it. |
 | **Schedule** | Runs a book, flow, or AI Ask (as an MCP token, within its role's run ceiling) on a cron expression. |

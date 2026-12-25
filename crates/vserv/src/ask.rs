@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Ask: requests from outside (Slack `/virca ask`, webhooks, the Web UI) that an AI runner handles
+//! Ask: requests from outside (Slack `/virca ask`, webhooks, the Web UI) that a VPILOT handles
 //! for the person who asked.
 //!
 //! - Every request belongs to one VIRCA user; requests nobody can be matched to are refused.

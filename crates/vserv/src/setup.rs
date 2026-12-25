@@ -396,7 +396,7 @@ Then come back to this step."
             } else if chat_links == 0 {
                 "Each person links their Slack user: sign in as that person, Account -> Slack gives a code (10 minutes), then type `/virca link <code>` in Slack as a plain message - no backticks, quotes or formatting, and not in a thread, or Slack posts it as text instead of running the command. `/virca me` shows who they are. If notification rules still deliver only inside VIRCA, add Slack to them (Settings -> Notifications).".into()
             } else if !runner {
-                "Done. To also run `/virca ask` requests from Slack with an AI runner, see the optional `ask_runner` step.".into()
+                "Done. To also run `/virca ask` requests from Slack with AI, see the optional `ask_runner` step.".into()
             } else {
                 "Done.".into()
             },

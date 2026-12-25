@@ -22,7 +22,7 @@ function mount(permissions: string[], extra: (url: string) => Response | null = 
       return Response.json({ username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800 });
     }
     if (url === "/api/info") return Response.json({ node: "0 127.0.0.1:7802", version: "0.1.0", name: "ada", can_manage: true, running: 1, max_running: 8 });
-    if (url === "/api/pilot/nodes") return Response.json({ nodes: [{ index: 0, addr: "127.0.0.1:7802" }] });
+    if (url === "/pilot/_nodes") return Response.json({ nodes: [{ index: 0, name: "local", addr: "127.0.0.1:7802", enabled: true, reachable: true }] });
     if (url.startsWith("/api/admin/db")) return Response.json({ databases: [{ name: "pilot", file: "pilot.db", tables: [] }], page_max: 500, query_max_rows: 0, query_timeout_sec: 0 });
     return Response.json({ error: "not mocked" }, { status: 404 });
   });

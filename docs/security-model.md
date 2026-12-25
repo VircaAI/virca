@@ -45,7 +45,7 @@
 
 ## Data sent to an AI model provider
 
-Self-hosting keeps VIRCA's own data on your server; it does not by itself keep data off a model provider. Only VPILOT (the AI runner in the vserv package) talks to a provider; VSERV holds no LLM key and calls no provider. VPILOT does in these cases:
+Self-hosting keeps VIRCA's own data on your server; it does not by itself keep data off a model provider. Only VPILOT (in the vserv package) talks to a provider; VSERV holds no LLM key and calls no provider. VPILOT does in these cases:
 
 - **A configured model.** An AI profile in **VPILOT console → AI settings**, or, without one, the older shared LLM settings (`llm.*`) that an earlier version saved: these still act as the default profile. They are stored apart from the profiles, so check both, or turn all AI off in **Settings → VPILOTs**.
 - **An admin's test.** "Test connection" and the model list in **VPILOT console → AI settings** send a short request to the provider and address the admin entered, before anything is saved (audited as `llm.test` and `llm.models`).

@@ -69,7 +69,7 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   install -m 0755 "$BIN/$prog" "$d/bin/$prog"
-  # VPILOT (the AI runner) ships in the vserv package and runs from the same home.
+  # VPILOT ships in the vserv package and runs from the same home.
   [ "$prog" != vserv ] || install -m 0755 "$BIN/vpilot" "$d/bin/vpilot"
   install -m 0755 "$ROOT/packaging/unix/virca.sh" "$d/bin/"
   install -m 0644 "$ROOT/packaging/macos/INSTALL.md" "$d/doc/"

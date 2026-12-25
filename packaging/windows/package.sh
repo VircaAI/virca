@@ -50,7 +50,7 @@ make() {
   d="$STAGE/$prog"
   mkdir -p "$d/bin" "$d/doc/LICENSES"
   cp "$bin" "$d/bin/"
-  # VPILOT (the AI runner) ships in the vserv package and runs from the same home.
+  # VPILOT ships in the vserv package and runs from the same home.
   [ "$prog" != vserv ] || cp "$ROOT/target/windows/$ARCH/vpilot.exe" "$d/bin/"
   cp "$ROOT/packaging/windows/virca.ps1" "$d/bin/"
   cp "$ROOT/packaging/windows/INSTALL.md" "$d/doc/"

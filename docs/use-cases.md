@@ -27,7 +27,7 @@ In our end-to-end test this took about 40 seconds from webhook to summary. Nothi
 ## 2. "Restart the stuck worker", from Slack
 
 1. An operator types `/virca ask restart the order worker on app-02, it stopped consuming`.
-2. The AI runner checks the worker with read-only functions, then calls the `restart_worker` ActionBook (`major`).
+2. The VPILOT checks the worker with read-only functions, then calls the `restart_worker` ActionBook (`major`).
 3. `major` is above the no-approval limit, so VIRCA posts an approval card to `#ops` naming the decider: "waiting for kim to approve ActionBook restart_worker v3 on app-02".
 4. Kim taps **Approve** in Slack. VIRCA Action Server (VSERV) runs it and posts the result in the same thread.
 

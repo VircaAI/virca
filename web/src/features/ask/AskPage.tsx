@@ -54,6 +54,9 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
   const settings = canConfigure
     ? <a className="text-[var(--accent)] hover:underline" href={pilotHref("#settings")} target={PILOT_WINDOW}>VPILOT console → AI settings</a>
     : "VPILOT console → AI settings";
+  const vpilots = me.permissions.includes("vpilot.manage")
+    ? <a className="text-[var(--accent)] hover:underline" href="#settings/vpilots">Settings → VPILOTs</a>
+    : "Settings → VPILOTs";
   const qc = useQueryClient();
   const toast = useToast();
 
@@ -72,7 +75,9 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
   const items = listQ.data?.items ?? [];
   const runner = listQ.data?.runner;
 
-  const blocked = runner?.configured && runner.budget?.exhausted;
+  const blocked = runner?.disabled || (runner?.configured && runner.budget?.exhausted);
+  // With AI off the banner says why; the same refusal is not repeated under the box.
+  const shownErr = runner?.disabled && submitErr?.startsWith("ai disabled") ? null : submitErr;
 
   async function handleSubmit(ev: FormEvent) {
     ev.preventDefault();
@@ -109,7 +114,7 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
                 Webhook - Ask
               </button>
             ) : "Webhook - Ask"}
-            , or the box below. An AI runner handles each one with your permissions and approval lines; decisions still
+            , or the box below. A VPILOT handles each one with your permissions and approval lines; decisions still
             go to people. Monitoring alerts go to{" "}
             {me.permissions.includes("incident.view") ? (
               <button
@@ -130,8 +135,8 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
           <div className="virca-form flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 px-3 py-2 text-xs">
             {runner.disabled ? (
               <>
-                <Badge tone="danger">AI off (disabled by admin)</Badge>
-                <span>New requests are refused. An admin turns AI on in {settings}.</span>
+                <Badge tone="danger">AI (LLM) off</Badge>
+                <span>New requests are refused. An admin turns AI on in {vpilots}.</span>
               </>
             ) : !runner.configured ? (
               <>
@@ -172,7 +177,7 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
           </Button>
         </form>
 
-        <FieldError message={submitErr || (listQ.error instanceof Error ? listQ.error.message : null)} />
+        <FieldError message={shownErr || (listQ.error instanceof Error ? listQ.error.message : null)} />
 
         <div className="flex flex-wrap items-center gap-1.5">
           {STATUS_FILTERS.map(([val, label]) => (
