@@ -8,13 +8,14 @@ title = "virca"
 useDefault = true
 
 # Virca mints its tokens as a prefix and crate::auth::token(24), i.e. 48 lowercase hex characters:
-# vmcp_ (MCP clients), vask_ (Ask runners), vsrc_ (Ask sources), vevt_ (event sources), vinc_ (reserved).
+# vmcp_ (MCP clients), vask_ (Ask runners), vsrc_ (Ask sources), vevt_ (event sources), vinc_ (reserved),
+# vrun_ (one run's token).
 # The short placeholders in tests (for example `vmcp_0123456789abcdef0123`) stay below 32 characters.
 [[rules]]
 id = "virca-token"
 description = "Virca API token"
-regex = '''\b(?:vmcp|vask|vsrc|vevt|vinc)_[0-9a-f]{32,}\b'''
-keywords = ["vmcp_", "vask_", "vsrc_", "vevt_", "vinc_"]
+regex = '''\b(?:vmcp|vask|vsrc|vevt|vinc|vrun)_[0-9a-f]{32,}\b'''
+keywords = ["vmcp_", "vask_", "vsrc_", "vevt_", "vinc_", "vrun_"]
 
 # Fake credentials in tests, matched by exact value so a real secret in the same file still fails.
 [[allowlists]]

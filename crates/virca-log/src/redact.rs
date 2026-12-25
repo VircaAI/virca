@@ -42,10 +42,10 @@ fn patterns() -> &'static Vec<(Regex, Repl)> {
             (r(r"xapp-[A-Za-z0-9-]{10,}"), Repl::All),
             (r(r"gh[pousr]_[A-Za-z0-9]{20,}"), Repl::All),
             (r(r"github_pat_[A-Za-z0-9_]{20,}"), Repl::All),
-            // VIRCA's own MCP, ask, incident and event-source tokens. Bounded by ASCII word
+            // VIRCA's own MCP, ask, incident, event-source and run tokens. Bounded by ASCII word
             // characters only: `\b` is Unicode-aware, so a Korean particle right after the token
             // (`vmcp_...은`) would hide it from a `\b...\b` pattern.
-            (r(r"(^|[^A-Za-z0-9_])(?:vmcp|vask|vinc|vsrc|vevt)_[A-Za-z0-9]{16,}"), Repl::KeepFirst),
+            (r(r"(^|[^A-Za-z0-9_])(?:vmcp|vask|vinc|vsrc|vevt|vrun)_[A-Za-z0-9]{16,}"), Repl::KeepFirst),
             // Slack incoming webhook paths.
             (r(r"(hooks\.slack\.com/(?:services|workflows|triggers)/)[A-Za-z0-9/_-]{10,}"), Repl::KeepFirst),
             (r(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"), Repl::All),
@@ -105,6 +105,7 @@ mod tests {
             ("api_key: \"sk-abcdefghijklmnop1234\"", "api_key: \"******\""),
             ("Authorization: Bearer abcdefgh12345678", "Authorization: ****** ******"),
             ("token vmcp_0123456789abcdef0123 used", "token ****** used"),
+            ("run as vrun_0123456789abcdef0123은", "run as ******은"),
             (
                 "post https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXX failed",
                 "post https://hooks.slack.com/services/****** failed",
