@@ -15,21 +15,28 @@ Packages are for Apple silicon (arm64) Macs only.
 
 The v0.1.0 macOS binaries are not signed with an Apple Developer ID and not notarized by Apple; Developer ID signing and notarization are planned for a follow-up patch release. A package downloaded with a browser is quarantined, and Gatekeeper blocks `vserv` and `vgent` the first time they run. Verify the download before you allow it.
 
-1. Download into a new, empty directory, kept apart from where VIRCA will live: the packages, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the release. `mkdir` without `-p` fails if the directory already exists:
+1. Download into a new, empty directory, kept apart from where VIRCA will live: the packages, `SHA256SUMS`, and `SHA256SUMS.sigstore.json` from [virca.ai/download](https://virca.ai/download) (`https://releases.virca.ai/latest.json`) or GitHub Releases. `mkdir` without `-p` fails if the directory already exists:
 
    ```sh
-   mkdir ~/virca-download && cd ~/virca-download
-   gh release download v0.1.0 -R VircaAI/virca      # or save the release files here from a browser
+   mkdir ~/virca-download && cd ~/virca-download &&
+   curl -O --fail https://releases.virca.ai/v0.1.0/virca-vserv-0.1.0-darwin-arm64.tar.gz &&
+   curl -O --fail https://releases.virca.ai/v0.1.0/virca-vgent-0.1.0-darwin-arm64.tar.gz &&
+   curl -O --fail https://releases.virca.ai/v0.1.0/SHA256SUMS &&
+   curl -O --fail https://releases.virca.ai/v0.1.0/SHA256SUMS.sigstore.json
+   # Alternatively, fetch from GitHub Releases or save the files here from a browser:
+   # gh release download v0.1.0 -R VircaAI/virca
    ```
 
-2. In `~/virca-download`, verify the signature on `SHA256SUMS`, the hash of each package and its build provenance:
+2. In `~/virca-download`, verify both archives exist, then check the signature on `SHA256SUMS`, the hash of each package, and its build provenance:
 
    ```sh
+   test -f virca-vserv-0.1.0-darwin-arm64.tar.gz &&
+   test -f virca-vgent-0.1.0-darwin-arm64.tar.gz &&
    cosign verify-blob --bundle SHA256SUMS.sigstore.json \
      --certificate-identity "https://github.com/VircaAI/virca/.github/workflows/release.yml@refs/tags/v0.1.0" \
-     --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-   shasum -a 256 -c SHA256SUMS --ignore-missing
-   gh attestation verify virca-vserv-0.1.0-darwin-arm64.tar.gz --repo VircaAI/virca
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS &&
+   shasum -a 256 -c SHA256SUMS --ignore-missing &&
+   gh attestation verify virca-vserv-0.1.0-darwin-arm64.tar.gz --repo VircaAI/virca &&
    gh attestation verify virca-vgent-0.1.0-darwin-arm64.tar.gz --repo VircaAI/virca
    ```
 

@@ -152,7 +152,7 @@ Single binaries, SQLite storage, and no external services required. VSERV holds 
 | macOS arm64 (Apple silicon) | Yes, not signed with an Apple Developer ID and not notarized (planned for a follow-up patch release) | [macOS guide](packaging/macos/INSTALL.md#v010-is-not-notarized-verify-first-then-allow) |
 | Windows x64 | No; build from source | [Windows guide](packaging/windows/INSTALL.md) |
 
-Every release publishes `SHA256SUMS`, its Cosign signature (`SHA256SUMS.sigstore.json`), and GitHub build attestations. Download the release files into their own directory (for example `~/virca-download`) and verify them before you run anything.
+Every release publishes `SHA256SUMS`, its Cosign signature (`SHA256SUMS.sigstore.json`), and GitHub build attestations. Get the signed packages and verification commands from [virca.ai/download](https://virca.ai/download) (served from `https://releases.virca.ai`, manifest at `https://releases.virca.ai/latest.json`) or [GitHub Releases](https://github.com/VircaAI/virca/releases), download them with `curl -O --fail` into a new directory (for example `~/virca-download`), and verify them before you run anything.
 
 > [!IMPORTANT]
 > **macOS v0.1.0 is not notarized yet.** Gatekeeper blocks `vserv` and `vgent` on first run when the archive came from a browser. Verify the download first (`cosign verify-blob` on `SHA256SUMS`, `shasum -a 256 -c SHA256SUMS --ignore-missing`, and `gh attestation verify`), unpack into `~/virca`, then allow the program in **System Settings → Privacy & Security → Open Anyway**.
