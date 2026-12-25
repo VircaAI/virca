@@ -72,10 +72,26 @@ describe("VPILOT instances", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/api/vpilots/gpu" && c.method === "PUT")).toBe(true));
     expect(calls.find((c) => c.url === "/api/vpilots/gpu")?.body).toMatchObject({ addr: "10.0.0.9:7802", secret: "s3cret-value-123456" });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Enable local" }));
+    const sw = screen.getByRole("switch", { name: "local enabled" });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
+    // local has sticky sessions and is the last enabled one: confirm first, saying what it means.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("same effect as removing it");
+    expect(dialog).toHaveTextContent("3 conversations are kept on it now");
+    expect(dialog).toHaveTextContent("It is the last enabled VPILOT");
+    expect(calls.some((c) => c.url === "/api/vpilots/local")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }));
     await waitFor(() => expect(calls.find((c) => c.url === "/api/vpilots/local")?.body).toEqual({ addr: "127.0.0.1:7802", enabled: false }));
     fireEvent.click(screen.getAllByRole("button", { name: /Test/ })[1]);
     expect(await screen.findByText(/unreachable: connection refused/)).toBeInTheDocument();
+  });
+
+  it("turns a VPILOT on without a confirm", async () => {
+    const calls = mount(["vpilot.manage"]);
+    fireEvent.click(await screen.findByRole("switch", { name: "spare enabled" }));
+    await waitFor(() => expect(calls.find((c) => c.url === "/api/vpilots/spare")?.body).toMatchObject({ enabled: true }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("shows read-only state without vpilot.manage", async () => {

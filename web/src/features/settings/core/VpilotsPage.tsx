@@ -10,6 +10,7 @@ import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../compon
 import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
 import { ErrorNotice } from "../../../components/ui/ErrorNotice";
 import { FieldError, Input, Label } from "../../../components/ui/Input";
+import { Switch } from "../../../components/ui/Switch";
 import { useToast } from "../../../components/ui/Toast";
 import type { SettingsSubPageProps } from "../SettingsLayout";
 
@@ -40,6 +41,9 @@ export interface VpilotsResponse {
 }
 
 const KEY = ["settings", "vpilots"];
+
+export const VPILOT_OFF_TEXT =
+  "Turning it off has the same effect as removing it: no new AI work goes to it, and its conversations move to another enabled VPILOT on their next message, with their context handed over. Its address, secret and pinned certificate are kept, so turning it on again needs nothing else.";
 
 function StatusCell({ s, enabled }: { s: VpilotStatus | null; enabled: boolean }) {
   if (!enabled) return <span className="text-[var(--text-muted)]">disabled</span>;
@@ -142,6 +146,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<VpilotsResponse>("/api/vpilots") });
   const [dialog, setDialog] = useState<{ editing: Vpilot | null } | null>(null);
   const [remove, setRemove] = useState<Vpilot | null>(null);
+  const [disable, setDisable] = useState<Vpilot | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -162,6 +167,12 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
       setBusy(false);
     }
   }
+  function setEnabled(r: Vpilot, enabled: boolean) {
+    void run(
+      () => api.put<VpilotsResponse>(`/api/vpilots/${encodeURIComponent(r.name)}`, { addr: r.addr, enabled }),
+      enabled ? `${r.name} turned on.` : `${r.name} turned off.`,
+    );
+  }
   async function test(name: string) {
     try {
       const s = await api.post<VpilotStatus>(`/api/vpilots/${encodeURIComponent(name)}/test`, {});
@@ -174,6 +185,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
   if (q.error) return <ErrorNotice onRetry={() => void q.refetch()}>{q.error.message}</ErrorNotice>;
   if (!q.data) return <Skeleton className="h-64 w-full" />;
   const on = q.data.ai_enabled;
+  const enabledCount = q.data.vpilots.filter((v) => v.enabled).length;
   return (
     <div className="space-y-4">
       <Card>
@@ -213,6 +225,7 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
               is skipped); a conversation then stays on its VPILOT (sticky sessions) and moves only when that one is
               gone. Each one's VPILOT console is under the VPILOT console link.
             </p>
+            <p className="mt-1.5 mb-0 text-xs text-[var(--text-muted)]">{VPILOT_OFF_TEXT}</p>
           </div>
           {canManage && (
             <Button size="sm" variant="primary" onClick={() => setDialog({ editing: null })}>
@@ -238,12 +251,11 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
                       </td>
                       <td>{r.secret_set ? <Badge tone="ok">set</Badge> : <Badge tone="danger">not set</Badge>}</td>
                       <td>
-                        <input
-                          type="checkbox"
-                          aria-label={`Enable ${r.name}`}
+                        <Switch
+                          label={`${r.name} enabled`}
                           checked={r.enabled}
                           disabled={!canManage || busy}
-                          onChange={(e) => void run(() => api.put<VpilotsResponse>(`/api/vpilots/${encodeURIComponent(r.name)}`, { addr: r.addr, enabled: e.target.checked }), e.target.checked ? `${r.name} enabled.` : `${r.name} disabled.`)}
+                          onChange={(next) => (next ? setEnabled(r, true) : setDisable(r))}
                         />
                       </td>
                       <td className="text-xs"><StatusCell s={tests[r.name] ?? r.status} enabled={r.enabled || Boolean(tests[r.name])} /></td>
@@ -278,6 +290,24 @@ export function VpilotsPage({ me }: SettingsSubPageProps) {
           }}
         />
       )}
+      <ConfirmDialog
+        open={disable !== null}
+        onOpenChange={(o) => !o && setDisable(null)}
+        title={`Turn ${disable?.name} off?`}
+        description={[
+          VPILOT_OFF_TEXT,
+          disable && (disable.sticky ?? 0) > 0 ? `${disable.sticky} conversations are kept on it now.` : "",
+          disable && enabledCount <= 1 ? "It is the last enabled VPILOT: AI work has nowhere to go until one is turned on." : "",
+        ].filter(Boolean).join(" ")}
+        confirmLabel="Turn off"
+        confirmVariant="danger"
+        busy={busy}
+        onConfirm={() => {
+          const r = disable;
+          setDisable(null);
+          if (r) setEnabled(r, false);
+        }}
+      />
       <ConfirmDialog
         open={remove !== null}
         onOpenChange={(o) => !o && setRemove(null)}

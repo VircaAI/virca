@@ -672,7 +672,7 @@ function AskHelpView() {
           set (never shown) and whether it answers, with a Test button. Enabled runners take turns; add a second one for
           more capacity or as a spare. A conversation (a chat thread, an Ask, an incident's AI session) stays on the VPILOT
           that started it; only when that one is off or down does it move to another, carrying what VIRCA knows of it, and a
-          moved chat says so. The page shows each VPILOT's sticky sessions. The first VPILOT, <code className="font-mono">local</code>, comes from this home's
+          moved chat says so. The page shows each VPILOT's sticky sessions. Each VPILOT has an On/Off switch. Turning it off has the same effect as removing it: no new AI work goes to it, and its conversations move to another enabled VPILOT on their next message, with their context handed over. Its address, secret and pinned certificate are kept, so turning it on again needs nothing else. The first VPILOT, <code className="font-mono">local</code>, comes from this home's
           VPILOT. The AI (LLM) switch at the top of the same page turns off the LLM calls VIRCA makes itself: Asks, AI schedules,
           incident AI actions, AI chat, <code className="font-mono">ai_ask</code> in books and flows, and Ask AI in the
           editors are refused without contacting any VPILOT until it is turned on again. MCP stays on: AI clients with an MCP
