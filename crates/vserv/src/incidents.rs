@@ -769,7 +769,8 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };
     let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    rules::parse(&yaml)
+    rules::parse_stored(&yaml)
+        .map(|(r, _)| r)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.actions.iter().any(|a| a.flow_action().is_some_and(|f| f.name == flow)))
@@ -1274,10 +1275,19 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             }
             (items, ov, current_rules(&db).1)
         };
-        let rules = rules::parse(&rules_yaml).unwrap_or_else(|e| {
-            tracing::warn!(target: "incident", error = %e, "saved incident rules do not parse; notifying every incident");
-            rules::parse(DEFAULT_RULES).unwrap_or_default()
-        });
+        let rules = match rules::parse_stored(&rules_yaml) {
+            Ok((rules, problems)) => {
+                // Actions saved before run_as was required stay and fail when they run.
+                for p in problems {
+                    tracing::warn!(target: "incident", problem = %p, "saved incident rule action will fail");
+                }
+                rules
+            }
+            Err(e) => {
+                tracing::warn!(target: "incident", error = %e, "saved incident rules do not parse; notifying every incident");
+                rules::parse(DEFAULT_RULES).unwrap_or_default()
+            }
+        };
         let rule_for = |src: &str| {
             let o = overrides.get(src);
             OpenRule {
@@ -2470,6 +2480,42 @@ CREATE TABLE IF NOT EXISTS incident_state (
             }
         }
         assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
+    }
+
+    /// Rules saved before run_as was required keep working: every rule applies, and only the
+    /// actions without run_as fail, saying why.
+    #[test]
+    fn stored_rules_without_run_as_keep_every_rule_and_fail_only_those_actions() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(&s, "[]\n");
+        let yaml = "- name: look\n  when: {}\n  do: [{ai: {guide: x}}]\n  continue: true\n\
+                    - name: fix\n  when: {}\n  do: [{flow: {name: f}}]\n  continue: true\n\
+                    - name: keep\n  when: {}\n  do: [{record: {}}]\n  continue: true\n\
+                    - name: tell\n  when: {}\n  do: [{notify: {}}]\n";
+        assert!(put_rules(&s, &admin, yaml, "").is_err(), "saving stays strict");
+        STORE
+            .get()
+            .unwrap()
+            .db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO incident_rules (yaml, by, ms) VALUES (?1, 'old', 0)", [yaml])
+            .unwrap();
+        assert_eq!(rules_using_flow("f"), ["fix"]);
+        incident_at(&s, t0, "Critical");
+        let list = views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap();
+        assert_eq!(list["incidents"][0]["rules"], json!(["look", "fix", "keep", "tell"]), "{list}");
+        let rows = action_rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        actions::pass(&s, now_ms()).unwrap();
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
+        let rows = action_rows();
+        assert!(rows.iter().all(|r| r.1 == "failed"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.2.contains("flow f names no run_as token")), "{rows:?}");
+        assert!(rows.iter().any(|r| r.2.contains("the AI action names no run_as token")), "{rows:?}");
     }
 
     /// A flow action runs as its Run-as token, capped by the token role's run ceiling, with the same
