@@ -11,7 +11,6 @@ import { Button } from "../../src/components/ui/Button";
 import { EmptyState, Skeleton } from "../../src/components/ui/Card";
 import { ErrorBoundary } from "../../src/components/ui/ErrorBoundary";
 import { ErrorNotice } from "../../src/components/ui/ErrorNotice";
-import { Select } from "../../src/components/ui/Input";
 import { DatabasePage } from "../../src/features/database/DatabasePage";
 import { LogViewer } from "../../src/features/server-log/LogViewer";
 import { cn } from "../../src/lib/format";
@@ -24,7 +23,8 @@ import { HealthPage } from "./health/HealthPage";
 import { HistoryPage } from "./history/HistoryPage";
 import { RunsPage } from "./runs/RunsPage";
 import { UsagePage } from "./usage/UsagePage";
-import { nodeHref, nodeIndex, vservGet, vservRoot } from "./vserv";
+import { nodeIndex, vservGet, vservRoot } from "./vserv";
+import { VpilotPicker } from "./VpilotPicker";
 
 export interface PilotInfo {
   node: string;
@@ -112,11 +112,6 @@ export function PilotApp() {
     enabled: !!me.data,
     refetchInterval: 15_000,
   });
-  const nodes = useQuery({
-    queryKey: ["vserv", "pilot-nodes"],
-    queryFn: () => vservGet<{ nodes: { index: number; addr: string; name?: string; sticky?: number }[] }>("/api/pilot/nodes"),
-    enabled: !!me.data,
-  });
 
   useEffect(() => {
     if (me.data) setCsrfToken(me.data.csrf);
@@ -148,7 +143,6 @@ export function PilotApp() {
   const here = nodeIndex();
   const addr = info.data?.node ? info.data.node.split(" ").slice(1).join(" ") : "";
   const view = !canManage && (route.view === "database" || route.view === "logs") ? "health" : route.view;
-  const multi = (nodes.data?.nodes.length ?? 0) > 1;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-1)]">
@@ -201,20 +195,11 @@ export function PilotApp() {
         <header className="virca-topbar h-[var(--bar-h,48px)] shrink-0 border-b border-[var(--line-default)] bg-[var(--shell-chrome-bg)] px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-1.5 min-w-0 text-[length:var(--fs-base)]">
             <span className="text-[var(--ink-3)]">VIRCA PILOT</span>
+            <VpilotPicker />
             <span className="text-[var(--ink-3)]">/</span>
             <h1 className="text-[length:var(--fs-title)] font-semibold text-[var(--ink-1)] truncate m-0">{TITLES[view]}</h1>
           </div>
           <div className="flex items-center gap-2">
-            {multi ? (
-              <Select
-                aria-label="VPILOT"
-                value={here}
-                onChange={(e) => window.location.assign(nodeHref(Number(e.target.value)) + window.location.hash)}
-                className="h-[var(--control-h-sm)] w-auto text-xs"
-              >
-                {nodes.data!.nodes.map((n) => <option key={n.index} value={n.index}>VPILOT #{n.index}{n.name ? ` ${n.name}` : ""} · {n.addr}{n.sticky ? ` · ${n.sticky} sticky` : ""}</option>)}
-              </Select>
-            ) : null}
             <span
               data-testid="pilot-node"
               className={cn(

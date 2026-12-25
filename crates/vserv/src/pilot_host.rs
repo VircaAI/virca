@@ -393,6 +393,11 @@ fn console_target(rest: &str) -> Option<(usize, String)> {
     Some((0, format!("/pilot/{rest}")))
 }
 
+#[cfg(test)]
+pub(crate) fn console_index_for_test(rest: &str) -> Option<usize> {
+    console_target(rest).map(|(i, _)| i)
+}
+
 fn console_error(code: axum::http::StatusCode, msg: impl Into<String>) -> axum::response::Response {
     use axum::response::IntoResponse;
     (code, axum::Json(serde_json::json!({"error": msg.into()}))).into_response()
@@ -724,6 +729,21 @@ mod tests {
         assert_eq!(v["node"], format!("1 {addr}"));
         let (st, _, v) = send(&app, "GET", "/pilot/1/healthz", Some(&admin), &[], None).await;
         assert_eq!((st, v["ok"].clone()), (axum::http::StatusCode::OK, json!(true)));
+        // The picker's list is VSERV's own answer under the console prefix (not forwarded), in the
+        // forwarder's order: #0 the dead VPILOT, #1 the live one.
+        let (st, _, v) = send(&app, "GET", "/pilot/_nodes", Some(&admin), &[], None).await;
+        assert_eq!(st, axum::http::StatusCode::OK, "{v}");
+        let picked: Vec<(Value, Value, Value)> = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["index"].clone(), n["name"].clone(), n["reachable"].clone()))
+            .collect();
+        assert_eq!(picked, vec![(json!(0), json!("dead"), json!(false)), (json!(1), json!("live"), json!(true))]);
+        assert_eq!(
+            send(&app, "GET", "/pilot/_nodes", Some(&viewer), &[], None).await.0,
+            axum::http::StatusCode::FORBIDDEN
+        );
         // VPILOT #0 is down: a clear 502, not a hang.
         assert_eq!(
             send(&app, "GET", "/pilot/api/info", Some(&admin), &[], None).await.0,

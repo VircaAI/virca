@@ -290,6 +290,31 @@ pub async fn test_vpilot(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult
     Ok(health_of(s, &r).await)
 }
 
+/// `GET /pilot/_nodes`: the VPILOTs for the console's picker, answered by VSERV (not forwarded).
+/// `index` is the n in `/pilot/<n>/` (the position in the pool, as the forwarder counts it); a
+/// VPILOT that is disabled or left out of the pool has none. No secrets.
+pub async fn console_nodes(s: &Arc<State>, p: &Principal) -> ApiResult<Value> {
+    p.need("pilot.view")?;
+    let pool_names = s.pilot.get().map(|p| p.names()).unwrap_or_default();
+    let sticky = crate::vpilot_affinity::counts(s);
+    let mut out = Vec::new();
+    for r in rows(s) {
+        let index = pool_names.iter().position(|n| *n == r.name);
+        let reachable = match index {
+            Some(_) => {
+                let h = health_of(s, &r).await;
+                Some(h["ok"].as_bool().unwrap_or(false))
+            }
+            None => None,
+        };
+        out.push(json!({"index": index, "name": r.name, "addr": r.addr, "enabled": r.enabled,
+                        "in_pool": index.is_some(), "reachable": reachable,
+                        "sticky": sticky.get(&r.name).copied().unwrap_or(0)}));
+    }
+    out.sort_by_key(|n| n["index"].as_u64().unwrap_or(u64::MAX));
+    Ok(json!({"nodes": out}))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SwitchBody {
@@ -315,6 +340,10 @@ pub fn routes() -> Router<Arc<State>> {
             post(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
                 test_vpilot(&s, &(&a).into(), &n).await.map(Json)
             }),
+        )
+        .route(
+            "/pilot/_nodes",
+            get(|AxState(s): S, a: Auth| async move { console_nodes(&s, &(&a).into()).await.map(Json) }),
         )
         .route(
             "/api/ai/enabled",
@@ -480,5 +509,40 @@ mod tests {
         crate::ai::profiles::set_ai_enabled(&s, &a, true).unwrap();
         let _ = crate::ai::complete(&s, "ask", "x", &Value::Null, "flow", "f", "system").await;
         assert_eq!(calls(), before + 1);
+    }
+
+    /// The console picker's list: every VPILOT with the index `/pilot/<n>/` forwards to (the pool
+    /// order), disabled ones without one, no secrets, and pilot.view needed.
+    #[tokio::test]
+    async fn the_console_picker_lists_vpilots_in_the_forwarders_order() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let a = admin(&s);
+        put_vpilot(&s, &a, "one", &body("127.0.0.1:1", Some("secret-one-1234567890"))).unwrap();
+        put_vpilot(&s, &a, "two", &body("127.0.0.1:2", Some("secret-two-1234567890"))).unwrap();
+        put_vpilot(
+            &s,
+            &a,
+            "three",
+            &VpilotBody { enabled: Some(false), ..body("127.0.0.1:3", Some("secret-three-1234567")) },
+        )
+        .unwrap();
+        put_vpilot(&s, &a, "one", &VpilotBody { enabled: Some(false), ..body("127.0.0.1:1", None) }).unwrap();
+        let v = console_nodes(&s, &a).await.unwrap();
+        let pool = s.pilot.get().unwrap().names();
+        assert_eq!(pool, vec!["two".to_string()]);
+        let nodes = v["nodes"].as_array().unwrap();
+        assert_eq!(nodes[0]["name"], "two");
+        assert_eq!(nodes[0]["index"], json!(0), "the index /pilot/<n>/ forwards to");
+        assert_eq!(nodes[0]["reachable"], json!(false), "nobody listens on 127.0.0.1:2");
+        for n in &nodes[1..] {
+            assert_eq!(n["index"], Value::Null, "{n}");
+            assert_eq!(n["enabled"], json!(false));
+        }
+        assert!(!v.to_string().contains("secret-"), "no secrets: {v}");
+        // The forwarder agrees: /pilot/0/ is the first VPILOT of the pool.
+        assert_eq!(crate::pilot_host::console_index_for_test("/0/"), Some(0));
+        let viewer = Principal::for_test(&s, "vee", "viewer", false);
+        assert_eq!(console_nodes(&s, &viewer).await.unwrap_err().0, StatusCode::FORBIDDEN);
     }
 }
