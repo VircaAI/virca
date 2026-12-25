@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-export type PilotView = "health" | "settings" | "traces" | "usage" | "runs" | "history" | "database" | "logs";
+export type PilotView = "health" | "settings" | "traces" | "usage" | "runs" | "history" | "audit" | "database" | "logs";
 
 /** The console's hash route: `#settings`, `#traces`, `#traces/<run id>`, `#database/pilot/<table>`,
  * `#logs`, with `?key=value` filters. */
@@ -15,7 +15,7 @@ export interface PilotRoute {
   raw: string;
 }
 
-const VIEWS: PilotView[] = ["health", "settings", "traces", "usage", "runs", "history", "database", "logs"];
+const VIEWS: PilotView[] = ["health", "settings", "traces", "usage", "runs", "history", "audit", "database", "logs"];
 
 export function parsePilotHash(hash: string): PilotRoute {
   const raw = hash.replace(/^#\/?/, "");

@@ -65,8 +65,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
   action  TEXT NOT NULL,
   target  TEXT NOT NULL DEFAULT '',
   detail  TEXT NOT NULL DEFAULT '',
-  -- A configuration change (a setting, VPILOT, user, MCP token or role) has new_value set:
-  -- old_value is NULL when it did not exist before; a secret (secret=1) keeps neither value.
+  -- A configuration change (virca_proto::change): new_value set; old_value NULL when nothing
+  -- existed before; a secret (secret=1) keeps neither value.
   old_value TEXT,
   new_value TEXT,
   secret  INTEGER NOT NULL DEFAULT 0
@@ -749,13 +749,7 @@ pub fn fmt_end(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Old and new value of the fields that changed, as `a=b · c=d` lines (only changed fields).
-pub fn field_diff(fields: &[(&str, String, String)]) -> (String, String) {
-    let changed: Vec<_> = fields.iter().filter(|(_, o, n)| o != n).collect();
-    let old = changed.iter().map(|f| format!("{}={}", f.0, f.1)).collect::<Vec<_>>().join(" · ");
-    let new = changed.iter().map(|f| format!("{}={}", f.0, f.2)).collect::<Vec<_>>().join(" · ");
-    (old, new)
-}
+pub use virca_proto::change::field_diff;
 
 const AUDIT_COLS: &str = "id, at_ms, actor, action, target, detail, old_value, new_value, secret";
 
@@ -793,7 +787,7 @@ pub(crate) fn audit_change_in(
     secret: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
-    let (o, n) = if secret { (old.map(|_| ""), "") } else { (old, new) };
+    let (o, n) = virca_proto::change::stored(old, new, secret);
     db.execute(
         "INSERT INTO audit_log (at_ms, actor, action, target, detail, old_value, new_value, secret) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![now, actor, action, target, detail, o, n, secret as i64],

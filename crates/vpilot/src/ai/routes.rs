@@ -217,8 +217,6 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
     let who = p.who();
     let now = now_ms();
     let mut writes: Vec<(&str, String)> = Vec::new();
-    let mut audits: Vec<(&str, String)> = Vec::new();
-    let mut settings_changed = false;
 
     // Check the stored key against the stored endpoint and write every setting in one transaction
     // under the database lock, so no reader or failure ever pairs a key with another save's
@@ -245,34 +243,28 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
 
             if let Some(prov) = new_provider {
                 writes.push((PROVIDER, prov.as_str().into()));
-                settings_changed = true;
             }
             if b.remove_key {
                 writes.extend([(KEY, String::new()), (HINT, String::new())]);
-                audits.push(("llm.key_removed", String::new()));
             } else if let Some((sealed, hint)) = &new_key {
                 writes.extend([(KEY, sealed.clone()), (HINT, hint.clone())]);
-                audits.push(("llm.key_set", format!("…{hint}")));
             } else if provider_changed {
                 // Never carry one provider's API key over to a different provider.
                 writes.extend([(KEY, String::new()), (HINT, String::new())]);
             }
             if let Some(raw_m) = b.model.as_deref() {
                 writes.push((MODEL, raw_m.trim().into()));
-                settings_changed = true;
             } else if provider_changed {
                 writes.push((MODEL, String::new()));
             }
             if let Some(raw_u) = b.base_url.as_deref() {
                 writes.push((BASE_URL, raw_u.trim().trim_end_matches('/').into()));
-                settings_changed = true;
             } else if provider_changed {
                 writes.push((BASE_URL, String::new()));
             }
             let mut put = |k: &'static str, v: Option<String>| {
                 if let Some(v) = v {
                     writes.push((k, v));
-                    settings_changed = true;
                 }
             };
             put(MAX_CALLS, b.max_calls_per_run.map(|n| n.to_string()));
@@ -288,13 +280,9 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
             put(ASK_WAIT_TIMEOUT_HOURS, b.ask_wait_timeout_hours.map(|h| h.to_string()));
             put(crate::ai::trace_store::RETENTION_KEY, b.trace_retention_days.map(|d| d.to_string()));
 
+            // Each write is audited old -> new in this transaction (the store's one audit point).
             for (k, v) in &writes {
-                db.execute(
-                    "INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)
-                     ON CONFLICT(key) DO UPDATE SET value=?2, updated_by=?3, updated_ms=?4",
-                    rusqlite::params![k, v, who, now],
-                )
-                .map_err(db_err)?;
+                crate::store::write_setting_in(&db, k, v, &who, now).map_err(db_err)?;
             }
             Ok(())
         })();
@@ -304,17 +292,7 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
         }
     }
 
-    for (action, detail) in audits {
-        s.store.audit(&who, action, "llm", &detail, now);
-    }
     // A new profile or key may make queued requests runnable: VSERV wakes its queue after the call.
-    if settings_changed {
-        // Key names only (never values): what the settings history shows.
-        let mut keys: Vec<&str> = writes.iter().map(|(k, _)| *k).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        s.store.audit(&who, "llm.settings", "llm", &keys.join(","), now);
-    }
     view(s, p)
 }
 

@@ -45,8 +45,8 @@ describe("Settings history", () => {
     const table = await screen.findByRole("region", { name: "Settings history" });
     const rows = within(table).getAllByRole("row");
     expect(rows[1]).toHaveTextContent("mcp:ops_ai");
-    expect(rows[1]).toHaveTextContent("truefalse");
-    expect(rows[2]).toHaveTextContent("changed");
+    expect(rows[1]).toHaveTextContent("true → false");
+    expect(rows[2]).toHaveTextContent("changed (secret");
     expect(rows[2]).toHaveTextContent("value not shown");
     expect(screen.getByRole("link", { name: "Incident rules" })).toHaveAttribute("href", "#settings/incidentrules");
     expect(within(rows[1]).getByRole("link", { name: "Audit Log" })).toHaveAttribute("href", "#audit?id=9");

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The console's Settings history: who changed which AI setting, profile or route, newest first,
-//! from `pilot_audit`. Keyset pages on the entry id. It shows names only: the changed setting keys
-//! (`llm.settings`), never values, key hints or provider details (the audit's other details are
-//! left out), and not the per-call `ai.call` entries.
+//! The console's Audit Log and Settings history, both views of `pilot_audit` (the one record of
+//! changes, see `virca_proto::change`). Settings history is the changes only: AI settings, routes,
+//! budgets and profiles, old -> new, keys only as changed. Same shape as VSERV's.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10,150 +9,193 @@ use serde_json::{json, Value};
 use crate::api::{err, ApiResult, StatusCode};
 use crate::caller::Principal;
 use crate::state::State;
+use crate::store::AuditFilter;
 
 pub const PAGE_DEFAULT: i64 = 50;
-pub const PAGE_MAX: i64 = 200;
-
-/// Actions that are setting changes (and connection tests), shown in the history.
-const ACTIONS: &[&str] = &[
-    "llm.settings",
-    "llm.key_set",
-    "llm.key_removed",
-    "llm.test",
-    "llm.models",
-    "ai.profile.upsert",
-    "ai.profile.delete",
-    "ai.routes.update",
-];
+pub const PAGE_MAX: i64 = 500;
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct HistoryQuery {
-    #[serde(default)]
+    pub prefix: String,
     pub actor: String,
-    #[serde(default)]
+    pub since_ms: i64,
+    pub until_ms: i64,
+    pub offset: i64,
+    pub limit: i64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AuditQuery {
+    pub offset: i64,
+    pub limit: i64,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub actor: String,
     pub action: String,
-    /// Text in the target or the changed key names.
-    #[serde(default)]
+    pub target: String,
     pub q: String,
-    #[serde(default)]
-    pub since_ms: Option<i64>,
-    #[serde(default)]
-    pub until_ms: Option<i64>,
-    #[serde(default)]
-    pub limit: Option<i64>,
-    /// `next` of the previous page: entries older than this id.
-    #[serde(default)]
-    pub before: Option<i64>,
+    pub id: i64,
 }
 
-fn like(s: &str) -> String {
-    format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+/// The key a change reads as (the Rust side of `store::CHANGE_KEY`).
+fn change_key(action: &str, target: &str) -> String {
+    if action.starts_with("ai.profile.") {
+        format!("profile.{target}")
+    } else {
+        target.to_string()
+    }
 }
 
-/// `GET /pilot/api/history`.
+fn page(limit: i64) -> i64 {
+    if limit <= 0 {
+        PAGE_DEFAULT
+    } else {
+        limit.min(PAGE_MAX)
+    }
+}
+
+fn ise(e: anyhow::Error) -> crate::api::ApiError {
+    err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+}
+
+/// `GET /pilot/api/settings/history`: the changes in `pilot_audit`, newest first.
 pub fn list(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
     p.need("view")?;
-    if !q.action.is_empty() && !ACTIONS.contains(&q.action.as_str()) {
-        return Err(err(StatusCode::BAD_REQUEST, format!("action: one of {}", ACTIONS.join(", "))));
-    }
-    let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
-    let list = ACTIONS.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(",");
-    let mut sql = format!("SELECT id, at_ms, actor, action, target, detail FROM pilot_audit WHERE action IN ({list})");
-    let mut args: Vec<rusqlite::types::Value> = Vec::new();
-    fn add(sql: &mut String, args: &mut Vec<rusqlite::types::Value>, cond: &str, v: rusqlite::types::Value) {
-        args.push(v);
-        sql.push_str(&cond.replace('?', &format!("?{}", args.len())));
-    }
-    if !q.actor.is_empty() {
-        add(&mut sql, &mut args, " AND actor=?", q.actor.clone().into());
-    }
-    if !q.action.is_empty() {
-        add(&mut sql, &mut args, " AND action=?", q.action.clone().into());
-    }
-    if !q.q.is_empty() {
-        // Key names live in the detail of llm.settings only; other details are never searched.
-        args.push(like(&q.q).into());
-        let n = args.len();
-        sql.push_str(&format!(
-            " AND (target LIKE ?{n} ESCAPE '\\' OR (action='llm.settings' AND detail LIKE ?{n} ESCAPE '\\'))"
-        ));
-    }
-    if let Some(v) = q.since_ms {
-        add(&mut sql, &mut args, " AND at_ms>=?", v.into());
-    }
-    if let Some(v) = q.until_ms {
-        add(&mut sql, &mut args, " AND at_ms<?", v.into());
-    }
-    if let Some(v) = q.before {
-        add(&mut sql, &mut args, " AND id<?", v.into());
-    }
-    sql.push_str(&format!(" ORDER BY id DESC LIMIT {}", limit + 1));
-    let db = s.store.db.lock().unwrap();
-    let mut st = db.prepare(&sql).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut rows: Vec<Value> = st
-        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-            let action: String = r.get(3)?;
-            let detail: String = r.get(5)?;
-            let keys: Vec<String> = if action == "llm.settings" {
-                detail.split(',').filter(|k| !k.is_empty()).map(str::to_string).collect()
-            } else {
-                Vec::new()
-            };
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "at_ms": r.get::<_, i64>(1)?,
-                "actor": r.get::<_, String>(2)?,
-                "action": action,
-                "target": r.get::<_, String>(4)?,
-                "keys": keys,
-            }))
+    let f = AuditFilter {
+        actor: q.actor.clone(),
+        from_ms: q.since_ms.max(0),
+        to_ms: q.until_ms.max(0),
+        changes_only: true,
+        key_prefix: q.prefix.clone(),
+        ..Default::default()
+    };
+    let (limit, offset) = (page(q.limit), q.offset.max(0));
+    let (items, total) = s.store.audit_page(&f, offset, limit).map_err(ise)?;
+    let entries: Vec<Value> = items
+        .iter()
+        .map(|e| {
+            json!({"id": e.id, "at_ms": e.at_ms, "actor": e.actor, "action": e.action, "key": change_key(&e.action, &e.target),
+                   "detail": e.detail, "old": e.old_value, "new": e.new_value, "secret": e.secret})
         })
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .flatten()
         .collect();
-    let next = (rows.len() as i64 > limit).then(|| {
-        rows.truncate(limit as usize);
-        rows.last().map(|r| r["id"].clone()).unwrap_or(Value::Null)
-    });
-    Ok(json!({"entries": rows, "next": next, "actions": ACTIONS}))
+    Ok(json!({"entries": entries, "total": total, "offset": offset, "limit": limit, "own_history": []}))
+}
+
+/// `GET /pilot/api/audit`: everything in `pilot_audit` (changes and other events), newest first.
+pub fn audit(s: &State, p: &Principal, q: &AuditQuery) -> ApiResult<Value> {
+    p.need("view")?;
+    let f = AuditFilter {
+        actor: q.actor.clone(),
+        action: q.action.clone(),
+        q: if q.target.is_empty() { q.q.clone() } else { q.target.clone() },
+        from_ms: q.from_ms.max(0),
+        to_ms: q.to_ms.max(0),
+        id: q.id.max(0),
+        ..Default::default()
+    };
+    let (limit, offset) = (page(q.limit), q.offset.max(0));
+    let (items, total) = s.store.audit_page(&f, offset, limit).map_err(ise)?;
+    Ok(json!({"items": items, "total": total, "offset": offset, "limit": limit}))
+}
+
+/// `GET /pilot/api/audit/actions`.
+pub fn actions(s: &State, p: &Principal) -> ApiResult<Value> {
+    p.need("view")?;
+    let a: Vec<Value> = s
+        .store
+        .audit_actions()
+        .map_err(ise)?
+        .into_iter()
+        .map(|(action, count)| json!({"action": action, "count": count}))
+        .collect();
+    Ok(json!({"actions": a}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn admin() -> Principal {
+        Principal { name: "ada".into(), perms: vec!["view".into(), "settings.manage".into()] }
+    }
+
     #[test]
-    fn history_pages_by_id_filters_and_never_shows_values() {
+    fn a_setting_change_is_one_audit_row_old_to_new_and_keys_only_as_changed() {
+        crate::secrets::init_for_test();
         let s = State::for_test();
-        for i in 0..7 {
-            s.store.audit("ada", "llm.settings", "llm", "llm.daily.max_tokens,llm.model", 1000 + i);
+        s.store.set_setting("llm.daily.max_tokens", "1000", "ada", 1).unwrap();
+        s.store.set_setting("llm.daily.max_tokens", "1000", "ada", 2).unwrap(); // unchanged: no row
+        s.store.set_setting("llm.daily.max_tokens", "2000", "mcp:ops", 3).unwrap();
+        s.store.set_setting("llm.api_key", &crate::secrets::seal("sk-secret-9876").unwrap(), "ada", 4).unwrap();
+        s.store.set_setting("llm.api_key.hint", "9876", "ada", 4).unwrap();
+        s.store.audit("system", "ai.call", "ask_1_1", "model=m in=1 out=2", 5);
+        let p = admin();
+        let h = list(&s, &p, &HistoryQuery::default()).unwrap();
+        let e = h["entries"].as_array().unwrap();
+        assert_eq!(h["total"], 4, "changes only, one per change: {h}");
+        let max: Vec<&Value> = e.iter().filter(|x| x["key"] == "llm.daily.max_tokens").collect();
+        assert_eq!(max.len(), 2);
+        assert_eq!(
+            (max[0]["old"].as_str(), max[0]["new"].as_str(), max[0]["actor"].as_str()),
+            (Some("1000"), Some("2000"), Some("mcp:ops"))
+        );
+        assert_eq!(max[1]["old"], Value::Null);
+        for k in ["llm.api_key", "llm.api_key.hint"] {
+            let r = e.iter().find(|x| x["key"] == k).unwrap();
+            assert_eq!((r["secret"].as_bool(), r["new"].as_str()), (Some(true), Some("")), "{k}");
         }
-        s.store.audit("bob", "llm.key_set", "llm", "…9876", 2000);
-        s.store.audit("bob", "ai.profile.upsert", "fast", "openai:fast", 2001);
-        s.store.audit("system", "ai.call", "ask_1_1", "model=m in=1 out=2", 2002);
-        let p = Principal { name: "v".into(), perms: vec!["view".into()] };
-        let mut seen = Vec::new();
-        let mut before = None;
-        loop {
-            let v = list(&s, &p, &HistoryQuery { limit: Some(4), before, ..Default::default() }).unwrap();
-            let text = v.to_string();
-            assert!(!text.contains("9876") && !text.contains("openai:fast") && !text.contains("model=m"), "{text}");
-            seen.extend(v["entries"].as_array().unwrap().iter().map(|e| e["id"].as_i64().unwrap()));
-            match v["next"].as_i64() {
-                Some(n) => before = Some(n),
-                None => break,
+        let all = audit(&s, &p, &AuditQuery::default()).unwrap();
+        assert_eq!(all["total"], 5, "the Audit Log has the other events too");
+        let text = all.to_string();
+        assert!(!text.contains("9876") && !text.contains("sk-secret") && !text.contains("v1:"), "{text}");
+        let one = audit(&s, &p, &AuditQuery { id: e[0]["id"].as_i64().unwrap(), ..Default::default() }).unwrap();
+        assert_eq!(one["total"], 1);
+        let pre = list(&s, &p, &HistoryQuery { prefix: "llm.daily".into(), limit: 1, offset: 1, ..Default::default() })
+            .unwrap();
+        assert_eq!(pre["entries"][0]["new"], "1000");
+    }
+
+    /// Every write to the setting and ai_profile tables goes through the store's audit point
+    /// (`store::write_setting_in`) or the profile functions that audit their change.
+    #[test]
+    fn no_setting_write_bypasses_the_audit() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = vec![];
+        let mut stack = vec![dir];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let full = std::fs::read_to_string(&path).unwrap();
+                // Test modules may seed rows directly.
+                let text = full.split("#[cfg(test)]").next().unwrap_or("");
+                for (n, line) in text.lines().enumerate() {
+                    let l = line.to_ascii_uppercase();
+                    let setting =
+                        ["INTO SETTING ", "UPDATE SETTING ", "DELETE FROM SETTING"].iter().any(|w| l.contains(w));
+                    let profile = ["INTO AI_PROFILE", "UPDATE AI_PROFILE", "DELETE FROM AI_PROFILE"]
+                        .iter()
+                        .any(|w| l.contains(w));
+                    let ok_setting = path.ends_with("store.rs");
+                    let ok_profile = path.ends_with("profiles.rs");
+                    if (setting && !ok_setting) || (profile && !ok_profile) {
+                        offenders.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                    }
+                }
             }
         }
-        assert_eq!(seen.len(), 9, "ai.call is not a setting change");
-        assert!(seen.windows(2).all(|w| w[0] > w[1]), "newest first, no repeats");
-        let v = list(&s, &p, &HistoryQuery { actor: "bob".into(), ..Default::default() }).unwrap();
-        assert_eq!(v["entries"].as_array().unwrap().len(), 2);
-        let v = list(&s, &p, &HistoryQuery { q: "max_tokens".into(), ..Default::default() }).unwrap();
-        assert_eq!(v["entries"].as_array().unwrap().len(), 7);
-        assert_eq!(v["entries"][0]["keys"], json!(["llm.daily.max_tokens", "llm.model"]));
-        let v = list(&s, &p, &HistoryQuery { q: "9876".into(), ..Default::default() }).unwrap();
-        assert_eq!(v["entries"].as_array().unwrap().len(), 0, "details are not searchable");
-        let bad = HistoryQuery { action: "ai.call".into(), ..Default::default() };
-        assert_eq!(list(&s, &p, &bad).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert!(
+            offenders.is_empty(),
+            "write settings with Store::set_setting(s) / write_setting_in:\n{}",
+            offenders.join("\n")
+        );
     }
 }

@@ -521,7 +521,10 @@ async fn console(
     let (mut rp, rb) = res.into_parts();
     if rp.status.is_success() {
         if let Some(names) = rp.headers.get(AUDIT_HEADER).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty()) {
-            s.store.audit(&auth.user.username, "pilot.setting", names, &node.node.addr(), virca_proto::now_ms());
+            // Names only, no values: the change itself (old -> new) is in that VPILOT's own audit,
+            // which this line links to (its console Audit Log).
+            let detail = format!("{} · pilot/{index}/#audit", node.node.addr());
+            s.store.audit(&auth.user.username, "pilot.setting", names, &detail, virca_proto::now_ms());
             crate::ai::profiles::refresh(&s).await;
             crate::ask::wake();
         }
@@ -776,6 +779,7 @@ mod tests {
         let line = audit.iter().find(|e| e.action == "pilot.setting").expect("audited");
         assert_eq!(line.actor, "ada");
         assert!(line.target.contains("api_key") && line.target.contains("ask_wait_timeout_hours"), "{line:?}");
+        assert!(line.detail.ends_with("pilot/1/#audit"), "links that console's Audit Log: {line:?}");
         assert!(!format!("{audit:?}").contains("sk-test-never"), "no value in VSERV's audit");
         assert!(s.store.setting("llm.api_key").unwrap().is_none(), "VSERV keeps no LLM key");
     }

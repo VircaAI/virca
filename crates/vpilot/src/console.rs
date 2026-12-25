@@ -67,7 +67,9 @@ pub fn router(app: Arc<App>, secret: &str) -> Router {
         .route("/pilot/api/runs", get(runs_now))
         .route("/pilot/api/runs/live", get(runs_live))
         .route("/pilot/api/health", get(health))
-        .route("/pilot/api/history", get(history))
+        .route("/pilot/api/settings/history", get(history))
+        .route("/pilot/api/audit", get(audit_list))
+        .route("/pilot/api/audit/actions", get(audit_actions))
         .route("/pilot/api/logs", get(logs_page))
         .route("/pilot/api/logs/follow", get(logs_follow))
         .route("/pilot/api/*rest", axum::routing::any(|| async { not_found() }))
@@ -287,6 +289,14 @@ async fn health(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
 
 async fn history(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<crate::history::HistoryQuery>) -> Response {
     api_result(crate::history::list(&ctx.app.state, &caller(&h), &q))
+}
+
+async fn audit_list(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<crate::history::AuditQuery>) -> Response {
+    api_result(crate::history::audit(&ctx.app.state, &caller(&h), &q))
+}
+
+async fn audit_actions(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {
+    api_result(crate::history::actions(&ctx.app.state, &caller(&h)))
 }
 
 /// Runs in progress now, with the run limit.

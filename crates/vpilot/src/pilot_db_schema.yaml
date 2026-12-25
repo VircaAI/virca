@@ -22,9 +22,9 @@ pilot:
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
   pilot_audit:
-    description: "Who changed which AI setting, profile or route"
+    description: "VPILOT's audit: every change (old -> new, secrets only as changed) and other events"
     group: "Audit"
-    screens: ["#settings"]
+    screens: ["#audit", "#history"]
     columns:
       id: {"kind": "id", "label": "Id"}
       at_ms: {"kind": "timestamp_ms", "label": "At ms"}
@@ -32,6 +32,9 @@ pilot:
       action: {"kind": "text", "label": "Action"}
       target: {"kind": "text", "label": "Target"}
       detail: {"kind": "multiline", "label": "Detail"}
+      old_value: {"kind": "multiline", "label": "Old value"}
+      new_value: {"kind": "multiline", "label": "New value"}
+      secret: {"kind": "bool", "label": "Secret"}
   llm_usage:
     description: "Model call tokens, cost and budget reservations"
     group: "Usage"

@@ -3,6 +3,8 @@
 //! Wire protocol between vgent and vserv: a single bidirectional gRPC stream of
 //! [`pb::Envelope`] messages with JSON bodies.
 
+pub mod change;
+
 #[allow(clippy::result_large_err)]
 pub mod pb {
     tonic::include_proto!("virca.v1");

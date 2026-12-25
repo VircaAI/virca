@@ -778,14 +778,67 @@ pub fn upsert_profile(s: &State, p: &Principal, name: &str, b: &ProfileUpsert) -
         )
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    s.store.audit(&by, "ai.profile.upsert", name, &format!("{}:{tier}", prov.as_str()), now);
-    Ok(load_profile(s, name).expect("just upserted").to_view(s))
+    let after = load_profile(s, name).expect("just upserted");
+    let (old, new) = profile_diff(existing.as_ref(), &after);
+    if existing.is_none() || !new.is_empty() {
+        s.store.audit_change(
+            &by,
+            "ai.profile.upsert",
+            name,
+            &format!("{}:{tier}", prov.as_str()),
+            existing.as_ref().map(|_| old.as_str()),
+            &new,
+            false,
+            now,
+        );
+    }
+    Ok(after.to_view(s))
+}
+
+/// A profile change as old -> new of the fields that changed; its key only as "changed".
+fn profile_diff(before: Option<&StoredProfile>, after: &StoredProfile) -> (String, String) {
+    let price = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
+    let fields = |p: &StoredProfile| {
+        vec![
+            ("provider", p.provider.as_str().to_string()),
+            ("model", p.model.clone()),
+            ("base_url", p.base_url.clone()),
+            ("tier", p.tier.clone()),
+            ("price_in", price(p.price_in)),
+            ("price_out", price(p.price_out)),
+            ("fallback", p.fallback_profile.clone()),
+        ]
+    };
+    let Some(b) = before else {
+        let mut new: Vec<String> =
+            fields(after).into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={v}")).collect();
+        if !after.api_key_sealed.is_empty() {
+            new.push("api key set".into());
+        }
+        return (String::new(), new.join(" · "));
+    };
+    let pairs: Vec<(&str, String, String)> =
+        fields(b).into_iter().zip(fields(after)).map(|((k, o), (_, n))| (k, o, n)).collect();
+    let (mut old, mut new) = virca_proto::change::field_diff(&pairs);
+    if b.api_key_sealed != after.api_key_sealed {
+        let sep = |s: &mut String| {
+            if !s.is_empty() {
+                s.push_str(" · ");
+            }
+        };
+        sep(&mut old);
+        old.push_str("api key");
+        sep(&mut new);
+        new.push_str(if after.api_key_sealed.is_empty() { "api key removed" } else { "api key changed" });
+    }
+    (old, new)
 }
 
 /// Deletes a profile and the task routes and fallbacks that named it. `default` references stay:
 /// without the row they still resolve to the legacy `llm.*` settings.
 pub fn delete_profile(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
     p.need("settings.manage")?;
+    let before = load_profile(s, name);
     let ise = |e: rusqlite::Error| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     {
         let db = s.store.db.lock().unwrap();
@@ -806,7 +859,8 @@ pub fn delete_profile(s: &State, p: &Principal, name: &str) -> ApiResult<Value> 
             }
         }
     }
-    s.store.audit(&by, "ai.profile.delete", name, "", now);
+    let (_, was) = profile_diff(None, before.as_ref().expect("deleted a row"));
+    s.store.audit_change(&by, "ai.profile.delete", name, "", Some(&was), "(removed)", false, now);
     Ok(json!({"deleted": true}))
 }
 
@@ -827,10 +881,11 @@ pub fn update_routes(
     }
     let now = now_ms();
     let by = p.who();
-    for (task, target) in routes {
-        s.store.set_setting(&format!("ai.route.{task}"), target.trim(), &by, now)?;
-    }
-    s.store.audit(&by, "ai.routes.update", "ai", "", now);
+    // Each route is a setting: the store audits each change old -> new.
+    let entries: Vec<(String, String)> =
+        routes.iter().map(|(task, target)| (format!("ai.route.{task}"), target.trim().to_string())).collect();
+    let refs: Vec<(&str, String)> = entries.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    s.store.set_settings(&refs, &by, now)?;
     list_profiles(s, p)
 }
 

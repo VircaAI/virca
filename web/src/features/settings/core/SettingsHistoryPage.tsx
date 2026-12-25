@@ -2,9 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, ChevronsLeft } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../../../api/client";
-import { Badge } from "../../../components/ui/Badge";
+import { ChangeValue } from "../../../components/audit/ChangeValue";
 import { Button } from "../../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../../components/ui/Card";
 import { ErrorNotice } from "../../../components/ui/ErrorNotice";
@@ -49,13 +49,11 @@ function dayStartMs(day: string): number | null {
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null;
 }
 
-function Value({ v, empty }: { v: string; empty: string }) {
-  if (!v) return <span className="text-[var(--text-muted)]">{empty}</span>;
-  return <span className="font-mono text-xs [overflow-wrap:anywhere]">{v.length > 300 ? `${v.slice(0, 300)}…` : v}</span>;
-}
-
-/** Settings → Settings history: every VSERV setting change, newest first. Secrets only as "changed". */
-export function SettingsHistoryPage(_props: SettingsSubPageProps) {
+/**
+ * Settings history: the changes in the audit log, newest first, old → new (secrets only as
+ * changed). VSERV and each VPILOT console show it with this page; `description` says whose.
+ */
+export function SettingsHistoryPage({ description }: Partial<SettingsSubPageProps> & { description?: ReactNode }) {
   const empty: Filters = { prefix: "", actor: "", from: "", to: "" };
   const [filters, setFilters] = useState<Filters>(empty);
   const [draft, setDraft] = useState<Filters>(empty);
@@ -99,11 +97,13 @@ export function SettingsHistoryPage(_props: SettingsSubPageProps) {
           <div>
             <CardTitle>Settings history</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              {description ?? <>
               The configuration changes in the <a className="text-[var(--accent)] hover:underline" href="#audit">Audit Log</a>,
               newest first: settings, VPILOT instances (vpilot.&lt;name&gt;), users (user.&lt;name&gt;), MCP tokens
               (token.&lt;name&gt;) and roles (role.&lt;name&gt;), each with who changed it and its old and new value. Secret
               values (passwords, tokens, sealed values, webhook URLs) show only as changed. A VPILOT's AI settings are in
               its VPILOT console's Settings history.
+              </>}
             </p>
           </div>
         </CardHeader>
@@ -157,21 +157,14 @@ export function SettingsHistoryPage(_props: SettingsSubPageProps) {
           <CardBody className="p-0">
             <div className="overflow-x-auto" role="region" aria-label="Settings history" tabIndex={0}>
               <table className="virca-table">
-                <thead><tr><th>When</th><th>Who</th><th>Key</th><th>Old</th><th>New</th><th /></tr></thead>
+                <thead><tr><th>When</th><th>Who</th><th>Key</th><th>Change</th><th /></tr></thead>
                 <tbody>
                   {q.data.entries.map((e) => (
                     <tr key={e.id}>
                       <td className="whitespace-nowrap">{when(e.at_ms)}</td>
                       <td className="font-mono text-xs">{e.actor}</td>
                       <td className="font-mono text-xs">{e.key}</td>
-                      {e.secret ? (
-                        <td colSpan={2}><Badge tone="neutral">changed</Badge> <span className="text-xs text-[var(--text-muted)]">secret, value not shown</span></td>
-                      ) : (
-                        <>
-                          <td>{e.old === null ? <span className="text-[var(--text-muted)]">(not set)</span> : <Value v={e.old} empty="(empty)" />}</td>
-                          <td><Value v={e.new} empty="(empty)" /></td>
-                        </>
-                      )}
+                      <td><ChangeValue old={e.old} value={e.new} secret={e.secret} /></td>
                       <td className="text-right">
                         <a className="text-xs text-[var(--accent)] hover:underline whitespace-nowrap" href={`#audit?id=${e.id}`}>Audit Log</a>
                       </td>

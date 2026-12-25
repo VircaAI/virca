@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HealthPage } from "./health/HealthPage";
-import { HistoryPage } from "./history/HistoryPage";
+import { SettingsHistoryPage } from "../../src/features/settings/core/SettingsHistoryPage";
 import { parsePilotHash } from "./route";
 import { RunsPage, type RunsSnapshot } from "./runs/RunsPage";
 import { UsagePage, type UsageReport } from "./usage/UsagePage";
@@ -154,18 +154,21 @@ describe("Health", () => {
 });
 
 describe("Settings history", () => {
-  it("lists names only and pages with the cursor in the hash", async () => {
+  it("is the shared page over this VPILOT's audit: old to new, keys only as changed", async () => {
     const fetch = answer({
-      "/api/history": {
-        entries: [{ id: 41, at_ms: 1, actor: "ada", action: "llm.settings", target: "llm", keys: ["llm.daily.max_tokens"] }],
-        next: 41, actions: [],
+      "/api/settings/history": {
+        entries: [
+          { id: 41, at_ms: 1, actor: "ada", action: "setting.change", key: "llm.daily.max_tokens", detail: "", old: "1000", new: "2000", secret: false },
+          { id: 40, at_ms: 1, actor: "ada", action: "setting.change", key: "llm.api_key", detail: "", old: "", new: "", secret: true },
+        ],
+        total: 2, offset: 0, limit: 50, own_history: [],
       },
     });
-    mount(<HistoryPage route={parsePilotHash("#history?actor=ada")} />);
-    expect(await screen.findByText("llm.daily.max_tokens")).toBeInTheDocument();
-    expect(screen.getByRole("table")).toHaveTextContent("Settings changed");
-    expect(String(fetch.mock.calls[0][0])).toContain("actor=ada");
-    fireEvent.click(screen.getAllByRole("button", { name: /Older/ })[0]);
-    expect(window.location.hash).toBe("#history?actor=ada&before=41&page=2");
+    mount(<SettingsHistoryPage description="This VPILOT" />);
+    expect(await screen.findByText(/1000/)).toHaveTextContent("1000 → 2000");
+    expect(screen.getByText(/changed \(secret/)).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Audit Log" })[0]).toHaveAttribute("href", "#audit?id=41");
+    expect(String(fetch.mock.calls[0][0])).toContain("/api/settings/history?");
   });
 });
+

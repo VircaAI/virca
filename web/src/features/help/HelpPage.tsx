@@ -702,8 +702,9 @@ function AskHelpView() {
           Ask wait timeout and how long traces are kept. Traces: every AI run with its turns, tool calls, tokens and
           cost; an Ask's "View trace" link opens its runs there. It also shows Health (the first screen: version, VSERV reachability, certificate expiry, provider tests),
           Usage (daily tokens and cost by model, kind and requester, and today's usage against every budget, so an
-          exhausted schedule share is plain to see), Runs (what is running now, live) and Settings history (who
-          changed which setting, names only). Admins (<code className="font-mono">pilot.manage</code>)
+          exhausted schedule share is plain to see), Runs (what is running now, live), Settings history (who
+          changed which setting, old to new, API keys only as changed) and Audit Log (every change and event this VPILOT
+          recorded; Settings history is a view of it, as in VIRCA). Admins (<code className="font-mono">pilot.manage</code>)
           also get DB Explorer, a read-only view of VPILOT's own database with every secret masked, and VPILOT Log,
           its program log with level and text filters, a day picker and Follow for new lines.
         </p>

@@ -75,6 +75,7 @@ describe("audit query state", () => {
         items: [
           { id: 7, at_ms: 1, actor: "boss", action: "user.changed", target: "kim", detail: "roles", old_value: "roles=operator", new_value: "roles=supervisor" },
           { id: 6, at_ms: 1, actor: "boss", action: "user.password_changed", target: "kim", detail: "self", old_value: "", new_value: "", secret: true },
+          { id: 5, at_ms: 1, actor: "boss", action: "pilot.setting", target: "ask_wait_timeout_hours", detail: "127.0.0.1:7803 · pilot/1/#audit" },
         ],
         total: 2, offset: 0, limit: 50,
       });
@@ -82,8 +83,9 @@ describe("audit query state", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><AuditPage me={me} route={parseHash("#audit?id=7")} /></QueryClientProvider>);
     expect(await screen.findByTestId("change-7")).toHaveTextContent("roles=operator → roles=supervisor");
-    expect(screen.getByText("changed (secret)")).toBeInTheDocument();
+    expect(screen.getByText(/changed \(secret/)).toBeInTheDocument();
     expect(screen.getByTestId("audit-one-entry")).toHaveTextContent("Entry #7 only");
+    expect(screen.getByRole("link", { name: "VPILOT console Audit Log" })).toHaveAttribute("href", "pilot/1/#audit");
     expect(calls.mock.calls.some(([u]) => String(u).includes("id=7"))).toBe(true);
   });
 

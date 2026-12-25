@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { VircaBrand } from "@virca/ui/icons";
-import { Activity, BarChart3, Database, History, HeartPulse, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
+import { Activity, BarChart3, Database, FileClock, History, HeartPulse, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
 import { Suspense, useEffect, useState, type ComponentType } from "react";
 import { api, setCsrfToken, setUnauthorizedHandler } from "../../src/api/client";
 import type { MeResponse } from "../../src/api/types";
@@ -11,7 +11,9 @@ import { Button } from "../../src/components/ui/Button";
 import { EmptyState, Skeleton } from "../../src/components/ui/Card";
 import { ErrorBoundary } from "../../src/components/ui/ErrorBoundary";
 import { ErrorNotice } from "../../src/components/ui/ErrorNotice";
+import { AuditPage } from "../../src/features/audit/AuditPage";
 import { DatabasePage } from "../../src/features/database/DatabasePage";
+import { SettingsHistoryPage } from "../../src/features/settings/core/SettingsHistoryPage";
 import { LogViewer } from "../../src/features/server-log/LogViewer";
 import { cn } from "../../src/lib/format";
 import { readStoredTheme, subscribeTheme, toggleTheme, type Theme } from "../../src/lib/theme";
@@ -20,7 +22,6 @@ import { usePilotRoute, type PilotView } from "./route";
 import { AiPage } from "./settings/AiPage";
 import { TracesPage } from "./traces/TracesPage";
 import { HealthPage } from "./health/HealthPage";
-import { HistoryPage } from "./history/HistoryPage";
 import { RunsPage } from "./runs/RunsPage";
 import { UsagePage } from "./usage/UsagePage";
 import { nodeIndex, vservGet, vservRoot } from "./vserv";
@@ -58,6 +59,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { view: "health", label: "Health", icon: HeartPulse },
       { view: "history", label: "Settings history", icon: History },
+      { view: "audit", label: "Audit Log", icon: FileClock },
       { view: "database", label: "DB Explorer", icon: Database, manage: true },
       { view: "logs", label: "VPILOT Log", icon: ScrollText, manage: true },
     ],
@@ -71,6 +73,7 @@ const TITLES: Record<PilotView, string> = {
   usage: "Usage",
   runs: "Runs",
   history: "Settings history",
+  audit: "Audit Log",
   database: "DB Explorer",
   logs: "VPILOT Log",
 };
@@ -236,7 +239,19 @@ export function PilotApp() {
               ) : view === "runs" ? (
                 <PageLayout archetype="fluid"><RunsPage /></PageLayout>
               ) : view === "history" ? (
-                <PageLayout archetype="fluid"><HistoryPage route={route} /></PageLayout>
+                <PageLayout archetype="fluid">
+                  <SettingsHistoryPage
+                    description={
+                      <>
+                        The changes in this VPILOT's <a className="text-[var(--accent)] hover:underline" href="#audit">Audit Log</a>,
+                        newest first: AI settings, routes (ai.route.&lt;task&gt;), budgets and profiles (profile.&lt;name&gt;), each
+                        with who changed it and its old and new value. API keys show only as changed.
+                      </>
+                    }
+                  />
+                </PageLayout>
+              ) : view === "audit" ? (
+                <AuditPage title="Audit Log" />
               ) : view === "traces" ? (
                 <PageLayout archetype="fluid"><TracesPage route={route} /></PageLayout>
               ) : view === "database" ? (

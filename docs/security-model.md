@@ -70,6 +70,16 @@ With a model, every built-in AI feature (Asks, AI schedules, AI threads, inciden
 - Secrets are never stored, not even hashed: a password change, a secret setting (keys named token, secret, password or api key, sealed values, values holding a sealed value, and the notification webhooks list, whose URLs carry credentials) is an entry marked secret with neither value, shown as "changed".
 - The Audit Log page shows old -> new for these entries, and Settings history is the same entries filtered to configuration changes.
 
+## Change records
+
+The rule for every setting and managed object, in VSERV and in VPILOT:
+
+- **One audit point.** A change is recorded only through the store's single audit point, in the same transaction as the write: VSERV `Store::set_settings` (and `audit_change` for users, MCP tokens, roles and VPILOT instances) into `audit_log`; VPILOT `store::write_setting_in` (and `audit_change` for AI profiles) into `pilot_audit`. Each side has a test that fails if code writes the setting table (or VPILOT's `ai_profile`) another way.
+- **One row shape.** `at_ms, actor, action, target, detail, old_value, new_value, secret`; a change has `new_value` set, `old_value` is NULL when nothing existed before. The actor is the person or `mcp:<token>` (in VPILOT, the VSERV principal from `X-Pilot-Caller`).
+- **One secret rule** (`virca_proto::change::is_secret`): keys named token, secret, password or api key, sealed values or values holding one, argon2 hashes, and the notification webhooks list. A secret change keeps neither value and shows as "changed".
+- **One display.** Old -> new, "(not set)" when new, "changed" for a secret: the same component in VSERV and the VPILOT console.
+- **Histories are views of the audit, never separate tables.** Settings history (VSERV and each VPILOT console) is the audit filtered to changes, each row linked to its Audit Log entry. A change made in a VPILOT console also writes a VSERV `pilot.setting` line with the changed names only (no values), linked to that console's Audit Log (`/pilot/<n>/#audit`).
+
 ## Settings history
 
 Settings history (Settings → Changes → Settings history, `#settings/history`, `settings.manage`, `GET /api/settings/history?prefix=&actor=&since_ms=&until_ms=&offset=&limit=`) is a view of the audit log: its configuration changes only, newest first, each with a link to the entry in Logs → Audit Log. It also links to the configuration with its own versioned history (incident rules, approval lines, AI harness overlays); a VPILOT's AI settings are in that VPILOT console's Settings history.

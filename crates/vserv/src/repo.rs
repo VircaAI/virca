@@ -1624,25 +1624,9 @@ pub fn is_state_setting(key: &str) -> bool {
         || key.starts_with("migration")
 }
 
-/// A secret by its key's name (token, secret, password, api key) or a sealed / hashed value.
+/// A secret setting: the shared rule ([`virca_proto::change::is_secret`]).
 pub fn is_secret_setting(key: &str, value: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    let words: Vec<&str> = k.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    words.iter().any(|w| matches!(*w, "token" | "secret" | "password" | "passwd" | "apikey" | "sealed"))
-        || (words.contains(&"api") && words.contains(&"key"))
-        // Webhook URLs carry their own credentials (Slack, Teams), and the list holds sealed secrets.
-        || k == "notify.webhooks"
-        || contains_sealed(value)
-        || value.starts_with("$argon2")
-        || value.strip_prefix("v1:").is_some_and(|h| h.len() >= 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// A `v1:<hex>` sealed value anywhere in `v` (also inside a JSON value).
-fn contains_sealed(v: &str) -> bool {
-    v.match_indices("v1:").any(|(i, _)| {
-        let rest = &v.as_bytes()[i + 3..];
-        rest.len() >= 32 && rest[..32].iter().all(|b| b.is_ascii_hexdigit())
-    })
+    virca_proto::change::is_secret(key, value)
 }
 
 /// Audits one setting change (`setting.change`, target = key) when `key` really changed: old -> new,
@@ -1659,7 +1643,17 @@ pub fn record_setting_change(
         return Ok(());
     }
     let secret = is_secret_setting(key, old.unwrap_or("")) || is_secret_setting(key, new.unwrap_or(""));
-    crate::store::audit_change_in(db, by, "setting.change", key, "", old, new.unwrap_or(""), secret, now)
+    crate::store::audit_change_in(
+        db,
+        by,
+        virca_proto::change::SETTING_CHANGE,
+        key,
+        "",
+        old,
+        new.unwrap_or(""),
+        secret,
+        now,
+    )
 }
 
 #[cfg(test)]
