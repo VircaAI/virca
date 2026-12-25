@@ -154,6 +154,15 @@ pub const PROMPT_USES: &[PromptUse] = &[
         entries: &[e("Ask AI in the overlay editor (this page)", "#settings/aiharness")],
     },
     PromptUse {
+        id: crate::ai::prompt_store::APPROVE_WORK,
+        route: "approval",
+        overlays: &["site_policy", "task:approve_work"],
+        entries: &[
+            e("AI approver (decides run approvals routed to it)", "#settings/aiapprover"),
+            e("task:approve_work is its Approval policy", "#settings/aiapprover"),
+        ],
+    },
+    PromptUse {
         id: crate::ai::prompt_store::PAGE_ASSIST,
         route: ASSIST_ROUTE,
         overlays: &[],

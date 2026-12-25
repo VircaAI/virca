@@ -35,6 +35,8 @@ pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
 pub const ASSIST: &str = "harness_assist";
 /// The ActionPage editor assistant's prompt.
 pub const PAGE_ASSIST: &str = "page_assist";
+/// The AI approver's prompt; its `task:approve_work` overlay is the approval policy people write.
+pub const APPROVE_WORK: &str = "approve_work";
 /// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
 /// policy is never added (a bad site policy must not steer the tools used to write and fix things).
 pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST];
@@ -288,7 +290,28 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         next
     };
-    s.store.audit(&by, "ai.prompt_overlay.put", scope, &format!("v{version} ({note})"), now);
+    // One audit row per change, old -> new (overlays are text people write, never secrets).
+    let old = {
+        let db = s.store.db.lock().unwrap();
+        db.query_row(
+            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
+            params![scope, version - 1],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    };
+    s.store.audit_change(
+        &by,
+        "ai.prompt_overlay.put",
+        scope,
+        &format!("v{version} ({note})"),
+        old.as_deref(),
+        content,
+        false,
+        now,
+    );
     // Record every task's new composed hash now, so a trace's hash resolves even before a run.
     for d in catalog().list() {
         if d.id != "base" {
@@ -328,15 +351,8 @@ pub fn revert_overlay(
     };
     let effective_note =
         if note.trim().is_empty() { format!("revert to v{target_version}") } else { note.trim().to_string() };
-    let saved = put_overlay(s, p, scope, &prev_content, &effective_note)?;
-    s.store.audit(
-        &p.who(),
-        "ai.prompt_overlay.revert",
-        scope,
-        &format!("to v{target_version} -> v{}", saved.version),
-        saved.ms,
-    );
-    Ok(saved)
+    // put_overlay audits the change (old -> new) with the note "revert to vN".
+    put_overlay(s, p, scope, &prev_content, &effective_note)
 }
 
 #[cfg(test)]
@@ -357,6 +373,7 @@ mod tests {
     #[test]
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
+            ("approve_work", "approve_work"),
             ("base", "base"),
             ("harness_assist", "harness_assist"),
             ("page_assist", "page_assist"),

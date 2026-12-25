@@ -1900,6 +1900,7 @@ fn bump(level: &str, severity: &str) -> String {
 
 /// A book run (br_exid) or flow run (fw_exid) ended.
 pub fn run_ended(s: &State, id: &str, status: &str, summary: &str) {
+    crate::ai_approver::on_run_done(s, id, status);
     let (kind, name, version, requester, host, in_flow, book_kind, link) = if let Ok(Some(x)) = s.store.execution(id) {
         let in_flow = !x.fw_exid.is_empty();
         if in_flow {

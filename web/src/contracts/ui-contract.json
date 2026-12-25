@@ -112,6 +112,7 @@
       "group": "AI",
       "items": [
         { "key": "vpilots", "label": "VPILOT instances", "permissions": ["vpilot.manage"], "reads": ["/api/vpilots"] },
+        { "key": "aiapprover", "label": "AI approver", "permissions": ["settings.manage"], "reads": ["/api/ai-approver"] },
         {
           "key": "aiharness",
           "label": "AI harness",

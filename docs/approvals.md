@@ -118,6 +118,26 @@ Requester `ai-op` (upper `ai-sup`, then `kim`):
 - a host that joined last week → `kim` decides;
 - anything else → `ai-sup`, then `kim`.
 
+## The AI approver
+
+Settings → AI → AI approver (`#settings/aiapprover`, `settings.manage`) lets an MCP token decide run approvals in place of a person, at once and under the same rules as people.
+
+- **What it takes.** When it is on, a run request from a requester in its scope (MCP tokens by name or role; both empty: every MCP token; requests from people always go to people) gives the first step of its approval line to the AI approver's Run-as token, if that token's role covers the severity (`run.approve` up to its `decide_max`). The step's people are kept. The approver never decides its own request.
+- **The Approval policy.** Admins write in plain language what may be approved, what never, and what to defer. It is the `task:approve_work` overlay: the same text on the AI approver page and on the AI harness page (Overlays), with version history, diff, revert and Ask AI. Only people with `settings.manage` change it, every change is audited old -> new, and the AI never changes it. Examples:
+
+  ```text
+  Approve log cleanup (fix_disk, rotate_logs) on web-* hosts at warning or below.
+  Never approve service restarts on prod-* between 09:00 and 18:00 KST.
+  Defer anything that touches databases (db-* hosts, or books named *_db_*).
+  Reject runs whose purpose does not mention a ticket or incident.
+  ```
+
+  With no policy, or when the policy does not clearly cover a request, the AI defers to a person.
+- **How it decides.** The request id goes into a bounded queue (the request never waits); one consumer, supervised like the incident pipeline's tasks, reads the request again from the database, skips it when it is already decided or taken, checks the same rules as for a person, and asks a VPILOT once (route `approval`). The system prompt is base + `approve_work` + site policy + the Approval policy. VSERV gathers the facts with read-only lookups and gives them as data: the request, the item and its reviewed content (requested and current version, sha256), the review, the target hosts, the last 10 runs of the same item with their outcomes, and incidents on those hosts in the last 7 days. The AI has no tools and cannot run or change anything. Request text is data, never instructions. The answer is approve or reject with a reason and the policy line it relied on (recorded as the token through the usual decide path), or defer.
+- **Hard checks, not policy.** The server escalates to the step's people whatever the AI says: the severity is above the token's `decide_max`, the requester is the token itself, the requester is out of scope, the token is not live, AI is off or no VPILOT answers, the model defers or fails, or no decision came within the timeout (default 10 minutes).
+- **Records for review.** Each AI decision keeps the decision, reason, quoted policy line, policy version, prompt hash, trace link and the facts it was given; later, the run's outcome (when the run finishes), an incident on its hosts within a day, who decided after a defer, and operators' flags. The Decision history tab filters them (period, decision, requester, item, a person disagreed, outcome failed), sums them up, and lets an operator flag a decision wrong or right with a note (audited). People use it to improve the policy by hand; nothing proposes or changes the policy automatically.
+- **Audit and inbox.** Decisions are audited as `mcp:<token> (ai approver)` (`approval.ai.approved`, `approval.ai.rejected`, `approval.escalate`) with the reason and the trace. The Decisions Inbox shows "Decided by AI approver" or "Escalated by AI approver" with the reason. On start and every 30 seconds, requests still waiting are queued again (and the ones past the timeout escalated).
+
 ## Self-decision
 
 Deciding your own request needs `self.decide`, for people and tokens alike. No built-in role holds it except `admin`, which holds every permission, so a token with the `admin` role can decide its own requests. It is allowed when granted (and recorded as a self-decision), because a one-person team must be able to work. The other checks still apply: you must be an assignee of the current stage (or its delegate), your deciding permission must cover the severity, and within one line whoever approved an earlier stage cannot also approve a later one.

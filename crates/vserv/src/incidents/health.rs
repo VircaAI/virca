@@ -128,6 +128,15 @@ where
     });
 }
 
+/// One task's health (for tasks outside the pipeline's list, such as the AI approver).
+pub fn task_snapshot(name: &str) -> Value {
+    let h = health();
+    let t = h.tasks.get(name).cloned().unwrap_or_default();
+    json!({"task": name, "last_run_ms": t.last_run_ms, "last_duration_ms": t.last_duration_ms, "runs": t.runs,
+           "processed": t.processed, "in_flight": t.in_flight, "last_error": t.last_error,
+           "last_error_ms": t.last_error_ms, "restarts": t.restarts})
+}
+
 /// The writer channel's fill, set by the writer (queued jobs, capacity).
 pub fn writer_fill(len: usize, cap: usize) {
     let mut h = health();

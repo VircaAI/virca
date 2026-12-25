@@ -138,6 +138,10 @@ VPILOT (VIRCA Pilot) serves its own screens, headed "VIRCA PILOT" (browser tab t
 - **Audit.** Every change is one `pilot_audit` row with the VSERV person or principal, old -> new and keys only as changed (see Change records in [security-model.md](security-model.md)), and VSERV's audit log gets a `pilot.setting` line with the names of the changed keys only (never values), linked to that console's Audit Log.
 - **TLS between VSERV and VPILOT.** Port 7802 always speaks TLS, for the pilot API (gRPC) and the console alike. By default VPILOT makes a self-signed certificate (`keys/pilot-grpc.*`) and VSERV pins its fingerprint on first contact (shown per runner under Settings → VPILOT instances). To use your own certificate, set `tls.cert` and `tls.key` in vpilot.conf and give the runner a CA file (a PEM CA, absolute path on the VSERV host) under Settings → VPILOT instances; its address may then be written `https://host:7802` and must match the certificate's name. For the way back (VPILOT to VSERV's MCP), `vserv.mcp.url` may be an `https://` address of a proxy in front of VSERV; `vserv.tls.ca` in vpilot.conf names a private CA to trust for it.
 
+### The AI approver
+
+An MCP token can decide run approvals routed to it, in place of a person, under the same rules (its role's `run.approve` up to `decide_max`, never its own request): Settings → AI → AI approver. It decides by the Approval policy people write in plain language (the `task:approve_work` overlay, with history, diff and revert), quotes the policy line it relied on, and defers when the policy does not clearly cover a request. VSERV keeps the queue, gathers the facts with read-only lookups and asks a VPILOT for one decision (route `approval`); the AI has no tools. The AI never changes its policy; the Decision history tab records what it decided and what followed so people can improve the policy. See [approvals.md](approvals.md#the-ai-approver).
+
 ### AI schedules
 
 Schedules support `kind: "ask"` alongside `book` and `flow` (requires a configured AI profile, minimum 15-minute interval):

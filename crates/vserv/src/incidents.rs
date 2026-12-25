@@ -374,6 +374,38 @@ pub(crate) fn init_for_test() {
     let _ = open_at(&dir.join("incidents.db"), Conf { tick_sec: 10, window_min: 1, ..Default::default() });
 }
 
+/// Opened incidents since `since_ms` with an alert on one of `hosts` (newest first, at most 20):
+/// `(id, title, max_severity, created_ms)`. Used by the AI approver as facts about the targets.
+pub fn recent_on_hosts(hosts: &[String], since_ms: i64) -> Vec<(i64, String, String, i64)> {
+    let Some(st) = STORE.get() else { return vec![] };
+    let db = st.db.lock().unwrap();
+    let Ok(mut q) = db.prepare(
+        "SELECT id, title, max_severity, created_ms, members FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id DESC LIMIT 500",
+    ) else {
+        return vec![];
+    };
+    let rows = q.query_map([since_ms], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    });
+    let Ok(rows) = rows else { return vec![] };
+    rows.flatten()
+        .filter(|(.., members)| {
+            serde_json::from_str::<Vec<Value>>(members)
+                .unwrap_or_default()
+                .iter()
+                .any(|m| m["alert"]["host"].as_str().is_some_and(|h| hosts.iter().any(|x| x.eq_ignore_ascii_case(h))))
+        })
+        .take(20)
+        .map(|(id, t, sev, ms, _)| (id, t, sev, ms))
+        .collect()
+}
+
 fn store() -> ApiResult<&'static Store> {
     STORE.get().ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "alerts are not initialized"))
 }
@@ -1335,6 +1367,11 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             let notify = opens && (hit.is_empty() || hit.iter().any(|r| r.actions.iter().any(|a| a.notify.is_some())));
             let id = save_incident(st, c, &b, win, opens, &hit, now)?;
             made_for.insert(b.group_key.clone(), id);
+            if opens {
+                let hosts: Vec<String> =
+                    b.members.iter().map(|m| m.alert.host.clone()).filter(|h| !h.is_empty()).collect();
+                crate::ai_approver::note_incident(s, &hosts, id, now);
+            }
             if opens {
                 made += 1;
                 let db = st.db.lock().unwrap();

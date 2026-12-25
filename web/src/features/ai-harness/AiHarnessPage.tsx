@@ -261,11 +261,11 @@ function PromptsTab({ h }: { h: Harness }) {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Editor assistants</CardTitle>
+              <CardTitle>Built-in-only prompts</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                The prompts behind Ask AI in the editors: built-in only. They have no overlay and the site policy is never
-                added to them, so a bad overlay cannot steer the tools used to write and fix things. One completion with no
-                tools each; not runs.
+                The prompts behind Ask AI in the editors and the AI approver: built-in only. They have no overlay and the
+                site policy is never added to them, so a bad overlay cannot steer the tools used to write and fix things or
+                the approvals (the AI approver adds only its own page's guide). One completion with no tools each; not runs.
               </p>
             </div>
           </CardHeader>
@@ -313,7 +313,15 @@ export function AssistPanel({ scope, text, onApply }: { scope: string; text: str
   );
 }
 
-function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: boolean; onSaved: () => void }) {
+/** One overlay: its text, Save as a new version, history with diff and revert, and Ask AI beside it. */
+export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay text" }: {
+  scope: string;
+  canEdit: boolean;
+  onSaved: () => void;
+  /** Shown instead of the scope name (the AI approver page calls it "Approval policy"). */
+  title?: string;
+  label?: string;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const hist = useQuery({
@@ -355,16 +363,24 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
     <Card className="min-w-0">
       <CardHeader>
         <div>
-          <CardTitle className="font-mono">{scope}</CardTitle>
+          <CardTitle className={title ? undefined : "font-mono"}>{title ?? scope}</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             {scope === "site_policy" ? "Added to every run's system prompt." : `Added to the ${scope.slice(5)} prompt only.`}{" "}
+            {scope === "task:approve_work" && (
+              <>
+                This is the AI approver's Approval policy (also on the{" "}
+                <a className="text-[var(--accent)] hover:underline" href="#settings/aiapprover">AI approver</a> page; on the{" "}
+                <a className="text-[var(--accent)] hover:underline" href="#settings/aiharness">AI harness</a> page as{" "}
+                <span className="font-mono">task:approve_work</span>).{" "}
+              </>
+            )}
             {active ? `Active: v${active.version} by ${active.by}, ${when(active.ms)}.` : "No overlay yet."}
           </p>
         </div>
       </CardHeader>
       <CardBody className="space-y-3">
         <div>
-          <Label htmlFor="ov-text">Overlay text</Label>
+          <Label htmlFor="ov-text">{label}</Label>
           <Textarea id="ov-text" rows={12} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
         </div>
         {canEdit && (

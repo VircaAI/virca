@@ -129,6 +129,9 @@ pub fn request(
     let why = crate::lines::reason_text(&plan);
     s.store.set_assignees(&id, &assignees, &why)?;
     s.store.set_stages(&id, &plan.stages, 0, &assignees)?;
+    // The AI approver may take the first step (when it is on and the request is in its scope).
+    crate::ai_approver::route(s, &id);
+    let assignees = s.store.approval(&id)?.map(|a| a.assignees).unwrap_or(assignees);
     announce(s, &id, None);
     let what = if host.is_empty() { book.name.clone() } else { format!("{} on {host}", book.name) };
     s.store.audit(&requester, "approval.request", &id, &format!("{kind} {what} ({sev_str})"), now_ms());
@@ -245,6 +248,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
+    crate::ai_approver::note_human(s, id, "approved", &who);
     let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
     let params: BTreeMap<String, String> = serde_json::from_value(a.params.clone()).unwrap_or_default();
     if a.kind == "flow" {
@@ -375,6 +379,7 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
     s.store.audit(&who, "approval.reject", id, note, now_ms());
+    crate::ai_approver::note_human(s, id, "rejected", &who);
     announce(s, id, Some(&format!("Rejected by {who}: {note}")));
     crate::ask::wake();
     Ok(json!({ "rejected": true }))
@@ -410,6 +415,7 @@ pub fn list(s: &State, p: &Principal, pending_only: bool, mine: bool) -> ApiResu
         .map(|(a, can)| {
             let mut v = serde_json::to_value(&a).unwrap_or_default();
             v["can_decide"] = json!(can);
+            v["ai_approver"] = crate::ai_approver::label(s, &a.id);
             v
         })
         .collect();
@@ -433,7 +439,8 @@ pub fn get_one(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
         },
     );
     Ok(
-        json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust") }),
+        json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust"),
+                "ai_approver": crate::ai_approver::label(s, id) }),
     )
 }
 

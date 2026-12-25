@@ -4,6 +4,7 @@ mod action_logs;
 mod admin;
 mod admin_db_schema;
 mod ai;
+mod ai_approver;
 mod api;
 mod api_ops;
 mod approval;
@@ -256,6 +257,7 @@ fn main() -> anyhow::Result<()> {
         crate::chat_socket::spawn(state.clone());
         crate::ask::spawn(state.clone());
         crate::incidents::spawn(state.clone());
+        crate::ai_approver::spawn(state.clone());
         crate::notify::spawn(state.clone());
         crate::retention::spawn(state.clone());
         crate::runlog::spawn(state.clone());

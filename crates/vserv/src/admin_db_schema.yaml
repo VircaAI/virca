@@ -537,6 +537,37 @@ main:
       value: {"kind": "multiline", "label": "Value"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  ai_approval:
+    description: "The AI approver's part in a run request: queued, deciding, approved, rejected or escalated (and why)"
+    group: "Approvals"
+    screens: ["#settings/aiapprover"]
+    protected: "written by the AI approver"
+    columns:
+      approval_id: {"kind": "id", "label": "Approval"}
+      token: {"kind": "text", "label": "Token"}
+      state: {"kind": "enum", "label": "State", "values": ["queued", "running", "approved", "rejected", "escalated"]}
+      reason: {"kind": "multiline", "label": "Reason"}
+      people: {"kind": "json", "label": "People to escalate to"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+      requester: {"kind": "text", "label": "Requester"}
+      item: {"kind": "text", "label": "Item"}
+      decision: {"kind": "text", "label": "AI decision", "description": "approve | reject | defer ('' when not asked)"}
+      policy_quote: {"kind": "multiline", "label": "Policy line quoted"}
+      policy_version: {"kind": "integer", "label": "Policy version"}
+      prompt_sha: {"kind": "text", "label": "Prompt hash"}
+      trace_ref: {"kind": "text", "label": "Trace"}
+      checks: {"kind": "json", "label": "Checks"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
+      run_id: {"kind": "text", "label": "Run"}
+      run_status: {"kind": "text", "label": "Run outcome"}
+      incident_after: {"kind": "integer", "label": "Incident after"}
+      human_decision: {"kind": "text", "label": "Human decision"}
+      human_by: {"kind": "text", "label": "Human"}
+      flag: {"kind": "text", "label": "Flag"}
+      flag_note: {"kind": "multiline", "label": "Flag note"}
+      flag_by: {"kind": "text", "label": "Flagged by"}
+      flag_ms: {"kind": "timestamp_ms", "label": "Flagged"}
   approval:
     description: "Run approvals"
     group: "Approvals"
