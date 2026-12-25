@@ -1,6 +1,6 @@
 {
   "name": "@virca/ui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Shared VIRCA Design System (tokens, Astryx vircaTheme, VircaSymbol, O4 SeverityGlyph, and Control Plane patterns) used by the vserv Web UI.",

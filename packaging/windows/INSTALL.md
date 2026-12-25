@@ -15,7 +15,7 @@ Install the server once. Install VGENT on every host you want VIRCA to work on. 
 
 ## Build from source
 
-v0.1.0 does not ship prebuilt Windows x64 binaries. Build the packages from a checkout of the matching tag on Linux or macOS with Docker, Rust (`rust-toolchain.toml`, used on the host by `package.sh` to generate notices and SBOMs), Node.js 22 (22.12 or later, 24, or 26+) and `zip`:
+v0.2.0 does not ship prebuilt Windows x64 binaries. Build the packages from a checkout of the matching tag on Linux or macOS with Docker, Rust (`rust-toolchain.toml`, used on the host by `package.sh` to generate notices and SBOMs), Node.js 22 (22.12 or later, 24, or 26+) and `zip`:
 
 ```sh
 npm --prefix web ci && npm --prefix web run build    # the Web UI vserv embeds
@@ -43,12 +43,12 @@ In PowerShell (no administrator needed):
 
 ```powershell
 New-Item -ItemType Directory -Force C:\virca | Out-Null
-Expand-Archive virca-vserv-0.1.0-windows-amd64.zip C:\virca      # creates C:\virca\vserv
+Expand-Archive virca-vserv-0.2.0-windows-amd64.zip C:\virca      # creates C:\virca\vserv
 Get-ChildItem -Recurse C:\virca\vserv | Unblock-File               # files from the internet are blocked
 powershell -ExecutionPolicy Bypass -File C:\virca\vserv\bin\virca.ps1 setup   # optional: ports, folders, start at logon, first admin; offers to start
 powershell -ExecutionPolicy Bypass -File C:\virca\vserv\bin\virca.ps1 start
 
-Expand-Archive virca-vgent-0.1.0-windows-amd64.zip C:\virca      # creates C:\virca\vgent
+Expand-Archive virca-vgent-0.2.0-windows-amd64.zip C:\virca      # creates C:\virca\vgent
 Get-ChildItem -Recurse C:\virca\vgent | Unblock-File
 ```
 

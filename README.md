@@ -143,19 +143,19 @@ Single binaries, SQLite storage, and no external services required. VSERV holds 
 
 ## Quick start
 
-### 1. Check platform support and verify v0.1.0 downloads
+### 1. Check platform support and verify v0.2.0 downloads
 
-| Platform | v0.1.0 release package | Install guide |
+| Platform | v0.2.0 release package | Install guide |
 |---|---|---|
 | Linux amd64 (`x86_64`, glibc 2.17 or later) | Yes | [Linux guide](packaging/linux/INSTALL.md) |
 | Linux arm64 (`aarch64`, glibc 2.17 or later) | Yes | [Linux guide](packaging/linux/INSTALL.md) |
-| macOS arm64 (Apple silicon) | Yes, not signed with an Apple Developer ID and not notarized (planned for a follow-up patch release) | [macOS guide](packaging/macos/INSTALL.md#v010-is-not-notarized-verify-first-then-allow) |
+| macOS arm64 (Apple silicon) | Yes, not signed with an Apple Developer ID and not notarized (planned for a follow-up patch release) | [macOS guide](packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) |
 | Windows x64 | No; build from source | [Windows guide](packaging/windows/INSTALL.md) |
 
 Every release publishes `SHA256SUMS`, its Cosign signature (`SHA256SUMS.sigstore.json`), and GitHub build attestations. Get the signed packages and verification commands from [virca.ai/download](https://virca.ai/download) (served from `https://releases.virca.ai`, manifest at `https://releases.virca.ai/latest.json`) or [GitHub Releases](https://github.com/VircaAI/virca/releases), download them with `curl -O --fail` into a new directory (for example `~/virca-download`), and verify them before you run anything.
 
 > [!IMPORTANT]
-> **macOS v0.1.0 is not notarized yet.** Gatekeeper blocks `vserv` and `vgent` on first run when the archive came from a browser. Verify the download first (`cosign verify-blob` on `SHA256SUMS`, `shasum -a 256 -c SHA256SUMS --ignore-missing`, and `gh attestation verify`), unpack into `~/virca`, then allow the program in **System Settings → Privacy & Security → Open Anyway**.
+> **macOS v0.2.0 is not notarized yet.** Gatekeeper blocks `vserv` and `vgent` on first run when the archive came from a browser. Verify the download first (`cosign verify-blob` on `SHA256SUMS`, `shasum -a 256 -c SHA256SUMS --ignore-missing`, and `gh attestation verify`), unpack into `~/virca`, then allow the program in **System Settings → Privacy & Security → Open Anyway**.
 
 <details>
 <summary>macOS verification and headless Gatekeeper fallback</summary>
@@ -169,7 +169,7 @@ xattr -d com.apple.quarantine ~/virca/vserv/bin/vserv
 xattr -d com.apple.quarantine ~/virca/vgent/bin/vgent
 ```
 
-Never run `xattr` recursively and never run it on your home directory or an existing install directory. The [macOS guide](packaging/macos/INSTALL.md#v010-is-not-notarized-verify-first-then-allow) lists the exact commands.
+Never run `xattr` recursively and never run it on your home directory or an existing install directory. The [macOS guide](packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) lists the exact commands.
 
 </details>
 
@@ -180,13 +180,13 @@ The commands below use Linux amd64. Replace `linux-amd64` with `linux-arm64` or 
 ```sh
 # Server (VSERV)
 mkdir -p ~/virca && mkdir ~/virca/vserv && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vserv-0.1.0-linux-amd64.tar.gz && vserv/bin/virca.sh start
+  tar xzf ~/virca-download/virca-vserv-0.2.0-linux-amd64.tar.gz && vserv/bin/virca.sh start
 grep 'Setup code' vserv/logs/vserv.out   # one-time code for the first admin (the last line is current)
 # Open http://127.0.0.1:7801 on the server and create the first admin with it
 
 # Each managed host (include the server too if functions should run there)
 mkdir -p ~/virca && mkdir ~/virca/vgent && cd ~/virca &&
-  tar xzf ~/virca-download/virca-vgent-0.1.0-linux-amd64.tar.gz && vgent/bin/virca.sh start --vserv SERVER:7800   # SERVER: the VSERV host's address
+  tar xzf ~/virca-download/virca-vgent-0.2.0-linux-amd64.tar.gz && vgent/bin/virca.sh start --vserv SERVER:7800   # SERVER: the VSERV host's address
 ```
 
 Allow port `7800` only from your managed hosts, because any VGENT that reaches it is accepted by default (`vgent.auto.register=true`). The Web UI serves plain HTTP on `127.0.0.1:7801`; put an HTTPS reverse proxy in front for remote access (see [Security model](docs/security-model.md#transport)).

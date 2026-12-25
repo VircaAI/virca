@@ -19,12 +19,12 @@ Unpack each package where you want it to live, as the account that should run it
 
 ```sh
 mkdir -p ~/virca && mkdir ~/virca/vserv && cd ~/virca &&
-  tar xzf /path/to/virca-vserv-0.1.0-linux-amd64.tar.gz    # fills the new ./vserv
+  tar xzf /path/to/virca-vserv-0.2.0-linux-amd64.tar.gz    # fills the new ./vserv
 vserv/bin/virca.sh setup   # optional: ports, folders, start at boot, first admin; offers to start
 vserv/bin/virca.sh start
 
 mkdir -p ~/virca && mkdir ~/virca/vgent && cd ~/virca &&
-  tar xzf /path/to/virca-vgent-0.1.0-linux-amd64.tar.gz    # fills the new ./vgent
+  tar xzf /path/to/virca-vgent-0.2.0-linux-amd64.tar.gz    # fills the new ./vgent
 ```
 
 Then start VGENT with the one line that matches where VSERV runs:
@@ -74,8 +74,8 @@ Recommended on servers: a dedicated account, with VIRCA in its home. Creating th
 sudo useradd -m virca                 # once, by whoever manages accounts
 sudo -iu virca                        # everything below runs as virca
 mkdir -p ~/virca && mkdir ~/virca/vserv ~/virca/vgent && cd ~/virca &&
-  tar xzf /path/to/virca-vserv-0.1.0-linux-amd64.tar.gz && vserv/bin/virca.sh start &&
-  tar xzf /path/to/virca-vgent-0.1.0-linux-amd64.tar.gz && vgent/bin/virca.sh start
+  tar xzf /path/to/virca-vserv-0.2.0-linux-amd64.tar.gz && vserv/bin/virca.sh start &&
+  tar xzf /path/to/virca-vgent-0.2.0-linux-amd64.tar.gz && vgent/bin/virca.sh start
 ```
 
 ## Files
