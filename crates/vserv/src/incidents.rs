@@ -316,10 +316,7 @@ pub fn init(dir: &FsPath, conf: &virca_conf::Conf) -> anyhow::Result<()> {
 }
 
 fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
-    let db = Connection::open(path)?;
-    db.pragma_update(None, "journal_mode", "WAL")?;
-    db.pragma_update(None, "synchronous", "NORMAL")?;
-    db.execute_batch(SCHEMA)?;
+    let db = open_db(path)?;
     load_builtin_adapters(&db)?;
     // Built-in sources for ActionBook info/warn/fatal and AI schedule findings; an admin may revoke
     // one to stop those events.
@@ -331,6 +328,31 @@ fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
     }
     let _ = STORE.set(Store { db: Mutex::new(db), conf });
     Ok(())
+}
+
+/// Opens the file and brings its tables to the current columns.
+fn open_db(path: &FsPath) -> anyhow::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.execute_batch(SCHEMA)?;
+    // Columns added after the first release; ignore "duplicate column" on files that already have
+    // them. Incidents opened before `state` existed stay open (its default).
+    for sql in [
+        "ALTER TABLE incident ADD COLUMN state TEXT NOT NULL DEFAULT 'open'",
+        "ALTER TABLE incident ADD COLUMN resolved_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE incident ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE incident ADD COLUMN resolved_note TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE incident ADD COLUMN resolved_members TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE alert_trace ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+    ] {
+        if let Err(e) = db.execute(sql, []) {
+            if !e.to_string().contains("duplicate column") {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(db)
 }
 
 /// The incidents database connection, for the admin Database tool (None before `init`).
@@ -747,7 +769,8 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };
     let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    rules::parse(&yaml)
+    rules::parse_stored(&yaml)
+        .map(|(r, _)| r)
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.actions.iter().any(|a| a.flow_action().is_some_and(|f| f.name == flow)))
@@ -1252,10 +1275,19 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             }
             (items, ov, current_rules(&db).1)
         };
-        let rules = rules::parse(&rules_yaml).unwrap_or_else(|e| {
-            tracing::warn!(target: "incident", error = %e, "saved incident rules do not parse; notifying every incident");
-            rules::parse(DEFAULT_RULES).unwrap_or_default()
-        });
+        let rules = match rules::parse_stored(&rules_yaml) {
+            Ok((rules, problems)) => {
+                // Actions saved before run_as was required stay and fail when they run.
+                for p in problems {
+                    tracing::warn!(target: "incident", problem = %p, "saved incident rule action will fail");
+                }
+                rules
+            }
+            Err(e) => {
+                tracing::warn!(target: "incident", error = %e, "saved incident rules do not parse; notifying every incident");
+                rules::parse(DEFAULT_RULES).unwrap_or_default()
+            }
+        };
         let rule_for = |src: &str| {
             let o = overrides.get(src);
             OpenRule {
@@ -1915,6 +1947,187 @@ mod tests {
         assert!(key.starts_with("incident:"));
     }
 
+    /// incidents.db as the first release created it (before incident.state and alert_trace.note).
+    const FIRST_RELEASE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS event_source (
+  name        TEXT PRIMARY KEY,
+  channel     TEXT NOT NULL,
+  adapter     TEXT NOT NULL,
+  overrides   TEXT NOT NULL DEFAULT '{}',
+  created_by  TEXT NOT NULL DEFAULT '',
+  created_ms  INTEGER NOT NULL DEFAULT 0,
+  last_ms     INTEGER NOT NULL DEFAULT 0,
+  revoked     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS event_channel_webhook (
+  source      TEXT PRIMARY KEY,
+  token_hash  TEXT NOT NULL,
+  secret      TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS event_in (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT NOT NULL,
+  channel      TEXT NOT NULL,
+  received_ms  INTEGER NOT NULL,
+  content_type TEXT NOT NULL DEFAULT '',
+  meta         TEXT NOT NULL DEFAULT '{}',
+  raw          BLOB NOT NULL,
+  tries        INTEGER NOT NULL DEFAULT 0,
+  error        TEXT NOT NULL DEFAULT '',
+  dead         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS event_in_dead ON event_in(dead, id);
+CREATE TABLE IF NOT EXISTS alert_item (
+  id          INTEGER PRIMARY KEY,
+  window_ms   INTEGER NOT NULL,
+  received_ms INTEGER NOT NULL,
+  alert       TEXT NOT NULL,
+  done        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS alert_item_open ON alert_item(done, window_ms);
+CREATE TABLE IF NOT EXISTS event_adapter (
+  name        TEXT NOT NULL,
+  version     INTEGER NOT NULL,
+  yaml        TEXT NOT NULL,
+  builtin     INTEGER NOT NULL DEFAULT 0,
+  by          TEXT NOT NULL DEFAULT '',
+  ms          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (name, version)
+);
+CREATE TABLE IF NOT EXISTS incident_rules (
+  version     INTEGER PRIMARY KEY AUTOINCREMENT,
+  yaml        TEXT NOT NULL,
+  by          TEXT NOT NULL DEFAULT '',
+  ms          INTEGER NOT NULL DEFAULT 0,
+  note        TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS incident (
+  id           INTEGER PRIMARY KEY,
+  window_ms    INTEGER NOT NULL,
+  group_key    TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  max_severity TEXT NOT NULL,
+  count        INTEGER NOT NULL,
+  opened       INTEGER NOT NULL,
+  root_id      INTEGER NOT NULL,
+  prev_id      INTEGER NOT NULL DEFAULT 0,
+  rules        TEXT NOT NULL DEFAULT '[]',
+  members      TEXT NOT NULL DEFAULT '[]',
+  created_ms   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
+CREATE TABLE IF NOT EXISTS incident_log (
+  id           INTEGER PRIMARY KEY,
+  incident_id  INTEGER NOT NULL,
+  ms           INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  text         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS incident_log_by ON incident_log(incident_id);
+CREATE TABLE IF NOT EXISTS incident_action (
+  id           INTEGER PRIMARY KEY,
+  incident_id  INTEGER NOT NULL,
+  rule         TEXT NOT NULL,
+  idx          INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  spec         TEXT NOT NULL,
+  group_key    TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  ref          TEXT NOT NULL DEFAULT '',
+  result       TEXT NOT NULL DEFAULT '',
+  created_ms   INTEGER NOT NULL,
+  started_ms   INTEGER NOT NULL DEFAULT 0,
+  ended_ms     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (incident_id, rule, idx)
+);
+CREATE INDEX IF NOT EXISTS incident_action_open ON incident_action(status, kind);
+CREATE INDEX IF NOT EXISTS incident_action_key ON incident_action(group_key, rule, kind, created_ms);
+CREATE TABLE IF NOT EXISTS event_raw (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT NOT NULL,
+  channel      TEXT NOT NULL DEFAULT '',
+  received_ms  INTEGER NOT NULL,
+  content_type TEXT NOT NULL DEFAULT '',
+  raw          BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_raw_ms ON event_raw(received_ms);
+CREATE TABLE IF NOT EXISTS alert_trace (
+  item_id     INTEGER PRIMARY KEY,
+  raw_id      INTEGER NOT NULL DEFAULT 0,
+  incident_id INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS alert_trace_incident ON alert_trace(incident_id);
+CREATE TABLE IF NOT EXISTS incident_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+";
+
+    #[test]
+    fn first_release_file_gets_the_new_columns_and_closes_a_window_once() {
+        // Its own store, but notifications and incident ids still meet the other tests'.
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("incidents.db");
+        let t0 = 1_800_000_000_000i64;
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(FIRST_RELEASE_SCHEMA).unwrap();
+            old.execute(
+                "INSERT INTO incident (window_ms, group_key, title, max_severity, count, opened, root_id, created_ms)
+                 VALUES (0, 'old', 'old one', 'critical', 1, 1, 1, 0)",
+                [],
+            )
+            .unwrap();
+            let a = virca_incident::Alert {
+                source: "s".into(),
+                name: "disk full".into(),
+                status: "firing".into(),
+                severity: Severity::Critical,
+                host: "web1".into(),
+                fingerprint: "f".into(),
+                group_key: "web1".into(),
+                ..Default::default()
+            };
+            old.execute(
+                "INSERT INTO alert_item (window_ms, received_ms, alert) VALUES (?1, ?1, ?2)",
+                params![t0, serde_json::to_string(&a).unwrap()],
+            )
+            .unwrap();
+            old.execute("INSERT INTO alert_trace (item_id) VALUES (1)", []).unwrap();
+        }
+        crate::secrets::init_for_test();
+        let c = Conf { tick_sec: 10, window_min: 1, ..Default::default() };
+        let st = Store { db: Mutex::new(open_db(&path).unwrap()), conf: c.clone() };
+        // A second open finds the columns already there.
+        drop(open_db(&path).unwrap());
+        {
+            let db = st.db.lock().unwrap();
+            let has = |t: &str, col: &str| -> bool {
+                db.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2", params![t, col], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+                    == 1
+            };
+            for col in ["state", "resolved_ms", "resolved_by", "resolved_note", "resolved_members"] {
+                assert!(has("incident", col), "incident.{col}");
+            }
+            assert!(has("alert_trace", "note"));
+            let state: String = db.query_row("SELECT state FROM incident WHERE id=1", [], |r| r.get(0)).unwrap();
+            assert_eq!(state, "open", "an incident opened before the column existed stays open");
+        }
+        let s = State::for_test();
+        assert_eq!(close_windows(&s, &st, &c, t0 + 120_000).unwrap(), 1);
+        assert_eq!(close_windows(&s, &st, &c, t0 + 130_000).unwrap(), 0, "the window is not processed again");
+        let db = st.db.lock().unwrap();
+        let done: i64 = db.query_row("SELECT done FROM alert_item WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(done, 1);
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM incident WHERE group_key='web1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
     #[test]
     fn rules_and_adapters_are_versioned_and_checked() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2271,6 +2484,42 @@ mod tests {
         assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
     }
 
+    /// Rules saved before run_as was required keep working: every rule applies, and only the
+    /// actions without run_as fail, saying why.
+    #[test]
+    fn stored_rules_without_run_as_keep_every_rule_and_fail_only_those_actions() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(&s, "[]\n");
+        let yaml = "- name: look\n  when: {}\n  do: [{ai: {guide: x}}]\n  continue: true\n\
+                    - name: fix\n  when: {}\n  do: [{flow: {name: f}}]\n  continue: true\n\
+                    - name: keep\n  when: {}\n  do: [{record: {}}]\n  continue: true\n\
+                    - name: tell\n  when: {}\n  do: [{notify: {}}]\n";
+        assert!(put_rules(&s, &admin, yaml, "").is_err(), "saving stays strict");
+        STORE
+            .get()
+            .unwrap()
+            .db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO incident_rules (yaml, by, ms) VALUES (?1, 'old', 0)", [yaml])
+            .unwrap();
+        assert_eq!(rules_using_flow("f"), ["fix"]);
+        incident_at(&s, t0, "Critical");
+        let list = views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap();
+        assert_eq!(list["incidents"][0]["rules"], json!(["look", "fix", "keep", "tell"]), "{list}");
+        let rows = action_rows();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        actions::pass(&s, now_ms()).unwrap();
+        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
+        let rows = action_rows();
+        assert!(rows.iter().all(|r| r.1 == "failed"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.2.contains("flow f names no run_as token")), "{rows:?}");
+        assert!(rows.iter().any(|r| r.2.contains("the AI action names no run_as token")), "{rows:?}");
+    }
+
     /// A flow action runs as its Run-as token, capped by the token role's run ceiling, with the same
     /// registration approval as an AI action; its start is audited as the token for the incident.
     #[test]
@@ -2328,6 +2577,36 @@ mod tests {
         set_run_max("critical");
         assert!(gate().unwrap().starts_with("approval_expired"), "a raised ceiling expires it");
         set_run_max("normal");
+    }
+
+    /// The params of a flow action are part of what was approved: other hosts need a new approval.
+    #[test]
+    fn changing_a_flow_action_s_params_needs_a_new_approval() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, _) = fresh(&s, "[]\n");
+        st_clear_ai_approvals();
+        let src =
+            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
+        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
+        let yaml = |hosts: &str| {
+            format!("- name: tri\n  when: {{}}\n  do:\n    - flow: {{name: triage, run_as: boss_ai, params: {{hosts: '{hosts}'}}}}\n")
+        };
+        let gate = |y: &str| {
+            let act = action_approval::Act::flow(&rules::parse(y).unwrap()[0].actions[0].flow_action().unwrap());
+            action_approval::missing(&s, &STORE.get().unwrap().db.lock().unwrap(), "tri", &act)
+        };
+        let v = put_rules(&s, &admin, &yaml("web1"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["subject"], "triage");
+        let list = action_approval::list(&admin).unwrap();
+        action_approval::decide(&s, &admin, list["approvals"][0]["id"].as_i64().unwrap(), true, "").unwrap();
+        assert_eq!(gate(&yaml("web1")), None);
+        let g = gate(&yaml("web1,db1"));
+        assert!(g.as_deref().is_some_and(|w| w.starts_with("waiting for approval")), "{g:?}");
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
     }
 
     fn pipeline_notices(s: &State) -> Vec<(String, String)> {
@@ -2664,6 +2943,9 @@ mod tests {
         let rec = set_state(&s, &admin, iid, false, "still slow").unwrap();
         assert_eq!(rec["state"], "open");
         assert_eq!(set_state(&s, &admin, iid, false, "").unwrap_err().0, StatusCode::CONFLICT);
+        // The notification key carries the millisecond: a second close in the same millisecond as
+        // the sender's would be taken as a repeat, which only a test is fast enough to do.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let rec = set_state(&s, &admin, iid, true, "checked by hand").unwrap();
         assert_eq!((rec["state"].as_str(), rec["resolved_by"].as_str()), (Some("resolved"), Some("boss")));
         assert!(rec["timeline"].to_string().contains("reopened by boss: still slow"));

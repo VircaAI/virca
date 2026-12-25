@@ -19,7 +19,7 @@ pub(crate) fn harness(s: &State, p: &Principal) -> ApiResult<Value> {
     let sources = list_sources()?["sources"].clone();
     let db = st.db.lock().unwrap();
     let (version, yaml) = current_rules(&db);
-    let parsed = rules::parse(&yaml).unwrap_or_default();
+    let parsed = rules::parse_stored(&yaml).map(|(r, _)| r).unwrap_or_default();
     let rules_view: Vec<Value> = parsed
         .iter()
         .map(|r| {

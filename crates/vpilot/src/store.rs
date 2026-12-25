@@ -146,6 +146,18 @@ impl Store {
 
     fn init(c: Connection) -> anyhow::Result<Self> {
         c.execute_batch(SCHEMA)?;
+        // Columns added after a pilot.db could exist; ignore "duplicate column" where they are there.
+        for sql in [
+            "ALTER TABLE pilot_audit ADD COLUMN old_value TEXT",
+            "ALTER TABLE pilot_audit ADD COLUMN new_value TEXT",
+            "ALTER TABLE pilot_audit ADD COLUMN secret INTEGER NOT NULL DEFAULT 0",
+        ] {
+            if let Err(e) = c.execute(sql, []) {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(e.into());
+                }
+            }
+        }
         c.execute_batch(crate::ai::SCHEMA)?;
         c.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
         c.execute_batch(crate::ai::trace_store::SCHEMA)?;
@@ -280,5 +292,36 @@ impl Store {
         let mut st = db.prepare("SELECT action, COUNT(*) FROM pilot_audit GROUP BY action ORDER BY action")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_audit_from_before_change_values_gets_the_columns() {
+        let dir = std::env::temp_dir().join(format!("vpilot-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Connection::open(dir.join("pilot.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE pilot_audit (
+                   id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                   at_ms   INTEGER NOT NULL,
+                   actor   TEXT NOT NULL,
+                   action  TEXT NOT NULL,
+                   target  TEXT NOT NULL,
+                   detail  TEXT NOT NULL
+                 );",
+            )
+            .unwrap();
+        let st = Store::open(&dir).unwrap();
+        st.set_setting("ai.enabled", "true", "boss", 1).unwrap();
+        let (rows, total) = st.audit_page(&AuditFilter::default(), 0, 10).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].new_value.as_deref(), Some("true"));
+        drop(st);
+        Store::open(&dir).unwrap();
     }
 }

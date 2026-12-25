@@ -2,10 +2,10 @@
 
 //! Approval of incident rule actions that run as a Run-as token (`ai` and `flow`), as for AI
 //! schedules: an action whose Run-as role's run ceiling (`run_max`) is above the no-approval level
-//! needs a person's approval once, bound to the SHA-256 of (kind, rule, guide or flow name, run_as)
-//! and to that ceiling. Saving rules asks for it; changing the guide, flow or run_as, or the role's
-//! ceiling rising above the approved one, asks again. A lowered ceiling keeps the approval (the cap
-//! simply shrinks). Until it is approved the action fails with a clear reason; afterwards its runs
+//! needs a person's approval once, bound to the SHA-256 of (kind, rule, guide or flow name, run_as,
+//! flow params) and to that ceiling. Saving rules asks for it; changing the guide, flow, params or
+//! run_as, or the role's ceiling rising above the approved one, asks again. A lowered ceiling keeps
+//! the approval (the cap simply shrinks). Until it is approved the action fails with a clear reason; afterwards its runs
 //! up to the ceiling start without a per-run approval (recorded as `run.no_approval`).
 
 use super::*;
@@ -19,14 +19,16 @@ pub(crate) struct Act {
     pub subject: String,
     /// `mcp:<token>`.
     pub run_as: String,
+    /// A flow action's params (none for ai).
+    pub params: BTreeMap<String, String>,
 }
 
 impl Act {
     pub fn ai(a: &rules::AiAction) -> Self {
-        Act { kind: "ai", subject: a.guide.trim().to_string(), run_as: a.run_as() }
+        Act { kind: "ai", subject: a.guide.trim().to_string(), run_as: a.run_as(), params: BTreeMap::new() }
     }
     pub fn flow(f: &rules::FlowAction) -> Self {
-        Act { kind: "flow", subject: f.name.trim().to_string(), run_as: f.run_as() }
+        Act { kind: "flow", subject: f.name.trim().to_string(), run_as: f.run_as(), params: f.params.clone() }
     }
     /// The actions of a rule that act as a token.
     pub fn of_rule(r: &rules::Rule) -> Vec<Act> {
@@ -43,6 +45,12 @@ pub(crate) fn action_sha256(rule: &str, a: &Act) -> String {
     let mut h = Sha256::new();
     for part in [a.kind, rule, &a.subject, &a.run_as] {
         h.update(part.as_bytes());
+        h.update(b"\0");
+    }
+    // Params (for example the hosts a flow touches) are part of what was approved. A BTreeMap
+    // serializes with sorted keys; none adds nothing, so actions without params keep their hash.
+    if !a.params.is_empty() {
+        h.update(serde_json::to_string(&a.params).unwrap_or_default().as_bytes());
         h.update(b"\0");
     }
     hex::encode(h.finalize())

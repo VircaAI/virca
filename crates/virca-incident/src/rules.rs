@@ -232,7 +232,33 @@ pub fn parse(yaml: &str) -> Result<Vec<Rule>, String> {
     Ok(rules)
 }
 
+/// Rules as stored, for running them: like [`parse`], except that a flow or ai action without
+/// `run_as` (saved before it was required) keeps its place and is listed in the returned problems
+/// instead of failing the whole set; that action then fails when it runs. Saving uses [`parse`].
+pub fn parse_stored(yaml: &str) -> Result<(Vec<Rule>, Vec<String>), String> {
+    let rules: Vec<Rule> = if yaml.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_yaml::from_str(yaml).map_err(|e| format!("rules: {e}"))?
+    };
+    let mut problems = Vec::new();
+    check(&rules, Some(&mut problems))?;
+    Ok((rules, problems))
+}
+
 pub fn validate(rules: &[Rule]) -> Result<(), String> {
+    check(rules, None)
+}
+
+/// `missing_run_as`: where to list a missing run_as instead of failing.
+fn check(rules: &[Rule], mut missing_run_as: Option<&mut Vec<String>>) -> Result<(), String> {
+    let mut no_run_as = |e: String| match missing_run_as.as_deref_mut() {
+        Some(list) => {
+            list.push(e);
+            Ok(())
+        }
+        None => Err(e),
+    };
     let mut seen = std::collections::BTreeSet::new();
     for r in rules {
         if r.name.trim().is_empty() {
@@ -262,7 +288,7 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                     return Err(format!("{}: flow needs the name of an ActionFlow", r.name));
                 }
                 if f.run_as().is_empty() {
-                    return Err(format!("{}: flow needs run_as: the MCP token the ActionFlow runs as", r.name));
+                    no_run_as(format!("{}: flow needs run_as: the MCP token the ActionFlow runs as", r.name))?;
                 }
                 if f.params.contains_key("incident") {
                     return Err(format!("{}: flow param incident is set by VIRCA", r.name));
@@ -310,7 +336,7 @@ pub fn validate(rules: &[Rule]) -> Result<(), String> {
                     return Err(format!("{}: ai needs a guide: what to look at and what it may do", r.name));
                 }
                 if g.run_as().is_empty() {
-                    return Err(format!("{}: ai needs run_as: the MCP token the AI acts as", r.name));
+                    no_run_as(format!("{}: ai needs run_as: the MCP token the AI acts as", r.name))?;
                 }
             }
         }
@@ -490,6 +516,29 @@ mod tests {
             .unwrap_err()
             .contains("HH:MM"));
         assert!(parse("").unwrap().is_empty());
+    }
+
+    /// Rules saved before run_as was required still load, every rule and action in place.
+    #[test]
+    fn stored_rules_without_run_as_load_with_problems() {
+        let y = "- name: look\n  when: {name: Disk}\n  do: [{ai: {guide: x}}]\n\
+                 - name: fix\n  when: {name: Cpu}\n  do: [{flow: {name: f}}, {notify: {}}]\n\
+                 - name: keep\n  when: {source: am}\n  do: [{record: {}}]\n\
+                 - name: tell\n  do: [{notify: {}}]\n";
+        assert!(parse(y).unwrap_err().contains("ai needs run_as"), "saving stays strict");
+        let (rules, problems) = parse_stored(y).unwrap();
+        let names: Vec<&str> = rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["look", "fix", "keep", "tell"]);
+        assert_eq!(rules[0].actions[0].ai_action().unwrap().run_as(), "");
+        assert_eq!(rules[1].actions[0].flow_action().unwrap().run_as(), "");
+        assert_eq!(rules[1].actions.len(), 2);
+        assert_eq!(rules[2].actions[0].kind(), "record");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].starts_with("look: ai needs run_as") && problems[1].starts_with("fix: flow needs run_as"));
+        // Anything else still fails the set.
+        assert!(parse_stored("- name: a\n  do: [{flow: {}}]\n").is_err());
+        assert!(parse_stored("- name: a\n  do: []\n").is_err());
+        assert!(parse_stored(RULES).unwrap().1.is_empty());
     }
 
     #[test]
