@@ -316,10 +316,7 @@ pub fn init(dir: &FsPath, conf: &virca_conf::Conf) -> anyhow::Result<()> {
 }
 
 fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
-    let db = Connection::open(path)?;
-    db.pragma_update(None, "journal_mode", "WAL")?;
-    db.pragma_update(None, "synchronous", "NORMAL")?;
-    db.execute_batch(SCHEMA)?;
+    let db = open_db(path)?;
     load_builtin_adapters(&db)?;
     // Built-in sources for ActionBook info/warn/fatal and AI schedule findings; an admin may revoke
     // one to stop those events.
@@ -331,6 +328,31 @@ fn open_at(path: &FsPath, conf: Conf) -> anyhow::Result<()> {
     }
     let _ = STORE.set(Store { db: Mutex::new(db), conf });
     Ok(())
+}
+
+/// Opens the file and brings its tables to the current columns.
+fn open_db(path: &FsPath) -> anyhow::Result<Connection> {
+    let db = Connection::open(path)?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.execute_batch(SCHEMA)?;
+    // Columns added after the first release; ignore "duplicate column" on files that already have
+    // them. Incidents opened before `state` existed stay open (its default).
+    for sql in [
+        "ALTER TABLE incident ADD COLUMN state TEXT NOT NULL DEFAULT 'open'",
+        "ALTER TABLE incident ADD COLUMN resolved_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE incident ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE incident ADD COLUMN resolved_note TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE incident ADD COLUMN resolved_members TEXT NOT NULL DEFAULT '[]'",
+        "ALTER TABLE alert_trace ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+    ] {
+        if let Err(e) = db.execute(sql, []) {
+            if !e.to_string().contains("duplicate column") {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(db)
 }
 
 /// The incidents database connection, for the admin Database tool (None before `init`).
@@ -1913,6 +1935,185 @@ mod tests {
             .query_row("SELECT dedupe_key FROM notify_event WHERE kind='incident.opened'", [], |r| r.get(0))
             .unwrap();
         assert!(key.starts_with("incident:"));
+    }
+
+    /// incidents.db as the first release created it (before incident.state and alert_trace.note).
+    const FIRST_RELEASE_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS event_source (
+  name        TEXT PRIMARY KEY,
+  channel     TEXT NOT NULL,
+  adapter     TEXT NOT NULL,
+  overrides   TEXT NOT NULL DEFAULT '{}',
+  created_by  TEXT NOT NULL DEFAULT '',
+  created_ms  INTEGER NOT NULL DEFAULT 0,
+  last_ms     INTEGER NOT NULL DEFAULT 0,
+  revoked     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS event_channel_webhook (
+  source      TEXT PRIMARY KEY,
+  token_hash  TEXT NOT NULL,
+  secret      TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS event_in (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT NOT NULL,
+  channel      TEXT NOT NULL,
+  received_ms  INTEGER NOT NULL,
+  content_type TEXT NOT NULL DEFAULT '',
+  meta         TEXT NOT NULL DEFAULT '{}',
+  raw          BLOB NOT NULL,
+  tries        INTEGER NOT NULL DEFAULT 0,
+  error        TEXT NOT NULL DEFAULT '',
+  dead         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS event_in_dead ON event_in(dead, id);
+CREATE TABLE IF NOT EXISTS alert_item (
+  id          INTEGER PRIMARY KEY,
+  window_ms   INTEGER NOT NULL,
+  received_ms INTEGER NOT NULL,
+  alert       TEXT NOT NULL,
+  done        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS alert_item_open ON alert_item(done, window_ms);
+CREATE TABLE IF NOT EXISTS event_adapter (
+  name        TEXT NOT NULL,
+  version     INTEGER NOT NULL,
+  yaml        TEXT NOT NULL,
+  builtin     INTEGER NOT NULL DEFAULT 0,
+  by          TEXT NOT NULL DEFAULT '',
+  ms          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (name, version)
+);
+CREATE TABLE IF NOT EXISTS incident_rules (
+  version     INTEGER PRIMARY KEY AUTOINCREMENT,
+  yaml        TEXT NOT NULL,
+  by          TEXT NOT NULL DEFAULT '',
+  ms          INTEGER NOT NULL DEFAULT 0,
+  note        TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS incident (
+  id           INTEGER PRIMARY KEY,
+  window_ms    INTEGER NOT NULL,
+  group_key    TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  max_severity TEXT NOT NULL,
+  count        INTEGER NOT NULL,
+  opened       INTEGER NOT NULL,
+  root_id      INTEGER NOT NULL,
+  prev_id      INTEGER NOT NULL DEFAULT 0,
+  rules        TEXT NOT NULL DEFAULT '[]',
+  members      TEXT NOT NULL DEFAULT '[]',
+  created_ms   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
+CREATE TABLE IF NOT EXISTS incident_log (
+  id           INTEGER PRIMARY KEY,
+  incident_id  INTEGER NOT NULL,
+  ms           INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  text         TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS incident_log_by ON incident_log(incident_id);
+CREATE TABLE IF NOT EXISTS incident_action (
+  id           INTEGER PRIMARY KEY,
+  incident_id  INTEGER NOT NULL,
+  rule         TEXT NOT NULL,
+  idx          INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  spec         TEXT NOT NULL,
+  group_key    TEXT NOT NULL,
+  status       TEXT NOT NULL,
+  ref          TEXT NOT NULL DEFAULT '',
+  result       TEXT NOT NULL DEFAULT '',
+  created_ms   INTEGER NOT NULL,
+  started_ms   INTEGER NOT NULL DEFAULT 0,
+  ended_ms     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (incident_id, rule, idx)
+);
+CREATE INDEX IF NOT EXISTS incident_action_open ON incident_action(status, kind);
+CREATE INDEX IF NOT EXISTS incident_action_key ON incident_action(group_key, rule, kind, created_ms);
+CREATE TABLE IF NOT EXISTS event_raw (
+  id           INTEGER PRIMARY KEY,
+  source       TEXT NOT NULL,
+  channel      TEXT NOT NULL DEFAULT '',
+  received_ms  INTEGER NOT NULL,
+  content_type TEXT NOT NULL DEFAULT '',
+  raw          BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS event_raw_ms ON event_raw(received_ms);
+CREATE TABLE IF NOT EXISTS alert_trace (
+  item_id     INTEGER PRIMARY KEY,
+  raw_id      INTEGER NOT NULL DEFAULT 0,
+  incident_id INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS alert_trace_incident ON alert_trace(incident_id);
+CREATE TABLE IF NOT EXISTS incident_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+";
+
+    #[test]
+    fn first_release_file_gets_the_new_columns_and_closes_a_window_once() {
+        let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("incidents.db");
+        let t0 = 1_800_000_000_000i64;
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(FIRST_RELEASE_SCHEMA).unwrap();
+            old.execute(
+                "INSERT INTO incident (window_ms, group_key, title, max_severity, count, opened, root_id, created_ms)
+                 VALUES (0, 'old', 'old one', 'critical', 1, 1, 1, 0)",
+                [],
+            )
+            .unwrap();
+            let a = virca_incident::Alert {
+                source: "s".into(),
+                name: "disk full".into(),
+                status: "firing".into(),
+                severity: Severity::Critical,
+                host: "web1".into(),
+                fingerprint: "f".into(),
+                group_key: "web1".into(),
+                ..Default::default()
+            };
+            old.execute(
+                "INSERT INTO alert_item (window_ms, received_ms, alert) VALUES (?1, ?1, ?2)",
+                params![t0, serde_json::to_string(&a).unwrap()],
+            )
+            .unwrap();
+            old.execute("INSERT INTO alert_trace (item_id) VALUES (1)", []).unwrap();
+        }
+        crate::secrets::init_for_test();
+        let c = Conf { tick_sec: 10, window_min: 1, ..Default::default() };
+        let st = Store { db: Mutex::new(open_db(&path).unwrap()), conf: c.clone() };
+        // A second open finds the columns already there.
+        drop(open_db(&path).unwrap());
+        {
+            let db = st.db.lock().unwrap();
+            let has = |t: &str, col: &str| -> bool {
+                db.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2", params![t, col], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+                    == 1
+            };
+            for col in ["state", "resolved_ms", "resolved_by", "resolved_note", "resolved_members"] {
+                assert!(has("incident", col), "incident.{col}");
+            }
+            assert!(has("alert_trace", "note"));
+            let state: String = db.query_row("SELECT state FROM incident WHERE id=1", [], |r| r.get(0)).unwrap();
+            assert_eq!(state, "open", "an incident opened before the column existed stays open");
+        }
+        let s = State::for_test();
+        assert_eq!(close_windows(&s, &st, &c, t0 + 120_000).unwrap(), 1);
+        assert_eq!(close_windows(&s, &st, &c, t0 + 130_000).unwrap(), 0, "the window is not processed again");
+        let db = st.db.lock().unwrap();
+        let done: i64 = db.query_row("SELECT done FROM alert_item WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(done, 1);
+        let n: i64 = db.query_row("SELECT COUNT(*) FROM incident WHERE group_key='web1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]
