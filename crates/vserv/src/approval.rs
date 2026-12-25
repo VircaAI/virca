@@ -129,10 +129,9 @@ pub fn request(
     let why = crate::lines::reason_text(&plan);
     s.store.set_assignees(&id, &assignees, &why)?;
     s.store.set_stages(&id, &plan.stages, 0, &assignees)?;
-    // The AI approver may take the first step (when it is on and the request is in its scope).
-    crate::ai_approver::route(s, &id);
-    let assignees = s.store.approval(&id)?.map(|a| a.assignees).unwrap_or(assignees);
     announce(s, &id, None);
+    // The AI approver takes the step up when the approval line names its token for it.
+    crate::ai_approver::notice(s, &id);
     let what = if host.is_empty() { book.name.clone() } else { format!("{} on {host}", book.name) };
     s.store.audit(&requester, "approval.request", &id, &format!("{kind} {what} ({sev_str})"), now_ms());
     let message = format!(
@@ -214,6 +213,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
         if !s.store.advance_stage(id, a.stage, &stages)? {
             return Err(err(StatusCode::CONFLICT, "this step was already decided"));
         }
+        crate::ai_approver::notice(s, id);
         let next = &stages[a.stage + 1];
         announce(
             s,

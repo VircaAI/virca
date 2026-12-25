@@ -756,13 +756,13 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
-          Settings → AI → AI approver lets an MCP token decide run approvals in place of a person, under the same rules: a
-          request from an MCP token in its scope gives the first approval step to it when its role covers the severity, and
-          it never decides its own request. It decides by the Approval policy you write in plain language (for example
+          Settings → AI → AI approver lets an MCP token decide the run approvals the approval line routes to it (for example
+          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
+          under the same rules; it never decides its own request. It decides by the Approval policy you write in plain language (for example
           "Approve log cleanup on web-* hosts. Never approve restarts on prod-* during office hours. Defer anything on
           databases."), kept with history, diff and revert, and quotes the line it relied on; without a policy, or when the
           policy does not cover a request, it defers. Above its decide_max, when it defers or fails, when AI is off and after
-          the timeout, the step goes back to the people of the approval line. The Decision history tab shows what it
+          the timeout, the step passes on to its upper approver, as the approval line does. The Decision history tab shows what it
           decided, the policy line and version, the run's outcome and people's follow-up, and lets you flag a decision; only
           people change the policy.
         </p>

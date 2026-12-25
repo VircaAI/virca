@@ -3,17 +3,20 @@
 //! The AI approver: an MCP token that decides run approvals in place of a person, at once and under
 //! the same rules as people. VSERV owns it; a VPILOT only answers one completion (`approve_work`).
 //!
-//! - When a run request in its scope is made, the first step of the approval line is given to the
-//!   AI approver's token (the step's people are kept to escalate to) and the request id goes into a
-//!   bounded queue (`try_send`, so the request path never waits). The database stays the truth.
+//! - It works on the approval steps the approval line already names it for, like a person with an
+//!   inbox: an MCP token can be an approver (an upper approver of a requester, e.g. mcp:ai_op ->
+//!   mcp:ai_sup). When such a step becomes current (the request is made, or the step before is
+//!   approved), the request id goes into a bounded queue (`try_send`, so the request path never
+//!   waits). Assignees are not changed. The database stays the truth.
 //! - One consumer, under the incident pipeline's supervisor (`ai_approver` task), takes each id,
 //!   reads the request again, and decides it as the token: approve or reject with a reason, or defer.
-//! - It escalates to the step's people (puts them back) when the severity is above the token's
-//!   decide_max, the requester is the token itself, AI is off or no VPILOT answers, the model
-//!   defers or fails, or the request waited longer than the timeout. Each outcome is kept in
-//!   `ai_approval` and audited as `mcp:<token> (ai approver)`.
-//! - On start, pending requests waiting for the AI approver are queued again; a sweep every 30 s
-//!   queues any that a full queue dropped and escalates the ones past the timeout.
+//! - It passes the step on, as the line moves past an approver (to the token's upper approver, or
+//!   the default approvers), when the severity is above the token's decide_max, the requester is
+//!   the token itself, the token is not live, AI is off or no VPILOT answers, the model defers or
+//!   fails, or the step waited longer than the timeout. Each outcome is kept in `ai_approval` and
+//!   audited as `mcp:<token> (ai approver)`.
+//! - On start and every 30 s, a sweep finds pending steps that name the token (also ones a full
+//!   queue dropped) and escalates the ones past the timeout.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -37,7 +40,6 @@ CREATE TABLE IF NOT EXISTS ai_approval (
   token        TEXT NOT NULL,              -- the AI approver's MCP token (name, no mcp:)
   state        TEXT NOT NULL,              -- queued | running | approved | rejected | escalated
   reason       TEXT NOT NULL DEFAULT '',
-  people       TEXT NOT NULL DEFAULT '[]', -- the step's assignees to escalate to (JSON list)
   created_ms   INTEGER NOT NULL,
   updated_ms   INTEGER NOT NULL,
   -- For operator review (the AI never changes its policy; people do, by hand):
@@ -73,27 +75,16 @@ pub const DEFAULT_TIMEOUT_MIN: i64 = 10;
 const K_ENABLED: &str = "ai_approver.enabled";
 // Not "...token": a key named token is treated as a secret, and this is only a token name.
 const K_TOKEN: &str = "ai_approver.run_as";
-const K_SCOPE: &str = "ai_approver.scope";
 const K_TIMEOUT: &str = "ai_approver.timeout_min";
 /// The approval policy: the `task:approve_work` overlay (history, diff and revert on both pages).
 pub const POLICY_SCOPE: &str = "task:approve_work";
 /// How long after a run an incident on its hosts counts as following it.
 const INCIDENT_WINDOW_MS: i64 = 24 * 3_600_000;
 
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Scope {
-    /// Requesters by MCP token name (with or without `mcp:`).
-    pub tokens: Vec<String>,
-    /// Requesters by role.
-    pub roles: Vec<String>,
-}
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Config {
     pub enabled: bool,
     pub token: String,
-    pub scope: Scope,
     pub timeout_min: i64,
 }
 
@@ -102,7 +93,6 @@ pub fn config(s: &State) -> Config {
     Config {
         enabled: get(K_ENABLED) == "true",
         token: get(K_TOKEN),
-        scope: serde_json::from_str(&get(K_SCOPE)).unwrap_or_default(),
         timeout_min: get(K_TIMEOUT).parse().unwrap_or(DEFAULT_TIMEOUT_MIN),
     }
 }
@@ -154,94 +144,80 @@ pub fn spawn(s: Arc<State>) {
     });
 }
 
-/// Queues every request still waiting for the AI approver, and escalates the ones past the timeout.
+/// Finds the work: every pending request whose current step names the AI approver's token. New ones
+/// are taken up (as when the step became current), waiting ones queued again, and the ones past the
+/// timeout escalated.
 pub fn sweep(s: &State) -> usize {
     let c = config(s);
+    if !c.enabled || c.token.is_empty() {
+        return 0;
+    }
+    let me = format!("mcp:{}", c.token);
     let now = now_ms();
     let mut n = 0;
-    for (id, created) in waiting(s) {
-        if c.timeout_min > 0 && now - created > c.timeout_min * 60_000 {
-            escalate(s, &id, &format!("no decision within {} min", c.timeout_min));
-        } else {
-            enqueue(&id);
-            n += 1;
+    for a in s.store.approvals(true, 5000).unwrap_or_default() {
+        if a.status != "pending" || !a.assignees.contains(&me) {
+            continue;
+        }
+        match row(s, &a.id) {
+            None => {
+                notice(s, &a.id);
+                n += 1;
+            }
+            Some((_, st, created)) if st == "queued" || st == "running" => {
+                if c.timeout_min > 0 && now - created > c.timeout_min * 60_000 {
+                    escalate(s, &a.id, &format!("no decision within {} min", c.timeout_min));
+                } else {
+                    enqueue(&a.id);
+                    n += 1;
+                }
+            }
+            Some(_) => {}
         }
     }
     n
 }
 
-fn waiting(s: &State) -> Vec<(String, i64)> {
-    let db = s.store.db.lock().unwrap();
-    let Ok(mut st) = db.prepare("SELECT approval_id, created_ms FROM ai_approval WHERE state IN ('queued','running')")
-    else {
-        return vec![];
-    };
-    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|it| it.flatten().collect()).unwrap_or_default()
-}
+// ---- taking up a step --------------------------------------------------------------------------------------
 
-// ---- routing at request time ------------------------------------------------------------------------
-
-/// Called when a run request is made: gives the first step to the AI approver when it is on, the
-/// request is in its scope and its role covers the severity; otherwise records why a person decides.
-pub fn route(s: &State, id: &str) {
+/// A run request's step became current (made, or the previous step approved): when the approval line
+/// names the AI approver's token for it, take it up, like a person finding it in their inbox. The
+/// assignees are not changed. Its own request, a severity above its decide_max or a token that is not
+/// live go straight to the token's upline.
+pub fn notice(s: &State, id: &str) {
     let c = config(s);
     if !c.enabled || c.token.is_empty() {
         return;
     }
     let Ok(Some(a)) = s.store.approval(id) else { return };
-    if !in_scope(s, &c, &a.requester) {
+    let me = format!("mcp:{}", c.token);
+    if a.status != "pending" || !a.assignees.contains(&me) {
         return;
     }
-    let me = format!("mcp:{}", c.token);
-    let people = a.stages.get(a.stage).map(|st| st.assignees.clone()).unwrap_or_else(|| a.assignees.clone());
     let now = now_ms();
-    let record = |state: &str, reason: &str| {
-        let _ = s.store.db.lock().unwrap().execute(
-            "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, people, created_ms, updated_ms, requester, item)
-             VALUES (?1,?2,?3,?4,?5,?6,?6,?7,?8)",
-            params![id, c.token, state, reason, serde_json::to_string(&people).unwrap_or_default(), now, a.requester,
-                    format!("{}:{} v{}", a.kind, a.name, a.version)],
-        );
-    };
+    let _ = s.store.db.lock().unwrap().execute(
+        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item)
+         VALUES (?1,?2,'queued','',?3,?3,?4,?5)",
+        params![id, c.token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version)],
+    );
     if a.requester == me {
-        record("escalated", "the requester is the AI approver itself");
+        escalate(s, id, "the requester is the AI approver itself");
         return;
     }
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
     match token_perms(s, &c.token) {
-        None => record("escalated", &format!("the AI approver token {} is not live", c.token)),
-        Some(p) if !p.may_decide("run.approve", sev) => record(
-            "escalated",
+        None => escalate(s, id, &format!("the AI approver token {} is not live", c.token)),
+        Some(p) if !p.may_decide("run.approve", sev) => escalate(
+            s,
+            id,
             &format!(
                 "{} is above the AI approver's decide_max ({})",
                 a.severity,
                 p.decide_max.map(|m| m.as_str().to_string()).unwrap_or_else(|| "none".into())
             ),
         ),
-        Some(_) => {
-            let mut stages = a.stages.clone();
-            if let Some(st) = stages.get_mut(a.stage) {
-                st.assignees = vec![me.clone()];
-                st.why = "AI approver".into();
-            }
-            if s.store.set_stages(id, &stages, a.stage, std::slice::from_ref(&me)).is_ok() {
-                record("queued", "");
-                enqueue(id);
-            }
-        }
+        Some(_) => enqueue(id),
     }
-}
-
-fn in_scope(s: &State, c: &Config, requester: &str) -> bool {
-    let Some(tok) = requester.strip_prefix("mcp:") else { return false };
-    if c.scope.tokens.is_empty() && c.scope.roles.is_empty() {
-        return true;
-    }
-    if c.scope.tokens.iter().any(|t| t.trim().trim_start_matches("mcp:") == tok) {
-        return true;
-    }
-    let role = s.store.mcp_tokens().ok().and_then(|v| v.into_iter().find(|t| t.name == tok)).map(|t| t.role);
-    role.is_some_and(|r| crate::perms::split_roles(&r).iter().any(|x| c.scope.roles.contains(x)))
 }
 
 fn token_perms(s: &State, token: &str) -> Option<crate::perms::Perms> {
@@ -257,10 +233,10 @@ fn principal(s: &State, token: &str) -> Option<Principal> {
     Some(Principal::mcp_token(t.name, t.role, perms))
 }
 
-fn row(s: &State, id: &str) -> Option<(String, String, Vec<String>)> {
+fn row(s: &State, id: &str) -> Option<(String, String, i64)> {
     let db = s.store.db.lock().unwrap();
-    db.query_row("SELECT token, state, people FROM ai_approval WHERE approval_id=?1", [id], |r| {
-        Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default()))
+    db.query_row("SELECT token, state, created_ms FROM ai_approval WHERE approval_id=?1", [id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })
     .optional()
     .ok()
@@ -288,9 +264,11 @@ fn claim(s: &State, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Gives the step back to its people and records why.
+/// Passes the step on, as the approval line moves past an approver: to the AI token's upline (the
+/// next who can decide the severity), or, without one, to the line's default approvers. Other
+/// assignees of the step keep it. The reason is kept with the request.
 pub fn escalate(s: &State, id: &str, reason: &str) {
-    let Some((token, state, people)) = row(s, id) else { return };
+    let Some((token, state, _)) = row(s, id) else { return };
     if !matches!(state.as_str(), "queued" | "running") {
         return;
     }
@@ -298,6 +276,15 @@ pub fn escalate(s: &State, id: &str, reason: &str) {
     let Ok(Some(a)) = s.store.approval(id) else { return };
     if a.status != "pending" {
         return;
+    }
+    let me = format!("mcp:{token}");
+    let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
+    let (up, _why) = crate::approvers::assign_for(s, &me, sev, crate::approvers::Decision::Run);
+    let mut people: Vec<String> = a.assignees.iter().filter(|x| **x != me).cloned().collect();
+    for p in up {
+        if p != me && p != a.requester && !people.contains(&p) {
+            people.push(p);
+        }
     }
     let mut stages = a.stages.clone();
     if let Some(st) = stages.get_mut(a.stage) {
@@ -818,7 +805,6 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
 pub struct ConfigBody {
     pub enabled: Option<bool>,
     pub token: Option<String>,
-    pub scope: Option<Scope>,
     pub timeout_min: Option<i64>,
 }
 
@@ -838,18 +824,6 @@ pub fn put(s: &State, p: &Principal, b: &ConfigBody) -> ApiResult<Value> {
             return Err(err(StatusCode::BAD_REQUEST, "timeout: 1 to 1440 minutes"));
         }
         writes.push((K_TIMEOUT, m.to_string()));
-    }
-    if let Some(sc) = &b.scope {
-        let clean = Scope {
-            tokens: sc
-                .tokens
-                .iter()
-                .map(|t| t.trim().trim_start_matches("mcp:").to_string())
-                .filter(|t| !t.is_empty())
-                .collect(),
-            roles: sc.roles.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect(),
-        };
-        writes.push((K_SCOPE, serde_json::to_string(&clean).unwrap_or_default()));
     }
     if let Some(on) = b.enabled {
         let token = b.token.clone().unwrap_or_else(|| config(s).token);
@@ -912,7 +886,7 @@ mod tests {
         Principal::for_test(s, "boss", "admin", false)
     }
 
-    /// A pending run request from `requester` at `sev`, with one step for `people`, routed like a real one.
+    /// A pending run request from `requester` at `sev`, with one step for `people`, taken up like a real one.
     fn request(s: &State, requester: &str, sev: &str, people: &[&str]) -> String {
         let id = s
             .store
@@ -935,7 +909,7 @@ mod tests {
         let who: Vec<String> = people.iter().map(|p| p.to_string()).collect();
         let st = vec![crate::lines::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
         s.store.set_stages(&id, &st, 0, &who).unwrap();
-        route(s, &id);
+        notice(s, &id);
         id
     }
 
@@ -943,12 +917,11 @@ mod tests {
         let s = Arc::new(State::for_test());
         token(&s, "ops_ai", "ai-operator");
         token(&s, "boss_ai", "ai-supervisor");
-        put(
-            &s,
-            &admin(&s),
-            &ConfigBody { enabled: Some(true), token: Some("boss_ai".into()), scope: None, timeout_min: Some(10) },
-        )
-        .unwrap();
+        // The approval line passes past the AI approver to its upline, kim.
+        s.store.create_user("kim", "x", "admin", 0).unwrap();
+        s.store.set_approvers("mcp:boss_ai", &["kim".to_string()], "boss", 1).unwrap();
+        put(&s, &admin(&s), &ConfigBody { enabled: Some(true), token: Some("boss_ai".into()), timeout_min: Some(10) })
+            .unwrap();
         s
     }
 
@@ -965,7 +938,7 @@ mod tests {
     async fn decides_within_decide_max_and_skips_what_is_already_decided() {
         let _g = SERIAL.lock().await;
         let s = setup();
-        let id = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let id = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         let a = s.store.approval(&id).unwrap().unwrap();
         assert_eq!(a.assignees, vec!["mcp:boss_ai".to_string()], "the first step is the AI approver's");
         fake(Ok(("reject", "the hosts do not match the purpose")));
@@ -982,7 +955,7 @@ mod tests {
         handle(&s, &id).await.unwrap();
         assert_eq!(s.store.approval(&id).unwrap().unwrap().status, "rejected");
         // Approve: decided by the AI approver (the run start fails here, the decision stays).
-        let id2 = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let id2 = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         fake(Ok(("approve", "log cleanup on the right host")));
         handle(&s, &id2).await.unwrap();
         // Approved; the run then fails to start here (no such ActionBook), which is the run's outcome.
@@ -997,29 +970,29 @@ mod tests {
         let s = setup();
         let people = |id: &str| s.store.approval(id).unwrap().unwrap().assignees;
         // Above decide_max (ai-supervisor decides up to major).
-        let hi = request(&s, "mcp:ops_ai", "critical", &["kim"]);
+        let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
         assert_eq!(people(&hi), vec!["kim".to_string()]);
         assert!(state(&s, &hi).1.contains("above the AI approver's decide_max (major)"), "{:?}", state(&s, &hi));
         // The AI defers.
-        let d = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let d = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         fake(Ok(("defer", "not sure about the hosts")));
         handle(&s, &d).await.unwrap();
         assert_eq!((people(&d), state(&s, &d).0), (vec!["kim".to_string()], "escalated".into()));
         assert!(state(&s, &d).1.contains("the AI deferred: not sure"));
         // The model fails (no VPILOT, AI off, a bad answer): the same.
-        let f = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let f = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         fake(Err("ai unavailable: no VPILOT answers"));
         assert!(handle(&s, &f).await.is_err());
         assert_eq!(people(&f), vec!["kim".to_string()]);
         assert!(state(&s, &f).1.starts_with("ai unavailable"));
         *FAKE.lock().unwrap() = None;
         s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
-        let off = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let off = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         let _ = handle(&s, &off).await;
         assert!(state(&s, &off).1.starts_with("ai disabled"), "{:?}", state(&s, &off));
         assert_eq!(people(&off), vec!["kim".to_string()]);
         // Timeout: the sweep escalates what waited too long.
-        let late = request(&s, "mcp:ops_ai", "warning", &["kim"]);
+        let late = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         s.store
             .db
             .lock()
@@ -1030,35 +1003,83 @@ mod tests {
         assert!(state(&s, &late).1.contains("no decision within 10 min"));
         assert_eq!(people(&late), vec!["kim".to_string()]);
         // Never its own request.
-        let own = request(&s, "mcp:boss_ai", "warning", &["kim"]);
+        let own = request(&s, "mcp:boss_ai", "warning", &["mcp:boss_ai"]);
         assert_eq!(people(&own), vec!["kim".to_string()]);
         assert_eq!(state(&s, &own), ("escalated".into(), "the requester is the AI approver itself".into()));
     }
 
     #[tokio::test]
-    async fn the_queue_takes_ids_and_the_sweep_requeues_what_waits() {
+    async fn it_takes_up_only_steps_the_line_names_it_for_and_the_sweep_finds_them() {
         let _g = SERIAL.lock().await;
         let s = setup();
-        let id = request(&s, "mcp:ops_ai", "warning", &["kim"]);
-        // No consumer in this test: the sweep finds the waiting request (as after a restart).
-        assert_eq!(sweep(&s), 1);
-        // People are out of scope; a scope by role keeps only that role's tokens.
-        let person = request(&s, "kim", "warning", &["lee"]);
-        assert_eq!(label(&s, &person), Value::Null);
-        put(
-            &s,
-            &admin(&s),
-            &ConfigBody {
-                enabled: None,
-                token: None,
-                scope: Some(Scope { tokens: vec![], roles: vec!["ai-setup".into()] }),
-                timeout_min: None,
-            },
-        )
-        .unwrap();
-        let out = request(&s, "mcp:ops_ai", "warning", &["kim"]);
-        assert_eq!(label(&s, &out), Value::Null);
+        let id = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         assert_eq!(label(&s, &id)["state"], "queued");
+        assert_eq!(
+            s.store.approval(&id).unwrap().unwrap().assignees,
+            vec!["mcp:boss_ai".to_string()],
+            "assignees unchanged"
+        );
+        // A step for someone else is not its work.
+        let other = request(&s, "mcp:ops_ai", "warning", &["lee"]);
+        assert_eq!(label(&s, &other), Value::Null);
+        // The sweep (and a restart) finds a step that names the token but was not taken up yet.
+        let missed = s
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind: "book",
+                    name: "fix_disk",
+                    version: 1,
+                    host: "",
+                    params: &json!({}),
+                    severity: "warning",
+                    requester: "mcp:ops_ai",
+                    via: "mcp",
+                    deps: &json!({}),
+                    purpose: "",
+                },
+                now_ms(),
+            )
+            .unwrap();
+        let me = vec!["mcp:boss_ai".to_string()];
+        s.store
+            .set_stages(
+                &missed,
+                &[crate::lines::Stage { step: "next".into(), assignees: me.clone(), ..Default::default() }],
+                0,
+                &me,
+            )
+            .unwrap();
+        assert_eq!(label(&s, &missed), Value::Null);
+        assert_eq!(sweep(&s), 2, "the missed one, and the waiting one queued again");
+        assert_eq!(label(&s, &missed)["state"], "queued");
+        // A later step that names it is taken up when the earlier step is approved.
+        let two = s
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind: "book",
+                    name: "fix_disk",
+                    version: 1,
+                    host: "",
+                    params: &json!({}),
+                    severity: "warning",
+                    requester: "mcp:ops_ai",
+                    via: "mcp",
+                    deps: &json!({}),
+                    purpose: "",
+                },
+                now_ms(),
+            )
+            .unwrap();
+        let stages = vec![
+            crate::lines::Stage { step: "next".into(), assignees: vec!["kim".into()], ..Default::default() },
+            crate::lines::Stage { step: "next".into(), assignees: me.clone(), ..Default::default() },
+        ];
+        s.store.set_stages(&two, &stages, 0, &["kim".to_string()]).unwrap();
+        let kim = Principal::for_test(&s, "kim", "admin", false);
+        crate::approval::approve(&s, &kim, &two, "").await.unwrap();
+        assert_eq!(label(&s, &two)["state"], "queued");
     }
 
     #[test]
@@ -1067,10 +1088,9 @@ mod tests {
         token(&s, "boss_ai", "ai-supervisor");
         let viewer = Principal::for_test(&s, "v", "viewer", false);
         assert!(view(&s, &viewer).is_err());
-        let b = ConfigBody { enabled: Some(true), token: None, scope: None, timeout_min: None };
+        let b = ConfigBody { enabled: Some(true), token: None, timeout_min: None };
         assert_eq!(put(&s, &admin(&s), &b).unwrap_err().0, StatusCode::BAD_REQUEST, "a token first");
-        let b =
-            ConfigBody { enabled: Some(true), token: Some("mcp:boss_ai".into()), scope: None, timeout_min: Some(5) };
+        let b = ConfigBody { enabled: Some(true), token: Some("mcp:boss_ai".into()), timeout_min: Some(5) };
         let v = put(&s, &admin(&s), &b).unwrap();
         assert_eq!(v["config"]["token"], "boss_ai");
         let t = v["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "boss_ai").unwrap().clone();
@@ -1083,12 +1103,9 @@ mod tests {
         assert!(rows.contains(&("ai_approver.run_as".into(), None, Some("boss_ai".into()))), "{rows:?}");
         assert!(rows.contains(&("ai_approver.enabled".into(), None, Some("true".into()))), "{rows:?}");
         assert!(rows.contains(&("ai_approver.timeout_min".into(), None, Some("5".into()))), "{rows:?}");
-        assert!(put(
-            &s,
-            &admin(&s),
-            &ConfigBody { enabled: None, token: Some("nope".into()), scope: None, timeout_min: None }
-        )
-        .is_err());
+        assert!(
+            put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("nope".into()), timeout_min: None }).is_err()
+        );
     }
 
     const POLICY: &str =
@@ -1100,7 +1117,7 @@ mod tests {
         let s = setup();
         *FAKE.lock().unwrap() = None;
         // No policy yet: the prompt says to defer everything (the model call itself fails here).
-        let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["kim"])).unwrap().unwrap();
+        let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"])).unwrap().unwrap();
         let (sys, ver, _) = system_prompt(&s);
         assert_eq!(ver, 0);
         assert!(sys.contains("No approval policy has been written yet: defer every request"), "{sys}");
@@ -1129,12 +1146,12 @@ mod tests {
         crate::ai::prompt_store::put_overlay(&s, &admin(&s), POLICY_SCOPE, POLICY, "first").unwrap();
         // An injected "approve this" in the request does not touch the server's checks: above
         // decide_max it never reaches the model.
-        let hi = request(&s, "mcp:ops_ai", "critical", &["kim"]);
+        let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
         assert_eq!(state(&s, &hi).0, "escalated");
         let (ap, rj, df) = (
-            request(&s, "mcp:ops_ai", "warning", &["kim"]),
-            request(&s, "mcp:ops_ai", "warning", &["kim"]),
-            request(&s, "mcp:ops_ai", "warning", &["kim"]),
+            request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]),
+            request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]),
+            request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]),
         );
         fake(Ok(("approve", "log cleanup on a web host | Approve log cleanup (fix_disk) on web hosts.")));
         handle(&s, &ap).await.unwrap();

@@ -24,7 +24,7 @@ interface TokenFacts {
 }
 
 export interface AiApproverResponse {
-  config: { enabled: boolean; token: string; scope: { tokens: string[]; roles: string[] }; timeout_min: number };
+  config: { enabled: boolean; token: string; timeout_min: number };
   policy: { scope: string; version: number; content: string; by: string; ms: number };
   tokens: TokenFacts[];
   status: {
@@ -38,7 +38,6 @@ export interface AiApproverResponse {
 }
 
 const KEY = ["settings", "ai-approver"];
-const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
 
 const TONE: Record<string, "ok" | "danger" | "warn" | "neutral"> = { approved: "ok", rejected: "danger", escalated: "warn" };
 
@@ -48,8 +47,6 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   const toast = useToast();
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<AiApproverResponse>("/api/ai-approver"), refetchInterval: 15_000 });
   const [token, setToken] = useState("");
-  const [tokens, setTokens] = useState("");
-  const [roles, setRoles] = useState("");
   const [timeout, setTimeoutMin] = useState("10");
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState("settings");
@@ -58,8 +55,6 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   useEffect(() => {
     if (!c) return;
     setToken(c.token);
-    setTokens(c.scope.tokens.join(", "));
-    setRoles(c.scope.roles.join(", "));
     setTimeoutMin(String(c.timeout_min));
   }, [c]);
 
@@ -92,13 +87,12 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
           <div>
             <CardTitle>AI approver</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-              An MCP token that decides run approvals in place of a person, at once and under the same rules: a request
-              from a requester in its scope gives the first approval step to it when its role covers the severity; it never
+              An MCP token that decides run approvals in place of a person, at once and under the same rules. It never
               decides its own request. It decides by the Approval policy below (and the site policy), with one AI call on
               a VPILOT (prompt approve_work, route approval), and quotes the policy line it relied on; with no policy, or
               when the policy does not clearly cover a request, it defers. Above its decide_max, when it defers or fails,
-              when AI is off and after the timeout, the step goes back to the people of the approval line. Only people
-              change the policy.
+              when AI is off and after the timeout, the step passes on to the token's upper approver (or the default
+              approvers), as the approval line does. Only people change the policy.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -126,23 +120,16 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
               <Label htmlFor="aa-timeout">Escalate after (minutes)</Label>
               <Input id="aa-timeout" type="number" min={1} max={1440} value={timeout} disabled={!d.can_edit} onChange={(e) => setTimeoutMin(e.target.value)} />
             </div>
-            <div>
-              <Label htmlFor="aa-tokens">Requesters: tokens</Label>
-              <Input id="aa-tokens" placeholder="ops_ai, watcher" value={tokens} disabled={!d.can_edit} onChange={(e) => setTokens(e.target.value)} />
-            </div>
-            <div>
-              <Label htmlFor="aa-roles">Requesters: roles</Label>
-              <Input id="aa-roles" placeholder="ai-operator" value={roles} disabled={!d.can_edit} onChange={(e) => setRoles(e.target.value)} />
-            </div>
           </div>
-          <p className="m-0 text-xs text-[var(--text-muted)]">
-            Scope: requests from these MCP tokens or from tokens with these roles. Both empty: every MCP token. Requests from
-            people always go to people.
+          <p className="m-0 text-xs text-[var(--text-muted)]" data-testid="aa-where">
+            It acts on the approval steps where the approval line names this token, for example as the upper approver of an
+            AI token (mcp:ai_op → mcp:ai_sup). Set that in <a className="text-[var(--accent)] hover:underline" href="#settings/chain">Approver chain</a>{" "}
+            and <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
           </p>
           <FieldError message={error} />
           {d.can_edit && (
             <Button variant="primary" disabled={busy} onClick={() => void save({
-              token, timeout_min: Number(timeout), scope: { tokens: list(tokens), roles: list(roles) },
+              token, timeout_min: Number(timeout),
             }, "AI approver saved.")}>Save</Button>
           )}
         </CardBody>

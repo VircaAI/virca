@@ -14,7 +14,7 @@ const me: MeResponse = {
 };
 
 const data = (enabled = false): AiApproverResponse => ({
-  config: { enabled, token: "boss_ai", scope: { tokens: [], roles: ["ai-operator"] }, timeout_min: 10 },
+  config: { enabled, token: "boss_ai", timeout_min: 10 },
   policy: { scope: "task:approve_work", version: 1, content: "Approve log cleanup on web hosts.", by: "ada", ms: 1 },
   tokens: [
     { name: "boss_ai", role: "ai-supervisor", decide_max: "major", can_approve: true },
@@ -50,10 +50,10 @@ describe("AI approver page", () => {
     fireEvent.change(screen.getByLabelText("Run as (MCP token)"), { target: { value: "ops_ai" } });
     expect(screen.getByTestId("aa-token-facts")).toHaveTextContent("this role cannot approve runs");
     fireEvent.change(screen.getByLabelText("Run as (MCP token)"), { target: { value: "boss_ai" } });
-    fireEvent.change(screen.getByLabelText("Requesters: tokens"), { target: { value: "ops_ai, watcher" } });
+    expect(screen.getByTestId("aa-where")).toHaveTextContent("where the approval line names this token");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ token: "boss_ai", timeout_min: 10, scope: { tokens: ["ops_ai", "watcher"], roles: ["ai-operator"] } });
+    expect(puts[0]).toEqual({ token: "boss_ai", timeout_min: 10 });
     expect(await screen.findByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve log cleanup on web hosts.");
     fireEvent.click(screen.getByRole("switch", { name: "AI approver enabled" }));
     await waitFor(() => expect(puts[1]).toEqual({ enabled: true }));
