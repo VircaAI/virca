@@ -2065,6 +2065,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
 
     #[test]
     fn first_release_file_gets_the_new_columns_and_closes_a_window_once() {
+        // Its own store, but notifications and incident ids still meet the other tests'.
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("incidents.db");
@@ -2911,6 +2913,9 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let rec = set_state(&s, &admin, iid, false, "still slow").unwrap();
         assert_eq!(rec["state"], "open");
         assert_eq!(set_state(&s, &admin, iid, false, "").unwrap_err().0, StatusCode::CONFLICT);
+        // The notification key carries the millisecond: a second close in the same millisecond as
+        // the sender's would be taken as a repeat, which only a test is fast enough to do.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let rec = set_state(&s, &admin, iid, true, "checked by hand").unwrap();
         assert_eq!((rec["state"].as_str(), rec["resolved_by"].as_str()), (Some("resolved"), Some("boss")));
         assert!(rec["timeline"].to_string().contains("reopened by boss: still slow"));
