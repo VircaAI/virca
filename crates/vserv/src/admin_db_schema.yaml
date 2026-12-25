@@ -550,6 +550,24 @@ main:
       people: {"kind": "json", "label": "People to escalate to"}
       created_ms: {"kind": "timestamp_ms", "label": "Created"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+      requester: {"kind": "text", "label": "Requester"}
+      item: {"kind": "text", "label": "Item"}
+      decision: {"kind": "text", "label": "AI decision", "description": "approve | reject | defer ('' when not asked)"}
+      policy_quote: {"kind": "multiline", "label": "Policy line quoted"}
+      policy_version: {"kind": "integer", "label": "Policy version"}
+      prompt_sha: {"kind": "text", "label": "Prompt hash"}
+      trace_ref: {"kind": "text", "label": "Trace"}
+      checks: {"kind": "json", "label": "Checks"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
+      run_id: {"kind": "text", "label": "Run"}
+      run_status: {"kind": "text", "label": "Run outcome"}
+      incident_after: {"kind": "integer", "label": "Incident after"}
+      human_decision: {"kind": "text", "label": "Human decision"}
+      human_by: {"kind": "text", "label": "Human"}
+      flag: {"kind": "text", "label": "Flag"}
+      flag_note: {"kind": "multiline", "label": "Flag note"}
+      flag_by: {"kind": "text", "label": "Flagged by"}
+      flag_ms: {"kind": "timestamp_ms", "label": "Flagged"}
   approval:
     description: "Run approvals"
     group: "Approvals"

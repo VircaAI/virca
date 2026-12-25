@@ -248,6 +248,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
+    crate::ai_approver::note_human(s, id, "approved", &who);
     let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
     let params: BTreeMap<String, String> = serde_json::from_value(a.params.clone()).unwrap_or_default();
     if a.kind == "flow" {
@@ -378,6 +379,7 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
     s.store.audit(&who, "approval.reject", id, note, now_ms());
+    crate::ai_approver::note_human(s, id, "rejected", &who);
     announce(s, id, Some(&format!("Rejected by {who}: {note}")));
     crate::ask::wake();
     Ok(json!({ "rejected": true }))

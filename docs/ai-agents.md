@@ -140,7 +140,7 @@ VPILOT (VIRCA Pilot) serves its own screens, headed "VIRCA PILOT" (browser tab t
 
 ### The AI approver
 
-An MCP token can decide run approvals routed to it, in place of a person, under the same rules (its role's `run.approve` up to `decide_max`, never its own request): Settings → AI → AI approver. VSERV keeps the queue and asks a VPILOT for one decision with the built-in prompt `approve_work` (route `approval` in VPILOT console → AI settings); anything it cannot or will not decide goes back to the people of the approval line. See [approvals.md](approvals.md#the-ai-approver).
+An MCP token can decide run approvals routed to it, in place of a person, under the same rules (its role's `run.approve` up to `decide_max`, never its own request): Settings → AI → AI approver. It decides by the Approval policy people write in plain language (the `task:approve_work` overlay, with history, diff and revert), quotes the policy line it relied on, and defers when the policy does not clearly cover a request. VSERV keeps the queue, gathers the facts with read-only lookups and asks a VPILOT for one decision (route `approval`); the AI has no tools. The AI never changes its policy; the Decision history tab records what it decided and what followed so people can improve the policy. See [approvals.md](approvals.md#the-ai-approver).
 
 ### AI schedules
 

@@ -7,14 +7,15 @@ import type { MeResponse } from "../../../api/types";
 import { ToastProvider } from "../../../components/ui/Toast";
 import { aiApproverText } from "../../decisions/AiApproverLabel";
 import { normalizeDecisionItems } from "../../decisions/DecisionsInboxPage";
-import { AiApproverPage, type AiApproverResponse } from "./AiApproverPage";
+import { AiApproverPage, DecisionHistory, type AiApproverResponse } from "./AiApproverPage";
 
 const me: MeResponse = {
   username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 const data = (enabled = false): AiApproverResponse => ({
-  config: { enabled, token: "boss_ai", scope: { tokens: [], roles: ["ai-operator"] }, timeout_min: 10, guide: "" },
+  config: { enabled, token: "boss_ai", scope: { tokens: [], roles: ["ai-operator"] }, timeout_min: 10 },
+  policy: { scope: "task:approve_work", version: 1, content: "Approve log cleanup on web hosts.", by: "ada", ms: 1 },
   tokens: [
     { name: "boss_ai", role: "ai-supervisor", decide_max: "major", can_approve: true },
     { name: "ops_ai", role: "ai-operator", decide_max: null, can_approve: false },
@@ -32,7 +33,10 @@ afterEach(() => {
 describe("AI approver page", () => {
   it("shows the token's role facts, warns when it cannot approve, saves and switches on", async () => {
     const puts: unknown[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("/api/ai/prompts/overlays/")) {
+        return Response.json({ versions: [{ scope: "task:approve_work", version: 1, content: "Approve log cleanup on web hosts.", sha256: "x", by: "ada", ms: 1, note: "" }] });
+      }
       if (init?.method === "PUT") {
         puts.push(JSON.parse(String(init.body)));
         return Response.json(data(Boolean((JSON.parse(String(init.body)) as { enabled?: boolean }).enabled)));
@@ -49,9 +53,39 @@ describe("AI approver page", () => {
     fireEvent.change(screen.getByLabelText("Requesters: tokens"), { target: { value: "ops_ai, watcher" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(puts).toHaveLength(1));
-    expect(puts[0]).toEqual({ token: "boss_ai", timeout_min: 10, guide: "", scope: { tokens: ["ops_ai", "watcher"], roles: ["ai-operator"] } });
+    expect(puts[0]).toEqual({ token: "boss_ai", timeout_min: 10, scope: { tokens: ["ops_ai", "watcher"], roles: ["ai-operator"] } });
+    expect(await screen.findByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve log cleanup on web hosts.");
     fireEvent.click(screen.getByRole("switch", { name: "AI approver enabled" }));
     await waitFor(() => expect(puts[1]).toEqual({ enabled: true }));
+  });
+
+  it("Decision history: summary, filters, the quoted policy line and Flag this decision", async () => {
+    const calls: { url: string; body?: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.includes("/flag")) return Response.json({ flagged: "wrong" });
+      return Response.json({
+        rows: [{ approval_id: "abcdef123456", requester: "mcp:ops_ai", item: "book:fix_disk v1", decision: "approve", reason: "log cleanup on web1",
+          policy_quote: "Approve log cleanup on web hosts.", policy_version: 3, trace: "pilot/#traces?ref=abcdef123456", decided_ms: 1,
+          run_id: "r1", run_status: "failed", incident_after: 7, human_decision: "", human_by: "", flag: "", flag_note: "" }],
+        total: 1,
+        summary: { total: 4, approve: 2, reject: 1, defer: 1, disagreed: 1, flagged: 1, failed_outcomes: 1 },
+      });
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><DecisionHistory canFlag /></ToastProvider></QueryClientProvider>);
+    expect(await screen.findByTestId("aa-summary")).toHaveTextContent("4 decisions · 2 approved · 1 rejected · 1 deferred · disagreed 1 (25%) · 1 flagged · 1 failed outcomes");
+    const table = screen.getByRole("region", { name: "AI approver decision history" });
+    expect(table).toHaveTextContent('Policy v3: "Approve log cleanup on web hosts."');
+    expect(table).toHaveTextContent("run failed");
+    expect(table).toHaveTextContent("incident #7 after");
+    fireEvent.click(screen.getByLabelText("Outcome failed"));
+    await waitFor(() => expect(calls.at(-1)?.url).toContain("failed=1"));
+    fireEvent.click(await screen.findByRole("button", { name: "Flag this decision" }));
+    fireEvent.change(await screen.findByLabelText("Note"), { target: { value: "web1 is not a web host" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save flag" }));
+    await waitFor(() => expect(calls.find((c) => c.url.includes("/flag"))?.body).toEqual({ verdict: "wrong", note: "web1 is not a web host" }));
   });
 
   it("labels a decision decided or escalated by the AI approver", () => {
