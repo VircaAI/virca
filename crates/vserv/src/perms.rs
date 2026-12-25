@@ -399,6 +399,11 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("tokens.own", "operator"),
         ("tokens.own", "supervisor"),
         ("ask.view", "supervisor"),
+        ("incident.resolve", "ai-operator"),
+        ("incident.resolve", "supervisor"),
+        ("incident.resolve", "ai-setup"),
+        ("ai.harness.view", "ai-setup"),
+        ("pilot.view", "ai-setup"),
     ];
     for (perm, role) in added {
         let key = if *perm == "approval.trust" {
@@ -842,6 +847,43 @@ mod tests {
         let admin = st.perms_of("admin");
         assert!(CATALOG.iter().all(|c| admin.has(c.0)));
         assert_eq!(admin.decide_max, Some(Severity::Critical));
+    }
+
+    #[test]
+    fn later_permissions_reach_existing_built_in_roles_once() {
+        let st = Store::memory();
+        let later = ["incident.resolve", "ai.harness.view", "pilot.view"];
+        // Roles saved before these permissions existed.
+        {
+            let db = st.db.lock().unwrap();
+            for (name, _, _, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
+                let cur: String =
+                    db.query_row("SELECT permissions FROM role_def WHERE name=?1", [name], |r| r.get(0)).unwrap();
+                let mut list: Vec<String> = serde_json::from_str(&cur).unwrap();
+                list.retain(|p| !later.contains(&p.as_str()));
+                db.execute(
+                    "UPDATE role_def SET permissions=?1 WHERE name=?2",
+                    params![serde_json::to_string(&list).unwrap(), name],
+                )
+                .unwrap();
+            }
+            for p in later {
+                db.execute("DELETE FROM setting WHERE key LIKE ?1", [format!("perms.added.{p}@%")]).unwrap();
+            }
+        }
+        migrate(&st.db.lock().unwrap()).unwrap();
+        for (name, _, perms, _) in BUILTIN.iter().filter(|b| b.0 != "admin") {
+            let now = st.role(name).unwrap().unwrap().permissions;
+            for p in later {
+                assert_eq!(now.iter().any(|x| x == p), perms.contains(&p), "{p} on {name} as on a fresh install");
+            }
+        }
+        // Taken away by an admin afterwards, it stays away.
+        let mut sup = st.role("supervisor").unwrap().unwrap();
+        sup.permissions.retain(|p| p != "incident.resolve");
+        st.put_role(&sup, "admin", 2).unwrap();
+        migrate(&st.db.lock().unwrap()).unwrap();
+        assert!(!st.role("supervisor").unwrap().unwrap().permissions.contains(&"incident.resolve".to_string()));
     }
 
     /// main.db tables as the first release created them, where they differ from now.
