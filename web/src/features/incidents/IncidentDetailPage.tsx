@@ -12,6 +12,7 @@ import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../
 import { FieldError, Input } from "../../components/ui/Input";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
+import { AiOffHint, isAiOff } from "../../components/ai/AiOffHint";
 
 export interface IncidentMemberAlert {
   source: string;
@@ -150,6 +151,7 @@ const UUID_RE = /^[0-9a-f-]{36}$/i;
 const INLINE_REF_RE = /\b(?:(run|fw_exid|br_exid)\s+(\d{16})|approval_id\s+([0-9a-zA-Z_-]{8,}))\b/g;
 
 function LinkedInlineText({ text }: { text: string }) {
+  if (isAiOff(text)) return <AiOffHint />;
   const parts: Array<{ key: string; label: string; target?: string; prefix?: string }> = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;

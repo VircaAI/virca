@@ -15,6 +15,7 @@ import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { TextOrAiOff } from "../../components/ai/AiOffHint";
 
 export interface ScheduleStage {
   step: string;
@@ -432,7 +433,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                 <dd className="space-x-2">
                   <ScheduleStatusPill isAsk status={x.last_status} />
                   <AskReference me={me} value={x.last_ref} />
-                  {x.last_detail && <span>{x.last_detail}</span>}
+                  {x.last_detail && <span><TextOrAiOff text={x.last_detail} /></span>}
                 </dd>
               </dl>
             </div>
@@ -623,7 +624,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                                 </button>
                               ))}
                       </td>
-                      <td className="text-[var(--text-secondary)]">{r.detail || "—"}</td>
+                      <td className="text-[var(--text-secondary)]">{r.detail ? <TextOrAiOff text={r.detail} /> : "—"}</td>
                     </tr>
                   );
                 })
