@@ -743,12 +743,16 @@ function AskHelpView() {
         <p className="m-0">
           In Settings → Incident rules, the AI or flow action builder adds its action into the rule you pick (under its{" "}
           <code className="font-mono">do:</code>) or as a new rule, then validates at once. Validate checks the YAML with the
-          same parser as saving. When the format is wrong in a mechanical way (tabs, indentation, a bare action line, a{" "}
-          <code className="font-mono">do</code> written as a map, a missing <code className="font-mono">when</code> or name,
-          a misspelled key such as <code className="font-mono">run-as</code>), it shows the proposed fix as a diff; Apply fix
-          puts it in the editor, and nothing is saved until you save. Other problems are listed with their line, and a rule
-          that can never match (after a catch-all <code className="font-mono">when: {"{}"}</code> rule without{" "}
-          <code className="font-mono">continue: true</code>) is a warning.
+          same parser as saving and fixes the format right away in the editor: each rule as{" "}
+          <code className="font-mono">- name:</code> / <code className="font-mono">when:</code> /{" "}
+          <code className="font-mono">do:</code> with its actions listed under <code className="font-mono">do:</code>, 2-space
+          indentation, and mechanical mistakes corrected (tabs, a bare action line, a <code className="font-mono">do</code>{" "}
+          written as a map, a missing <code className="font-mono">when</code> or name, a misspelled key such as{" "}
+          <code className="font-mono">run-as</code>). It lists what it changed by line; Undo brings back the text from
+          before (also any comment after a value, which the fix cannot keep), and nothing is saved until you save. Other
+          problems are listed with their line, and a rule that can never match (after a catch-all{" "}
+          <code className="font-mono">when: {"{}"}</code> rule without <code className="font-mono">continue: true</code>) is a
+          warning.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">

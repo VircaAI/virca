@@ -645,8 +645,8 @@ describe("incident rules: Add and Validate with a fix", () => {
     expect(ruleNames(`${current}- name: "b"\n`)).toEqual(["notify-all", "b"]);
   });
 
-  it("Add validates at once; Validate shows the proposed fix and Apply fix replaces the editor text", async () => {
-    const fixed = "- name: notify-all\n  when: {}\n  do:\n  - notify: {}\n  - ai:\n      guide: x\n      run_as: ops\n";
+  it("Add validates at once; Validate replaces the text with the fixed format and Undo restores it", async () => {
+    const fixed = "- name: notify-all\n  when: {}\n  do:\n    - notify: {}\n    - ai: {guide: x, run_as: ops}\n";
     const calls: Array<{ url: string; body?: { yaml?: string } }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -656,7 +656,7 @@ describe("incident rules: Add and Validate with a fix", () => {
       if (url.endsWith("/api/incident-rules/validate")) {
         const bare = String(body?.yaml).includes("\n- ai:");
         return jsonResponse(bare
-          ? { ok: false, errors: [], warnings: [], fixed_yaml: fixed, fixes: ["item 2: the bare ai action moved into the do of rule notify-all"] }
+          ? { ok: false, errors: [], warnings: [], fixed_yaml: fixed, fixes: [{ line: 5, msg: "the bare ai action moved into the do of rule notify-all" }] }
           : { ok: true, errors: [], warnings: [], fixes: [] });
       }
       if (url.endsWith("/api/incident-rules/history")) return jsonResponse({ history: [] });
@@ -674,12 +674,15 @@ describe("incident rules: Add and Validate with a fix", () => {
     expect(added.split("\n")[4]).toMatch(/^ {4}- ai: \{guide: /);
     expect(await screen.findByText("Valid.")).toBeInTheDocument();
 
-    fireEvent.change(editor, { target: { value: `${current}- ai: {guide: x, run_as: ops}\n` } });
+    const bare = `${current}- ai: {guide: x, run_as: ops}\n`;
+    fireEvent.change(editor, { target: { value: bare } });
     fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-    expect(await screen.findByText(/moved into the do of rule notify-all/)).toBeInTheDocument();
-    expect(editor).toHaveValue(`${current}- ai: {guide: x, run_as: ops}\n`); // not applied silently
-    fireEvent.click(screen.getByRole("button", { name: "Apply fix" }));
     await waitFor(() => expect(editor).toHaveValue(fixed));
+    expect(screen.getByRole("list", { name: "Changes" })).toHaveTextContent("line 5: the bare ai action moved into the do of rule notify-all");
+    expect(screen.queryByRole("button", { name: "Apply fix" })).toBeNull();
+    expect(calls.filter((c) => c.url.endsWith("/api/incident-rules") && c.body)).toHaveLength(0); // nothing saved
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(editor).toHaveValue(bare));
   });
 });
 

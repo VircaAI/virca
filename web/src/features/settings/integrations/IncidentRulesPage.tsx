@@ -85,17 +85,20 @@ export function insertAction(yaml: string, target: string, line: string): string
 }
 
 /** Builds an AI or flow action; both act as a Run-as token, the same choice as an AI schedule. */
-/** POST /api/incident-rules/validate: the save parser's verdict and a proposed fix. */
+/** POST /api/incident-rules/validate: the save parser's verdict and the rules in the fixed format. */
 export interface RulesCheck {
   ok: boolean;
   errors: { line: number; msg: string }[];
   warnings: { line: number; msg: string }[];
   fixed_yaml?: string;
-  fixes: string[];
+  /** What the fix changed: the line in the text before and a short reason. */
+  fixes: { line: number; msg: string }[];
 }
 
-/** Errors, warnings and the proposed fix (a diff, applied only with Apply fix). */
-function RulesCheckView({ check, canEdit, onApply }: { check: RulesCheck & { original: string }; canEdit: boolean; onApply: (fixed: string) => void }) {
+type Checked = RulesCheck & { before: string };
+
+/** What Validate changed (with Undo and the diff), then errors and warnings by line. */
+function RulesCheckView({ check, canEdit, onUndo }: { check: Checked; canEdit: boolean; onUndo: () => void }) {
   const list = (items: { line: number; msg: string }[], tone: string, label: string) =>
     items.length > 0 && (
       <ul className={`m-0 list-none space-y-0.5 p-0 text-xs ${tone}`} aria-label={label}>
@@ -110,16 +113,16 @@ function RulesCheckView({ check, canEdit, onApply }: { check: RulesCheck & { ori
   return (
     <div className="space-y-2" data-testid="rules-check">
       {check.fixed_yaml && (
-        <div className="space-y-2 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-soft)] p-3">
-          <div className="text-xs font-semibold text-[var(--warn-ink)]">The format can be fixed:</div>
-          <ul className="m-0 list-disc pl-5 text-xs text-[var(--warn-ink)]" aria-label="Proposed fixes">
-            {check.fixes.map((f) => <li key={f}>{f}</li>)}
-          </ul>
-          <DiffView oldText={check.original} newText={check.fixed_yaml} title="Proposed fix" />
-          {canEdit && (
-            <Button size="sm" variant="primary" onClick={() => onApply(check.fixed_yaml!)}>Apply fix</Button>
-          )}
-          {check.errors.length > 0 && <div className="text-xs text-[var(--warn-ink)]">Still wrong after the fix:</div>}
+        <div className="space-y-2 rounded-lg border border-[var(--line-subtle)] bg-[var(--bg-subtle)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">Validate fixed the format (not saved yet):</div>
+            {canEdit && <Button size="sm" variant="secondary" onClick={onUndo}>Undo</Button>}
+          </div>
+          {list(check.fixes, "text-[var(--text-secondary)]", "Changes")}
+          <details className="text-xs">
+            <summary className="cursor-pointer text-[var(--text-muted)]">Show the difference</summary>
+            <div className="mt-2"><DiffView oldText={check.before} newText={check.fixed_yaml} title="Before → after" /></div>
+          </details>
         </div>
       )}
       {list(check.errors, "text-[var(--major-ink)]", "Errors")}
@@ -318,7 +321,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
   const [preview, setPreview] = useState<IncidentPreviewResponse | null>(null);
-  const [check, setCheck] = useState<(RulesCheck & { original: string }) | null>(null);
+  const [check, setCheck] = useState<Checked | null>(null);
 
   const [revertTarget, setRevertTarget] = useState<IncidentRulesHistoryEntry | null>(null);
   const [revertBusy, setRevertBusy] = useState(false);
@@ -376,15 +379,15 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
     setCheck(null);
     try {
       const res = await api.post<RulesCheck>("/api/incident-rules/validate", { yaml: text });
-      setCheck({ ...res, original: text });
-      if (res.ok) setValidationOk(res.warnings.length ? "Valid, with warnings." : "Valid.");
-      // Line numbers refer to the fixed text when there is a fix, else to the editor.
-      if (!res.fixed_yaml) {
-        setDiagnostics([
-          ...res.errors.map((e) => ({ line: Math.max(1, e.line), col: 1, severity: "error" as const, message: e.msg })),
-          ...res.warnings.map((w) => ({ line: Math.max(1, w.line), col: 1, severity: "warning" as const, message: w.msg })),
-        ]);
-      }
+      // Validate fixes the format at once: the editor gets the fixed text (Undo brings the old back).
+      if (res.fixed_yaml && canEdit) setYaml(res.fixed_yaml);
+      setCheck({ ...res, before: text });
+      if (res.errors.length === 0) setValidationOk(res.warnings.length ? "Valid, with warnings." : "Valid.");
+      // Errors and warnings refer to the fixed text when there is one, which is now the editor's.
+      setDiagnostics([
+        ...res.errors.map((e) => ({ line: Math.max(1, e.line), col: 1, severity: "error" as const, message: e.msg })),
+        ...res.warnings.map((w) => ({ line: Math.max(1, w.line), col: 1, severity: "warning" as const, message: w.msg })),
+      ]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Validation failed";
       setRulesErr(msg);
@@ -603,9 +606,11 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
             </div>
           )}
           <FieldError message={rulesErr} />
-          {check && <RulesCheckView check={check} canEdit={canEdit} onApply={(fixed) => {
-            setYaml(fixed);
-            void handleValidate(fixed);
+          {check && <RulesCheckView check={check} canEdit={canEdit} onUndo={() => {
+            setYaml(check.before);
+            setCheck(null);
+            setDiagnostics([]);
+            setValidationOk(null);
           }} />}
 
           {preview && (

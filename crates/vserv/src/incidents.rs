@@ -786,7 +786,8 @@ fn get_rules(s: &State, p: &Principal) -> ApiResult<Value> {
 }
 
 /// `POST /api/incident-rules/validate` (and MCP `validate_incident_rules`): checks with the save
-/// parser and proposes a fix for mechanical mistakes; never saves. Needs the edit permission.
+/// parser and returns the rules in the fixed format with what changed; never saves. Needs the edit
+/// permission.
 fn validate_rules(p: &Principal, yaml: &str) -> ApiResult<Value> {
     p.need("incident.rules")?;
     Ok(json!(virca_incident::rules_fix::check(yaml)))
@@ -1648,7 +1649,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
         t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
         t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
-        t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. When the YAML is wrong in a mechanical way (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows) fixed_yaml is the proposed fix and fixes says what it changes; show it and save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
+        t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. fixed_yaml is the rules in the fixed format (2-space indentation, actions listed under do:, keys in the order name, when, do, continue) with mechanical mistakes fixed (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows), and fixes lists what changed by line; errors and warnings then refer to fixed_yaml. Save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
         t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
@@ -1858,7 +1859,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_proposes_a_fix_never_saves_and_needs_the_edit_permission() {
+    fn validate_returns_the_fixed_format_never_saves_and_needs_the_edit_permission() {
         let s = State::for_test();
         let admin = Principal::for_test(&s, "boss", "admin", false);
         let viewer = Principal::for_test(&s, "v", "viewer", false);
@@ -1866,7 +1867,8 @@ mod tests {
         let v = validate_rules(&admin, yaml).unwrap();
         assert_eq!(v["ok"], false);
         assert!(rules::parse(v["fixed_yaml"].as_str().unwrap()).is_ok(), "{v}");
-        assert!(v["fixes"][0].as_str().unwrap().contains("moved into the do of rule a"), "{v}");
+        assert_eq!(v["fixes"][0]["line"], 5, "{v}");
+        assert!(v["fixes"][0]["msg"].as_str().unwrap().contains("moved into the do of rule a"), "{v}");
         assert_eq!(validate_rules(&viewer, yaml).unwrap_err().0, StatusCode::FORBIDDEN);
         assert!(MCP_TOOLS.contains(&"validate_incident_rules"));
     }
