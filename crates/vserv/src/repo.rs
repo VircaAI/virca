@@ -231,6 +231,9 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE schedule ADD COLUMN delegated_by TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN bundle TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE deploy_request ADD COLUMN file_sha256 TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE audit_log ADD COLUMN old_value TEXT",
+        "ALTER TABLE audit_log ADD COLUMN new_value TEXT",
+        "ALTER TABLE audit_log ADD COLUMN secret INTEGER NOT NULL DEFAULT 0",
     ] {
         if let Err(e) = db.execute(sql, []) {
             if !e.to_string().contains("duplicate column") {
