@@ -518,7 +518,6 @@ pub fn routes() -> Router<Arc<State>> {
                 p.need("settings.manage")?;
                 let l = b.limits.clamped();
                 s.store.set_setting(KEY, &serde_json::to_string(&l).unwrap_or_default(), &p.who(), now_ms())?;
-                s.store.audit(&p.who(), "settings.log_limits", "log.limits", &serde_json::to_string(&l).unwrap_or_default(), now_ms());
                 Ok::<_, crate::api::ApiError>(Json(json!({"limits": l})))
             }),
         )

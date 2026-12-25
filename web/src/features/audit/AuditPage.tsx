@@ -21,6 +21,22 @@ export interface AuditEntry {
   action: string;
   target: string;
   detail: string;
+  /** Configuration changes: the value before (null/absent: did not exist) and after. */
+  old_value?: string | null;
+  new_value?: string | null;
+  /** A secret: neither value is kept, it shows as changed. */
+  secret?: boolean;
+}
+
+/** Old -> new of a configuration change, or nothing for other entries. */
+export function ChangeCell({ e }: { e: AuditEntry }) {
+  if (e.new_value === undefined || e.new_value === null) return null;
+  if (e.secret) return <span className="text-xs text-[var(--text-muted)]">changed (secret)</span>;
+  return (
+    <span className="font-mono text-xs [overflow-wrap:anywhere]" data-testid={`change-${e.id}`}>
+      {e.old_value ?? "(not set)"} → {e.new_value || "(empty)"}
+    </span>
+  );
 }
 
 export interface AuditPageResponse {
@@ -43,6 +59,8 @@ export interface AuditState {
   action: string;
   target: string;
   q: string;
+  /** One entry by id (a link from Settings history); 0: none. */
+  id: number;
   page: number;
 }
 
@@ -78,6 +96,7 @@ export function parseAuditState(hash: string): AuditState {
     action: p.get("action") ?? "",
     target: p.get("target") ?? "",
     q: p.get("q") ?? "",
+    id: Number(p.get("id") ?? "0") || 0,
     page: Number.isInteger(page) && page > 1 ? page - 1 : 0,
   };
 }
@@ -93,6 +112,7 @@ export function auditStateToHash(s: AuditState): string {
   for (const k of ["actor", "action", "target", "q"] as const) {
     if (s[k].trim()) p.set(k, s[k].trim());
   }
+  if (s.id > 0) p.set("id", String(s.id));
   if (s.page > 0) p.set("page", String(s.page + 1));
   const qs = p.toString();
   return qs ? `audit?${qs}` : "audit";
@@ -112,6 +132,7 @@ export function buildAuditParams(s: AuditState, pageSize: number, now: number): 
   for (const k of ["actor", "action", "target", "q"] as const) {
     if (s[k].trim()) p.set(k, s[k].trim());
   }
+  if (s.id > 0) p.set("id", String(s.id));
   return p.toString();
 }
 
@@ -153,7 +174,8 @@ export function AuditPage(_props: RoutePageProps) {
   }, []);
 
   const setState = (patch: Partial<AuditState>) => {
-    const next = { ...state, page: 0, ...patch };
+    // Any other filter change leaves the one-entry view.
+    const next = { ...state, page: 0, id: 0, ...patch };
     setStateRaw(next);
     setNow(Date.now());
     navigate(auditStateToHash(next), true);
@@ -181,6 +203,14 @@ export function AuditPage(_props: RoutePageProps) {
       <Card>
         <CardHeader>
           <CardTitle>Audit log</CardTitle>
+          {state.id > 0 && (
+            <span className="text-xs text-[var(--text-muted)]" data-testid="audit-one-entry">
+              Entry #{state.id} only ·{" "}
+              <button type="button" className="text-[var(--accent)] hover:underline cursor-pointer" onClick={() => setState({ id: 0 })}>
+                Show all
+              </button>
+            </span>
+          )}
         </CardHeader>
         {/* One filter row; controls are w-full inside fixed-width wrappers (cn does not merge width classes). */}
         <div data-testid="audit-filters" className="flex flex-row flex-wrap items-center gap-2 border-b border-[var(--line-subtle)] px-[20px] py-3">
@@ -280,7 +310,9 @@ export function AuditPage(_props: RoutePageProps) {
                       <td className="font-medium text-[var(--text-primary)] whitespace-nowrap">{r.actor}</td>
                       <td className="font-mono text-[var(--text-primary)] whitespace-nowrap">{r.action}</td>
                       <td className="font-mono text-[var(--text-secondary)] truncate max-w-xs">{r.target}</td>
-                      <td className="text-[var(--text-secondary)] truncate max-w-md">{r.detail}</td>
+                      <td className="text-[var(--text-secondary)] truncate max-w-md">
+                        {r.new_value !== undefined && r.new_value !== null ? <ChangeCell e={r} /> : r.detail}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -316,6 +348,12 @@ export function AuditPage(_props: RoutePageProps) {
             <dd className="font-mono m-0 break-all whitespace-pre-wrap">{open.target || "—"}</dd>
             <dt className="text-[var(--text-muted)]">Detail</dt>
             <dd className="m-0 break-words whitespace-pre-wrap">{open.detail || "—"}</dd>
+            {open.new_value !== undefined && open.new_value !== null && (
+              <>
+                <dt className="text-[var(--text-muted)]">Change</dt>
+                <dd className="m-0 break-words whitespace-pre-wrap"><ChangeCell e={open} /></dd>
+              </>
+            )}
             <dt className="text-[var(--text-muted)]">ID</dt>
             <dd className="font-mono m-0">{open.id}</dd>
           </dl>

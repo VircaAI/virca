@@ -58,7 +58,6 @@ pub fn set_keep_days(s: &State, p: &Principal, key: &str, d: i64) -> ApiResult<V
     check_keep_days(d)?;
     let now = virca_proto::now_ms();
     s.store.set_setting(key, &d.to_string(), &p.who(), now)?;
-    s.store.audit(&p.who(), "settings.update", key, &d.to_string(), now);
     Ok(json!(d))
 }
 
@@ -319,6 +318,8 @@ mod tests {
         st.data_dir = dir.clone();
         st.store.set_setting(RUN_KEEP_KEY, &run_days.to_string(), "t", 0).unwrap();
         st.store.set_setting(AUDIT_KEEP_KEY, &audit_days.to_string(), "t", 0).unwrap();
+        // Those writes are audited; start each test with an empty audit log.
+        st.store.db.lock().unwrap().execute("DELETE FROM audit_log", []).unwrap();
         (st, dir)
     }
 
@@ -480,7 +481,7 @@ mod tests {
         }
         assert_eq!(run_keep_days(&s), 30);
         assert_eq!(
-            count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='settings.update' AND target='run.keep.days'"),
+            count(&s, "SELECT COUNT(*) FROM audit_log WHERE action='setting.change' AND target='run.keep.days' AND new_value='30'"),
             1
         );
     }

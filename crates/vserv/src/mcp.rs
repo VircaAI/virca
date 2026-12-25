@@ -1202,7 +1202,8 @@ async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<Ne
     }
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
-    s.store.audit(&a.user.username, "mcp.token.create", &b.name, &what, now_ms());
+    let new = format!("issued · roles={roles} · expires={}", crate::store::fmt_end(expires));
+    s.store.audit_change(&a.user.username, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
     // Shown once; only the hash is stored.
     Ok(Json(json!({"name": b.name, "token": token})))
 }
@@ -1221,7 +1222,7 @@ async fn revoke_token(
         crate::approvers::on_token_revoked(&s, n, &a.user.username)?;
     }
     let target = name.unwrap_or_else(|| id.to_string());
-    s.store.audit(&a.user.username, "mcp.token.revoke", &target, "", now_ms());
+    s.store.audit_change(&a.user.username, "mcp.token.revoke", &target, "", Some("active"), "revoked", false, now_ms());
     Ok(Json(json!({"revoked": true})))
 }
 
@@ -1288,7 +1289,8 @@ async fn create_my_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json
     s.store.set_approvers(&format!("mcp:{name}"), std::slice::from_ref(&me), &me, now_ms())?;
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
-    s.store.audit(&me, "mcp.token.create", &name, &format!("{what}; own token"), now_ms());
+    let new = format!("issued · roles={roles} · expires={} · owner={me}", crate::store::fmt_end(expires));
+    s.store.audit_change(&me, "mcp.token.create", &name, &format!("{what}; own token"), None, &new, false, now_ms());
     crate::notify::security(
         &s,
         "security.roles",
@@ -1315,7 +1317,7 @@ async fn revoke_my_token(
         return Err(err(StatusCode::NOT_FOUND, "already revoked"));
     }
     crate::approvers::on_token_revoked(&s, &t.name, me)?;
-    s.store.audit(me, "mcp.token.revoke", &t.name, "own token", now_ms());
+    s.store.audit_change(me, "mcp.token.revoke", &t.name, "own token", Some("active"), "revoked", false, now_ms());
     Ok(Json(json!({"revoked": true})))
 }
 
@@ -1343,7 +1345,21 @@ pub fn routes() -> Router<Arc<State>> {
                     let e = expiry_from(b.expires_hours)?;
                     s.store.set_token_expiry(id, e)?;
                     let what = if e == 0 { "no end".to_string() } else { format!("{}h", b.expires_hours.unwrap_or(0)) };
-                    s.store.audit(&a.user.username, "mcp.token.expiry", &t.name, &what, now_ms());
+                    let (o, n) = crate::store::field_diff(&[(
+                        "expires",
+                        crate::store::fmt_end(t.expires_ms),
+                        crate::store::fmt_end(e),
+                    )]);
+                    s.store.audit_change(
+                        &a.user.username,
+                        "mcp.token.expiry",
+                        &t.name,
+                        &what,
+                        Some(&o),
+                        &n,
+                        false,
+                        now_ms(),
+                    );
                     Ok::<_, crate::api::ApiError>(Json(json!({"expires_ms": e})))
                 },
             ),
@@ -1358,12 +1374,23 @@ pub fn routes() -> Router<Arc<State>> {
                     a.need("tokens.manage")?;
                     let roles = s.store.normalize_roles(&b.role).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
                     roles_within(&s, &a.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+                    let before = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.role);
                     if !s.store.set_token_roles(id, &roles)? {
                         return Err(err(StatusCode::NOT_FOUND, "no such live token"));
                     }
                     let tok = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id);
                     let target = tok.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| id.to_string());
-                    s.store.audit(&a.user.username, "mcp.token.roles", &target, &roles, now_ms());
+                    let old = format!("roles={}", before.unwrap_or_default());
+                    s.store.audit_change(
+                        &a.user.username,
+                        "mcp.token.roles",
+                        &target,
+                        &roles,
+                        Some(&old),
+                        &format!("roles={roles}"),
+                        false,
+                        now_ms(),
+                    );
                     if let Some(t) = tok {
                         crate::notify::security(
                             &s,

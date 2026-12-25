@@ -665,9 +665,13 @@ fn perm_holders(s: &State, perm: &str) -> Vec<String> {
         .collect()
 }
 
-fn changed(s: &State, p: &Principal, what: &str) {
+/// Tells settings managers about a notification change. `audit`: false when the change is a
+/// setting write, which the store already audits with its old and new value.
+fn changed(s: &State, p: &Principal, what: &str, audit: bool) {
     let actor = p.who();
-    s.store.audit(&actor, "notify.change", what, "", now_ms());
+    if audit {
+        s.store.audit(&actor, "notify.change", what, "", now_ms());
+    }
     emit(
         s,
         Event {
@@ -750,7 +754,7 @@ fn save_rules_inner(
     let value = serde_json::to_string(&out).unwrap_or_default();
     s.store.set_setting(RULES, &value, &p.who(), now_ms())?;
     history_add(s, RULES, &value, &p.who(), note);
-    changed(s, p, &format!("{} rules", out.len()));
+    changed(s, p, &format!("{} rules", out.len()), false);
     Ok(json!({ "rules": out }))
 }
 
@@ -1012,7 +1016,7 @@ pub fn set_connection(s: &State, p: &Principal, b: &ConnBody) -> ApiResult<Value
         s.store.set_setting(WEBHOOKS, &serde_json::to_string(&out).unwrap_or_default(), &by, now)?;
     }
     drop(_serial);
-    changed(s, p, "connections");
+    changed(s, p, "connections", false);
     view(s, p)
 }
 
@@ -1239,7 +1243,7 @@ pub fn silence(s: &State, p: &Principal, b: &SilenceBody) -> ApiResult<Value> {
         .map_err(anyhow::Error::from)?;
         db.last_insert_rowid()
     };
-    changed(s, p, &format!("silence #{id} until {}", fmt_ms(until)));
+    changed(s, p, &format!("silence #{id} until {}", fmt_ms(until)), true);
     Ok(json!({"id": id, "scope": sc, "until_ms": until}))
 }
 
@@ -1257,7 +1261,7 @@ pub fn end_silence(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
         db.execute("UPDATE notify_silence SET ended_ms=?2 WHERE id=?1", rusqlite::params![id, now_ms()])
             .map_err(anyhow::Error::from)?;
     }
-    changed(s, p, &format!("silence #{id} ended"));
+    changed(s, p, &format!("silence #{id} ended"), true);
     Ok(json!({"ended": id}))
 }
 

@@ -605,7 +605,16 @@ async fn change_own_password(
     }
     s.auth.policy.check(&b.new).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     s.store.update_user(&a.user.username, Some(&s.keys.hash_password(&b.new)?), None, None)?;
-    s.store.audit(&a.user.username, "user.password_changed", &a.user.username, "self", now_ms());
+    s.store.audit_change(
+        &a.user.username,
+        "user.password_changed",
+        &a.user.username,
+        "self",
+        Some(""),
+        "",
+        true,
+        now_ms(),
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -837,20 +846,19 @@ async fn create_user(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<New
     add_user(&s, &(&a).into(), &b.username, &b.password, &b.role)?;
     if expires != 0 {
         s.store.set_user_expiry(&b.username, expires)?;
-        s.store.audit(
+        let (o, n) = crate::store::field_diff(&[("expires", "no end".into(), crate::store::fmt_end(expires))]);
+        s.store.audit_change(
             &a.user.username,
             "user.expiry",
             &b.username,
             &format!("{}h", b.expires_hours.unwrap_or(0)),
+            Some(&o),
+            &n,
+            false,
             now_ms(),
         );
     }
     Ok(StatusCode::CREATED)
-}
-
-fn what_expiry(s: &State, by: &str, name: &str, h: i64) {
-    let what = if h == 0 { "no end".to_string() } else { format!("{h}h") };
-    s.store.audit(by, "user.expiry", name, &what, now_ms());
 }
 
 /// Creates a user account (empty roles = operator + supervisor).
@@ -870,7 +878,7 @@ pub fn add_user(
     if !s.store.create_user(username, &s.keys.hash_password(password)?, &roles, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("user {username} already exists")));
     }
-    s.store.audit(&p.who(), "user.created", username, &roles, now_ms());
+    s.store.audit_change(&p.who(), "user.created", username, &roles, None, &format!("roles={roles}"), false, now_ms());
     Ok(roles)
 }
 
@@ -884,7 +892,16 @@ pub fn add_invited_user(s: &State, p: &crate::api_ops::Principal, username: &str
     if !s.store.create_user(username, crate::store::INVITED_PASSWORD_SENTINEL, &roles, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("user {username} already exists")));
     }
-    s.store.audit(&p.who(), "user.created", username, &format!("{roles} (invited)"), now_ms());
+    s.store.audit_change(
+        &p.who(),
+        "user.created",
+        username,
+        &format!("{roles} (invited)"),
+        None,
+        &format!("roles={roles} · invited"),
+        false,
+        now_ms(),
+    );
     Ok(roles)
 }
 
@@ -1083,7 +1100,6 @@ pub fn change_user(
     }
     if let Some(e) = expiry {
         s.store.set_user_expiry(name, e)?;
-        what_expiry(s, &by, name, expires_hours.unwrap_or(0));
     }
     if disabled == Some(true) && !target.is_disabled_flag() {
         crate::approvers::on_user_disabled(s, name, &by)?;
@@ -1099,7 +1115,29 @@ pub fn change_user(
     if let Some(d) = disabled {
         what.push(if d { "disabled".into() } else { "enabled".into() });
     }
-    s.store.audit(&by, "user.changed", name, &what.join("; "), now_ms());
+    if let Some(e) = expiry {
+        what.push(format!("expiry {}", crate::store::fmt_end(e)));
+    }
+    // One row: the fields that changed, old -> new; a password only as changed.
+    let state = |d: bool| if d { "disabled" } else { "enabled" }.to_string();
+    let (mut old, mut new) = crate::store::field_diff(&[
+        ("roles", target.role.clone(), role.clone().unwrap_or_else(|| target.role.clone())),
+        ("state", state(target.is_disabled_flag()), state(disabled.unwrap_or(target.is_disabled_flag()))),
+        (
+            "expires",
+            crate::store::fmt_end(target.expires_ms),
+            crate::store::fmt_end(expiry.unwrap_or(target.expires_ms)),
+        ),
+    ]);
+    let only_password = password.is_some() && new.is_empty();
+    if password.is_some() && !only_password {
+        new.push_str(" · password changed");
+        old.push_str(" · password");
+    }
+    if new.is_empty() && !only_password {
+        return Ok(());
+    }
+    s.store.audit_change(&by, "user.changed", name, &what.join("; "), Some(&old), &new, only_password, now_ms());
     Ok(())
 }
 
@@ -1114,6 +1152,8 @@ struct AuditQuery {
     action: String,
     target: String,
     q: String,
+    /// One entry by id (a link from Settings history).
+    id: i64,
 }
 
 const AUDIT_PAGE_DEFAULT: i64 = 50;
@@ -1135,6 +1175,8 @@ async fn audit(
         action: q.action,
         target: q.target,
         q: q.q,
+        id: q.id,
+        ..Default::default()
     };
     let (items, total) = s.store.audit_page(&f, offset, limit)?;
     Ok(Json(json!({ "items": items, "total": total, "offset": offset, "limit": limit })))

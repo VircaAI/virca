@@ -64,7 +64,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
   actor   TEXT NOT NULL,
   action  TEXT NOT NULL,
   target  TEXT NOT NULL DEFAULT '',
-  detail  TEXT NOT NULL DEFAULT ''
+  detail  TEXT NOT NULL DEFAULT '',
+  -- A configuration change (a setting, VPILOT, user, MCP token or role) has new_value set:
+  -- old_value is NULL when it did not exist before; a secret (secret=1) keeps neither value.
+  old_value TEXT,
+  new_value TEXT,
+  secret  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at_ms);
 ";
@@ -132,6 +137,12 @@ pub struct AuditFilter {
     pub target: String,
     /// Case-insensitive contains over actor, action, target and detail.
     pub q: String,
+    /// One entry by id (0: any).
+    pub id: i64,
+    /// Configuration changes only (rows with a new value).
+    pub config_only: bool,
+    /// Configuration key prefix (see [`CONFIG_KEY`]), e.g. `notify.`, `user.kim`, `role.`.
+    pub key_prefix: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +153,13 @@ pub struct AuditEntry {
     pub action: String,
     pub target: String,
     pub detail: String,
+    /// Configuration changes: the value before (None: did not exist) and after; secrets keep neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_value: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -599,6 +617,25 @@ impl Store {
         }
     }
 
+    /// Audits one configuration change with its old and new value (see [`audit_change_in`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit_change(
+        &self,
+        actor: &str,
+        action: &str,
+        target: &str,
+        detail: &str,
+        old: Option<&str>,
+        new: &str,
+        secret: bool,
+        now: i64,
+    ) {
+        if let Err(e) = audit_change_in(&self.db.lock().unwrap(), actor, action, target, detail, old, new, secret, now)
+        {
+            tracing::error!(target: "audit", error = %e, action, "failed to write audit log");
+        }
+    }
+
     /// One page of the audit log, newest first, plus the total matching count.
     pub fn audit_page(&self, f: &AuditFilter, offset: i64, limit: i64) -> anyhow::Result<(Vec<AuditEntry>, i64)> {
         use rusqlite::types::Value as V;
@@ -644,6 +681,18 @@ impl Store {
         if !alts.is_empty() {
             conds.push(format!("({})", alts.join(" OR ")));
         }
+        if f.id > 0 {
+            let p = bind(&mut args, V::Integer(f.id));
+            conds.push(format!("id = {p}"));
+        }
+        if f.config_only {
+            conds.push("new_value IS NOT NULL".into());
+        }
+        let key = f.key_prefix.trim();
+        if !key.is_empty() {
+            let p = bind(&mut args, V::Text(key.to_string()));
+            conds.push(format!("substr({CONFIG_KEY}, 1, length({p})) = {p}"));
+        }
         let w = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
         let db = self.db.lock().unwrap();
         let total: i64 = db.query_row(
@@ -655,22 +704,11 @@ impl Store {
         args.push(V::Integer(limit));
         args.push(V::Integer(offset));
         let mut st = db.prepare(&format!(
-            "SELECT id, at_ms, actor, action, target, detail FROM audit_log {w} ORDER BY id DESC LIMIT ?{} OFFSET ?{}",
+            "SELECT {AUDIT_COLS} FROM audit_log {w} ORDER BY id DESC LIMIT ?{} OFFSET ?{}",
             n + 1,
             n + 2
         ))?;
-        let rows = st
-            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                Ok(AuditEntry {
-                    id: r.get(0)?,
-                    at_ms: r.get(1)?,
-                    actor: r.get(2)?,
-                    action: r.get(3)?,
-                    target: r.get(4)?,
-                    detail: r.get(5)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let rows = st.query_map(rusqlite::params_from_iter(args.iter()), audit_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok((rows, total))
     }
 
@@ -686,20 +724,8 @@ impl Store {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn audit_recent(&self, limit: i64) -> anyhow::Result<Vec<AuditEntry>> {
         let db = self.db.lock().unwrap();
-        let mut st =
-            db.prepare("SELECT id, at_ms, actor, action, target, detail FROM audit_log ORDER BY id DESC LIMIT ?1")?;
-        let rows = st
-            .query_map([limit], |r| {
-                Ok(AuditEntry {
-                    id: r.get(0)?,
-                    at_ms: r.get(1)?,
-                    actor: r.get(2)?,
-                    action: r.get(3)?,
-                    target: r.get(4)?,
-                    detail: r.get(5)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut st = db.prepare(&format!("SELECT {AUDIT_COLS} FROM audit_log ORDER BY id DESC LIMIT ?1"))?;
+        let rows = st.query_map([limit], audit_row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 }
@@ -713,6 +739,68 @@ pub(crate) fn user_in(db: &Connection, username: &str) -> rusqlite::Result<Optio
 }
 
 /// Writes an audit entry on a connection the caller holds, so a transaction keeps it with what it records.
+/// An end time as configuration changes show it: "no end", or local date and time.
+pub fn fmt_end(ms: i64) -> String {
+    if ms == 0 {
+        return "no end".into();
+    }
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// Old and new value of the fields that changed, as `a=b · c=d` lines (only changed fields).
+pub fn field_diff(fields: &[(&str, String, String)]) -> (String, String) {
+    let changed: Vec<_> = fields.iter().filter(|(_, o, n)| o != n).collect();
+    let old = changed.iter().map(|f| format!("{}={}", f.0, f.1)).collect::<Vec<_>>().join(" · ");
+    let new = changed.iter().map(|f| format!("{}={}", f.0, f.2)).collect::<Vec<_>>().join(" · ");
+    (old, new)
+}
+
+const AUDIT_COLS: &str = "id, at_ms, actor, action, target, detail, old_value, new_value, secret";
+
+/// The key a configuration change reads as in Settings history: a setting's own key, or
+/// `<kind>.<name>` (vpilot.second, user.kim, token.ops_ai, role.ai-operator).
+pub const CONFIG_KEY: &str = "(CASE WHEN action='setting.change' THEN target
+  WHEN action LIKE 'mcp.token.%' THEN 'token.' || target
+  ELSE substr(action, 1, instr(action, '.')) || target END)";
+
+fn audit_row(r: &rusqlite::Row) -> rusqlite::Result<AuditEntry> {
+    Ok(AuditEntry {
+        id: r.get(0)?,
+        at_ms: r.get(1)?,
+        actor: r.get(2)?,
+        action: r.get(3)?,
+        target: r.get(4)?,
+        detail: r.get(5)?,
+        old_value: r.get(6)?,
+        new_value: r.get(7)?,
+        secret: r.get::<_, i64>(8)? != 0,
+    })
+}
+
+/// One configuration change as an audit row: old -> new, or only "changed" for a secret, whose
+/// values are never stored. `old` None: it did not exist before.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn audit_change_in(
+    db: &Connection,
+    actor: &str,
+    action: &str,
+    target: &str,
+    detail: &str,
+    old: Option<&str>,
+    new: &str,
+    secret: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let (o, n) = if secret { (old.map(|_| ""), "") } else { (old, new) };
+    db.execute(
+        "INSERT INTO audit_log (at_ms, actor, action, target, detail, old_value, new_value, secret) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![now, actor, action, target, detail, o, n, secret as i64],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn audit_in(
     db: &Connection,
     actor: &str,

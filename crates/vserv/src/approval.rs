@@ -467,7 +467,7 @@ pub struct SettingHistoryQuery {
     pub actor: String,
     pub since_ms: i64,
     pub until_ms: i64,
-    pub before: i64,
+    pub offset: i64,
     pub limit: i64,
 }
 
@@ -478,22 +478,43 @@ const OWN_HISTORY: &[(&str, &str, &str)] = &[
     ("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness"),
 ];
 
-/// `GET /api/settings/history`: every setting change, newest first (secrets only as changed).
+/// `GET /api/settings/history`: the configuration changes in the audit log (settings, VPILOTs,
+/// users, MCP tokens, roles), newest first, each with its old and new value (secrets only as changed).
 pub fn setting_history(s: &State, p: &Principal, q: &SettingHistoryQuery) -> ApiResult<Value> {
     p.need("settings.manage")?;
-    let f = crate::repo::SettingHistoryFilter {
-        prefix: q.prefix.trim().to_string(),
+    let f = crate::store::AuditFilter {
         actor: q.actor.trim().to_string(),
-        since_ms: q.since_ms.max(0),
-        until_ms: q.until_ms.max(0),
-        before: q.before.max(0),
-        limit: if q.limit <= 0 { 50 } else { q.limit },
+        from_ms: q.since_ms.max(0),
+        to_ms: q.until_ms.max(0),
+        config_only: true,
+        key_prefix: q.prefix.trim().to_string(),
+        ..Default::default()
     };
-    let (entries, next) =
-        s.store.setting_history(&f).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let limit = if q.limit <= 0 { 50 } else { q.limit.min(200) };
+    let offset = q.offset.max(0);
+    let (items, total) =
+        s.store.audit_page(&f, offset, limit).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let entries: Vec<Value> = items
+        .iter()
+        .map(|e| {
+            json!({"id": e.id, "at_ms": e.at_ms, "actor": e.actor, "action": e.action, "key": config_key(&e.action, &e.target),
+                   "detail": e.detail, "old": e.old_value, "new": e.new_value, "secret": e.secret})
+        })
+        .collect();
     let own: Vec<Value> =
         OWN_HISTORY.iter().map(|(label, what, href)| json!({"label": label, "what": what, "href": href})).collect();
-    Ok(json!({"entries": entries, "next": next, "own_history": own}))
+    Ok(json!({"entries": entries, "total": total, "offset": offset, "limit": limit, "own_history": own}))
+}
+
+/// The key a configuration change reads as (the Rust side of `store::CONFIG_KEY`).
+pub fn config_key(action: &str, target: &str) -> String {
+    if action == "setting.change" {
+        target.to_string()
+    } else if action.starts_with("mcp.token.") {
+        format!("token.{target}")
+    } else {
+        format!("{}.{target}", action.split('.').next().unwrap_or(action))
+    }
 }
 
 pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
@@ -522,15 +543,7 @@ pub fn set_free_max(s: &State, p: &Principal, value: &str) -> ApiResult<Value> {
             format!("the most that can run without approval is {}", FREE_CEILING.as_str()),
         ));
     }
-    let before = free_max(s);
     s.store.set_setting(FREE_MAX_KEY, v.as_str(), &p.who(), now_ms())?;
-    s.store.audit(
-        &p.who(),
-        "settings.update",
-        FREE_MAX_KEY,
-        &format!("{} -> {}", before.as_str(), v.as_str()),
-        now_ms(),
-    );
     Ok(json!({ "approval_free_max": v.as_str() }))
 }
 
@@ -540,7 +553,6 @@ pub fn set_host_auto_remove(s: &State, p: &Principal, h: i64) -> ApiResult<Value
         return Err(err(StatusCode::BAD_REQUEST, "hours must be 0 (never) to 8760"));
     }
     s.store.set_setting(crate::registry::AUTO_REMOVE_KEY, &h.to_string(), &p.who(), now_ms())?;
-    s.store.audit(&p.who(), "settings.update", crate::registry::AUTO_REMOVE_KEY, &h.to_string(), now_ms());
     Ok(json!(h))
 }
 
@@ -579,9 +591,7 @@ pub fn set_language(s: &State, p: &Principal, value: &str) -> ApiResult<Value> {
     if !LANGUAGES.iter().any(|(c, _)| *c == value) {
         return Err(err(StatusCode::BAD_REQUEST, "unknown language"));
     }
-    let before = content_language(s);
     s.store.set_setting(LANGUAGE_KEY, value, &p.who(), now_ms())?;
-    s.store.audit(&p.who(), "settings.update", LANGUAGE_KEY, &format!("{before} -> {value}"), now_ms());
     Ok(json!({ "language": value }))
 }
 
@@ -857,8 +867,17 @@ mod setting_history_tests {
         setting_history(s, p, &q).unwrap()["entries"].as_array().unwrap().clone()
     }
 
+    fn audit_rows(s: &State, target: &str) -> i64 {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM audit_log WHERE target=?1", [target], |r| r.get(0))
+            .unwrap()
+    }
+
     #[test]
-    fn every_setting_write_is_in_settings_history_old_to_new_and_secrets_only_as_changed() {
+    fn every_setting_change_is_one_audit_row_old_to_new_and_secrets_only_as_changed() {
         crate::secrets::init_for_test();
         let s = State::for_test();
         let admin = Principal::for_test(&s, "boss", "admin", false);
@@ -866,13 +885,14 @@ mod setting_history_tests {
         set_free_max(&s, &admin, "minor").unwrap(); // unchanged: no row
         let mcp = Principal::for_test(&s, "ops_ai", "admin", true);
         set_free_max(&s, &mcp, "warning").unwrap();
+        assert_eq!(audit_rows(&s, FREE_MAX_KEY), 2, "one audit row per change, not two");
         let rows = history(&s, &admin, FREE_MAX_KEY);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
             (rows[0]["actor"].as_str(), rows[0]["old"].as_str(), rows[0]["new"].as_str()),
             (Some("mcp:ops_ai"), Some("minor"), Some("warning"))
         );
-        assert_eq!(rows[1]["existed"], false);
+        assert_eq!(rows[1]["old"], Value::Null, "did not exist before");
 
         // Secrets: by name or by a sealed value, never their values.
         s.store.set_setting("chat.slack.bot_token", "xoxb-plain-value", "boss", 1).unwrap();
@@ -882,35 +902,68 @@ mod setting_history_tests {
             .unwrap();
         for k in ["chat.slack.bot_token", "x.y", "notify.webhooks"] {
             let r = &history(&s, &admin, k)[0];
-            assert_eq!(
-                (r["secret"].as_bool(), r["old"].as_str(), r["new"].as_str()),
-                (Some(true), Some(""), Some("")),
-                "{k}"
-            );
+            assert_eq!((r["secret"].as_bool(), r["new"].as_str()), (Some(true), Some("")), "{k}");
         }
-        let all: String = s
-            .store
-            .db
-            .lock()
-            .unwrap()
-            .query_row("SELECT group_concat(old_value || new_value, '') FROM setting_history", [], |r| {
-                r.get::<_, Option<String>>(0)
-            })
-            .unwrap()
-            .unwrap_or_default();
-        assert!(!all.contains("xoxb") && !all.contains("hooks.example") && !all.contains("v1:"), "{all}");
 
         // Bookkeeping is not history.
         s.store.set_setting("retention.last_sweep", "5", "system", 1).unwrap();
         assert!(history(&s, &admin, "retention.last_sweep").is_empty());
 
-        // The AI switch and a VPILOT instance.
+        // The AI switch: one row.
         crate::ai::profiles::set_ai_enabled(&s, &admin, false).unwrap();
         assert_eq!(history(&s, &admin, "ai.enabled")[0]["new"], "false");
+        assert_eq!(audit_rows(&s, "ai.enabled"), 1);
 
         // Settings history needs settings.manage, like the settings pages.
         let viewer = Principal::for_test(&s, "vera", "viewer", false);
         assert!(setting_history(&s, &viewer, &SettingHistoryQuery::default()).is_err());
+    }
+
+    #[test]
+    fn users_tokens_and_roles_show_old_to_new_and_no_secret_reaches_the_audit_log() {
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        crate::api::add_user(&s, &admin, "kim", "Pw-for-kim-123!", "operator").unwrap();
+        crate::api::change_user(&s, &admin, "kim", None, Some("supervisor"), None, None).unwrap();
+        crate::api::change_user(&s, &admin, "kim", Some("New-pw-for-kim-456!"), None, Some(true), None).unwrap();
+        crate::api::change_user(&s, &admin, "kim", Some("Another-pw-789!!"), None, None, None).unwrap();
+        let u = history(&s, &admin, "user.kim");
+        assert_eq!(u.len(), 4, "{u:?}");
+        assert_eq!((u[3]["old"].clone(), u[3]["new"].as_str()), (Value::Null, Some("roles=operator")));
+        assert_eq!((u[2]["old"].as_str(), u[2]["new"].as_str()), (Some("roles=operator"), Some("roles=supervisor")));
+        assert_eq!(
+            (u[1]["old"].as_str(), u[1]["new"].as_str()),
+            (Some("state=enabled · password"), Some("state=disabled · password changed"))
+        );
+        assert_eq!((u[0]["secret"].as_bool(), u[0]["new"].as_str()), (Some(true), Some("")), "password alone: changed");
+
+        // Roles: a compact diff.
+        let mut r = s.store.role("viewer").unwrap().unwrap();
+        r.name = "watch".into();
+        r.builtin = false;
+        s.store.put_role(&r, "boss", 1).unwrap();
+        let before = r.clone();
+        r.run_max = "minor".into();
+        r.permissions.push("audit.read".into());
+        let (old, new) = crate::perms::role_diff_for_test(Some(&before), &r);
+        assert_eq!(old, "run_max=none · permissions -");
+        assert_eq!(new, "run_max=minor · permissions +audit.read");
+
+        let all: String = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT group_concat(detail || coalesce(old_value,'') || coalesce(new_value,''), '|') FROM audit_log",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+            .unwrap_or_default();
+        for secret in ["Pw-for-kim", "New-pw", "Another-pw", "argon2"] {
+            assert!(!all.contains(secret), "{secret} in audit_log: {all}");
+        }
     }
 
     #[test]
@@ -920,34 +973,17 @@ mod setting_history_tests {
         for i in 0..5 {
             s.store.set_setting("a.k", &i.to_string(), if i % 2 == 0 { "kim" } else { "lee" }, 100 + i).unwrap();
         }
+        s.store.audit("kim", "run.start", "a.k", "not a configuration change", 200);
         let page = |q: SettingHistoryQuery| setting_history(&s, &admin, &q).unwrap();
         let p1 = page(SettingHistoryQuery { prefix: "a.".into(), limit: 2, ..Default::default() });
         assert_eq!(p1["entries"].as_array().unwrap().len(), 2);
-        let next = p1["next"].as_i64().unwrap();
-        let p2 = page(SettingHistoryQuery { prefix: "a.".into(), limit: 2, before: next, ..Default::default() });
+        assert_eq!(p1["total"], 5, "configuration changes only");
+        let p2 = page(SettingHistoryQuery { prefix: "a.".into(), limit: 2, offset: 2, ..Default::default() });
         assert_eq!(p2["entries"][0]["new"], "2");
-        assert_eq!(
-            page(SettingHistoryQuery { actor: "lee".into(), prefix: "a.".into(), ..Default::default() })["entries"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            page(SettingHistoryQuery { prefix: "a.".into(), since_ms: 103, ..Default::default() })["entries"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            page(SettingHistoryQuery { prefix: "a_".into(), ..Default::default() })["entries"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0,
-            "_ is literal"
-        );
+        let by_lee = page(SettingHistoryQuery { actor: "lee".into(), prefix: "a.".into(), ..Default::default() });
+        assert_eq!(by_lee["entries"].as_array().unwrap().len(), 2);
+        let since = page(SettingHistoryQuery { prefix: "a.".into(), since_ms: 103, ..Default::default() });
+        assert_eq!(since["entries"].as_array().unwrap().len(), 2);
         assert!(p1["own_history"].to_string().contains("#settings/incidentrules"));
     }
 

@@ -61,11 +61,18 @@ With a model, every built-in AI feature (Asks, AI schedules, AI threads, inciden
 - Writing an entry is best effort: it is a separate SQLite insert, and if it fails, the action it records still completes and the caller is not told. VSERV writes an `ERROR` line to its program log instead (`target: audit`, "failed to write audit log"). The audit log is therefore not a complete record on its own: if you rely on it for compliance, alert on that line in `vserv.log.*` and keep `data/` on a disk that does not fill up.
 - Audit entries record who acted, the action, the target and a short detail. `mcp.call` entries record `ok`, `error` or `refused` (a call the acting role does not allow); `ai.call` entries record the provider, model, token counts and cost, never prompts, answers or keys; `llm.test` and `llm.models` record the provider, the host (and for a test the model) and whether it worked.
 
+- Configuration changes are audit entries with their old and new value (`old_value`, `new_value`; `old_value` empty when nothing existed before), one entry per change:
+  - **Settings** (`setting.change`, target = the key): every write to the setting table goes through one store function that audits the change in the same transaction, so no path can skip it; a test fails if code writes the table another way. Writes that change nothing are not audited, nor is bookkeeping VSERV keeps in the same table (sweep times, read markers, the learned Slack identity).
+  - **VPILOT instances** (`vpilot.add`, `vpilot.update`, `vpilot.delete`): address, on/off and trust, and "secret changed".
+  - **Users** (`user.created`, `user.changed`, `user.expiry`): the fields that changed (roles, enabled or disabled, expiry).
+  - **MCP tokens** (`mcp.token.create`, `mcp.token.roles`, `mcp.token.expiry`, `mcp.token.revoke`): issued with roles and expiry, role and expiry changes, active -> revoked.
+  - **Roles** (`role.create`, `role.update`, `role.delete`): a compact diff of permissions removed and added, run_max, decide_max and the description.
+- Secrets are never stored, not even hashed: a password change, a secret setting (keys named token, secret, password or api key, sealed values, values holding a sealed value, and the notification webhooks list, whose URLs carry credentials) is an entry marked secret with neither value, shown as "changed".
+- The Audit Log page shows old -> new for these entries, and Settings history is the same entries filtered to configuration changes.
+
 ## Settings history
 
-- Every write to VSERV's setting table goes through one store function that records the change in `setting_history` (in `data/main.db`) in the same transaction: when, who (a person or `mcp:<token>`), the key, the old and the new value. VPILOT instance changes (add, edit, on/off, remove) are recorded there too as `vpilot.<name>`, never with their secret. A test fails if code writes the setting table another way.
-- Secrets (keys named token, secret, password or api key, sealed values, values holding a sealed value, and the notification webhooks list, whose URLs carry credentials) are recorded without their values, only as changed. Bookkeeping VSERV keeps in the same table (sweep times, read markers, the learned Slack identity) is not recorded.
-- Settings → Changes → Settings history (`#settings/history`, `settings.manage`, `GET /api/settings/history?prefix=&actor=&since_ms=&until_ms=&before=&limit=`) lists it newest first with paging, and links to the configuration with its own versioned history: incident rules, approval lines and AI harness overlays. A VPILOT's AI settings are in that VPILOT console's Settings history.
+Settings history (Settings → Changes → Settings history, `#settings/history`, `settings.manage`, `GET /api/settings/history?prefix=&actor=&since_ms=&until_ms=&offset=&limit=`) is a view of the audit log: its configuration changes only, newest first, each with a link to the entry in Logs → Audit Log. It also links to the configuration with its own versioned history (incident rules, approval lines, AI harness overlays); a VPILOT's AI settings are in that VPILOT console's Settings history.
 
 ## Not yet
 

@@ -860,25 +860,9 @@ pub fn apply(
     }
     s.store.set_settings(&writes, &who, now)?;
     if let Some(l) = &clean {
-        s.store.audit(&who, "settings.update", LINES_KEY, &format!("{} rules", l.rules.len()), now);
         crate::notify::remember(s, LINES_KEY, &json!(l), &who, note);
     }
     if let Some(c) = familiar {
-        s.store.audit(
-            &who,
-            "settings.update",
-            FAMILIAR_KEY,
-            &format!(
-                "{}/{}/{} -> {}/{}/{}",
-                before.new_host_days,
-                before.window_days,
-                before.min_success,
-                c.new_host_days,
-                c.window_days,
-                c.min_success
-            ),
-            now,
-        );
         crate::notify::remember(s, FAMILIAR_KEY, &json!(c), &who, note);
     }
     Ok((clean, familiar.cloned()))

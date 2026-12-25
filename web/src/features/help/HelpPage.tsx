@@ -453,7 +453,8 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               >
                 Settings → Settings history
               </button>{" "}
-              (secret values only as changed).
+              (settings, VPILOT instances, users, MCP tokens and roles, old to new; secret values only as changed). It is a view
+              of the Audit Log, and each change links to its Audit Log entry.
             </li>
             <li>
               Review runs in{" "}

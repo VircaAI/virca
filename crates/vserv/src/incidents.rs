@@ -860,7 +860,6 @@ fn set_processor(s: &State, p: &Principal, b: &ProcessorSetting) -> ApiResult<Va
     s.store
         .set_setting(PROCESSOR_SETTING, &serde_json::to_string(&v).unwrap_or_default(), &p.who(), now_ms())
         .map_err(db_err)?;
-    s.store.audit(&p.who(), "incident.processor", "", if v.enabled { "on" } else { "off" }, now_ms());
     Ok(json!(v))
 }
 

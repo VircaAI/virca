@@ -32,12 +32,11 @@ pub fn ai_enabled(s: &State) -> bool {
     s.store.setting(AI_ENABLED_KEY).ok().flatten().as_deref() != Some("false")
 }
 
-/// Turns all AI on or off (`vpilot.manage`), audited as `ai.enabled`.
+/// Turns all AI on or off (`vpilot.manage`), audited as the setting change `ai.enabled`.
 pub fn set_ai_enabled(s: &State, p: &crate::api_ops::Principal, on: bool) -> crate::api::ApiResult<serde_json::Value> {
     p.need("vpilot.manage")?;
     let now = virca_proto::now_ms();
     s.store.set_setting(AI_ENABLED_KEY, if on { "true" } else { "false" }, &p.who(), now)?;
-    s.store.audit(&p.who(), "ai.enabled", "", if on { "on" } else { "off" }, now);
     if on {
         crate::ask::wake();
     }

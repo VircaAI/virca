@@ -15,15 +15,17 @@ function mount() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     urls.push(url);
-    const older = url.includes("before=7");
+    const older = url.includes("offset=50");
     return Response.json({
       entries: older
-        ? [{ id: 6, at_ms: 1, actor: "kim", key: "approval.free_max", old: "", new: "minor", secret: false, existed: false }]
+        ? [{ id: 6, at_ms: 1, actor: "kim", action: "setting.change", key: "approval.free_max", detail: "", old: null, new: "minor", secret: false }]
         : [
-            { id: 9, at_ms: 3, actor: "mcp:ops_ai", key: "ai.enabled", old: "true", new: "false", secret: false, existed: true },
-            { id: 8, at_ms: 2, actor: "ada", key: "chat.slack.bot_token", old: "", new: "", secret: true, existed: true },
+            { id: 9, at_ms: 3, actor: "mcp:ops_ai", action: "setting.change", key: "ai.enabled", detail: "", old: "true", new: "false", secret: false },
+            { id: 8, at_ms: 2, actor: "ada", action: "setting.change", key: "chat.slack.bot_token", detail: "", old: "", new: "", secret: true },
           ],
-      next: older ? null : 7,
+      total: 51,
+      offset: older ? 50 : 0,
+      limit: 50,
       own_history: [{ label: "Incident rules", what: "Versions", href: "#settings/incidentrules" }],
     });
   });
@@ -47,6 +49,7 @@ describe("Settings history", () => {
     expect(rows[2]).toHaveTextContent("changed");
     expect(rows[2]).toHaveTextContent("value not shown");
     expect(screen.getByRole("link", { name: "Incident rules" })).toHaveAttribute("href", "#settings/incidentrules");
+    expect(within(rows[1]).getByRole("link", { name: "Audit Log" })).toHaveAttribute("href", "#audit?id=9");
     fireEvent.click(screen.getByRole("button", { name: /Older/ }));
     expect(await screen.findByText("(not set)")).toBeInTheDocument();
     expect(screen.getByText("Page 2")).toBeInTheDocument();

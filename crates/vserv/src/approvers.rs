@@ -455,15 +455,7 @@ pub(crate) fn validate_default_entries(s: &State, entries: &[String]) -> ApiResu
 pub fn set_default(s: &State, p: &Principal, entries: &[String]) -> ApiResult<Value> {
     require_admin_web(p)?;
     let list = validate_default_entries(s, entries)?;
-    let before = default_approvers(s);
     s.store.set_setting(DEFAULT_KEY, &serde_json::to_string(&list).unwrap_or_default(), &p.who(), now_ms())?;
-    s.store.audit(
-        &p.who(),
-        "settings.update",
-        DEFAULT_KEY,
-        &format!("[{}] -> [{}]", before.join(", "), list.join(", ")),
-        now_ms(),
-    );
     Ok(json!({"default_approvers": list}))
 }
 

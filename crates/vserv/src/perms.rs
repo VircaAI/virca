@@ -585,6 +585,48 @@ fn roles_view(s: &State) -> ApiResult<Value> {
     )
 }
 
+/// A role change as a compact diff: permissions removed (old side) and added (new side), and the
+/// other fields that changed. A new role lists everything on the new side.
+fn role_diff(before: Option<&Role>, after: &Role) -> (String, String) {
+    let none = |v: &str| if v.is_empty() { "none".to_string() } else { v.to_string() };
+    let Some(b) = before else {
+        return (
+            String::new(),
+            format!(
+                "permissions={} · run_max={} · decide_max={}",
+                after.permissions.join(","),
+                none(&after.run_max),
+                none(&after.decide_max)
+            ),
+        );
+    };
+    let removed: Vec<&str> =
+        b.permissions.iter().filter(|p| !after.permissions.contains(p)).map(String::as_str).collect();
+    let added: Vec<&str> =
+        after.permissions.iter().filter(|p| !b.permissions.contains(p)).map(String::as_str).collect();
+    let (mut old, mut new) = crate::store::field_diff(&[
+        ("run_max", none(&b.run_max), none(&after.run_max)),
+        ("decide_max", none(&b.decide_max), none(&after.decide_max)),
+        ("description", b.description.clone(), after.description.clone()),
+    ]);
+    let push = |side: &mut String, s: String| {
+        if !side.is_empty() {
+            side.push_str(" · ");
+        }
+        side.push_str(&s);
+    };
+    if !removed.is_empty() || !added.is_empty() {
+        push(&mut old, format!("permissions -{}", if removed.is_empty() { "".into() } else { removed.join(",-") }));
+        push(&mut new, format!("permissions +{}", if added.is_empty() { "".into() } else { added.join(",+") }));
+    }
+    (old, new)
+}
+
+#[cfg(test)]
+pub(crate) fn role_diff_for_test(before: Option<&Role>, after: &Role) -> (String, String) {
+    role_diff(before, after)
+}
+
 fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> ApiResult<Value> {
     a.need("roles.manage")?;
     let ok_name = !name.is_empty()
@@ -634,17 +676,23 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
         permissions: perms,
         decide_max: b.decide_max.clone(),
         run_max: b.run_max.clone(),
-        builtin: existing.is_some_and(|e| e.builtin),
+        builtin: existing.as_ref().is_some_and(|e| e.builtin),
     };
     let now = virca_proto::now_ms();
     s.store.put_role(&r, &a.user.username, now)?;
-    s.store.audit(
-        &a.user.username,
-        if create { "role.create" } else { "role.update" },
-        name,
-        &format!("{} | max {} | run_max {}", r.permissions.join(","), r.decide_max, r.run_max),
-        now,
-    );
+    let (old, new) = role_diff(existing.as_ref(), &r);
+    if existing.is_none() || !new.is_empty() {
+        s.store.audit_change(
+            &a.user.username,
+            if create { "role.create" } else { "role.update" },
+            name,
+            &format!("{} | max {} | run_max {}", r.permissions.join(","), r.decide_max, r.run_max),
+            existing.as_ref().map(|_| old.as_str()),
+            &new,
+            false,
+            now,
+        );
+    }
     roles_view(s)
 }
 
@@ -678,7 +726,17 @@ pub fn routes() -> Router<Arc<State>> {
                     return Err(err(StatusCode::CONFLICT, format!("still given to {}", holders.join(", "))));
                 }
                 s.store.delete_role(&n)?;
-                s.store.audit(&a.user.username, "role.delete", &n, "", virca_proto::now_ms());
+                let (_, was) = role_diff(None, &r);
+                s.store.audit_change(
+                    &a.user.username,
+                    "role.delete",
+                    &n,
+                    "",
+                    Some(&was),
+                    "(removed)",
+                    false,
+                    virca_proto::now_ms(),
+                );
                 roles_view(&s).map(Json)
             }),
         )

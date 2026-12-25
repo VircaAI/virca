@@ -263,19 +263,19 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
             params![name, addr, fingerprint, ca_path, sealed, enabled as i64, now, p.who()],
         )
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let old = existing.as_ref().map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
+    let mut new = history_line(addr, enabled, &fingerprint, &ca_path);
+    if secret.is_some() && existing.is_some() {
+        new.push_str(" · secret changed");
+    }
+    let action = if existing.is_some() { "vpilot.update" } else { "vpilot.add" };
     let what = format!(
         "{addr}{}{}{}",
         if enabled { "" } else { " (disabled)" },
         if secret.is_some() { ", secret changed" } else { "" },
         if ca_path.is_empty() { "" } else { ", CA file" }
     );
-    s.store.audit(&p.who(), if existing.is_some() { "vpilot.update" } else { "vpilot.add" }, name, &what, now);
-    let old = existing.as_ref().map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
-    let mut new = history_line(addr, enabled, &fingerprint, &ca_path);
-    if secret.is_some() && existing.is_some() {
-        new.push_str(" · secret changed");
-    }
-    s.store.record_config_change(&format!("vpilot.{name}"), old.as_deref(), Some(&new), &p.who(), now);
+    s.store.audit_change(&p.who(), action, name, &what, old.as_deref(), &new, false, now);
     reload(s);
     Ok(view(s, &[]))
 }
@@ -294,10 +294,8 @@ pub fn delete_vpilot(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Val
     if n == 0 {
         return Err(err(StatusCode::NOT_FOUND, format!("no VPILOT {name}")));
     }
-    let now = now_ms();
-    s.store.audit(&p.who(), "vpilot.delete", name, "", now);
     let old = old.map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
-    s.store.record_config_change(&format!("vpilot.{name}"), old.as_deref(), Some("(removed)"), &p.who(), now);
+    s.store.audit_change(&p.who(), "vpilot.delete", name, "", old.as_deref(), "(removed)", false, now_ms());
     reload(s);
     Ok(view(s, &[]))
 }
@@ -444,21 +442,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(audits, 4);
-        // Settings history: added, turned off, removed; old -> new, never the secret.
-        let f = crate::repo::SettingHistoryFilter { prefix: "vpilot.".into(), limit: 50, ..Default::default() };
-        let (h, _) = s.store.setting_history(&f).unwrap();
-        let lines: Vec<(String, String, String)> =
-            h.iter().rev().map(|c| (c.key.clone(), c.old.clone(), c.new.clone())).collect();
+        // Each change is one audit row with old -> new, never the secret.
+        let rows: Vec<(String, Option<String>, Option<String>)> = {
+            let db = s.store.db.lock().unwrap();
+            let mut st = db
+                .prepare("SELECT action, old_value, new_value FROM audit_log WHERE action LIKE 'vpilot.%' ORDER BY id")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().flatten().collect()
+        };
+        let lines = rows;
         assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0].1, None, "added: nothing before");
         assert_eq!(
             lines[2],
             (
-                "vpilot.two".into(),
-                "https://127.0.0.1:7902 · on · pin on first contact".into(),
-                "https://127.0.0.1:7902 · off · pin on first contact".into()
+                "vpilot.update".into(),
+                Some("https://127.0.0.1:7902 · on · pin on first contact".into()),
+                Some("https://127.0.0.1:7902 · off · pin on first contact".into())
             )
         );
-        assert_eq!(lines[3].2, "(removed)");
+        assert_eq!(lines[3].2.as_deref(), Some("(removed)"));
         assert!(!format!("{lines:?}").contains("secret-"));
     }
 
@@ -538,11 +541,11 @@ mod tests {
             .db
             .lock()
             .unwrap()
-            .query_row("SELECT detail FROM audit_log WHERE action='ai.enabled' ORDER BY id DESC LIMIT 1", [], |r| {
+            .query_row("SELECT new_value FROM audit_log WHERE action='setting.change' AND target='ai.enabled' ORDER BY id DESC LIMIT 1", [], |r| {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(audited, "off");
+        assert_eq!(audited, "false");
         // On again: work goes to the VPILOT.
         crate::ai::profiles::set_ai_enabled(&s, &a, true).unwrap();
         let _ = crate::ai::complete(&s, "ask", "x", &Value::Null, "flow", "f", "system").await;
