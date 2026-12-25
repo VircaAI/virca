@@ -491,7 +491,8 @@ fn facts(s: &State, a: &crate::repo::Approval) -> (Value, Vec<String>) {
 fn system_prompt(s: &State) -> (String, i64, String) {
     let r = crate::ai::prompt_store::compose_for_task(s, crate::ai::prompt_store::APPROVE_WORK);
     let mut sys = r.system;
-    if r.task_ver == 0 {
+    // No policy yet, or an emptied one: tell it to defer everything.
+    if crate::ai::prompt_store::latest_overlay(s, POLICY_SCOPE).is_none_or(|o| o.content.trim().is_empty()) {
         sys.push_str(
             "\n\n<task_addendum>\n(No approval policy has been written yet: defer every request.)\n</task_addendum>",
         );
@@ -1107,7 +1108,11 @@ mod tests {
         let (sys, ver, sha) = system_prompt(&s);
         assert_eq!(ver, 1);
         assert!(sys.contains("<task_addendum>\nApprove log cleanup (fix_disk) on web hosts."), "{sys}");
+        assert!(!sys.contains("defer every request"));
         assert!(sys.contains("You are VIRCA's AI approver") && !sha.is_empty());
+        // An emptied policy is no policy.
+        crate::ai::prompt_store::put_overlay(&s, &admin(&s), POLICY_SCOPE, "", "cleared").unwrap();
+        assert!(system_prompt(&s).0.contains("defer every request"));
         // The facts it is given are its checks; the request text stays data.
         let (data, checks) = facts(&s, &a);
         assert_eq!(

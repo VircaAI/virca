@@ -309,7 +309,7 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
                         <div>{r.item}</div><div className="text-[var(--text-muted)]">{r.requester}</div>
                       </td>
                       <td><Badge tone={r.decision === "approve" ? "ok" : r.decision === "reject" ? "danger" : "warn"}>{r.decision}</Badge></td>
-                      <td className="text-xs [overflow-wrap:anywhere]">
+                      <td className="min-w-[22rem] text-xs [overflow-wrap:anywhere]">
                         {r.reason}
                         {r.policy_quote && <div className="mt-1 text-[var(--text-muted)]">Policy v{r.policy_version}: "{r.policy_quote}"</div>}
                         {!r.policy_quote && <div className="mt-1 text-[var(--text-muted)]">Policy v{r.policy_version}: no line quoted</div>}
@@ -320,9 +320,11 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
                         {r.human_decision && <div>then {r.human_decision} by {r.human_by}</div>}
                         {r.flag && <div><Badge tone={r.flag === "wrong" ? "danger" : "ok"}>flagged {r.flag}</Badge>{r.flag_note && ` ${r.flag_note}`}</div>}
                       </td>
-                      <td className="whitespace-nowrap text-right text-xs">
-                        <a className="text-[var(--accent)] hover:underline" href={r.trace} target="_blank" rel="noreferrer">Trace</a>
-                        {canFlag && <Button size="sm" variant="ghost" onClick={() => setFlagging({ id: r.approval_id, verdict: "wrong", note: "" })}>Flag this decision</Button>}
+                      <td className="text-right text-xs">
+                        <div className="flex flex-col items-end gap-1">
+                          <a className="text-[var(--accent)] hover:underline" href={r.trace} target="_blank" rel="noreferrer">Trace</a>
+                          {canFlag && <Button size="sm" variant="ghost" onClick={() => setFlagging({ id: r.approval_id, verdict: "wrong", note: "" })}>Flag this decision</Button>}
+                        </div>
                       </td>
                     </tr>
                   ))}
