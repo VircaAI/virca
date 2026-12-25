@@ -2579,6 +2579,36 @@ CREATE TABLE IF NOT EXISTS incident_state (
         set_run_max("normal");
     }
 
+    /// The params of a flow action are part of what was approved: other hosts need a new approval.
+    #[test]
+    fn changing_a_flow_action_s_params_needs_a_new_approval() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, _) = fresh(&s, "[]\n");
+        st_clear_ai_approvals();
+        let src =
+            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
+        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
+        let yaml = |hosts: &str| {
+            format!("- name: tri\n  when: {{}}\n  do:\n    - flow: {{name: triage, run_as: boss_ai, params: {{hosts: '{hosts}'}}}}\n")
+        };
+        let gate = |y: &str| {
+            let act = action_approval::Act::flow(&rules::parse(y).unwrap()[0].actions[0].flow_action().unwrap());
+            action_approval::missing(&s, &STORE.get().unwrap().db.lock().unwrap(), "tri", &act)
+        };
+        let v = put_rules(&s, &admin, &yaml("web1"), "").unwrap();
+        assert_eq!(v["approvals_requested"][0]["subject"], "triage");
+        let list = action_approval::list(&admin).unwrap();
+        action_approval::decide(&s, &admin, list["approvals"][0]["id"].as_i64().unwrap(), true, "").unwrap();
+        assert_eq!(gate(&yaml("web1")), None);
+        let g = gate(&yaml("web1,db1"));
+        assert!(g.as_deref().is_some_and(|w| w.starts_with("waiting for approval")), "{g:?}");
+        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
+    }
+
     fn pipeline_notices(s: &State) -> Vec<(String, String)> {
         let db = s.store.db.lock().unwrap();
         let mut q =
