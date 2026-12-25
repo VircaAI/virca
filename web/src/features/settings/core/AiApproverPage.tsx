@@ -133,7 +133,8 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
         </CardBody>
       </Card>
 
-      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_30rem]">
+      {/* The editor keeps its own Ask AI column; the examples sit below it at full width. */}
+      <div className="space-y-4">
         <OverlayEditor
           scope={d.policy.scope}
           title="Approval policy"

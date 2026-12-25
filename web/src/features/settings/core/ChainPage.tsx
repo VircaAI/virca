@@ -137,6 +137,8 @@ export function ChainPage({ me }: { me: MeResponse }) {
               </button>{" "}
               walk up. Requests with no upper approver go to the default approvers (
               {(ov?.default_approvers ?? ["role:admin"]).join(", ")}).
+            {" "}A step that waits too long passes to the next upper approver: the step timeout is set in{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
             </p>
           </div>
         </CardHeader>
