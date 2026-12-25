@@ -78,6 +78,9 @@ const HelpPage = lazy(() =>
 const AboutPage = lazy(() =>
   import("../features/about/AboutPage").then((m) => ({ default: m.AboutPage })),
 );
+const AiApproverView = lazy(() =>
+  import("../features/settings/core/AiApproverPage").then((m) => ({ default: m.AiApproverView })),
+);
 const SettingsLayout = lazy(() =>
   import("../features/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
 );
@@ -85,6 +88,7 @@ const SettingsLayout = lazy(() =>
 export const ROUTE_COMPONENTS = {
   overview: OverviewPage,
   approvals: DecisionsInboxPage,
+  "ai-approver": AiApproverView,
   requests: DecisionsInboxPage,
   decisions: DecisionsInboxPage,
   hosts: HostsPage,
@@ -121,6 +125,7 @@ export function isRouteView(view: string): view is RouteView {
 export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   overview: "dashboard",
   approvals: "workspace",
+  "ai-approver": "fluid",
   requests: "workspace",
   decisions: "workspace",
   hosts: "fluid",
@@ -150,6 +155,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
 export const VIEW_TITLES: Record<string, string> = {
   overview: "Overview",
   approvals: "Approvals",
+  "ai-approver": "AI approver",
   requests: "Requests",
   decisions: "Decisions Inbox",
   incidents: "Incidents",

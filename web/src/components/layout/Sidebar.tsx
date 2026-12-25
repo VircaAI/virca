@@ -27,7 +27,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { ChevronDown, ChevronRight, Workflow } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Workflow } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
@@ -39,6 +39,7 @@ import { navigate } from "../../router/hashRouter";
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,
   approvals: CheckSquare,
+  "ai-approver": Bot,
   requests: Send,
   incidents: AlertTriangle,
   "incident-pipeline": Workflow,

@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { AiApproverLabel } from "../../features/decisions/AiApproverLabel";
 import { setSessionPermissions } from "../../lib/session";
+import { parseHash } from "../../router/hashRouter";
 import { AiApproverLink, isAiApprover } from "./AiApproverLink";
 
 afterEach(() => {
@@ -15,7 +16,7 @@ describe("links to the AI approver settings", () => {
   it("are links for settings.manage and plain text for everyone else", () => {
     setSessionPermissions(["settings.manage"]);
     render(<AiApproverLink tab="history">history</AiApproverLink>);
-    expect(screen.getByRole("link", { name: "history" })).toHaveAttribute("href", "#settings/aiapprover?tab=history");
+    expect(screen.getByRole("link", { name: "history" })).toHaveAttribute("href", "#ai-approver?tab=history");
     cleanup();
     setSessionPermissions(["view"]);
     render(<AiApproverLink>settings</AiApproverLink>);
@@ -26,7 +27,11 @@ describe("links to the AI approver settings", () => {
   it("the inbox label links an escalated decision to the Decision history", () => {
     setSessionPermissions(["settings.manage"]);
     render(<AiApproverLabel ai={{ state: "escalated", reason: "the AI deferred", token: "boss_ai" }} />);
-    expect(screen.getByRole("link", { name: "AI approver decision history" })).toHaveAttribute("href", "#settings/aiapprover?tab=history");
+    expect(screen.getByRole("link", { name: "AI approver decision history" })).toHaveAttribute("href", "#ai-approver?tab=history");
+  });
+
+  it("old #settings/aiapprover links open the AI approver view", () => {
+    expect(parseHash("#settings/aiapprover?tab=history").view).toBe("ai-approver");
   });
 
   it("knows the AI approver token with or without mcp:", () => {

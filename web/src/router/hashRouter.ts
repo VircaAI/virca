@@ -108,6 +108,12 @@ export function useHashRoute(): ParsedRoute {
   }, []);
 
   useEffect(() => {
+    // The AI approver moved out of Settings: keep old links working, with their query.
+    if (route.originalView === "settings" && route.originalSegments[0] === "aiapprover") {
+      const q = window.location.hash.includes("?") ? window.location.hash.slice(window.location.hash.indexOf("?")) : "";
+      navigate(`ai-approver${q}`, true);
+      return;
+    }
     if (route.view === "runs" && route.segments[0] === "exec" && route.originalSegments[0] !== "exec") {
       navigate(`runs/exec/${encodeURIComponent(route.segments[1])}`, true);
     }

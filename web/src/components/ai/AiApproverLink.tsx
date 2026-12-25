@@ -20,18 +20,28 @@ export function isAiApprover(who: { token: string } | undefined, principal: stri
   return Boolean(who?.token && principal && principal.replace(/^mcp:/, "") === who.token);
 }
 
-export function aiApproverHref(tab?: "history"): string {
-  return tab ? `#settings/aiapprover?tab=${tab}` : "#settings/aiapprover";
+export function aiApproverHref(tab?: "history", token?: string): string {
+  const q = new URLSearchParams();
+  if (tab) q.set("tab", tab);
+  if (token) q.set("token", token);
+  const qs = q.toString();
+  return `#ai-approver${qs ? `?${qs}` : ""}`;
 }
 
 /**
  * The one link to Settings → AI approver: a link for people who may change it (`settings.manage`),
  * plain text for everyone else.
  */
-export function AiApproverLink({ tab, children = "AI approver settings", className }: { tab?: "history"; children?: ReactNode; className?: string }) {
+export function AiApproverLink({ tab, token, children = "AI approver settings", className }: {
+  tab?: "history";
+  /** Preselect this token in the AI approver picker (saved only on Save). */
+  token?: string;
+  children?: ReactNode;
+  className?: string;
+}) {
   if (!sessionHas("settings.manage")) return <span className={className}>{children}</span>;
   return (
-    <a className={className ?? "text-[var(--accent)] hover:underline"} href={aiApproverHref(tab)} data-testid="ai-approver-link">
+    <a className={className ?? "text-[var(--accent)] hover:underline"} href={aiApproverHref(tab, token)} data-testid="ai-approver-link">
       {children}
     </a>
   );

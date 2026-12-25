@@ -762,7 +762,7 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
-          Settings → AI → AI approver lets an MCP token decide the run approvals the approval line routes to it (for example
+          The AI approver page (sidebar, below Approvals) lets an MCP token decide the run approvals the approval line routes to it (for example
           as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
           under the same rules; it never decides its own request. The token must have the ai-supervisor role (create one in
           Settings → MCP); if it loses that role, its steps pass on to the next approver. It decides by the Approval policy you write in plain language (for example

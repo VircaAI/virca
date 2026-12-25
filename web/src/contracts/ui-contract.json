@@ -16,6 +16,7 @@
         { "view": "overview", "label": "Overview", "permissions": [] },
         { "view": "hosts", "label": "Hosts", "permissions": ["view"] },
         { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"] },
+        { "view": "ai-approver", "label": "AI approver", "permissions": ["settings.manage"] },
         { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "request.decline"] }
       ]
     },
@@ -112,7 +113,6 @@
       "group": "AI",
       "items": [
         { "key": "vpilots", "label": "VPILOT instances", "permissions": ["vpilot.manage"], "reads": ["/api/vpilots"] },
-        { "key": "aiapprover", "label": "AI approver", "permissions": ["settings.manage"], "reads": ["/api/ai-approver"] },
         {
           "key": "aiharness",
           "label": "AI harness",
@@ -123,7 +123,8 @@
     }
   ],
   "routeAliases": {
-    "settings/alert": "settings/event"
+    "settings/alert": "settings/event",
+    "settings/aiapprover": "ai-approver"
   },
   "serverDeepLinks": [
     { "link": "approvals", "view": "approvals" },

@@ -108,6 +108,21 @@ describe("AI approver page", () => {
     expect(hasSupervisorRole("ai-operator")).toBe(false);
   });
 
+  it("preselects ?token=<name> in the picker without saving it", async () => {
+    window.location.hash = "#ai-approver?token=sup2";
+    const puts: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "PUT") puts.push(init.body);
+      if (String(input).includes("/api/ai/prompts/overlays/")) return Response.json({ versions: [] });
+      return Response.json({ ...data(), tokens: [...data().tokens, { name: "sup2", role: "ai-operator,ai-supervisor", decide_max: "major", can_approve: true }] });
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><AiApproverPage me={me} /></ToastProvider></QueryClientProvider>);
+    await waitFor(() => expect(screen.getByLabelText("Run as (MCP token)")).toHaveValue("sup2"));
+    expect(puts).toHaveLength(0);
+    window.location.hash = "";
+  });
+
   it("labels a decision decided or escalated by the AI approver", () => {
     expect(aiApproverText({ state: "approved", reason: "log cleanup", token: "boss_ai" })).toBe("Decided by AI approver (approved): log cleanup");
     expect(aiApproverText({ state: "escalated", reason: "the AI deferred: unsure", token: "boss_ai" })).toBe("Escalated by AI approver: the AI deferred: unsure");

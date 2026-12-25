@@ -84,7 +84,7 @@ function UsedBy({ u, overlays }: { u?: PromptUses | null; overlays: Harness["ove
         {u.entries.map((x, i) => (
           <span key={x.label}>
             {i > 0 && " · "}
-            {x.href === "#settings/aiapprover" ? (
+            {x.href === "#ai-approver" ? (
               <AiApproverLink>{x.label}</AiApproverLink>
             ) : x.href ? (
               <a className="text-[var(--accent)] hover:underline" href={x.href}>{x.label}</a>
@@ -392,7 +392,7 @@ export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay
             {scope === "task:approve_work" && (
               <>
                 This is the AI approver's Approval policy (also on the{" "}
-                <a className="text-[var(--accent)] hover:underline" href="#settings/aiapprover">AI approver</a> page; on the{" "}
+                <a className="text-[var(--accent)] hover:underline" href="#ai-approver">AI approver</a> page; on the{" "}
                 <a className="text-[var(--accent)] hover:underline" href="#settings/aiharness">AI harness</a> page as{" "}
                 <span className="font-mono">task:approve_work</span>).{" "}
               </>

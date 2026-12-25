@@ -16,6 +16,8 @@ import { OverlayEditor } from "../../ai-harness/AiHarnessPage";
 import { PolicyExamples } from "./PolicyExamples";
 import { when } from "../../../lib/format";
 import type { SettingsSubPageProps } from "../SettingsLayout";
+import { PageLayout } from "../../../components/layout/PageLayout";
+import type { RoutePageProps } from "../../../router/routes";
 
 interface TokenFacts {
   name: string;
@@ -56,14 +58,16 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<AiApproverResponse>("/api/ai-approver"), refetchInterval: 15_000 });
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
-  // `#settings/aiapprover?tab=history` opens the Decision history (links from the inbox).
+  // `#ai-approver?tab=history` opens the Decision history (links from the inbox).
   const [tab, setTab] = useState(() => (window.location.hash.includes("tab=history") ? "history" : "settings"));
   const [insert, setInsert] = useState<{ text: string; mode: "cursor" | "append"; n: number } | null>(null);
   const [error, setError] = useState("");
   const c = q.data?.config;
   useEffect(() => {
     if (!c) return;
-    setToken(c.token);
+    // `?token=<name>` (from the MCP page) preselects a token; it is saved only on Save.
+    const asked = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("token");
+    setToken(asked || c.token);
   }, [c]);
 
   async function save(body: Record<string, unknown>, done: string) {
@@ -359,5 +363,14 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
         )}
       </Dialog>
     </div>
+  );
+}
+
+/** The AI approver as its own view (`#ai-approver`, below Approvals in the sidebar). */
+export function AiApproverView({ me }: RoutePageProps) {
+  return (
+    <PageLayout archetype="fluid">
+      <AiApproverPage me={me} />
+    </PageLayout>
   );
 }

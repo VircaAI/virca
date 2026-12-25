@@ -540,7 +540,7 @@ main:
   ai_approval:
     description: "The AI approver's part in a run request: queued, deciding, approved, rejected or escalated (and why)"
     group: "Approvals"
-    screens: ["#settings/aiapprover"]
+    screens: ["#ai-approver"]
     protected: "written by the AI approver"
     columns:
       approval_id: {"kind": "id", "label": "Approval"}

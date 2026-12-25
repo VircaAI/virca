@@ -158,8 +158,8 @@ pub const PROMPT_USES: &[PromptUse] = &[
         route: "approval",
         overlays: &["site_policy", "task:approve_work"],
         entries: &[
-            e("AI approver (decides run approvals routed to it)", "#settings/aiapprover"),
-            e("task:approve_work is its Approval policy", "#settings/aiapprover"),
+            e("AI approver (decides run approvals routed to it)", "#ai-approver"),
+            e("task:approve_work is its Approval policy", "#ai-approver"),
         ],
     },
     PromptUse {
