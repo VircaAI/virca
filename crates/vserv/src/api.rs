@@ -210,7 +210,12 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/hosts/:id", axum::routing::delete(remove_host))
         .route("/api/hosts/remove-inactive", post(remove_inactive))
         .route("/api/users", get(list_users).post(create_user))
-        .route("/api/users/:name", put(update_user))
+        .route(
+            "/api/users/:name",
+            put(update_user).delete(|AxState(s): AxState<Arc<State>>, a: Auth, Path(n): Path<String>| async move {
+                crate::user_delete::delete(&s, &(&a).into(), &n).map(Json)
+            }),
+        )
         .route("/api/users/:name/invite", post(send_user_invite))
         .route("/api/users/:name/unlock", post(unlock_user))
         .route("/api/audit", get(audit))
@@ -241,6 +246,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::notify::routes())
         .merge(crate::mcp::routes())
         .merge(crate::starter::routes())
+        .merge(crate::user_delete::routes())
         .merge(crate::pages::routes())
         .merge(crate::dbadmin::routes())
         .layer(axum::middleware::from_fn(json_api_errors))

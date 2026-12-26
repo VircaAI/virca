@@ -1231,6 +1231,14 @@ impl Store {
         db.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional().map_err(Into::into)
     }
 
+    /// Removes a per-user flag (such as `welcome.seen.<user>`) when the user is deleted. Not a
+    /// configuration change, so it is not in Settings history; the delete itself is audited.
+    pub fn delete_user_setting(&self, key: &str) -> anyhow::Result<()> {
+        let db = self.db.lock().unwrap();
+        db.execute("DELETE FROM setting WHERE key=?1 /* user flag */", [key])?;
+        Ok(())
+    }
+
     /// Every setting write goes through here or [`Self::set_settings`], which audit the change with
     /// its old and new value in the same transaction (see [`record_setting_change`]).
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
