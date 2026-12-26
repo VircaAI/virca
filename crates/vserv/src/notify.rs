@@ -2886,9 +2886,8 @@ mod tests {
         let st = State::for_test();
         st.store.create_user("kim", "x", "operator", 0).unwrap();
         let add = |name: &str, labels: &str| {
-            let content = format!(
-                "/**\n * @name = {name}\n * @labels = {labels}\n */\nACTION \"A\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n"
-            );
+            let content =
+                format!("/**\n * @labels = {labels}\n */\nACTION \"A\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n");
             st.store
                 .add_book(
                     &crate::repo::NewBook {

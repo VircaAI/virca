@@ -583,7 +583,8 @@ mod tests {
             let parsed = actionbook::parse(content);
             assert!(parsed.is_ok(), "{name}: {:?}", parsed.err());
             let h = parsed.unwrap();
-            assert_eq!(h.header().tag("name"), Some(name.as_str()), "{name}: the header must open the file");
+            // No @name: the name is the one the book is saved under.
+            assert!(h.header().tag("name").is_none(), "{name}: no @name header");
             assert!(h.header().description.as_deref().is_some_and(|d| !d.is_empty()), "{name}: description");
         }
     }

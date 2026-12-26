@@ -601,7 +601,7 @@ pub fn language_rule(s: &State) -> String {
     let name = LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n).unwrap_or("English");
     format!(
         "Write human-readable text in {name} ({code}): @description, comments, STEP names, log() and report() text, \
-         function description fields and execute purpose. Always write @name and the ACTION \"...\" title in English so they stay \
+         function description fields and execute purpose. Always write the book or flow name and the ACTION \"...\" title in English so they stay \
          identifiable, and keep identifiers, function and file names, parameter keys and commands in English."
     )
 }
@@ -773,7 +773,7 @@ mod line_tests {
         r.unwrap_or_else(|e| panic!("{} {}", e.0, e.1))
     }
 
-    const FLOW: &str = "/**\n * @name = f1\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+    const FLOW: &str = "/**\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
 
     /// AI operator -> AI supervisor -> person supervisor, then the run starts.
     #[tokio::test]

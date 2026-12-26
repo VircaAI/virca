@@ -1,5 +1,4 @@
 /**
- * @name        = tomcat_check
  * @description = Tomcat health: version, running processes and whether it listens on its port.
  *   Read-only.
  * @param       = port: number, optional, "Port to check (default 8080)"

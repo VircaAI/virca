@@ -1,5 +1,4 @@
 /**
- * @name        = security_scan_full
  * @description = Vulnerabilities across a large path or the whole disk (major: a full walk that reads much more).
  *   Use it rarely, off-peak, after security_preflight; prefer security_scan (OS packages) and
  *   security_scan_paths (bounded application paths). Starts only when CPU, IO and memory are free enough;

@@ -2954,7 +2954,7 @@ mod tests {
             let s = setup_builtin_state(Provider::Anthropic, &base);
             let admin_p = Principal::for_test(&s, "admin", "admin", false);
             let alice_p = Principal::for_test(&s, "alice", "operator", false);
-            let flow_src = "/**\n * @name = f_hook\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+            let flow_src = "/**\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
             crate::content::save_script(&s, "flow", "f_hook", flow_src, "alice").unwrap();
             let flow = s.store.book("flow", "f_hook", None).unwrap().unwrap();
             let sev = crate::content::LiveSeverity::for_test(actionbook::Severity::Warning);

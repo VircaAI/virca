@@ -96,11 +96,10 @@ disk_usage_list:
 "#;
 
 const ACTIONBOOK: &str = r#"ActionBook (.book): runs on one host. One ACTION per file; STEP blocks inside it (a book without STEP
-also works). Header tags: @name, @description, @param, @timeout, @children (not @title: the title is the
-ACTION string).
+also works). Header tags: @description, @param, @timeout, @children (no @name: the name is the one given when
+saving; no @title: the title is the ACTION string).
 
 /**
- * @name        = disk_report              (English, a-z 0-9 _ ; same as the saved name)
  * @description = First line is the summary.
  *   More lines continue the description until the next @tag.
  * @param       = threshold: number, optional, "Usage % to report"
@@ -207,7 +206,6 @@ const ACTIONFLOW: &str = r#"ActionFlow (.flow): runs on vserv and sends ActionBo
 no imports. A person reviews the flow content before it can run.
 
 /**
- * @name  = uptime_all
  * @description = Runs os_check on each host and summarises.
  * @param = hosts: hosts, required, "Hosts"      // vids, hostnames or conditions (group:web&active:true)
  */

@@ -1,5 +1,4 @@
 /**
- * @name        = docker_check
  * @description = Docker engine: running or not, version, containers, images. Read-only.
  * @timeout     = 120
  */

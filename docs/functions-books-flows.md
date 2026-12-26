@@ -65,7 +65,6 @@ An ActionBook is a procedure for **one host**. It imports function files and add
 
 ```js
 /**
- * @name        = kong_check
  * @description = Kong gateway through its Admin API. Read-only.
  * @param       = admin_url: string, optional, "Admin API URL"
  * @timeout     = 120
@@ -96,7 +95,6 @@ An ActionFlow runs ActionBooks across hosts. VSERV executes the flow; each host 
 
 ```js
 /**
- * @name        = uptime_all
  * @description = Runs os_check on each host
  * @param       = hosts: hosts, required, "Hosts"
  */

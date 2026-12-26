@@ -1,5 +1,4 @@
 /**
- * @name        = k8s_check
  * @description = Kubernetes through kubectl on this host: context, nodes, namespaces. Read-only.
  * @timeout     = 120
  */

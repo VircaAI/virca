@@ -834,7 +834,8 @@ pub fn start(
     requester: &str,
     pins: Option<BTreeMap<String, i64>>,
 ) -> Result<String, (String, String)> {
-    let script = actionbook::parse(&flow.content).map_err(|d| ("invalid".to_string(), d[0].to_string()))?;
+    let script =
+        actionbook::parse(&flow.content).map_err(|d| ("invalid".to_string(), d[0].to_string()))?.named(&flow.name);
     if !flow.valid {
         return Err(("invalid".into(), flow.last_error.clone()));
     }
@@ -973,8 +974,9 @@ fn prepare_resume(state: &State, fr: &crate::repo::FlowRun) -> Result<Resume, St
     if flow.sha256 != fr.sha256 {
         return Err(format!("replay_mismatch: script changed (run sha256 {}, flow sha256 {})", fr.sha256, flow.sha256));
     }
-    let script =
-        actionbook::parse(&flow.content).map_err(|d| format!("replay_mismatch: flow does not parse: {}", d[0]))?;
+    let script = actionbook::parse(&flow.content)
+        .map_err(|d| format!("replay_mismatch: flow does not parse: {}", d[0]))?
+        .named(&flow.name);
     let params: BTreeMap<String, String> = serde_json::from_value(fr.params.clone()).unwrap_or_default();
     let typed = typed_params(&script, &params).map_err(|e| format!("replay_mismatch: params: {e}"))?;
     let journal = Journal::load(&crate::ids::flow_run_journal(&state.data_dir, &fr.fw_exid), &fr.sha256, &fr.fw_exid)?;

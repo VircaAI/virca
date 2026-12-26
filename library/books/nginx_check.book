@@ -1,5 +1,4 @@
 /**
- * @name        = nginx_check
  * @description = nginx health: version, running processes and whether it listens on its port.
  *   Read-only.
  * @param       = port: number, optional, "Port to check (default 80)"

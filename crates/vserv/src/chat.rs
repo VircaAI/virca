@@ -4046,7 +4046,7 @@ mod tests {
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
     }
 
-    const FLOW: &str = "/**\n * @name = f1\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+    const FLOW: &str = "/**\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
 
     fn add_flow(s: &State, name: &str, sev: &str) -> crate::repo::Book {
         s.store
@@ -6940,7 +6940,8 @@ mod tests {
         let ff = crate::content::save_function_file(&st, "actf", "linux", yaml, "boss", "").unwrap();
         st.store.set_function_state("actf", "linux", ff.version, &["draft"], "approved", "boss", "", 1).unwrap();
         st.store.deploy("prod", "actf", "linux", ff.version, "boss", 1).unwrap();
-        let bsrc = "/**\n * @name = act_book\n * @description = Act\n */\nimport actf;\nACTION \"Act\" { STEP \"s\" { act_fn(); ok(\"ok\"); } }\n";
+        let bsrc =
+            "/**\n * @description = Act\n */\nimport actf;\nACTION \"Act\" { STEP \"s\" { act_fn(); ok(\"ok\"); } }\n";
         crate::content::save_script(&st, "book", "act_book", bsrc, "boss").unwrap();
         let book = st.store.book("book", "act_book", None).unwrap().unwrap();
         let sev = crate::content::live_book_severity(&st, &book, Some(("prod", "linux")));

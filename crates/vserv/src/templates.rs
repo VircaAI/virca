@@ -3,7 +3,6 @@
 //! Starter ActionBook and ActionFlow templates served to UI editors via `/api/syntax`.
 
 pub const STARTER_BOOK: &str = r#"/**
- * @name        = hello
  * @description = Greets and reports the time on this host
  * @param       = who: string, optional, "Name to greet"
  */
@@ -19,7 +18,6 @@ ACTION "Hello" {
 "#;
 
 pub const STARTER_FLOW: &str = r#"/**
- * @name        = hello_all
  * @description = Runs the hello ActionBook on each host
  * @param       = hosts: hosts, required, "Hosts"
  */
@@ -38,6 +36,12 @@ ACTION "Hello on hosts" {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn starter_templates_have_no_at_name() {
+        assert!(!super::STARTER_BOOK.contains("@name") && !super::STARTER_FLOW.contains("@name"));
+    }
+
     use super::{STARTER_BOOK, STARTER_FLOW};
 
     #[test]

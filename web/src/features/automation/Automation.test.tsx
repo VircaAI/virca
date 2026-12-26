@@ -104,7 +104,6 @@ describe("Automation editors & RunScriptDialog", () => {
   describe("1. @param header parser and host picker in RunScriptDialog", () => {
     it("parses typed @param directives including defaults, min/max, enum, required, and hosts", () => {
       const src = `/**
- * @name        = disk_check
  * @description = Checks disk usage
  * @param       = threshold: number = 85, required, min 10, max 100, "Usage % threshold"
  * @param       = mode: enum(fast|full) = fast, optional, "Scan mode"
@@ -194,8 +193,8 @@ ACTION "Hello" { STEP "greet" { ok(); } }`;
       flow_builtins: ["book_run", "report", "ok"],
       functions: [{ name: "disk_usage", import: "disk", severity: "normal", description: "Disk use per mount" }],
       templates: {
-        book: '/**\n * @name = hello\n */\nACTION "Hello" { STEP "s" { ok(); } }\n',
-        flow: '/**\n * @name = hello_all\n * @param = hosts: hosts, required, "Hosts"\n */\nACTION "Flow" { STEP "s" { ok(); } }\n',
+        book: '/**\n */\nACTION "Hello" { STEP "s" { ok(); } }\n',
+        flow: '/**\n * @param = hosts: hosts, required, "Hosts"\n */\nACTION "Flow" { STEP "s" { ok(); } }\n',
       },
     };
 

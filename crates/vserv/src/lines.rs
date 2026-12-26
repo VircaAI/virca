@@ -1276,7 +1276,7 @@ mod tests {
         user(&s, "viewer1", "viewer");
         let kim = Principal::for_test(&s, "kim", "operator,supervisor", false);
         let aisup = Principal::for_test(&s, "ai_sup", "ai-supervisor", true);
-        let flow = "/**\n * @name = f\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
+        let flow = "/**\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
         s.store
             .add_book(
                 &crate::repo::NewBook {

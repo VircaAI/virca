@@ -1,5 +1,4 @@
 /**
- * @name        = security_preflight
  * @description = Before scanning: what there is to scan (OS packages, container images, application
  *   directories with their size and JAR count, local filesystems only), which scanners are installed,
  *   and whether the host can take a scan now (load, CPU, IO wait, memory). Read-only and light; run it

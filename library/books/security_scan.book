@@ -1,5 +1,4 @@
 /**
- * @name        = security_scan
  * @description = Vulnerabilities in the host's OS packages (minor: reads the package database, no disk walk). It
  *   starts only when CPU, IO and memory are all free enough, and the scan is guarded: capped CPU and memory,
  *   lowest priority, optional pacing, and paused while the services need the host. Install scanners with

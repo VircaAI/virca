@@ -2587,8 +2587,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = Arc::new(setup());
         let (admin, t0) = fresh(&s, "[]\n");
         st_clear_ai_approvals();
-        let src =
-            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        let src = "/**\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
         let f = s.store.book("flow", "triage", None).unwrap().unwrap();
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
@@ -2645,8 +2644,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = Arc::new(setup());
         let (admin, _) = fresh(&s, "[]\n");
         st_clear_ai_approvals();
-        let src =
-            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        let src = "/**\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
         let f = s.store.book("flow", "triage", None).unwrap().unwrap();
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();

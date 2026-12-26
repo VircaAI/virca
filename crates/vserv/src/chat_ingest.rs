@@ -1003,7 +1003,7 @@ mod tests {
         let linked = chat::handle_command(&st, "UKIM", "COPS", &format!("link {code}"));
         assert!(linked.contains("Linked"), "{linked}");
 
-        let content = "/**\n * @name = f_vs_dedup\n * @description = check\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
+        let content = "/**\n * @description = check\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
         st.store
             .add_book(
                 &crate::repo::NewBook {
@@ -1160,7 +1160,8 @@ mod tests {
 
         // Create one warning approval and one critical approval assigned to lead.
         let make_ap = |name: &str, sev: &str| {
-            let content = format!("/**\n * @name = {name}\n * @description = test\n */\nACTION \"A\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n");
+            let content =
+                "/**\n * @description = test\n */\nACTION \"A\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n".to_string();
             st.store
                 .add_book(
                     &crate::repo::NewBook {
@@ -1460,8 +1461,7 @@ mod tests {
         st.store.add_mcp_token("ai_op", "h", "operator", "boss", 0).unwrap();
         st.store.set_approvers("mcp:ai_op", &["kim".into()], "boss", 0).unwrap();
         let op = Principal::for_test(&st, "ai_op", "operator", true);
-        let content =
-            "/**\n * @name = f_x\n * @description = check\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
+        let content = "/**\n * @description = check\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
         st.store
             .add_book(
                 &crate::repo::NewBook {

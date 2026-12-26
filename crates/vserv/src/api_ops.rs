@@ -544,7 +544,7 @@ pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str
 pub fn validate_book(s: &State, p: &Principal, kind: &str, content: &str) -> ApiResult<Value> {
     p.need("view")?;
     check_kind(kind)?;
-    Ok(serde_json::to_value(content::check_script(s, kind, content)?).unwrap_or_default())
+    Ok(serde_json::to_value(content::check_script(s, kind, "", content)?).unwrap_or_default())
 }
 
 /// Deletes an ActionBook or ActionFlow with all versions. Refused while schedules, workflows,

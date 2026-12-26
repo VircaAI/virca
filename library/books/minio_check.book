@@ -1,5 +1,4 @@
 /**
- * @name        = minio_check
  * @description = MinIO through the mc client: installed, version, uptime, disk use, buckets. Read-only.
  * @param       = alias: string, optional, "mc alias of the server (default local)"
  * @timeout     = 120

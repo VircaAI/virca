@@ -780,11 +780,7 @@ mod handoff_tests {
     #[tokio::test]
     async fn handoff_needs_a_declared_child_and_a_book_name() {
         let s = Arc::new(State::for_test());
-        let parent = book(
-            &s,
-            "triage",
-            "/**\n * @name = triage\n * @children = fix: \"repair\"\n */\nACTION \"T\" { handoff(\"fix\"); }",
-        );
+        let parent = book(&s, "triage", "/**\n * @children = fix: \"repair\"\n */\nACTION \"T\" { handoff(\"fix\"); }");
         book(&s, "other", "ACTION \"O\" { ok(); }");
 
         finished_run(&s, "e1", &parent, serde_json::json!({"book": "other", "params": {}}));
@@ -809,11 +805,7 @@ mod handoff_tests {
     #[tokio::test]
     async fn handoff_chains_are_capped() {
         let s = Arc::new(State::for_test());
-        let b = book(
-            &s,
-            "loop",
-            "/**\n * @name = loop\n * @children = next: \"x\"\n */\nACTION \"L\" { handoff(\"next\"); }",
-        );
+        let b = book(&s, "loop", "/**\n * @children = next: \"x\"\n */\nACTION \"L\" { handoff(\"next\"); }");
         book(&s, "next", "ACTION \"N\" { ok(); }");
         let mut prev = String::new();
         // c0 is the first book; c1..c5 were handed off, so a sixth hop is refused.

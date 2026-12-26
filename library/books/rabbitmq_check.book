@@ -1,5 +1,4 @@
 /**
- * @name        = rabbitmq_check
  * @description = RabbitMQ: installed, version, node health, cluster status. Read-only.
  * @timeout     = 120
  */
