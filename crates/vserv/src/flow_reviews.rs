@@ -216,14 +216,16 @@ pub fn breakdown(s: &State, r: &ReviewRequest) -> Value {
     )
 }
 
-/// Whether `who` may decide review step `r` now: an assignee or an assignee's delegate, holding
-/// `flow.review` over its severity (the same rule as run steps).
-pub fn may_decide(s: &State, who: &str, r: &ReviewRequest) -> bool {
+/// Whether `p` may decide review step `r` now: an assignee or an assignee's delegate, holding
+/// `flow.review` over its severity (the same rule as run steps); its own flow only with
+/// `self.decide` (admin, the final approver), as for run approvals.
+pub fn may_decide(s: &State, p: &Principal, r: &ReviewRequest) -> bool {
+    let who = p.who();
     r.status == "pending"
-        && who != r.author
+        && (!p.is_author(&r.author) || p.has("self.decide"))
         && crate::approvers::may_decide_on(
             s,
-            who,
+            &who,
             Severity::parse(&r.severity).unwrap_or_default(),
             &r.assignees,
             Decision::Review,
@@ -239,7 +241,7 @@ fn row_json(s: &State, p: &Principal, r: &ReviewRequest) -> Value {
     let mut v = serde_json::to_value(r).unwrap_or_default();
     v["max_function_severity"] = json!(max_function_severity(s, r));
     v["ai_approver"] = crate::ai_approver::label(s, &r.id);
-    v["can_decide"] = json!(may_decide(s, &p.who(), r));
+    v["can_decide"] = json!(may_decide(s, p, r));
     v["passed_on"] = json!(r.assign_reason.starts_with("passed on:"));
     v
 }
@@ -254,16 +256,14 @@ pub struct ListQ {
 /// `GET /api/flow-reviews`: pending review steps (`?mine=true`: the ones the viewer may decide).
 pub fn list(s: &State, p: &Principal, q: &ListQ) -> ApiResult<Value> {
     p.need("view")?;
-    let who = p.who();
     let rows: Vec<Value> =
-        pending(s).iter().filter(|r| !q.mine || may_decide(s, &who, r)).map(|r| row_json(s, p, r)).collect();
+        pending(s).iter().filter(|r| !q.mine || may_decide(s, p, r)).map(|r| row_json(s, p, r)).collect();
     Ok(json!({"reviews": rows}))
 }
 
 /// How many pending review steps `p` may decide (inbox badges).
 pub fn count_for(s: &State, p: &Principal) -> usize {
-    let who = p.who();
-    pending(s).iter().filter(|r| may_decide(s, &who, r)).count()
+    pending(s).iter().filter(|r| may_decide(s, p, r)).count()
 }
 
 /// The last reviewed version of `name` before `version`.
@@ -338,7 +338,7 @@ pub fn approve(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Valu
     if r.status != "pending" {
         return Err(err(StatusCode::CONFLICT, format!("this review step is {}", r.status)));
     }
-    if !may_decide(s, &p.who(), &r) && !p.perms.is_admin() {
+    if !may_decide(s, p, &r) && !p.perms.is_admin() {
         return Err(err(StatusCode::FORBIDDEN, "you are not an assignee of this review step"));
     }
     crate::api_ops::review_flow(s, p, &r.name, &r.sha256, note)
@@ -357,8 +357,8 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
         return Err(err(StatusCode::BAD_REQUEST, "a reason is required to reject"));
     }
     let who = p.who();
-    p.check_not_self(&r.author)?;
-    if !may_decide(s, &who, &r) && !p.perms.is_admin() {
+    let own = p.check_not_self(&r.author)?;
+    if !may_decide(s, p, &r) && !p.perms.is_admin() {
         return Err(err(StatusCode::FORBIDDEN, "you are not an assignee of this review step"));
     }
     let n = s.store.db.lock().unwrap().execute(
@@ -368,7 +368,13 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
     if n == 0 {
         return Err(err(StatusCode::CONFLICT, "this review step was decided meanwhile"));
     }
-    s.store.audit(&who, "flow.review.reject", &r.name, &format!("v{}: {note}", r.version), now_ms());
+    s.store.audit(
+        &who,
+        "flow.review.reject",
+        &r.name,
+        &format!("v{}{}: {note}", r.version, if own { " self_reviewed" } else { "" }),
+        now_ms(),
+    );
     notify(s, id);
     Ok(json!({"rejected": true}))
 }

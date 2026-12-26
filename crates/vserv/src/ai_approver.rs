@@ -2112,6 +2112,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admin_decides_its_own_review_steps_as_self_reviews_while_others_cannot() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        let kim = Principal::for_test(&s, "kim", "admin", false);
+        s.store.create_user("lee", "x", "supervisor", 0).unwrap();
+        let lee = Principal::for_test(&s, "lee", "supervisor", false);
+        // Each author's step lands on the author (no upper approver: the default approvers).
+        let step = |name: &str, author: &str| {
+            add_flow(&s, name, author, FLOW);
+            let id = crate::flow_reviews::open(&s, name).unwrap();
+            s.store
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE flow_review_request SET assignees=?2 WHERE id=?1",
+                    params![id, format!("[\"{author}\"]")],
+                )
+                .unwrap();
+            id
+        };
+        // Admin (self.decide) sees and decides its own step, in the inbox and through the API.
+        let own = step("f_admin_own", "kim");
+        assert_eq!(crate::flow_reviews::get_api(&s, &kim, &own).unwrap()["can_decide"].as_bool(), Some(true));
+        assert_eq!(crate::flow_reviews::count_for(&s, &kim), 1);
+        crate::flow_reviews::approve(&s, &kim, &own, "final approver").unwrap();
+        let f = s.store.book("flow", "f_admin_own", None).unwrap().unwrap();
+        assert!(s.store.flow_review("f_admin_own", &f.sha256).unwrap().is_some());
+        let audit = s.store.audit_recent(50).unwrap();
+        assert!(
+            audit.iter().any(|e| e.actor == "kim" && e.detail.contains("self_reviewed")),
+            "recorded as a self-review"
+        );
+        let own2 = step("f_admin_rej", "kim");
+        crate::flow_reviews::reject(&s, &kim, &own2, "not yet").unwrap();
+        let audit = s.store.audit_recent(50).unwrap();
+        assert!(audit.iter().any(|e| e.action == "flow.review.reject" && e.detail.contains("self_reviewed")));
+        // A supervisor (no self.decide) still cannot decide its own flow.
+        let theirs = step("f_lee_own", "lee");
+        assert_eq!(crate::flow_reviews::get_api(&s, &lee, &theirs).unwrap()["can_decide"].as_bool(), Some(false));
+        assert_eq!(crate::flow_reviews::count_for(&s, &lee), 0);
+        assert!(crate::flow_reviews::approve(&s, &lee, &theirs, "mine").is_err());
+        assert!(crate::flow_reviews::reject(&s, &lee, &theirs, "mine").is_err());
+    }
+
+    #[tokio::test]
     async fn people_see_their_review_steps_and_reject_closes_one_with_a_reason_for_the_author() {
         let _g = SERIAL.lock().await;
         let s = setup();

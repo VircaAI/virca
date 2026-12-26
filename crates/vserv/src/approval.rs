@@ -378,7 +378,8 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
     if !s.store.decide_approval(id, "rejected", &who, a.requester == who, note, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
-    s.store.audit(&who, "approval.reject", id, note, now_ms());
+    let detail = if a.requester == who { format!("self_rejected: {note}") } else { note.to_string() };
+    s.store.audit(&who, "approval.reject", id, &detail, now_ms());
     crate::ai_approver::note_human(s, id, "rejected", &who);
     announce(s, id, Some(&format!("Rejected by {who}: {note}")));
     crate::ask::wake();
@@ -769,6 +770,9 @@ mod role_decision_tests {
         assert!(can_approve(&st, &tok, &approval("mcp:ai_sup", &["mcp:ai_sup"])).is_err());
         // admin holds self.decide.
         assert!(can_approve(&st, &root, &approval("root", &["root"])).is_ok());
+        // ...and the inbox offers it the decision (can_decide), so its own request never hangs.
+        assert!(may_decide(&st, &root, &approval("root", &["root"])));
+        assert!(!may_decide(&st, &kim, &approval("kim", &["kim"])));
         // Not assigned: refused.
         assert!(can_approve(&st, &tok, &approval("kim", &["root"])).is_err());
     }
