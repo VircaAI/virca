@@ -73,10 +73,9 @@ pub fn create(s: &State, p: &Principal, b: &CreateBody) -> ApiResult<Value> {
     // Check every password first, so a bad one creates nothing.
     for (name, _, person) in &chosen {
         if *person && !exists(s, name, true)? {
-            let pw = b.passwords.get(*name).map(String::as_str).unwrap_or("");
-            if pw.is_empty() {
+            let Some(pw) = b.passwords.get(*name).filter(|p| !p.is_empty()) else {
                 return Err(err(StatusCode::BAD_REQUEST, format!("{name} needs a password")));
-            }
+            };
             s.auth.policy.check(pw).map_err(|m| err(StatusCode::BAD_REQUEST, format!("{name}: {m}")))?;
         }
     }
@@ -87,7 +86,10 @@ pub fn create(s: &State, p: &Principal, b: &CreateBody) -> ApiResult<Value> {
             continue;
         }
         if *person {
-            crate::api::add_user(s, p, name, &b.passwords[*name], role)?;
+            let Some(pw) = b.passwords.get(*name).filter(|p| !p.is_empty()) else {
+                return Err(err(StatusCode::BAD_REQUEST, format!("{name} needs a password")));
+            };
+            crate::api::add_user(s, p, name, pw, role)?;
         } else {
             let t = crate::mcp::issue_token(
                 s,
@@ -136,11 +138,15 @@ pub fn routes() -> Router<Arc<State>> {
 mod tests {
     use super::*;
 
-    fn body(names: &[&str], pw: &str) -> CreateBody {
-        CreateBody {
-            names: names.iter().map(|n| n.to_string()).collect(),
-            passwords: [("superman".to_string(), pw.to_string()), ("operman".to_string(), pw.to_string())].into(),
-        }
+    /// A request for `names`; with `with_passwords`, both people get the same generated password.
+    fn body(names: &[&str], with_passwords: bool) -> CreateBody {
+        let pw = crate::auth::token(16);
+        let passwords = if with_passwords {
+            ["superman", "operman"].map(|n| (n.to_string(), pw.clone())).into()
+        } else {
+            Default::default()
+        };
+        CreateBody { names: names.iter().map(|n| n.to_string()).collect(), passwords }
     }
 
     #[tokio::test]
@@ -149,7 +155,7 @@ mod tests {
         s.store.create_user("admin", "x", "admin", 0).unwrap();
         let admin = Principal::for_test(&s, "admin", "admin", false);
         let all: Vec<&str> = ACCOUNTS.iter().map(|a| a.0).collect();
-        let r = create(&s, &admin, &body(&all, "Starter-pass-1234")).unwrap();
+        let r = create(&s, &admin, &body(&all, true)).unwrap();
         assert_eq!(r["created"].as_array().unwrap().len(), 5, "{r}");
         assert_eq!(r["tokens"].as_array().unwrap().len(), 3);
         assert!(r["tokens"][0]["token"].as_str().unwrap().starts_with("vmcp_"));
@@ -161,7 +167,7 @@ mod tests {
         assert_eq!(s.store.setting(&crate::ai_approver::on_key("ai_superman")).unwrap().as_deref(), Some("false"));
         assert!(!crate::ai_approver::is_on(&s, "ai_superman"));
         // Again: everything exists, nothing is created.
-        let again = create(&s, &admin, &body(&all, "Starter-pass-1234")).unwrap();
+        let again = create(&s, &admin, &body(&all, true)).unwrap();
         assert_eq!((again["created"].as_array().unwrap().len(), again["skipped"].as_array().unwrap().len()), (0, 5));
         assert!(view(&s, &admin).unwrap()["accounts"].as_array().unwrap().iter().all(|a| a["exists"] == true));
         assert!(s.store.audit_recent(50).unwrap().iter().any(|e| e.action == "starter.accounts"));
@@ -174,11 +180,11 @@ mod tests {
         s.store.create_user("lee", "x", "supervisor", 0).unwrap();
         let admin = Principal::for_test(&s, "admin", "admin", false);
         let lee = Principal::for_test(&s, "lee", "supervisor", false);
-        assert!(view(&s, &lee).is_err() && create(&s, &lee, &body(&["ai_operman"], "")).is_err());
-        assert!(create(&s, &admin, &body(&["superman", "ai_operman"], "")).is_err(), "a person needs a password");
+        assert!(view(&s, &lee).is_err() && create(&s, &lee, &body(&["ai_operman"], false)).is_err());
+        assert!(create(&s, &admin, &body(&["superman", "ai_operman"], false)).is_err(), "a person needs a password");
         assert!(s.store.mcp_tokens().unwrap().is_empty(), "a refused request creates nothing");
-        assert!(create(&s, &admin, &body(&["nobody"], "")).is_err());
-        let r = create(&s, &admin, &body(&["ai_operman"], "")).unwrap();
+        assert!(create(&s, &admin, &body(&["nobody"], false)).is_err());
+        let r = create(&s, &admin, &body(&["ai_operman"], false)).unwrap();
         assert_eq!(r["created"], json!(["ai_operman"]));
         assert!(s.store.user("superman").unwrap().is_none());
     }
