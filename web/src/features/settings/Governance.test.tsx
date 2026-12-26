@@ -239,6 +239,8 @@ describe("Governance & Settings (PR7)", () => {
     // Create a new token
     fireEvent.click(screen.getByRole("button", { name: /New token/i }));
     fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "ci_runner" } });
+    // No role is checked by default: pick one before Create.
+    fireEvent.click(await screen.findByRole("checkbox", { name: /operator/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => {
