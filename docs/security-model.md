@@ -18,7 +18,7 @@
 | MCP tokens | stored as hashes; role, upper approver, expiry (temporary tokens up to 90 days). |
 | Stored secrets | Slack, SMTP and webhook secrets are encrypted with ChaCha20-Poly1305 under a per-install data key (`keys/data.key`, mode 0600); LLM keys (shared and per-profile) are kept by VPILOT in `pilot-data/pilot.db`, encrypted the same way under `keys/pilot-data.key`. The UI shows only the last characters. Stored LLM keys are bound to their saved `base_url` origin, outbound LLM clients reject HTTP redirects, and non-loopback `base_url` values require HTTPS. |
 | Keys | signing key, pepper, data key and gRPC certificate are generated on first run. No secret is compiled into the binary. |
-| Users | disabled, never deleted, so names stay in approval and audit history. |
+| Users | disabled first; a disabled user can then be deleted (Admin → Users → Delete…, `DELETE /api/users/<name>`, `users.manage`), never the built-in `admin`, the last admin or yourself. The delete is refused, with a linked list, while something still depends on the person: pending approval, flow review or deploy steps they decide or asked for, being someone else's upper approver or delegate, the approval lines or default approvers, live MCP tokens they own, or enabled schedules they made. Their own upper approver, sessions, invites, Slack link, notification preferences and personal settings go with the account; the audit log, runs, authors and decided approvals keep the name as text. A deleted starter account shows as missing again on the Starter accounts card. |
 
 ## Transport
 
@@ -65,7 +65,7 @@ With a model, every built-in AI feature (Asks, AI schedules, AI threads, inciden
 - Configuration changes are audit entries with their old and new value (`old_value`, `new_value`; `old_value` empty when nothing existed before), one entry per change:
   - **Settings** (`setting.change`, target = the key): every write to the setting table goes through one store function that audits the change in the same transaction, so no path can skip it; a test fails if code writes the table another way. Writes that change nothing are not audited, nor is bookkeeping VSERV keeps in the same table (sweep times, read markers, the learned Slack identity).
   - **VPILOT instances** (`vpilot.add`, `vpilot.update`, `vpilot.delete`): address, on/off and trust, and "secret changed".
-  - **Users** (`user.created`, `user.changed`, `user.expiry`): the fields that changed (roles, enabled or disabled, expiry).
+  - **Users** (`user.created`, `user.changed`, `user.expiry`, `user.deleted`): the fields that changed (roles, enabled or disabled, expiry).
   - **MCP tokens** (`mcp.token.create`, `mcp.token.roles`, `mcp.token.expiry`, `mcp.token.revoke`): issued with roles and expiry, role and expiry changes, active -> revoked.
   - **Roles** (`role.create`, `role.update`, `role.delete`): a compact diff of permissions removed and added, run_max, decide_max and the description.
 - Secrets are never stored, not even hashed: a password change, a secret setting (keys named token, secret, password or api key, sealed values, values holding a sealed value, and the notification webhooks list, whose URLs carry credentials) is an entry marked secret with neither value, shown as "changed".

@@ -1235,8 +1235,8 @@ pub fn get_deploy_request(s: &State, p: &Principal, id: &str) -> ApiResult<Value
 enum Outcome {
     /// Deploys it; `approve_file` when its function file version is not approved yet.
     Deploy { approve_file: bool },
-    /// Rejects it; `mark_file` when its function file version is still the one it was made for, so
-    /// the file is marked rejected too once no other request waits on it.
+    /// Rejects it for its action group only, or, with `mark_file`, also the function file version
+    /// itself (the decider said its content is wrong) when it is still the one it was made for.
     Reject { mark_file: bool },
     /// It can no longer be deployed as it was made, for `why`, so it goes stale.
     Stale { why: String },
@@ -1412,6 +1412,9 @@ struct Plan {
     skipped: Vec<DeployRequest>,
     /// For a deploy, the ActionBooks (`books_digest_in`) it was found not to break.
     books: Option<String>,
+    /// For a reject: the content itself is wrong, so the file version is rejected too (by default
+    /// only the request's action group is refused and the file state is left alone).
+    reject_file: bool,
 }
 
 fn plan_one(s: &State, p: &Principal, id: &str, approve: bool, note: &str) -> ApiResult<Plan> {
@@ -1426,7 +1429,14 @@ fn plan_one(s: &State, p: &Principal, id: &str, approve: bool, note: &str) -> Ap
         return Err(bad("a reason is required to reject"));
     }
     let books = if approve { Some(unblocked(s, &[&d])?) } else { None };
-    Ok(Plan { ask: Ask::One(id.to_string()), approve, note: note.trim().to_string(), skipped: vec![], books })
+    Ok(Plan {
+        ask: Ask::One(id.to_string()),
+        approve,
+        note: note.trim().to_string(),
+        skipped: vec![],
+        books,
+        reject_file: false,
+    })
 }
 
 fn plan_bundle(
@@ -1452,6 +1462,7 @@ fn plan_bundle(
         note: note.trim().to_string(),
         skipped,
         books,
+        reject_file: false,
     })
 }
 
@@ -1467,12 +1478,12 @@ fn deployed_version_in(db: &rusqlite::Connection, d: &DeployRequest) -> rusqlite
 }
 
 /// What deciding `d` does, from what the transaction reads, or why it cannot be decided.
-fn outcome_in(db: &rusqlite::Connection, d: &DeployRequest, approve: bool) -> ApiResult<Outcome> {
+fn outcome_in(db: &rusqlite::Connection, d: &DeployRequest, approve: bool, reject_file: bool) -> ApiResult<Outcome> {
     let f = crate::repo::function_file_in(db, &d.name, &d.os, Some(d.version))?
         .ok_or_else(|| not_found("function file version is gone"))?;
     let requested = is_requested_file(d, &f);
     if !approve {
-        return Ok(Outcome::Reject { mark_file: requested });
+        return Ok(Outcome::Reject { mark_file: requested && reject_file });
     }
     let file = format!("{}/{} v{}", d.os, d.name, d.version);
     // What is deployed is the content: it must be what its SHA-256 and the request say.
@@ -1528,8 +1539,9 @@ fn record_in(
     let file = (d.name.as_str(), d.os.as_str(), d.version);
     match o {
         Outcome::Reject { mark_file } => {
-            if *mark_file && !other_pending_in(db, &d.id, file)? {
-                crate::repo::set_function_state_in(db, file, &["review"], "rejected", who, note, now)?;
+            if *mark_file {
+                let from = ["draft", "review", "approved"];
+                crate::repo::set_function_state_in(db, file, &from, "rejected", who, note, now)?;
             }
             crate::store::audit_in(db, who, "deploy.reject", &d.id, note, now)?;
         }
@@ -1614,7 +1626,7 @@ fn decide_in(
     let who = p.who();
     let mut decided = Vec::with_capacity(requests.len());
     for d in requests {
-        let o = match outcome_in(db, &d, plan.approve) {
+        let o = match outcome_in(db, &d, plan.approve, plan.reject_file) {
             Ok(Outcome::Stale { why }) if bundle => return Err(undecidable(&why)),
             Err(e) if bundle => return Err(undecidable(&format!("{}/{}: {}", d.os, d.name, e.1))),
             o => o?,
@@ -1677,12 +1689,40 @@ pub async fn decide_bundle(
     note: &str,
     scope: &BundleScope,
 ) -> ApiResult<Value> {
-    let plan = plan_bundle(s, p, bundle, approve, note, scope)?;
+    decide_bundle_as(s, p, bundle, approve, note, scope, false).await
+}
+
+/// [`decide_bundle`], where a reject with `reject_file` also rejects each file version's content.
+pub async fn decide_bundle_as(
+    s: &State,
+    p: &Principal,
+    bundle: &str,
+    approve: bool,
+    note: &str,
+    scope: &BundleScope,
+    reject_file: bool,
+) -> ApiResult<Value> {
+    let mut plan = plan_bundle(s, p, bundle, approve, note, scope)?;
+    plan.reject_file = reject_file && !approve;
     apply(s, p, plan).await
 }
 
+/// Deploys or rejects one request. A reject refuses its action group only; the file state stays.
 pub async fn decide(s: &State, p: &Principal, id: &str, approve: bool, note: &str) -> ApiResult<Value> {
-    let plan = plan_one(s, p, id, approve, note)?;
+    decide_as(s, p, id, approve, note, false).await
+}
+
+/// [`decide`], where a reject with `reject_file` also rejects the file version (its content is wrong).
+pub async fn decide_as(
+    s: &State,
+    p: &Principal,
+    id: &str,
+    approve: bool,
+    note: &str,
+    reject_file: bool,
+) -> ApiResult<Value> {
+    let mut plan = plan_one(s, p, id, approve, note)?;
+    plan.reject_file = reject_file && !approve;
     apply(s, p, plan).await
 }
 
@@ -1786,6 +1826,9 @@ struct DecideBody {
     approve: bool,
     #[serde(default)]
     note: String,
+    /// With a reject: the content itself is wrong, so the file version is rejected too.
+    #[serde(default)]
+    reject_file: bool,
 }
 
 /// A bundle decision must say what was shown: without `bundle_version` and `expected_ids` it is refused.
@@ -1794,6 +1837,8 @@ struct BundleDecideBody {
     approve: bool,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    reject_file: bool,
     #[serde(flatten)]
     scope: BundleScope,
 }
@@ -1851,13 +1896,13 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/deploy-requests/:id/decide",
             post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<DecideBody>| async move {
-                decide(&s, &(&a).into(), &id, b.approve, &b.note).await.map(Json)
+                decide_as(&s, &(&a).into(), &id, b.approve, &b.note, b.reject_file).await.map(Json)
             }),
         )
         .route(
             "/api/deploy-requests/bundle/:bundle/decide",
             post(|AxState(s): S, a: Auth, Path(b_id): Path<String>, Json(b): Json<BundleDecideBody>| async move {
-                decide_bundle(&s, &(&a).into(), &b_id, b.approve, &b.note, &b.scope).await.map(Json)
+                decide_bundle_as(&s, &(&a).into(), &b_id, b.approve, &b.note, &b.scope, b.reject_file).await.map(Json)
             }),
         )
         .route(
@@ -2133,7 +2178,39 @@ mod tests {
         sql(&s, "DROP TRIGGER hold;");
         assert_eq!(decide(&s, &boss, &id, false, "not needed").await.unwrap()["status"], "rejected");
         assert_eq!(audits(&s, "deploy.reject"), 1);
-        assert_eq!(file_state(&s, "a", 1), "rejected");
+        assert_eq!(file_state(&s, "a", 1), "review", "a group reject leaves the file's content state alone");
+    }
+
+    #[tokio::test]
+    async fn a_group_reject_leaves_the_file_state_and_a_content_reject_rejects_the_version() {
+        let (s, boss, op) = deploy_setup(&["a"]);
+        let id = request(&s, &op, "a", "");
+        decide(&s, &boss, &id, false, "not for this group").await.unwrap();
+        assert_eq!(file_state(&s, "a", 1), "review", "only the group was refused");
+        // Host Functions shows it per group: refused for web, with the reason.
+        let list = crate::api_ops::list_functions(&s, &boss).unwrap();
+        let web = &list["files"][0]["groups"][0];
+        assert_eq!((web["action_group"].as_str(), web["status"].as_str()), (Some("web"), Some("rejected")));
+        assert_eq!(web["rejected"]["note"], "not for this group");
+        let id2 = request(&s, &op, "a", "");
+        assert_eq!(decide_as(&s, &boss, &id2, false, "the parser is wrong", true).await.unwrap()["status"], "rejected");
+        assert_eq!(file_state(&s, "a", 1), "rejected", "the content itself was rejected");
+    }
+
+    #[tokio::test]
+    async fn a_deploy_request_for_a_group_of_another_os_is_refused() {
+        let (s, _boss, op) = deploy_setup(&[]);
+        crate::content::save_function_file(&s, "mac_only", "darwin", FN_YAML, "init", "op1").unwrap();
+        let b = NewDeployRequest {
+            name: "mac_only".into(),
+            os: "darwin".into(),
+            version: 1,
+            action_group: "web".into(),
+            purpose: "install".into(),
+            ..Default::default()
+        };
+        let e = request_deploy(&s, &op, &b).unwrap_err();
+        assert_eq!((e.0, e.1.as_str()), (StatusCode::BAD_REQUEST, "group web is for linux; this file is for darwin"));
     }
 
     #[tokio::test]
@@ -2243,7 +2320,7 @@ mod tests {
         assert_eq!(status(&s, &one), "stale");
         assert!(runs(&s).is_empty());
         // Rejecting them leaves the other content's state alone.
-        decide_bundle(&s, &boss, "lib:1", false, "not this", &scope).await.unwrap();
+        decide_bundle_as(&s, &boss, "lib:1", false, "not this", &scope, true).await.unwrap();
         assert_eq!((file_state(&s, "a", 1), file_state(&s, "b", 1)), ("review".into(), "rejected".into()));
     }
 
@@ -2671,7 +2748,7 @@ mod tests {
         let d = made_from("b");
         s.store.add_deploy_request(&d).unwrap().unwrap();
         assert_eq!(file_state(&s, "b", 1), "review");
-        decide(&s, &boss, &d.id, false, "not now").await.unwrap();
+        decide_as(&s, &boss, &d.id, false, "not now", true).await.unwrap();
         assert_eq!((pending("b"), file_state(&s, "b", 1)), (0, "rejected".into()));
 
         // A file already up for review, or approved, stays so; another state takes no request.

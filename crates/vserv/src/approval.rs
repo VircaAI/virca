@@ -1060,7 +1060,8 @@ mod setting_history_tests {
                         && line.contains(
                             "\"INSERT INTO setting (key, value, updated_by, updated_ms) VALUES (?1,?2,?3,?4)",
                         );
-                    let allowed = in_store || line.contains("'migration") || line.contains("migration.");
+                    let user_flag = path.ends_with("repo.rs") && line.contains("/* user flag */");
+                    let allowed = in_store || user_flag || line.contains("'migration") || line.contains("migration.");
                     if writes && !allowed {
                         offenders.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
                     }

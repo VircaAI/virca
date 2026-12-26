@@ -586,7 +586,7 @@ function HowItWorksView() {
         <div className="grid gap-2 sm:grid-cols-5">
           {[
             ["Function file", "YAML commands a host may run, with severity"],
-            ["Deploy request", "Supervisor approves it for an action group"],
+            ["Deploy request", "Supervisor approves or refuses it for one action group; refusing it there leaves the file usable elsewhere unless the content itself is rejected"],
             ["ActionBook", "Steps on one host that call deployed functions"],
             ["Run", runText],
             ["Report", "Structured findings for people and AI"],

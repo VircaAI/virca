@@ -9,7 +9,6 @@ import {
   FileText,
   CheckSquare,
   Cpu,
-  ExternalLink,
   Database,
   FileCode2,
   GitBranch,
@@ -28,13 +27,14 @@ import {
   Users,
 } from "lucide-react";
 import { Bot, ChevronDown, ChevronRight, Workflow } from "lucide-react";
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { api } from "../../api/client";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
 import { cn } from "../../lib/format";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { SidebarFooter } from "./SidebarFooter";
 import { navigate } from "../../router/hashRouter";
 
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -151,7 +151,6 @@ export function Sidebar({
       // The choice is only remembered when storage works.
     }
   }
-  const initial = (me.username || "U").slice(0, 1).toUpperCase();
   const roleLabel = (me.roles || [me.role]).join(" · ");
 
 
@@ -290,80 +289,29 @@ export function Sidebar({
         ))}
       </nav>
 
-      {canOpenPilot(me.permissions) && (
-        <div className="shrink-0 px-3 pb-1">
-          <a
-            href={pilotHref("#settings")} target={PILOT_WINDOW}
-            data-testid="pilot-link"
-            className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
-          >
-            <Cpu className="h-[15px] w-[15px] shrink-0" />
-            <span className="truncate">VPILOT console</span>
-            <ExternalLink className="ml-auto h-3 w-3 text-[var(--ink-3)]" />
-          </a>
-        </div>
-      )}
-
-      <div className="shrink-0 px-3 pt-1.5 pb-1 flex items-center gap-1 border-t border-[var(--line-subtle)]">
-        <a
-          href="#help"
-          data-view="help"
-          aria-current={activeView === "help" ? "page" : undefined}
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("#help");
-          }}
-          className={cn(
-            "flex-1 inline-flex items-center justify-center gap-1.5 rounded-[var(--r-md)] px-2 py-1 text-[length:var(--fs-base)] font-medium no-underline",
-            activeView === "help"
-              ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
-              : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
-          )}
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-          Help
-        </a>
-        <a
-          href="#about"
-          data-view="about"
-          aria-current={activeView === "about" ? "page" : undefined}
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("#about");
-          }}
-          className={cn(
-            "flex-1 inline-flex items-center justify-center gap-1.5 rounded-[var(--r-md)] px-2 py-1 text-[length:var(--fs-base)] font-medium no-underline",
-            activeView === "about"
-              ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
-              : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
-          )}
-        >
-          <Info className="h-3.5 w-3.5" />
-          About
-        </a>
-      </div>
-
-      <div className="shrink-0 border-t border-[var(--line-default)] px-3 py-2.5 flex items-center gap-2">
-        <button
-          type="button"
-          data-testid="account-button"
-          onClick={() => navigate("#account")}
-          aria-current={activeView === "account" ? "page" : undefined}
-          className={cn(
-            "flex-1 min-w-0 flex items-center gap-2 rounded-[var(--r-md)] px-1 py-0.5 text-left cursor-pointer",
-            activeView === "account" ? "bg-[var(--shell-chrome-active)]" : "hover:bg-[var(--shell-chrome-hover)]",
-          )}
-          title={`${me.username} (${roleLabel})`}
-        >
-          <span className="h-7 w-7 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center text-xs font-bold shrink-0">
-            {initial}
-          </span>
-          <span className="min-w-0 flex-1 leading-tight">
-            <span className="block truncate text-xs font-semibold text-[var(--ink-1)]">{me.username}</span>
-            <span className="block truncate text-xs text-[var(--ink-3)]">{roleLabel}</span>
-          </span>
-        </button>
-      </div>
+      <SidebarFooter
+        username={me.username}
+        role={roleLabel}
+        onAccount={() => navigate("#account")}
+        accountActive={activeView === "account"}
+        links={[
+          ...(canOpenPilot(me.permissions)
+            ? [{ key: "pilot", label: "VPILOT console (opens in a new tab)", href: pilotHref("#settings"), target: PILOT_WINDOW, icon: Cpu, testId: "pilot-link" }]
+            : []),
+          ...(["help", "about"] as const).map((v) => ({
+            key: v,
+            label: v === "help" ? "Help" : "About",
+            href: `#${v}`,
+            view: v,
+            icon: v === "help" ? HelpCircle : Info,
+            active: activeView === v,
+            onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+              e.preventDefault();
+              navigate(`#${v}`);
+            },
+          })),
+        ]}
+      />
     </aside>
   );
 }
