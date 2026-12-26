@@ -14,7 +14,7 @@ import { PolicyExamples, STARTER_SETS } from "./PolicyExamples";
 import { PolicyTestPanel } from "./PolicyTestPanel";
 import {
   asText, blankItem, clean, diffItems, newId, parseItems, SEVERITIES, summary, WEEKDAYS,
-  type AppliesWhen, type PolicyItem,
+  type AppliesWhen, type ItemChange, type PolicyItem,
 } from "./policyItems";
 
 export interface Suggest {
@@ -272,61 +272,110 @@ function ItemCard({ it, n, count, open, canEdit, suggest, scope, onToggle, onCha
   );
 }
 
-/** For an empty policy: complete starter sets, and Ask AI to draft a list from a goal (fills the editor only). */
-function StartPanel({ token, onFill }: { token: string; onFill: (items: PolicyItem[], from: string) => void }) {
-  const [goal, setGoal] = useState("");
+/** Per-item changes (added, removed, moved, changed), for history and Ask AI proposals. */
+function DiffList({ changes, testId }: { changes: ItemChange[]; testId?: string }) {
+  if (changes.length === 0) return <p className="m-0 text-xs text-[var(--text-muted)]">No item changes.</p>;
+  return (
+    <ul className="m-0 pl-4 text-xs" data-testid={testId}>
+      {changes.map((c, i) => (
+        <li key={i}><Badge tone={c.kind === "added" ? "ok" : c.kind === "removed" ? "danger" : c.kind === "moved" ? "info" : "warn"}>{c.kind}</Badge> {c.title} <span className="text-[var(--text-muted)]">{c.detail}</span></li>
+      ))}
+    </ul>
+  );
+}
+
+interface Proposal {
+  kind: "proposal" | "explain";
+  summary: string;
+  items?: PolicyItem[];
+  problem?: string | null;
+  explanation?: string;
+}
+
+/**
+ * Ask AI on the whole item list: build, merge, tighten, reorder, or explain. A proposal is shown as a
+ * per-item diff against the editor with Apply / Discard; Apply fills the editor only (Save still needed).
+ */
+function AskAiPolicy({ token, items, onApply, empty }: { token: string; items: PolicyItem[]; onApply: (items: PolicyItem[]) => void; empty: boolean }) {
+  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function draft() {
+  const [res, setRes] = useState<Proposal | null>(null);
+  async function run() {
     setBusy(true);
     setError("");
+    setRes(null);
     try {
-      const r = await api.post<{ items: PolicyItem[]; problem?: string | null }>(`/api/ai-approver/tokens/${encodeURIComponent(token)}/draft`, { goal });
-      if (r.items.length === 0) {
-        setError("Ask AI returned no items; try describing the goal differently.");
-        return;
-      }
-      onFill(r.items.map((x) => ({ ...x, applies_when: x.applies_when ?? {} })), "Ask AI draft");
-      if (r.problem) setError(`Check the draft before saving: ${r.problem}`);
+      setRes(await api.post<Proposal>(`/api/ai-approver/tokens/${encodeURIComponent(token)}/draft`, { instruction: text, items }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   }
+  const proposed = res?.kind === "proposal" ? (res.items ?? []).map((x) => ({ ...x, applies_when: x.applies_when ?? {} })) : [];
+  return (
+    <Card data-testid="policy-ask-ai" className="min-w-0">
+      <CardHeader>
+        <div>
+          <CardTitle>{empty ? "Describe what this approver should do" : "Ask AI"}</CardTitle>
+          <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
+            Ask in plain words: build a policy, merge or reorder items, make one stricter, or ask why a request would not match.
+            Ask AI proposes a full item list (checked like a save) that you review as a diff; Apply only fills the editor.
+          </p>
+        </div>
+      </CardHeader>
+      <CardBody className="space-y-2 text-xs">
+        <Label htmlFor="pa-ask">Your request</Label>
+        <Textarea id="pa-ask" rows={3} value={text} onChange={(e) => setText(e.target.value)}
+          placeholder={empty ? "Weekends only, dev servers: approve restarts and cleanup, defer database work." : "Merge items 2 and 4 · make item 3 stricter · put prod rules first · why would request 1a2b3c not match?"} />
+        <Button size="sm" disabled={busy || !text.trim()} onClick={() => void run()}>{busy ? "Asking…" : "Ask AI"}</Button>
+        <FieldError message={error} />
+        {res?.kind === "explain" && (
+          <div className="rounded border border-[var(--line-default)] p-2" data-testid="policy-ask-explain">
+            <p className="m-0 whitespace-pre-wrap">{res.explanation || res.summary}</p>
+          </div>
+        )}
+        {res?.kind === "proposal" && (
+          <div className="space-y-2 rounded border border-[var(--line-default)] p-2" data-testid="policy-ask-proposal">
+            <div className="font-semibold">Proposal</div>
+            {res.summary && <p className="m-0">{res.summary}</p>}
+            <DiffList changes={diffItems(items, proposed)} testId="policy-ask-diff" />
+            {res.problem && <p role="alert" className="m-0 text-[var(--danger-ink)]" data-testid="policy-ask-problem">Cannot apply: {res.problem}</p>}
+            <div className="flex gap-1">
+              <Button size="sm" disabled={Boolean(res.problem) || proposed.length === 0} onClick={() => { onApply(proposed); setRes(null); }}>Apply</Button>
+              <Button size="sm" variant="ghost" onClick={() => setRes(null)}>Discard</Button>
+            </div>
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}
+
+/** For an empty policy: a few starter sets as quick starting points (fill the editor only). */
+function StarterSets({ onFill }: { onFill: (items: PolicyItem[], from: string) => void }) {
   return (
     <Card data-testid="policy-start">
       <CardHeader>
         <div>
-          <CardTitle>Start from a template</CardTitle>
-          <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-            Pick a complete starter policy, or describe your goal and let Ask AI draft one. Either fills the editor below for
-            you to review and adjust; nothing is saved until you Save.
-          </p>
+          <CardTitle>Or start from a starter set</CardTitle>
+          <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">Fills the editor for you to adjust; nothing is saved until you Save.</p>
         </div>
       </CardHeader>
-      <CardBody className="space-y-3 text-xs">
-        <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-5">
-          {STARTER_SETS.map((set) => (
-            <div key={set.id} className="flex flex-col gap-1 rounded border border-[var(--line-default)] p-2" data-testid={`starter-${set.id}`}>
-              <div className="font-semibold">{set.title}</div>
-              <div className="text-[var(--text-muted)]">{set.description}</div>
-              <ol className="m-0 flex-1 pl-4">
-                {set.items.map((it) => <li key={it.id}>{it.title} <span className="text-[var(--text-muted)]">({summary(it.applies_when)})</span></li>)}
-              </ol>
-              <Button size="sm" variant="secondary" onClick={() => onFill(set.items.map((it) => ({ ...structuredClone(it), id: newId(), enabled: true })), set.title)}>
-                Use this set
-              </Button>
-            </div>
-          ))}
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="pi-goal">Or ask AI to draft</Label>
-          <Textarea id="pi-goal" rows={2} value={goal} placeholder="Approve disk cleanup and restarts on staging at night; never touch prod; defer the rest."
-            onChange={(e) => setGoal(e.target.value)} />
-          <Button size="sm" disabled={busy || !goal.trim()} onClick={() => void draft()}>{busy ? "Drafting…" : "Draft with AI"}</Button>
-          <FieldError message={error} />
-        </div>
+      <CardBody className="grid gap-2 text-xs md:grid-cols-3">
+        {STARTER_SETS.map((set) => (
+          <div key={set.id} className="flex flex-col gap-1 rounded border border-[var(--line-default)] p-2" data-testid={`starter-${set.id}`}>
+            <div className="font-semibold">{set.title}</div>
+            <div className="text-[var(--text-muted)]">{set.description}</div>
+            <ol className="m-0 flex-1 pl-4">
+              {set.items.map((it) => <li key={it.id}>{it.title} <span className="text-[var(--text-muted)]">({summary(it.applies_when)})</span></li>)}
+            </ol>
+            <Button size="sm" variant="secondary" onClick={() => onFill(set.items.map((it) => ({ ...structuredClone(it), id: newId(), enabled: true })), set.title)}>
+              Use this set
+            </Button>
+          </div>
+        ))}
       </CardBody>
     </Card>
   );
@@ -372,13 +421,7 @@ function PolicyHistory({ scope, canEdit, onReverted }: { scope: string; canEdit:
             </ul>
             <div className="space-y-1">
               <div className="font-semibold">Changes in v{cur?.version}{prev ? ` (from v${prev.version})` : ""}</div>
-              {changes.length === 0 ? <p className="m-0 text-[var(--text-muted)]">No item changes.</p> : (
-                <ul className="m-0 pl-4" data-testid="policy-diff">
-                  {changes.map((c, i) => (
-                    <li key={i}><Badge tone={c.kind === "added" ? "ok" : c.kind === "removed" ? "danger" : c.kind === "moved" ? "info" : "warn"}>{c.kind}</Badge> {c.title} <span className="text-[var(--text-muted)]">{c.detail}</span></li>
-                  ))}
-                </ul>
-              )}
+              <DiffList changes={changes} testId="policy-diff" />
               {canEdit && cur && cur.version !== versions[0]?.version && <Button size="sm" variant="secondary" onClick={() => void revert(cur.version)}>Revert to v{cur.version}</Button>}
             </div>
           </>
@@ -480,9 +523,13 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
   return (
     <div className="space-y-4" data-testid="policy-editor">
       {canEdit && list.length === 0 && (
-        <StartPanel token={token} onFill={(its, from) => { setItems(its); toast.push(`${from}: ${its.length} item(s) in the editor (not saved).`, "ok"); }} />
+        <>
+          <AskAiPolicy token={token} items={list} empty onApply={(its) => { setItems(its); toast.push(`Ask AI: ${its.length} item(s) in the editor (not saved).`, "ok"); }} />
+          <StarterSets onFill={(its, from) => { setItems(its); toast.push(`${from}: ${its.length} item(s) in the editor (not saved).`, "ok"); }} />
+        </>
       )}
-      <Card>
+      <div className={canEdit && list.length > 0 ? "grid gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]" : ""}>
+      <Card className="min-w-0">
         <CardHeader>
           <div className="flex w-full flex-wrap items-start justify-between gap-2">
             <div>
@@ -559,6 +606,10 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
           <FieldError message={error} />
         </CardBody>
       </Card>
+      {canEdit && list.length > 0 && (
+        <div><AskAiPolicy token={token} items={list} empty={false} onApply={(its) => { setItems(its); toast.push("Ask AI proposal applied to the editor (not saved).", "ok"); }} /></div>
+      )}
+      </div>
       <PolicyTestPanel token={token} items={list} dirty={dirty} />
       <PolicyHistory scope={scope} canEdit={canEdit} onReverted={() => { void q.refetch(); onSaved(); }} />
       <PolicyExamples canEdit={canEdit} onAdd={add} />

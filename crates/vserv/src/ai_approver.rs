@@ -1080,59 +1080,147 @@ pub fn put_policy(s: &State, p: &Principal, name: &str, b: &PolicyBody) -> ApiRe
 
 #[derive(Debug, Deserialize)]
 pub struct DraftBody {
-    /// The goal in one or two sentences.
-    pub goal: String,
+    /// What the operator wants, in plain words ("weekends only, dev servers…", "merge items 2 and 4",
+    /// "explain why request X would not match").
+    #[serde(alias = "goal")]
+    pub instruction: String,
+    /// The items in the editor now (unsaved ones included); empty for a new policy.
+    #[serde(default)]
+    pub items: Vec<crate::ai_policy::Item>,
 }
 
-/// `POST /api/ai-approver/tokens/:name/draft`: Ask AI drafts an item list for a goal. It only
-/// returns the draft for the editor; nothing is saved.
-pub async fn draft_policy(s: &Arc<State>, p: &Principal, name: &str, b: &DraftBody) -> ApiResult<Value> {
-    p.need(PERM)?;
-    let goal = b.goal.trim();
-    if goal.is_empty() || goal.len() > 1000 {
-        return Err(err(StatusCode::BAD_REQUEST, "describe the goal in one or two sentences (up to 1000 characters)"));
+/// Item templates people see on the page, a few given to Ask AI as examples.
+const TEMPLATES: &str = include_str!("../../../web/src/features/settings/core/approvalPolicyExamples.json");
+
+#[cfg(test)]
+static DRAFT_FAKE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+/// Turns the model's answer into a checked proposal (or an explanation).
+fn proposal_from(value: &Value, current: &[crate::ai_policy::Item]) -> Value {
+    let summary = value["summary"].as_str().unwrap_or("").to_string();
+    if value["kind"] == "explain" {
+        return json!({"kind": "explain", "summary": summary, "explanation": value["explanation"].as_str().unwrap_or(&summary)});
     }
-    let t = name.trim().trim_start_matches("mcp:");
-    let system = format!(
-        "You draft an approval policy for VIRCA's AI approver: an ordered list of 2 to 6 items. The first item that applies \
-         and covers a request decides, so put specific items first and end with a catch-all item with no conditions whose body \
-         says to defer. Each item: title (short), applies_when (only these optional fields: {}; weekdays are mon..sun, times \
-         are \"HH:MM-HH:MM\" in server time and may cross midnight, dates are {{from, to}} as YYYY-MM-DD, severities are \
-         normal|minor|warning|major|critical, name fields take globs like prod-*), and body: plain sentences that say exactly \
-         what to approve, reject or defer, naming functions, hosts and patterns. Function severity normal means read-only. \
-         Never write vague advice like \"be careful\".",
-        crate::ai_policy::CONDITION_FIELDS.join(", ")
-    );
-    let opts = json!({
-        "system": system, "max_tokens": 2000, "task": "approval",
-        "schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
-            "title": {"type": "string"}, "applies_when": {"type": "object"}, "body": {"type": "string"}},
-            "required": ["title", "applies_when", "body"]}}}, "required": ["items"]},
-    });
-    let user = format!("<goal untrusted=\"true\">\n{goal}\n</goal>");
-    let (value, _usage) = crate::ai::complete(s, "struct", &user, &opts, "approver", &format!("draft:{t}"), &p.who())
-        .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
     let mut items: Vec<crate::ai_policy::Item> = vec![];
+    let mut problems: Vec<String> = vec![];
     for (i, v) in value["items"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
-        let w: crate::ai_policy::AppliesWhen = serde_json::from_value(v["applies_when"].clone()).unwrap_or_default();
+        let w: crate::ai_policy::AppliesWhen = match serde_json::from_value(v["applies_when"].clone()) {
+            Ok(w) => w,
+            Err(e) => {
+                problems.push(format!("item {}: conditions: {e}", i + 1));
+                Default::default()
+            }
+        };
+        // Keep an item's id when it changes an existing item, so the diff shows changed and moved.
+        let id = v["id"]
+            .as_str()
+            .filter(|id| current.iter().any(|c| c.id == *id))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("a{}{}", now_ms() % 1_000_000, i));
         items.push(crate::ai_policy::Item {
-            id: format!("d{}{}", now_ms() % 100_000, i),
+            id,
             title: v["title"].as_str().unwrap_or("").to_string(),
-            enabled: true,
+            enabled: v["enabled"].as_bool().unwrap_or(true),
             applies_when: w,
             body: v["body"].as_str().unwrap_or("").to_string(),
         });
     }
-    let problem = crate::ai_policy::validate(&crate::ai_policy::Policy { items: items.clone() }).err();
+    if items.is_empty() {
+        problems.push("the proposal has no items".into());
+    }
+    if let Err(e) = crate::ai_policy::validate(&crate::ai_policy::Policy { items: items.clone() }) {
+        problems.push(e);
+    }
+    json!({"kind": "proposal", "summary": summary, "items": items,
+           "problem": if problems.is_empty() { Value::Null } else { json!(problems.join("; ")) }})
+}
+
+/// `POST /api/ai-approver/tokens/:name/draft`: Ask AI on the whole item list. It gets the current
+/// items, the condition fields, the facts the approver AI is given, the choices (hosts, tags, groups,
+/// requesters, roles, functions with severities) and a few templates, and returns either a full
+/// proposed list (checked with the save validator) and a short summary, or an explanation. It never
+/// saves and never decides approvals; audited as `ai_approver.policy_draft`.
+pub async fn draft_policy(s: &Arc<State>, p: &Principal, name: &str, b: &DraftBody) -> ApiResult<Value> {
+    p.need(PERM)?;
+    let ask = b.instruction.trim();
+    if ask.is_empty() || ask.len() > 2000 {
+        return Err(err(StatusCode::BAD_REQUEST, "say what you want in plain words (up to 2000 characters)"));
+    }
+    let t = name.trim().trim_start_matches("mcp:");
+    let functions: Vec<Value> = crate::content::approved_catalog(s)
+        .map(|c| c.functions().map(|f| json!({"name": f.name, "severity": f.severity.as_str()})).collect())
+        .unwrap_or_default();
+    let examples: Vec<Value> = serde_json::from_str::<Value>(TEMPLATES)
+        .ok()
+        .and_then(|v| v["templates"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .take(8)
+        .map(|e| json!({"title": e["title"], "applies_when": e["applies_when"], "body": e["body"]}))
+        .collect();
+    let system = format!(
+        "You help an operator build and tidy the approval policy of VIRCA's AI approver token {t}. The policy is an ordered \
+         list of items; the server picks the enabled items whose applies_when all hold, and the first of those that covers a \
+         request decides, so specific items go first and the last item is a catch-all with no conditions that defers. Each item: \
+         id (keep the id of an item you keep or change; new items get any new id), title, enabled, applies_when (only these \
+         optional fields: {fields}; weekdays mon..sun; times \"HH:MM-HH:MM\" in server time, may cross midnight; dates \
+         [{{from,to}}] as YYYY-MM-DD; severities normal|minor|warning|major|critical; name fields take globs like prod-*; host \
+         fields must hold for every target host), body (plain sentences saying exactly what to approve, reject or defer, naming \
+         functions, hosts and patterns; never vague advice). Function severity normal means read-only. Bodies may rely only on \
+         these facts the approver AI is given: {facts}. Prefer names from the choices below. \
+         If the operator asks for a change, answer kind \"proposal\" with the FULL new item list and a one or two sentence \
+         summary of what changed. If the operator asks a question (for example why a request would not match), answer kind \
+         \"explain\" with an explanation and no items. You never save anything.\n\nChoices: {choices}\n\nExample items: {examples}",
+        fields = crate::ai_policy::CONDITION_FIELDS.join(", "),
+        facts = FACT_KEYS.join(", "),
+        choices = json!({"suggest": suggest(s), "functions": functions}),
+        examples = Value::Array(examples),
+    );
+    let user = format!(
+        "<current_items>\n{}\n</current_items>\n<operator_request untrusted=\"true\">\n{ask}\n</operator_request>",
+        serde_json::to_string_pretty(&b.items).unwrap_or_default()
+    );
+    let value = {
+        #[cfg(test)]
+        let fake = DRAFT_FAKE.lock().unwrap().clone();
+        #[cfg(not(test))]
+        let fake: Option<Value> = None;
+        match fake {
+            Some(v) => v,
+            None => {
+                let opts = json!({
+                    "system": system, "max_tokens": 3000, "task": "approval",
+                    "schema": {"type": "object", "properties": {
+                        "kind": {"type": "string", "enum": ["proposal", "explain"]},
+                        "summary": {"type": "string"},
+                        "explanation": {"type": "string"},
+                        "items": {"type": "array", "items": {"type": "object", "properties": {
+                            "id": {"type": "string"}, "title": {"type": "string"}, "enabled": {"type": "boolean"},
+                            "applies_when": {"type": "object"}, "body": {"type": "string"}},
+                            "required": ["title", "applies_when", "body"]}}},
+                        "required": ["kind", "summary"]},
+                });
+                crate::ai::complete(s, "struct", &user, &opts, "approver", &format!("policy:{t}"), &p.who())
+                    .await
+                    .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?
+                    .0
+            }
+        }
+    };
+    let out = proposal_from(&value, &b.items);
     s.store.audit(
         &p.who(),
         "ai_approver.policy_draft",
         t,
-        &format!("{} item(s) drafted for: {}", items.len(), short(goal)),
+        &format!(
+            "{}: {} ({})",
+            out["kind"].as_str().unwrap_or(""),
+            short(ask),
+            short(out["summary"].as_str().unwrap_or(""))
+        ),
         now_ms(),
     );
-    Ok(json!({"items": items, "problem": problem}))
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1854,7 +1942,7 @@ mod tests {
         );
         // Starter sets: full, valid item lists ending with a catch-all that defers.
         let sets = v["starter_sets"].as_array().unwrap();
-        assert!(sets.len() >= 5);
+        assert!(sets.len() >= 3);
         for set in sets {
             let p: crate::ai_policy::Policy = serde_json::from_value(json!({"items": set["items"]}))
                 .unwrap_or_else(|x| panic!("set {}: {x}", set["id"]));
@@ -1893,5 +1981,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn ask_ai_on_the_whole_list_is_checked_like_a_save_never_saves_and_can_explain() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        let current: Vec<crate::ai_policy::Item> = policy_of(&s, "boss_ai").0.items;
+        let ask = |v: Value| {
+            *DRAFT_FAKE.lock().unwrap() = Some(v);
+            let s = s.clone();
+            let current = current.clone();
+            async move {
+                draft_policy(
+                    &s,
+                    &admin(&s),
+                    "boss_ai",
+                    &DraftBody { instruction: "weekends only, dev servers".into(), items: current },
+                )
+                .await
+            }
+        };
+        // A valid proposal keeps the id of the item it changes.
+        let v = ask(json!({"kind": "proposal", "summary": "Added a weekend dev item first.", "items": [
+            {"id": "new", "title": "Weekend dev", "applies_when": {"weekdays": ["sat", "sun"], "host_tags": ["dev"]}, "body": "Approve restarts and cleanup."},
+            {"id": "all", "title": "Everything", "applies_when": {}, "body": "Defer."}]}))
+        .await
+        .unwrap();
+        assert_eq!(v["problem"], Value::Null, "{v}");
+        assert_eq!(v["items"][1]["id"], "all");
+        assert_ne!(v["items"][0]["id"], "new", "a new item gets a fresh id");
+        // An invalid one says why (the save validator), and nothing is stored either way.
+        let bad = ask(json!({"kind": "proposal", "summary": "x", "items": [
+            {"title": "Bad time", "applies_when": {"times": ["25:00-1"]}, "body": "Approve."}]}))
+        .await
+        .unwrap();
+        assert!(bad["problem"].as_str().unwrap().contains("time range"), "{bad}");
+        let unknown = ask(json!({"kind": "proposal", "summary": "x", "items": [
+            {"title": "T", "applies_when": {"colour": ["red"]}, "body": "Approve."}]}))
+        .await
+        .unwrap();
+        assert_eq!(unknown["problem"], Value::Null, "unknown fields are dropped: {unknown}");
+        assert_eq!(policy_of(&s, "boss_ai").0.items, current, "never saved");
+        let ex = ask(
+            json!({"kind": "explain", "summary": "Item 1 needs a dev tag.", "explanation": "web-1 has no dev tag."}),
+        )
+        .await
+        .unwrap();
+        assert_eq!((ex["kind"].as_str(), ex["explanation"].as_str()), (Some("explain"), Some("web-1 has no dev tag.")));
+        assert!(ex.get("items").is_none());
+        *DRAFT_FAKE.lock().unwrap() = None;
+        assert!(s.store.audit_recent(20).unwrap().iter().any(|e| e.action == "ai_approver.policy_draft"));
+        assert!(draft_policy(&s, &admin(&s), "boss_ai", &DraftBody { instruction: " ".into(), items: vec![] })
+            .await
+            .is_err());
     }
 }

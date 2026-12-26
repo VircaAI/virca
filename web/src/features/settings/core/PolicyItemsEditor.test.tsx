@@ -29,8 +29,9 @@ function mount(calls: { url: string; method: string; body?: unknown }[], start: 
     if (url.endsWith("/policy") && method === "PUT") return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 2, by: "ada", ms: 2, items: body.items });
     if (url.endsWith("/policy")) return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 1, by: "ada", ms: 1, items: start });
     if (url.endsWith("/draft")) {
-      return Response.json({ items: [{ id: "d1", title: "Staging nights", enabled: true, applies_when: { host_tags: ["env=staging"], times: ["18:00-09:00"] }, body: "Approve restarts." },
-        { id: "d2", title: "Defer everything else", enabled: true, applies_when: {}, body: "Defer." }], problem: null });
+      return Response.json({ kind: "proposal", summary: "A staging night item and a catch-all.", problem: null,
+        items: [{ id: "d1", title: "Staging nights", enabled: true, applies_when: { host_tags: ["env=staging"], times: ["18:00-09:00"] }, body: "Approve restarts." },
+          { id: "d2", title: "Defer everything else", enabled: true, applies_when: {}, body: "Defer." }] });
     }
     if (url.endsWith("/test")) {
       return Response.json({
@@ -147,22 +148,68 @@ describe("policy items editor", () => {
     expect(screen.getByTestId("bd-errors")).toHaveTextContent("unexpected end");
   });
 
-  it("offers starter sets and an Ask AI draft for an empty policy; both only fill the editor", async () => {
+  it("empty policy: Ask AI first, then three starter sets; both only fill the editor", async () => {
     const calls: { url: string; method: string; body?: unknown }[] = [];
     mount(calls, []);
-    const start = await screen.findByTestId("policy-start");
-    expect(within(start).getByTestId("starter-read-only")).toHaveTextContent("Read-only only");
-    expect(start.querySelectorAll("[data-testid^=starter-]")).toHaveLength(5);
+    const ask = await screen.findByTestId("policy-ask-ai");
+    expect(ask).toHaveTextContent("Describe what this approver should do");
+    const start = screen.getByTestId("policy-start");
+    expect(ask.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(start.querySelectorAll("[data-testid^=starter-]")).toHaveLength(3);
     fireEvent.click(within(screen.getByTestId("starter-weekend-on-call")).getByRole("button", { name: "Use this set" }));
     expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("Weekends · hosts prod-*");
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    fireEvent.change(await screen.findByLabelText("Your request"), { target: { value: "Restarts on staging at night; defer the rest." } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask AI" }));
+    expect(await screen.findByTestId("policy-ask-diff")).toHaveTextContent("added Staging nights");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("18:00-09:00 · tags env=staging");
+    expect(calls.find((c) => c.url.endsWith("/draft"))?.body).toEqual({ instruction: "Restarts on staging at night; defer the rest.", items: [] });
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+  });
+
+  it("Ask AI on the whole list: a per-item diff against the editor, Apply fills without saving, an invalid proposal cannot be applied, questions get text", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    let answer: unknown = {
+      kind: "proposal", summary: "Dev rules first; weekend item stricter.", problem: null,
+      items: [{ ...saved[1] }, { ...saved[0], applies_when: { weekdays: ["sat", "sun"], max_severity: "minor" } }, { id: "n", title: "Defer the rest", enabled: true, applies_when: {}, body: "Defer." }],
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.endsWith("/draft")) return Response.json(answer);
+      if (url.endsWith("/policy")) return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 1, by: "ada", ms: 1, items: saved });
+      if (url.endsWith("/api/approvals")) return Response.json({ approvals: [] });
+      if (url.includes("/history")) return Response.json({ versions: [] });
+      return Response.json({});
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><PolicyItemsEditor token="sup" canEdit others={[]} suggest={SUGGEST} onSaved={() => {}} /></ToastProvider></QueryClientProvider>);
+    await screen.findByTestId("item-1");
+    const panel = screen.getByTestId("policy-ask-ai");
+    fireEvent.change(within(panel).getByLabelText("Your request"), { target: { value: "put dev rules first, make the weekend item stricter" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Ask AI" }));
+    const diff = await screen.findByTestId("policy-ask-diff");
+    expect(diff).toHaveTextContent("added Defer the rest");
+    expect(diff).toHaveTextContent("changed Weekend cleanups conditions: Weekends · up to warning → Weekends · up to minor");
+    expect(diff).toHaveTextContent("moved Dev hosts 2 → 1");
+    expect((calls.find((c) => c.url.endsWith("/draft"))?.body as { items: PolicyItem[] }).items).toHaveLength(2);
+    fireEvent.click(within(panel).getByRole("button", { name: "Apply" }));
+    expect(within(screen.getByTestId("item-1")).getByText("Dev hosts")).toBeInTheDocument();
+    expect(screen.getByTestId("item-3")).toHaveTextContent("Defer the rest");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
-    // Back to empty: Ask AI drafts a list into the editor, unsaved.
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
-    fireEvent.change(await screen.findByLabelText("Or ask AI to draft"), { target: { value: "Restarts on staging at night; defer the rest." } });
-    fireEvent.click(screen.getByRole("button", { name: "Draft with AI" }));
-    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("18:00-09:00 · tags env=staging");
-    expect(calls.find((c) => c.url.endsWith("/draft"))?.body).toEqual({ goal: "Restarts on staging at night; defer the rest." });
-    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    // Invalid proposal: the server's reason, and Apply is off.
+    answer = { kind: "proposal", summary: "x", problem: "item 1: time range 25:00-1 must be HH:MM-HH:MM", items: [{ id: "z", title: "Bad", enabled: true, applies_when: { times: ["25:00-1"] }, body: "x" }] };
+    fireEvent.click(within(panel).getByRole("button", { name: "Ask AI" }));
+    expect(await screen.findByTestId("policy-ask-problem")).toHaveTextContent("time range 25:00-1");
+    expect(within(panel).getByRole("button", { name: "Apply" })).toBeDisabled();
+    // A question gets text only.
+    answer = { kind: "explain", summary: "s", explanation: "Item 2 needs a dev tag; web-1 has none." };
+    fireEvent.click(within(panel).getByRole("button", { name: "Ask AI" }));
+    expect(await screen.findByTestId("policy-ask-explain")).toHaveTextContent("web-1 has none");
+    expect(within(panel).queryByRole("button", { name: "Apply" })).toBeNull();
   });
 });
