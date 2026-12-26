@@ -58,7 +58,7 @@ describe("Host Functions per action group", () => {
     expect(screen.getByTestId("group-os")).toHaveTextContent("darwin");
     const view0 = await screen.findByTestId("functions-group-view");
     expect(within(view0).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "File", "Latest", "File state", "Severity", "Functions", "Deploy", "Last rejection", "Actions",
+      "", "File", "Latest", "File state", "Severity", "Functions", "Deploy", "Last rejection", "Actions",
     ]);
     expect(within(view0).getByRole("cell", { name: "3" })).toBeInTheDocument();
     const view = await screen.findByTestId("functions-group-view");

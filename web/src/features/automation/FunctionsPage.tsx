@@ -19,6 +19,7 @@ import {
   type FunctionFileRecord,
 } from "./FunctionDetailPage";
 import { DeployStatus, GroupChip, statusText, type GroupStatus } from "./FunctionGroups";
+import { GroupBulkActions } from "./GroupBulkActions";
 
 interface FunctionsListResponse {
   files: (FunctionFileRecord & { groups?: GroupStatus[] })[];
@@ -43,7 +44,10 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
+  // Selected files in the one-group view, by name; cleared when the group changes.
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const setGroup = (g: string) => {
+    setPicked(new Set());
     setGroupState(g);
     window.history.replaceState(null, "", g ? `#functions?group=${encodeURIComponent(g)}` : "#functions");
   };
@@ -202,6 +206,16 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
             />
           ) : (
             selected ? (
+            <div className="space-y-2">
+            {filtered.some((f) => picked.has(f.name)) && (
+              <GroupBulkActions
+                me={me}
+                group={group}
+                // Only visible rows: a search or filter keeps the selection scoped to what is shown.
+                rows={filtered.filter((f) => picked.has(f.name)).map((f) => ({ name: f.name, os: f.os, version: f.version, state: f.state, g: (f.groups ?? []).find((x) => x.action_group === group) }))}
+                onDone={() => setPicked(new Set())}
+              />
+            )}
             <div
               className="overflow-x-auto rounded-lg border border-[var(--border-default)]"
               data-testid="functions-group-view"
@@ -212,6 +226,14 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
               <table className="virca-table">
                 <thead>
                   <tr>
+                    <th className="w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible files"
+                        checked={filtered.length > 0 && filtered.every((f) => picked.has(f.name))}
+                        onChange={(e) => setPicked(e.target.checked ? new Set(filtered.map((f) => f.name)) : new Set())}
+                      />
+                    </th>
                     <th>File</th>
                     <th>Latest</th>
                     <th>File state</th>
@@ -230,6 +252,19 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                     const href = `#functions/${encodeURIComponent(f.os)}/${encodeURIComponent(f.name)}`;
                     return (
                       <tr key={`${f.os}/${f.name}`}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${f.name}`}
+                            checked={picked.has(f.name)}
+                            onChange={(e) => {
+                              const next = new Set(picked);
+                              if (e.target.checked) next.add(f.name);
+                              else next.delete(f.name);
+                              setPicked(next);
+                            }}
+                          />
+                        </td>
                         <td>
                           <a href={href} className="font-mono font-semibold text-[var(--accent)] hover:underline">
                             {f.name}
@@ -273,6 +308,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                   })}
                 </tbody>
               </table>
+            </div>
             </div>
             ) : (
             <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
