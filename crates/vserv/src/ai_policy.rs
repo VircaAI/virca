@@ -56,6 +56,14 @@ pub struct AppliesWhen {
     pub uses_no_functions: Vec<String>,
     /// The highest function severity the run uses is at most this.
     pub max_function_severity: String,
+    /// A flow reaches at most this many hosts (its fan-out, as of now); a book, its targets. An
+    /// unknown count (a host param with no value) does not match.
+    pub max_target_hosts: Option<u64>,
+    /// false: a flow that starts runs on more hosts at once than the parallel limit does not match.
+    pub allow_parallel_all: Option<bool>,
+    /// Whether a flow with unbounded hosts or loops may match. Unset counts as false once any
+    /// fan-out condition is set.
+    pub allow_unbounded: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -140,6 +148,9 @@ pub fn validate(p: &Policy) -> Result<(), String> {
         }
         if let Some(k) = w.request_kinds.iter().find(|k| !matches!(k.as_str(), "run" | "review")) {
             return Err(at(format!("request kind {k} must be run or review")));
+        }
+        if w.max_target_hosts == Some(0) {
+            return Err(at("max_target_hosts must be at least 1".into()));
         }
         if let Some(k) = w.item_kinds.iter().find(|k| !matches!(k.as_str(), "book" | "flow")) {
             return Err(at(format!("item kind {k} must be book or flow")));
@@ -262,6 +273,26 @@ pub fn failed(w: &AppliesWhen, facts: &Value) -> Vec<String> {
     if let Some(f) = funcs.iter().find(|f| w.uses_no_functions.iter().any(|g| glob(g, f))) {
         out.push(format!("uses {f}"));
     }
+    // Fan-out (flows): host count, parallel to all, unbounded. Unknown is not within limits.
+    let fan = &facts["breakdown"]["fan_out"];
+    let fan_set = w.max_target_hosts.is_some() || w.allow_parallel_all.is_some() || w.allow_unbounded.is_some();
+    let flags: Vec<String> = strs(&fan["flags"]);
+    if let Some(max) = w.max_target_hosts {
+        let n = if fan.is_object() { fan["max_hosts"].as_u64() } else { Some(targets.len() as u64) };
+        match n {
+            Some(n) if n <= max => {}
+            Some(n) => out.push(format!("{n} hosts, above {max}")),
+            None => out.push(format!("host count unknown (limit {max})")),
+        }
+    }
+    if w.allow_parallel_all == Some(false) && flags.iter().any(|f| f == "parallel_all") {
+        out.push("starts runs on many hosts at once (parallel to all)".into());
+    }
+    if fan_set && w.allow_unbounded != Some(true) {
+        if let Some(f) = flags.iter().find(|f| *f == "unbounded_hosts" || *f == "unbounded_loop") {
+            out.push(format!("fan-out has no bound ({f})"));
+        }
+    }
     let fsev = facts["breakdown"]["summary"]["max_function_severity"].as_str().unwrap_or("normal");
     if !w.max_function_severity.is_empty() && sev(fsev) > sev(&w.max_function_severity) {
         out.push(format!("function severity {fsev} above {}", w.max_function_severity));
@@ -342,6 +373,15 @@ pub fn summary(w: &AppliesWhen) -> String {
     if !w.max_function_severity.is_empty() {
         p.push(format!("functions up to {}", w.max_function_severity));
     }
+    if let Some(n) = w.max_target_hosts {
+        p.push(format!("at most {n} hosts"));
+    }
+    if w.allow_parallel_all == Some(false) {
+        p.push("not parallel to all".into());
+    }
+    if w.allow_unbounded == Some(true) {
+        p.push("unbounded allowed".into());
+    }
     if p.is_empty() {
         "Always".into()
     } else {
@@ -385,6 +425,9 @@ pub const CONDITION_FIELDS: &[&str] = &[
     "uses_any_functions",
     "uses_no_functions",
     "max_function_severity",
+    "max_target_hosts",
+    "allow_parallel_all",
+    "allow_unbounded",
 ];
 
 #[cfg(test)]
@@ -444,6 +487,24 @@ mod tests {
         assert_eq!(failed(&both, &sat_night).len(), 1);
         assert_eq!(summary(&both), "sat · tags prod");
         assert_eq!(summary(&AppliesWhen::default()), "Always");
+        // Fan-out: unknown counts are not within limits.
+        let mut flow = mon_noon.clone();
+        flow["breakdown"]["fan_out"] = json!({"max_hosts": 8, "parallel": false, "flags": []});
+        assert!(failed(&when(json!({"max_target_hosts": 10})), &flow).is_empty());
+        assert_eq!(failed(&when(json!({"max_target_hosts": 5})), &flow), vec!["8 hosts, above 5"]);
+        flow["breakdown"]["fan_out"] =
+            json!({"max_hosts": null, "parallel": true, "flags": ["unbounded_hosts", "parallel_all"]});
+        assert_eq!(failed(&when(json!({"max_target_hosts": 10})), &flow).len(), 2, "unknown count and unbounded");
+        assert!(failed(&when(json!({"allow_parallel_all": false, "allow_unbounded": true})), &flow)
+            .contains(&"starts runs on many hosts at once (parallel to all)".to_string()));
+        assert!(failed(&when(json!({"allow_parallel_all": true, "allow_unbounded": true})), &flow).is_empty());
+        // A book: its targets are the hosts.
+        assert!(failed(&when(json!({"max_target_hosts": 2})), &mon_noon).is_empty());
+        assert!(!failed(&when(json!({"max_target_hosts": 1})), &mon_noon).is_empty());
+        assert_eq!(
+            summary(&when(json!({"max_target_hosts": 10, "allow_parallel_all": false}))),
+            "at most 10 hosts · not parallel to all"
+        );
         // Request kinds: no kinds = runs only; a review must be opted in.
         let mut review = mon_noon.clone();
         review["request_kind"] = json!("review");

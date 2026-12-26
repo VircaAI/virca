@@ -131,15 +131,19 @@
     {
       "id": "t07",
       "theme": "Read-only checks",
-      "title": "Read-only: approve",
+      "title": "Read-only on a few hosts: approve",
       "applies_when": {
-        "max_function_severity": "normal"
+        "max_function_severity": "normal",
+        "max_target_hosts": 20,
+        "allow_parallel_all": false
       },
-      "body": "Approve: every function in the breakdown is normal (read-only, for example disk_usage, nginx_version, os_check). Reject nothing here; reject rules belong in other items.",
-      "use_when": "Status checks and diagnostics should never wait for a person.",
+      "body": "Approve: every function is normal (read-only) and the run reaches at most 20 hosts, not all at once. Even read-only runs load the hosts they touch, so larger or parallel-to-all runs are left to other items.",
+      "use_when": "Status checks on a handful of hosts.",
       "facts": [
         "breakdown.summary.max_function_severity",
-        "breakdown.summary.writes"
+        "breakdown.fan_out.max_hosts",
+        "breakdown.fan_out.parallel",
+        "breakdown.fan_out.flags"
       ]
     },
     {
@@ -482,18 +486,23 @@
     {
       "id": "t26",
       "theme": "Books and flows",
-      "title": "Flows of read-only books",
+      "title": "Run: read-only flows on at most 10 hosts",
       "applies_when": {
         "item_kinds": [
           "flow"
         ],
-        "max_function_severity": "normal"
+        "max_function_severity": "normal",
+        "max_target_hosts": 10,
+        "allow_parallel_all": false
       },
-      "body": "Approve a flow when every book it starts calls only normal functions.",
-      "use_when": "Fleet-wide checks via flows.",
+      "body": "Approve a flow run when every book calls only normal functions and the fan-out reaches at most 10 hosts, not in parallel to all.",
+      "use_when": "Small fleet checks via flows.",
       "facts": [
         "item.kind",
-        "breakdown.summary.max_function_severity"
+        "breakdown.summary.max_function_severity",
+        "breakdown.fan_out.max_hosts",
+        "breakdown.fan_out.parallel",
+        "breakdown.fan_out.flags"
       ]
     },
     {
@@ -601,19 +610,22 @@
     {
       "id": "t35",
       "theme": "Flow reviews",
-      "title": "Review: read-only and cleanup flows",
+      "title": "Review: read-only flows on at most 10 hosts, batched",
       "applies_when": {
         "request_kinds": [
           "review"
         ],
-        "max_function_severity": "minor"
+        "max_function_severity": "minor",
+        "max_target_hosts": 10,
+        "allow_parallel_all": false
       },
-      "body": "Approve the review when every function in the breakdown is normal or minor (disk_usage, log_rotate) and every book it starts exists. Defer if the breakdown shows an unknown function (writes unknown).",
-      "use_when": "Flows that only look or clean up should not wait for a person to review them.",
+      "body": "Approve the review when every function is normal or minor, the fan-out reaches at most 10 hosts (as of now) and runs are not started on all hosts at once. More hosts, parallel to all, or an unknown host count: defer to a person.",
+      "use_when": "Small read-only or cleanup flows should not wait for a person.",
       "facts": [
         "breakdown.summary.max_function_severity",
-        "breakdown.summary.writes",
-        "breakdown.functions[].name"
+        "breakdown.fan_out.max_hosts",
+        "breakdown.fan_out.parallel",
+        "breakdown.fan_out.flags"
       ]
     },
     {
@@ -650,6 +662,58 @@
       "facts": [
         "breakdown.summary.max_function_severity"
       ]
+    },
+    {
+      "id": "t38",
+      "theme": "Flow reviews",
+      "title": "Review: unbounded hosts or loops \u2014 defer",
+      "applies_when": {
+        "request_kinds": [
+          "review"
+        ]
+      },
+      "body": "Defer the review when breakdown.fan_out.flags contains unbounded_hosts (all hosts, or a host param with no value) or unbounded_loop, or when max_hosts is unknown: a person checks how far it can reach.",
+      "use_when": "Put before any approve item for reviews, so unbounded flows reach a person.",
+      "facts": [
+        "breakdown.fan_out.flags",
+        "breakdown.fan_out.max_hosts"
+      ]
+    },
+    {
+      "id": "t39",
+      "theme": "Maintenance windows",
+      "title": "Run: more than 50 hosts \u2014 defer outside maintenance windows",
+      "applies_when": {
+        "item_kinds": [
+          "flow"
+        ],
+        "max_target_hosts": 50,
+        "allow_unbounded": true
+      },
+      "body": "Approve flows reaching up to 50 hosts when the rest of the policy allows. Flows reaching more than 50 hosts do not match this item: put an item for the maintenance window (dates) before it, and defer anything else.",
+      "use_when": "Large fleet-wide flows only in planned windows.",
+      "facts": [
+        "breakdown.fan_out.max_hosts",
+        "request_time.date"
+      ]
+    },
+    {
+      "id": "t40",
+      "theme": "Flow reviews",
+      "title": "Review: parallel to many hosts \u2014 person",
+      "applies_when": {
+        "request_kinds": [
+          "review"
+        ],
+        "allow_parallel_all": true,
+        "allow_unbounded": true
+      },
+      "body": "Defer the review when breakdown.fan_out.parallel is true and the flow starts runs on more than 10 hosts at once (parallel_all flag): a person checks the load.",
+      "use_when": "Catches parallel fan-out the other review items do not cover.",
+      "facts": [
+        "breakdown.fan_out.parallel",
+        "breakdown.fan_out.flags"
+      ]
     }
   ],
   "starter_sets": [
@@ -662,9 +726,11 @@
           "id": "ro",
           "title": "Read-only runs",
           "applies_when": {
-            "max_function_severity": "normal"
+            "max_function_severity": "normal",
+            "max_target_hosts": 20,
+            "allow_parallel_all": false
           },
-          "body": "Approve: every function in the breakdown is normal (read-only)."
+          "body": "Approve: every function is normal (read-only) and the run reaches at most 20 hosts, not all at once."
         },
         {
           "id": "unknown",
@@ -707,9 +773,11 @@
               "sat",
               "sun"
             ],
-            "max_function_severity": "minor"
+            "max_function_severity": "minor",
+            "max_target_hosts": 20,
+            "allow_parallel_all": false
           },
-          "body": "Approve cleanup whose functions are normal or minor (disk_usage, log_rotate)."
+          "body": "Approve cleanup whose functions are normal or minor (disk_usage, log_rotate) on at most 20 hosts, not all at once."
         },
         {
           "id": "restart",

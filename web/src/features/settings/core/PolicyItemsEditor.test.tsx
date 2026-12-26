@@ -61,6 +61,7 @@ describe("policy items editor", () => {
   it("summarises conditions in plain English, reads as text and diffs per item", () => {
     expect(summary({ weekdays: ["sat", "sun"], host_tags: ["dev"], max_severity: "warning" })).toBe("Weekends · tags dev · up to warning");
     expect(summary({})).toBe("Always");
+    expect(summary({ max_target_hosts: 10, allow_parallel_all: false })).toBe("at most 10 hosts · not parallel to all");
     expect(summary({ request_kinds: ["review"], max_function_severity: "minor" })).toBe("reviews · functions up to minor");
     expect(summary({ weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["18:00-09:00"] })).toBe("Weekdays · 18:00-09:00");
     expect(asText(saved)).toContain("1. Weekend cleanups\n   When: Weekends · up to warning\n   Approve log cleanup.");
@@ -92,15 +93,17 @@ describe("policy items editor", () => {
     fireEvent.change(tags, { target: { value: "prod" } });
     fireEvent.keyDown(tags, { key: "Enter" });
     fireEvent.change(within(card).getByLabelText("Max function severity"), { target: { value: "minor" } });
+    fireEvent.change(within(card).getByLabelText(/Max target hosts/), { target: { value: "10" } });
+    fireEvent.change(within(card).getByLabelText("Parallel to many hosts"), { target: { value: "no" } });
     // Runs only by default; Flow reviews opts the item in.
     expect(within(card).getByRole("button", { name: "Run approvals" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
     expect(screen.getByTestId("item-3-summary")).toHaveTextContent("runs and reviews");
     fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor");
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor · at most 10 hosts · not parallel to all");
     // × clears one condition.
     fireEvent.click(within(card).getByRole("button", { name: "Remove prod" }));
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · functions up to minor");
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · functions up to minor · at most 10 hosts · not parallel to all");
     fireEvent.change(within(card).getByLabelText("Body"), { target: { value: "Defer changes at night." } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
@@ -108,7 +111,7 @@ describe("policy items editor", () => {
     expect(put.url).toBe("/api/ai-approver/tokens/sup/policy");
     const items = (put.body as { items: PolicyItem[] }).items;
     expect(items).toHaveLength(3);
-    expect(items[2]).toMatchObject({ title: "Nights on prod", body: "Defer changes at night.", applies_when: { weekdays: ["sat", "sun"], times: ["18:00-09:00"], max_function_severity: "minor" } });
+    expect(items[2]).toMatchObject({ title: "Nights on prod", body: "Defer changes at night.", applies_when: { weekdays: ["sat", "sun"], times: ["18:00-09:00"], max_function_severity: "minor", max_target_hosts: 10, allow_parallel_all: false } });
     expect(items[2].applies_when).not.toHaveProperty("host_tags");
   });
 
@@ -149,6 +152,17 @@ describe("policy items editor", () => {
     expect(screen.getByTestId("bd-node-book-restart_svc")).toHaveTextContent("only inside a condition");
     expect(screen.getByText(/svc = "nginx"/)).toBeInTheDocument();
     expect(screen.getByText("web-1")).toBeInTheDocument();
+    cleanup();
+    // A flow's fan-out: one line, flags, and each call's target (as of now).
+    render(<RunBreakdownView b={{ ...b, fan_out: { as_of_ms: 1, max_hosts: null, parallel: true, batch: null, est_runs: null, est_calls: null,
+      flags: ["unbounded_hosts", "parallel_all"], text: "host count unknown · parallel · calls unknown",
+      calls: [{ line: 4, call: "book_start", book: "restart_svc", target: "each of param: hosts (no value)", hosts: null,
+        loops: [{ loop: "loop over param: hosts (no value)", count: null }], parallel: true, runs: null, function_calls: null }] } }} />);
+    expect(screen.getByTestId("bd-fanout-line")).toHaveTextContent("host count unknown · parallel · calls unknown");
+    expect(screen.getByTestId("bd-fanout")).toHaveTextContent("(as of now)");
+    expect(screen.getByTestId("bd-fanout")).toHaveTextContent("unbounded hosts");
+    expect(screen.getByTestId("bd-fanout")).toHaveTextContent("parallel to many hosts");
+    expect(screen.getByTestId("bd-fanout")).toHaveTextContent("line 4: book_start → restart_svc · each of param: hosts (no value) · hosts unknown");
     cleanup();
     // On an approval request the breakdown also carries what deciding it reviews.
     render(<RunBreakdownView b={{ ...b, context: { author: "mcp:ai_op", diff: { base_version: 1, added: ["+ service_restart(\"x\")"], removed: [] },

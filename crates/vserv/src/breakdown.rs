@@ -117,11 +117,18 @@ fn all_calls<'a>(steps: &'a [OutlineStep], out: &mut Vec<&'a OutlineCall>) {
 /// Where to find a script: (kind, name, version); `content` overrides the store (tests, drafts).
 pub trait Source {
     fn get(&self, kind: &str, name: &str, version: Option<i64>) -> Option<(i64, String)>;
+    /// How many hosts a host expression (names, `group:`, `tag:` ...) selects now; None if unknown.
+    fn host_count(&self, _raw: &str) -> Option<usize> {
+        None
+    }
 }
 
 impl Source for State {
     fn get(&self, kind: &str, name: &str, version: Option<i64>) -> Option<(i64, String)> {
         self.store.book(kind, name, version).ok().flatten().map(|b| (b.version, b.content))
+    }
+    fn host_count(&self, raw: &str) -> Option<usize> {
+        crate::exec::expand_hosts(self, raw).ok().map(|v| v.len())
     }
 }
 
@@ -249,9 +256,15 @@ pub fn build(
             .collect(),
         None => vec![],
     };
+    let fan = if kind == "flow" {
+        env.src.get(kind, name, version).map(|(_, c)| fan_out(env.src, &c, params, &tree)).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
     json!({
         "kind": kind, "name": name,
         "tree": tree,
+        "fan_out": fan,
         "functions": functions,
         "params": used,
         "hosts": acc.hosts,
@@ -372,6 +385,147 @@ pub fn get(s: &State, p: &crate::api_ops::Principal, id: &str) -> crate::api::Ap
     Ok(for_approval(s, &a))
 }
 
+/// More hosts than this at once without waiting between runs counts as parallel to all.
+pub const PARALLEL_ALL_HOSTS: usize = 10;
+
+/// Function calls a book makes (from its node in the tree), for the estimated calls.
+fn book_function_calls(tree: &Value, book: &str) -> Option<usize> {
+    fn count_steps(steps: &Value) -> usize {
+        steps.as_array().map_or(0, |a| {
+            a.iter()
+                .map(|st| {
+                    let c = |k: &str| {
+                        st[k].as_array().map_or(0, |x| {
+                            x.iter().filter(|c| c["kind"] == "function" || c["kind"] == "unknown").count()
+                        })
+                    };
+                    c("calls") + c("rollback") + count_steps(&st["steps"])
+                })
+                .sum()
+        })
+    }
+    fn find<'a>(n: &'a Value, book: &str) -> Option<&'a Value> {
+        if n["kind"] == "book" && n["name"] == book {
+            return Some(n);
+        }
+        n["children"].as_array().and_then(|c| c.iter().find_map(|x| find(x, book)))
+    }
+    let n = find(tree, book)?;
+    let top = n["top_calls"]
+        .as_array()
+        .map_or(0, |x| x.iter().filter(|c| c["kind"] == "function" || c["kind"] == "unknown").count());
+    Some(top + count_steps(&n["steps"]))
+}
+
+/// The fan-out of a flow: how many hosts each book call reaches (as of now), loops, parallelism,
+/// estimated book runs and function calls, and flags for what has no bound.
+pub fn fan_out(src: &dyn Source, content: &str, params: &Value, tree: &Value) -> Value {
+    use actionbook::{FanLoop, FanSource, FanTarget};
+    let Ok(script) = actionbook::parse(content) else { return Value::Null };
+    let defaults: std::collections::HashMap<String, String> =
+        script.header().params.iter().filter_map(|p| p.default.clone().map(|d| (p.name.clone(), d))).collect();
+    let param_value = |p: &str| -> Option<String> {
+        params
+            .get(p)
+            .and_then(|v| v.as_str().map(str::to_string).or_else(|| (!v.is_null()).then(|| v.to_string())))
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| defaults.get(p).cloned())
+    };
+    // (count, label) for a source of hosts or items.
+    let resolve = |s: &FanSource| -> (Option<usize>, String) {
+        match s {
+            FanSource::Literal(v) => {
+                let n = src.host_count(v).or_else(|| Some(v.split(',').filter(|x| !x.trim().is_empty()).count()));
+                (n, format!("fixed: {v}"))
+            }
+            FanSource::Array(n) => (Some(*n), format!("fixed list of {n}")),
+            FanSource::Param(p) => match param_value(p) {
+                Some(v) => (src.host_count(&v), format!("param: {p} = {v}")),
+                None => (None, format!("param: {p} (no value)")),
+            },
+            FanSource::Unknown => (None, "computed (unknown)".into()),
+        }
+    };
+    let mut calls = vec![];
+    let (mut flags, mut all_known, mut parallel) = (std::collections::BTreeSet::new(), true, false);
+    let (mut max_hosts, mut est_runs, mut est_calls) = (0usize, 0usize, 0usize);
+    for c in script.book_calls() {
+        let (hosts, label) = match &c.target {
+            FanTarget::Direct(s) => resolve(s),
+            FanTarget::LoopVar(i) => match c.loops.get(*i) {
+                Some(FanLoop::Over(s)) => {
+                    let (n, l) = resolve(s);
+                    (n, format!("each of {l}"))
+                }
+                _ => (None, "loop (unknown)".into()),
+            },
+        };
+        let bound = match c.target {
+            FanTarget::LoopVar(i) => Some(i),
+            _ => None,
+        };
+        let mut mult = Some(1usize);
+        let mut loops = vec![];
+        for (i, l) in c.loops.iter().enumerate() {
+            let (n, desc) = match l {
+                FanLoop::While => {
+                    flags.insert("unbounded_loop");
+                    (None, "while loop (unbounded)".to_string())
+                }
+                FanLoop::Over(FanSource::Unknown) => {
+                    flags.insert("unbounded_loop");
+                    (None, "loop over a computed list (unknown)".to_string())
+                }
+                FanLoop::Over(s) => {
+                    let (n, l) = resolve(s);
+                    (n, format!("loop over {l}"))
+                }
+            };
+            loops.push(json!({"loop": desc, "count": n}));
+            if Some(i) != bound {
+                mult = mult.zip(n).map(|(a, b)| a * b);
+            }
+        }
+        if hosts.is_none() {
+            flags.insert("unbounded_hosts");
+        }
+        let runs = hosts.zip(mult).map(|(h, m)| h * m);
+        let per_book = c.book.as_deref().and_then(|b| book_function_calls(tree, b));
+        let fcalls = runs.zip(per_book).map(|(r, f)| r * f);
+        if c.parallel {
+            parallel = true;
+            if runs.is_none_or(|r| r > PARALLEL_ALL_HOSTS) {
+                flags.insert("parallel_all");
+            }
+        }
+        match (hosts, runs, fcalls) {
+            (Some(h), Some(r), Some(f)) => {
+                max_hosts = max_hosts.max(h);
+                est_runs += r;
+                est_calls += f;
+            }
+            _ => all_known = false,
+        }
+        calls.push(json!({"line": c.line, "call": c.call, "book": c.book, "target": label, "hosts": hosts,
+                          "loops": loops, "parallel": c.parallel, "runs": runs, "function_calls": fcalls}));
+    }
+    let flags: Vec<&str> = flags.into_iter().collect();
+    let hosts_txt = if all_known { format!("up to {max_hosts} host(s)") } else { "host count unknown".into() };
+    let calls_txt = if all_known { format!("~{est_calls} call(s)") } else { "calls unknown".into() };
+    json!({
+        "as_of_ms": virca_proto::now_ms(),
+        "max_hosts": if all_known { json!(max_hosts) } else { Value::Null },
+        "parallel": parallel,
+        // The flow language has no batch or limit option: parallel runs are bounded only by the hosts.
+        "batch": Value::Null,
+        "est_runs": if all_known { json!(est_runs) } else { Value::Null },
+        "est_calls": if all_known { json!(est_calls) } else { Value::Null },
+        "flags": flags,
+        "calls": calls,
+        "text": format!("{hosts_txt} · {} · {calls_txt}", if parallel { "parallel" } else { "sequential" }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +535,18 @@ mod tests {
     impl Source for Mem {
         fn get(&self, kind: &str, name: &str, _v: Option<i64>) -> Option<(i64, String)> {
             self.0.get(&format!("{kind}:{name}")).map(|c| (1, c.clone()))
+        }
+        // group:web has 12 hosts, tag:dev 3; plain names are one host each.
+        fn host_count(&self, raw: &str) -> Option<usize> {
+            Some(
+                raw.split(',')
+                    .map(|e| match e.trim() {
+                        "group:web" => 12,
+                        "tag:dev" => 3,
+                        _ => 1,
+                    })
+                    .sum(),
+            )
         }
     }
 
@@ -493,5 +659,58 @@ service_restart:
         );
         assert_eq!(bad["summary"]["errors"], 1);
         assert!(bad["tree"]["error"].as_str().is_some());
+    }
+
+    fn fan(flow: &str, params: Value) -> Value {
+        let m = mem(&[("flow:f", flow), ("book:look", READ), ("book:fix", BOOK)]);
+        build(&Env { src: &m, cat: &cat() }, "flow", "f", None, &json!({}), &params, &[])["fan_out"].clone()
+    }
+
+    #[test]
+    fn fan_out_counts_fixed_hosts_groups_params_parallelism_and_loops() {
+        // Fixed hosts, sequential: 2 runs of look (1 call each) and fix (3 calls).
+        let f = fan("ACTION \"f\" {\n  STEP \"a\" { book_run(\"web-1\", \"look\", {}); book_run(\"web-2\", \"fix\", {}); ok(\"\"); }\n}\n", json!({}));
+        assert_eq!(
+            (f["max_hosts"].as_i64(), f["parallel"].as_bool(), f["est_runs"].as_i64(), f["est_calls"].as_i64()),
+            (Some(1), Some(false), Some(2), Some(4)),
+            "{f}"
+        );
+        assert_eq!(f["flags"], json!([]));
+        assert_eq!(f["text"], "up to 1 host(s) · sequential · ~4 call(s)");
+        // A host param with a group default, each host in turn, waiting each time: 12 hosts, sequential.
+        let grp = "/**\n * @param = hosts: hosts = group:web, \"Hosts\"\n */\nACTION \"f\" {\n  STEP \"a\" { for h in params.hosts { let r = book_start(h, \"look\", {}); book_wait(r); } ok(\"\"); }\n}\n";
+        let f = fan(grp, json!({}));
+        assert_eq!(f["calls"][0]["target"], "each of param: hosts = group:web", "{f}");
+        assert_eq!(
+            (f["max_hosts"].as_i64(), f["parallel"].as_bool(), f["est_calls"].as_i64()),
+            (Some(12), Some(false), Some(12))
+        );
+        // The request's value wins over the default.
+        assert_eq!(fan(grp, json!({"hosts": "tag:dev"}))["max_hosts"], 3);
+        // Started without waiting in the loop: parallel to all 12.
+        let par = grp.replace("let r = book_start(h, \"look\", {}); book_wait(r);", "book_start(h, \"look\", {});");
+        let f = fan(&par, json!({}));
+        assert_eq!((f["parallel"].as_bool(), f["flags"].clone()), (Some(true), json!(["parallel_all"])), "{f}");
+        // A host param with no value: unknown, so unbounded.
+        let nodef = "ACTION \"f\" {\n  STEP \"a\" { book_run(param(\"target\"), \"look\", {}); ok(\"\"); }\n}\n";
+        let f = fan(nodef, json!({}));
+        assert_eq!((f["max_hosts"].clone(), f["flags"].clone()), (Value::Null, json!(["unbounded_hosts"])), "{f}");
+        assert_eq!(f["text"], "host count unknown · sequential · calls unknown");
+        // A while loop has no bound.
+        let wh = "ACTION \"f\" {\n  let n = 0;\n  STEP \"a\" { for n < 5 { book_run(\"web-1\", \"look\", {}); n = n + 1; } ok(\"\"); }\n}\n";
+        let f = fan(wh, json!({}));
+        assert!(f["flags"].as_array().unwrap().iter().any(|x| x == "unbounded_loop"), "{f}");
+        assert!(f["est_calls"].is_null());
+        // Books have no fan-out.
+        let b = build(
+            &Env { src: &mem(&[("book:look", READ)]), cat: &cat() },
+            "book",
+            "look",
+            None,
+            &json!({}),
+            &json!({}),
+            &[],
+        );
+        assert!(b["fan_out"].is_null());
     }
 }

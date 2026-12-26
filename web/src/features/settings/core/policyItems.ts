@@ -19,6 +19,12 @@ export interface AppliesWhen {
   uses_any_functions?: string[];
   uses_no_functions?: string[];
   max_function_severity?: string;
+  /** A flow reaches at most this many hosts (fan-out, as of now); unknown does not match. */
+  max_target_hosts?: number | null;
+  /** false: parallel to many hosts does not match. */
+  allow_parallel_all?: boolean | null;
+  /** Whether unbounded hosts or loops may match (unset = no once a fan-out condition is set). */
+  allow_unbounded?: boolean | null;
 }
 
 export interface PolicyItem {
@@ -44,7 +50,7 @@ export function blankItem(): PolicyItem {
 export function clean(w: AppliesWhen): AppliesWhen {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(w)) {
-    if (Array.isArray(v) ? v.length > 0 : Boolean(v)) out[k] = v;
+    if (Array.isArray(v) ? v.length > 0 : typeof v === "boolean" ? true : Boolean(v)) out[k] = v;
   }
   return out as AppliesWhen;
 }
@@ -82,6 +88,9 @@ export function summary(w: AppliesWhen): string {
   }
   if (w.max_severity) p.push(`up to ${w.max_severity}`);
   if (w.max_function_severity) p.push(`functions up to ${w.max_function_severity}`);
+  if (w.max_target_hosts) p.push(`at most ${w.max_target_hosts} hosts`);
+  if (w.allow_parallel_all === false) p.push("not parallel to all");
+  if (w.allow_unbounded === true) p.push("unbounded allowed");
   return p.length ? p.join(" · ") : "Always";
 }
 

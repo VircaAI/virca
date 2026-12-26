@@ -28,6 +28,8 @@ mod catalog;
 mod codec;
 pub mod docs;
 mod exec;
+mod fanout;
+pub use fanout::{BookCall, Loop as FanLoop, Source as FanSource, Target as FanTarget};
 mod header;
 mod interp;
 mod natives;
@@ -172,6 +174,12 @@ impl Script {
         let mut o = Outline { title: self.program.action.title.clone(), calls: Vec::new(), steps: Vec::new() };
         collect(&self.program.action.body, Ctx::default(), &mut o.calls, &mut o.steps);
         o
+    }
+
+    /// Every `book_run` / `book_start` with where it sends the book, the loops around it and whether
+    /// it runs in parallel (for a flow's fan-out).
+    pub fn book_calls(&self) -> Vec<BookCall> {
+        fanout::book_calls(&self.program.action.body)
     }
 
     /// Step names in source order (including nested ones).

@@ -58,6 +58,8 @@ export interface Breakdown {
   hosts: string[];
   errors: string[];
   summary: { functions: number; max_function_severity: string; writes: boolean | null; hosts: number; books: number; errors: number; text: string };
+  /** A flow's fan-out, as of now (null for a book). */
+  fan_out?: FanOut | null;
   /** For an approval request: what deciding it reviews (there is no separate review step). */
   context?: {
     author: string;
@@ -68,6 +70,51 @@ export interface Breakdown {
       imports_deployed: boolean;
     };
   };
+}
+
+export interface FanOut {
+  as_of_ms: number;
+  max_hosts: number | null;
+  parallel: boolean;
+  batch: number | null;
+  est_runs: number | null;
+  est_calls: number | null;
+  flags: string[];
+  text: string;
+  calls: { line: number; call: string; book: string | null; target: string; hosts: number | null; loops: { loop: string; count: number | null }[];
+    parallel: boolean; runs: number | null; function_calls: number | null }[];
+}
+
+const FLAG_LABEL: Record<string, string> = {
+  unbounded_hosts: "unbounded hosts",
+  parallel_all: "parallel to many hosts",
+  unbounded_loop: "unbounded loop",
+};
+
+/** "up to 120 hosts · parallel · ~360 calls", flags, and per call where it goes (as of now). */
+export function FanOutView({ f }: { f: FanOut }) {
+  return (
+    <details className="rounded border border-[var(--line-subtle)] p-2" data-testid="bd-fanout">
+      <summary className="cursor-pointer">
+        <span className="font-semibold">Fan-out</span> <span data-testid="bd-fanout-line">{f.text}</span>{" "}
+        <span className="text-[var(--text-muted)]">(as of now)</span>{" "}
+        {f.flags.map((x) => <Badge key={x} tone="warn">{FLAG_LABEL[x] ?? x}</Badge>)}
+      </summary>
+      <ul className="m-0 mt-1 pl-4">
+        {f.calls.map((c, i) => (
+          <li key={i}>
+            line {c.line}: <span className="font-mono">{c.call}</span> → <span className="font-mono">{c.book ?? "(computed)"}</span> · {c.target}
+            {c.hosts !== null ? ` · ${c.hosts} host(s)` : " · hosts unknown"}
+            {c.loops.length ? ` · ${c.loops.map((l) => l.loop).join(", ")}` : ""}
+            {c.parallel ? " · parallel" : " · waits"}
+            {c.runs !== null ? ` · ${c.runs} run(s)` : ""}
+            {c.function_calls !== null ? ` · ~${c.function_calls} call(s)` : ""}
+          </li>
+        ))}
+      </ul>
+      {f.batch === null && <p className="m-0 mt-1 text-[var(--text-muted)]">ActionFlows have no batch limit: parallel runs are bounded only by the hosts.</p>}
+    </details>
+  );
 }
 
 function Context({ c }: { c: NonNullable<Breakdown["context"]> }) {
@@ -212,6 +259,7 @@ export function RunBreakdownView({ b }: { b: Breakdown }) {
           </ul>
         </div>
       )}
+      {b.fan_out && <FanOutView f={b.fan_out} />}
       {b.context && <Context c={b.context} />}
       {b.hosts.length > 0 && <p className="m-0"><span className="font-semibold">Hosts</span> <span className="font-mono">{b.hosts.join(", ")}</span></p>}
     </div>

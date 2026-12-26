@@ -850,6 +850,11 @@ pub const FACT_KEYS: &[&str] = &[
     "breakdown.summary.max_function_severity",
     "breakdown.summary.writes",
     "breakdown.summary.books",
+    "breakdown.fan_out.max_hosts",
+    "breakdown.fan_out.parallel",
+    "breakdown.fan_out.batch",
+    "breakdown.fan_out.est_calls",
+    "breakdown.fan_out.flags",
     "breakdown.context.author",
     "breakdown.context.diff",
     "breakdown.context.references",
@@ -2233,6 +2238,10 @@ mod tests {
         let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"])).unwrap().unwrap();
         let (data, _) = facts(&s, &a);
         for key in FACT_KEYS {
+            // The fan-out is a flow's; this request runs a book.
+            if key.starts_with("breakdown.fan_out") {
+                continue;
+            }
             let mut cur = &data;
             for part in key.split('.') {
                 let (name, list) = match part.strip_suffix("[]") {

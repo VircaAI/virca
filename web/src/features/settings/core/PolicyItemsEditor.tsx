@@ -188,6 +188,28 @@ function Conditions({ w, onChange, suggest, idp }: { w: AppliesWhen; onChange: (
       <ChipList id={`${idp}-nouse`} label="Uses none of functions" values={w.uses_no_functions ?? []} options={suggest.functions} onChange={(v) => set({ uses_no_functions: v })} />
       {sev("max_severity", "Max request severity")}
       {sev("max_function_severity", "Max function severity")}
+      <div className="space-y-1">
+        <Label htmlFor={`${idp}-maxhosts`}>Max target hosts (flow fan-out; unknown never matches)</Label>
+        <div className="flex items-center gap-1">
+          <Input id={`${idp}-maxhosts`} type="number" min={1} className="h-8 w-28" value={w.max_target_hosts ?? ""}
+            onChange={(e) => set({ max_target_hosts: e.target.value ? Math.max(1, Number(e.target.value)) : null })} />
+          {w.max_target_hosts ? <Button size="sm" variant="ghost" aria-label="Clear Max target hosts" onClick={() => set({ max_target_hosts: null })}>×</Button> : null}
+        </div>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${idp}-par`}>Parallel to many hosts</Label>
+        <Select id={`${idp}-par`} value={w.allow_parallel_all === false ? "no" : w.allow_parallel_all === true ? "yes" : ""}
+          onChange={(e) => set({ allow_parallel_all: e.target.value === "" ? null : e.target.value === "yes" })}>
+          <option value="">Any</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
+        </Select>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${idp}-unb`}>Unbounded hosts or loops</Label>
+        <Select id={`${idp}-unb`} value={w.allow_unbounded === true ? "yes" : w.allow_unbounded === false ? "no" : ""}
+          onChange={(e) => set({ allow_unbounded: e.target.value === "" ? null : e.target.value === "yes" })}>
+          <option value="">Not allowed once a fan-out limit is set</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
+        </Select>
+      </div>
     </div>
   );
 }
