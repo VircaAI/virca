@@ -1578,14 +1578,14 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: decisions within its ceiling, nothing else that changes anything.
+        // ai-supervisor: run approvals within its ceiling only; deploy requests and flow reviews stay with people.
         let ai_sup = names_for("ai-supervisor");
-        assert!(
-            ai_sup.contains("approve_run")
-                && ai_sup.contains("decide_deploy_request")
-                && ai_sup.contains("review_actionflow")
-        );
+        assert!(ai_sup.contains("approve_run") && ai_sup.contains("reject_run"), "{ai_sup:?}");
         for no in [
+            "decide_deploy_request",
+            "review_actionflow",
+            "decline_function_request",
+            "inspect_host",
             "mark_trust",
             "unmark_trust",
             "list_incidents",
@@ -1655,7 +1655,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (47, 72, 63, 83, 52, 85, 115)
+            (47, 72, 63, 83, 47, 85, 115)
         );
     }
 

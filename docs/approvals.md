@@ -15,7 +15,8 @@ Permissions come from a closed catalog. Unknown permissions are refused on save,
 |---|---|---|
 | `viewer` | anyone | see hosts, runs, reports, logs |
 | `operator` / `ai-operator` | daily users and their AI | write books, run them, file function requests, request deploys; `operator` also accepts hosts in the Web UI |
-| `supervisor` / `ai-supervisor` | team leads and a trusted AI | decide approvals and deploys up to `major`, review flows, manage groups and notifications; they do not write or run books themselves |
+| `supervisor` | team leads | decide approvals and deploys up to `major`, review flows, manage groups and notifications; they do not write or run books themselves |
+| `ai-supervisor` | the AI approver | `view` + `run.approve` up to `major`: decides run and schedule approvals routed to it (never its own request); deploy requests, flow reviews and function requests stay with people; administers nothing |
 | `ai-setup` | the admin's setup AI | guide installation: groups, library, approval lines, proposals |
 | `admin` | administrators | everything, including users, tokens and settings |
 

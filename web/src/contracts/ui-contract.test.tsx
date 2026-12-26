@@ -93,6 +93,9 @@ describe("ui-contract completeness lock (PR9)", () => {
     expect(isRouteAllowed("requests", ["lines.manage"])).toBe(false);
     expect(isRouteAllowed("decisions", ["deploy.request"])).toBe(true);
     expect(isRouteAllowed("approvals", ["deploy.request"])).toBe(false);
+    // ai-supervisor (view + run.approve) decides run approvals only: no Requests screen.
+    expect(isRouteAllowed("approvals", ["view", "run.approve"])).toBe(true);
+    expect(isRouteAllowed("requests", ["view", "run.approve"])).toBe(false);
     expect(UI_CONTRACT.utilityViews).not.toContain("invite");
     expect(parseHash("#settings/alert").segments).toEqual(["event"]);
     expect(parseHash("#requests/deploy/a%252Fb").segments.at(-1)).toBe("a%2Fb");
