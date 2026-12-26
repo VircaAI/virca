@@ -490,7 +490,7 @@ pub(crate) fn validate_with(
             }
         }
     }
-    if mode != Mode::Page && script.header.tag("name").is_some() {
+    if script.header.tag("name").is_some() {
         v.warning(Pos { line: 1, col: 1 }, "@name is not used: the name is set when saving".into());
     }
     if script.header.durable && mode != Mode::Flow {

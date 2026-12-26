@@ -542,6 +542,6 @@ mod tests {
         assert_eq!(query_duration_ms("h"), None);
         assert_eq!(query_duration_ms("5x"), None);
         assert!(!valid_name("run") && !valid_name("new") && valid_name("runs"));
-        assert!(validate("{%@\n @name = new\n%}\nx\n", None).errors[0].message.contains("@name"));
+        assert!(validate("{%@\n @name = new\n%}\nx\n", None).warnings[0].message.contains("@name is not used"));
     }
 }

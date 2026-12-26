@@ -587,6 +587,10 @@ mod tests {
             assert!(h.header().tag("name").is_none(), "{name}: no @name header");
             assert!(h.header().description.as_deref().is_some_and(|d| !d.is_empty()), "{name}: description");
         }
+        // Pages are named by what they are saved as, too.
+        for (name, content) in &lib.pages {
+            assert!(!content.contains("@name"), "{name}: no @name in a library page");
+        }
     }
 
     fn seen(procs: &[&str], cmds: &[&str], pkgs: &[&str]) -> Seen {

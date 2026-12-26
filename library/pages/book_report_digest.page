@@ -1,6 +1,5 @@
 {%@
   // SPDX-License-Identifier: Apache-2.0
-  @name        = book_report_digest
   @title       = ActionBook report() digest
   @description = What one ActionBook reported with report() over a period: totals, per host, per day and the latest values.
   @tags        = runs, report

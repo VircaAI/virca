@@ -244,7 +244,7 @@ ACTION "Uptime on hosts" {
 const PAGE: &str = r#"ActionPage (.page): a report template. Markdown with ActionBook code, run by VSERV (never on a host). It only reads: no shell or YAML functions, no STEP control (ok, done, report, handoff), no sleep, inspect or AI. A run needs only view and its result is visible to everyone with view. Save with save_page (page.write), check with validate_page, run with run_page, read with get_page_run.
 
 Syntax
-- {%@ ... %} header, first in the file, on its own lines: @name = a-z0-9_ (the page name), @title, @description, @timeout (seconds, 1-300, default 120), @tags = a, b, @param (one per input), // comments.
+- {%@ ... %} header, first in the file, on its own lines (no @name: the page is named when saving): @title, @description, @timeout (seconds, 1-300, default 120), @tags = a, b, @param (one per input), // comments.
 - @param = <name>: <type>[ = <default>][, required][, min N][, max N][, "<label>"]; type string | number | bool | duration (24h, 7d) | host | enum(a|b|c). Read them as params.<name>; params.ws.name and params.ws.tz are set too.
 - {% code %}: ActionBook statements (let, if, for, functions). A line with only a {% %} prints no newline.
 - {%= expr %}: prints the value, Markdown-escaped (fragments from table/chart/value/callout pass through).
@@ -271,7 +271,6 @@ Limits: 50 queries and 100000 rows per page. Every query is listed with the resu
 Example:
 
 {%@
-  @name  = runs_today
   @title = Runs today
   @param = book: string, "ActionBook (empty = all)"
 %}
@@ -284,7 +283,7 @@ Example:
 {%= table(query("book/reports", {book: params.book, window: "today", sort: "-time", limit: 20})) %}
 {% } %}
 
-- Library pages (official, saved by VIRCA at start; save a copy under another @name to change one): daily_summary, book_report_digest (book, range, fields), flow_run_report (fw_exid), failures (range)."#;
+- Library pages (official, saved by VIRCA at start; save a copy under another name to change one): daily_summary, book_report_digest (book, range, fields), flow_run_report (fw_exid), failures (range)."#;
 
 const VGENT: &str = r#"VGENT (vgent) is the program on each host. It connects out to VSERV (gRPC, port 7800), runs the ActionBooks VSERV sends, answers inspections (inspect_host) and keeps the function files of its action group. It never opens a port; VSERV never connects in.
 

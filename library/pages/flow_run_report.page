@@ -1,6 +1,5 @@
 {%@
   // SPDX-License-Identifier: Apache-2.0
-  @name        = flow_run_report
   @title       = ActionFlow run report
   @description = One ActionFlow run in one document: outcome, steps, the ActionBook runs it started, its report() data and its log.
   @tags        = runs, flow

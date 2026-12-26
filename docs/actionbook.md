@@ -108,7 +108,7 @@ A book starts with one or more `/** ... */` blocks of `@key = value` tags.
 |---|---|
 | `@description` | Summary on the first line; following lines continue it until the next tag. |
 
-There is no `@name`: a book or flow is called by the name it is saved under (schedules, flows, handoff and incident rules use that name). A leftover `@name` only gives a warning.
+There is no `@name`: a book, flow or ActionPage is called by the name it is saved under (schedules, flows, handoff, incident rules and reports use that name). A leftover `@name` only gives the warning "@name is not used: the name is set when saving". To change an official page, save a copy under another name.
 | `@param` | One parameter per line: `name: type[ = default][, required][, min N][, max N][, "label"]`. Types: `string`, `number`, `bool`, `duration`, `host`, `hosts`, `enum(a\|b\|c)`. |
 | `@timeout` | Time limit for a run, in seconds. |
 | `@durable` | ActionFlow only: `true` makes a flow run survive a VSERV restart (see [Durable flows](how-it-works.md#durable-flows)). |

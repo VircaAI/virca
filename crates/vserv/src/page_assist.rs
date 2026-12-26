@@ -196,7 +196,7 @@ mod tests {
         assert!(u.contains("\"book/runs\"") && !u.contains("\"source\": \"incidents\""), "only readable sources");
         assert!(u.contains("<example_page name=\"failures\">"), "a library example");
         assert!(u.contains("{%@"), "the reference and examples carry the syntax");
-        let f = build_request(&op, &body("fix", "", "{%@\n@name = x\n%}\n{% bad %}", "line 4: unknown")).unwrap();
+        let f = build_request(&op, &body("fix", "", "{%@\n@title = x\n%}\n{% bad %}", "line 4: unknown")).unwrap();
         assert!(f.contains("<last_error>\nline 4: unknown\n</last_error>"));
         assert_eq!(pages(&s), before, "building a request writes no page");
     }
@@ -221,7 +221,7 @@ mod tests {
         let v = read_answer(&json!({"proposed": good, "notes": ["ok", 1]})).unwrap();
         assert_eq!(v["validation"]["ok"], json!(true), "{v}");
         assert_eq!(v["notes"], json!(["ok"]));
-        let bad = read_answer(&json!({"proposed": "{%@\n@name = x\n%}\n{% let = %}\n", "notes": []})).unwrap();
+        let bad = read_answer(&json!({"proposed": "{%@\n@title = x\n%}\n{% let = %}\n", "notes": []})).unwrap();
         assert_eq!(bad["validation"]["ok"], json!(false));
         assert!(!bad["validation"]["errors"].as_array().unwrap().is_empty());
         assert!(read_answer(&json!({"notes": []})).is_err());
