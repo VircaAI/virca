@@ -35,7 +35,7 @@ export function ReviewStateCell({ r }: { r?: ReviewState | null }) {
       return (
         <span className="text-xs" data-testid="review-state">
           <Badge tone="ok">reviewed</Badge> by <span className="font-mono">{r.by}</span>
-          {r.ai_approver ? " (AI approver)" : ""} {r.ms ? ago(r.ms) : ""}
+          {r.ai_approver ? " (token over MCP)" : ""} {r.ms ? ago(r.ms) : ""}
         </span>
       );
     case "rejected":
@@ -51,7 +51,7 @@ export function ReviewStateCell({ r }: { r?: ReviewState | null }) {
         <span className="text-xs" data-testid="review-state" title={r.reason || undefined}>
           {wrap(<Badge tone="warn">{r.state === "passed_on" ? "passed on" : "needs review"}</Badge>)} waiting for{" "}
           <span className="font-mono">{who}</span>
-          {r.ai_approver ? <> <Badge tone="accent">AI approver</Badge></> : null}
+          {r.assignees?.some((x) => x.startsWith("mcp:")) ? <span className="text-[var(--text-muted)]"> (a token reviews only when used over MCP)</span> : null}
           {r.since_ms ? ` · ${ago(r.since_ms)}` : ""}
         </span>
       );

@@ -62,7 +62,6 @@ describe("policy items editor", () => {
     expect(summary({ weekdays: ["sat", "sun"], host_tags: ["dev"], max_severity: "warning" })).toBe("Weekends · tags dev · up to warning");
     expect(summary({})).toBe("Always");
     expect(summary({ max_target_hosts: 10, allow_parallel_all: false })).toBe("at most 10 hosts · not parallel to all");
-    expect(summary({ request_kinds: ["review"], max_function_severity: "minor" })).toBe("reviews · functions up to minor");
     expect(summary({ weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["18:00-09:00"] })).toBe("Weekdays · 18:00-09:00");
     expect(asText(saved)).toContain("1. Weekend cleanups\n   When: Weekends · up to warning\n   Approve log cleanup.");
     const after = [{ ...saved[1], body: "Approve on dev and test." }, saved[0], { id: "c", title: "New", enabled: true, applies_when: {}, body: "x" }];
@@ -95,11 +94,6 @@ describe("policy items editor", () => {
     fireEvent.change(within(card).getByLabelText("Max function severity"), { target: { value: "minor" } });
     fireEvent.change(within(card).getByLabelText(/Max target hosts/), { target: { value: "10" } });
     fireEvent.change(within(card).getByLabelText("Parallel to many hosts"), { target: { value: "no" } });
-    // Runs only by default; Flow reviews opts the item in.
-    expect(within(card).getByRole("button", { name: "Run approvals" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("runs and reviews");
-    fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
     expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor · at most 10 hosts · not parallel to all");
     // × clears one condition.
     fireEvent.click(within(card).getByRole("button", { name: "Remove prod" }));

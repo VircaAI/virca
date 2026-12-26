@@ -109,7 +109,7 @@ export function normalizeDecisionItems(input: {
       kind: "flow_review",
       id: r.id,
       title: `Review ${r.name} v${r.version}`,
-      subtitle: `ActionFlow review · waiting for ${r.assignees.join(", ") || "-"}${aiApproverText(r.ai_approver) ? ` · ${aiApproverText(r.ai_approver)}` : ""}`,
+      subtitle: `ActionFlow review · waiting for ${r.assignees.join(", ") || "-"}${r.assignees.some((x) => x.startsWith("mcp:")) ? " · a token reviews only when used over MCP" : ""}`,
       status: r.status,
       severity: r.max_function_severity,
       requester: r.author,

@@ -11,7 +11,7 @@ import { ErrorNotice } from "../../components/ui/ErrorNotice";
 import { FieldError, Input, Label, Textarea } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { ago, when } from "../../lib/format";
-import { AiApproverLabel, type AiApproverState } from "./AiApproverLabel";
+import type { AiApproverState } from "./AiApproverLabel";
 import { RunBreakdownView, type Breakdown } from "./RunBreakdown";
 
 /** A pending flow review step (`GET /api/flow-reviews`). */
@@ -107,7 +107,12 @@ export function FlowReviewPane({ id, onMutated }: { id: string; onMutated: () =>
           </div>
         </CardHeader>
         <CardBody className="space-y-2 text-xs">
-          <AiApproverLabel ai={r.ai_approver} />
+          {r.assignees.some((x) => x.startsWith("mcp:")) && (
+            <p className="m-0 rounded border border-[var(--line-subtle)] bg-[var(--bg-subtle)] px-2 py-1" data-testid="flow-review-token-hint">
+              Assigned to a token ({r.assignees.filter((x) => x.startsWith("mcp:")).join(", ")}): it reviews only when someone
+              uses it over MCP. The AI approver decides run approvals only; otherwise the step timeout passes this on.
+            </p>
+          )}
           {r.status === "rejected" && <p className="m-0 text-[var(--danger-ink)]">Rejected by {r.decided_by}: {r.note}</p>}
           {r.status === "pending" && r.can_decide && (
             <div className="flex flex-wrap items-end gap-2">

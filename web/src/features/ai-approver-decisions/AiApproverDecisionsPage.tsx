@@ -24,7 +24,7 @@ export interface DecisionRow {
   item: string;
   severity: string;
   hosts: string;
-  kind?: "run" | "review";
+  kind?: "book" | "flow";
   decision: "approve" | "reject" | "defer" | "no_item";
   reason: string;
   policy_quote: string;
@@ -178,7 +178,7 @@ export function AiApproverDecisionsPage() {
             <div>
               <Label htmlFor="aad-kind">Kind</Label>
               <Select id="aad-kind" value={f.kind} onChange={(e) => set({ kind: e.target.value })}>
-                <option value="">Runs and reviews</option><option value="run">Run approvals</option><option value="review">Flow reviews</option>
+                <option value="">Books and flows</option><option value="book">Book</option><option value="flow">Flow</option>
               </Select>
             </div>
             <div>
@@ -229,11 +229,9 @@ export function AiApproverDecisionsPage() {
                         </td>
                         <td className="whitespace-nowrap text-xs">{when(r.decided_ms)}</td>
                         <td className="font-mono text-xs">{r.token}</td>
-                        <td><Badge tone={r.kind === "review" ? "info" : "neutral"}>{r.kind === "review" ? "review" : "run"}</Badge></td>
+                        <td><Badge tone={r.kind === "flow" ? "info" : "neutral"}>{r.kind === "flow" ? "Flow" : "Book"}</Badge></td>
                         <td className="text-xs">
-                          {r.kind === "review"
-                            ? <a className="font-mono text-[var(--accent)] hover:underline" href={`#flows/${encodeURIComponent(r.item.replace(/^flow:/, "").split(" ")[0])}`}>{r.approval_id.slice(0, 11)}</a>
-                            : <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>}
+                          <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>
                           <div>{r.item}</div>
                           <div className="text-[var(--text-muted)]">{r.requester}</div>
                         </td>

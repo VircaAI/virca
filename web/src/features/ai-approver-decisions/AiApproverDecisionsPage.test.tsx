@@ -42,9 +42,9 @@ describe("AI Approver Decisions log", () => {
     expect(screen.getByTestId("aad-item")).toHaveTextContent('[2] Log cleanup · v3"Approve log cleanup on web hosts."');
     expect(table).toHaveTextContent("run failed");
     expect(table).toHaveTextContent("incident #7 after");
-    expect(table).toHaveTextContent("run");
-    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "review" } });
-    await waitFor(() => expect(calls.at(-1)?.url).toContain("kind=review"));
+    expect(table).toHaveTextContent("Book");
+    fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "flow" } });
+    await waitFor(() => expect(calls.at(-1)?.url).toContain("kind=flow"));
     fireEvent.change(screen.getByLabelText("Decision"), { target: { value: "no_item" } });
     await waitFor(() => expect(calls.at(-1)?.url).toContain("decision=no_item"));
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "web-1" } });

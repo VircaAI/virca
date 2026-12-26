@@ -8,7 +8,7 @@ import { ToastProvider } from "../../components/ui/Toast";
 import { parseHash } from "../../router/hashRouter";
 import { ReviewStateCell } from "../automation/ReviewState";
 import { DecisionsInboxPage, normalizeDecisionItems, resolveDecisionDeepLink } from "./DecisionsInboxPage";
-import type { FlowReviewStep } from "./FlowReviewPane";
+import { FlowReviewPane, type FlowReviewStep } from "./FlowReviewPane";
 
 const ME: MeResponse = {
   username: "kim", role: "supervisor", roles: ["supervisor"], permissions: ["view", "flow.review", "run.approve"],
@@ -57,11 +57,11 @@ function mount(posts: { url: string; body: unknown }[]) {
 
 describe("flow reviews in the Decisions Inbox", () => {
   it("lists review steps with the flow, author, severity and who it waits for", () => {
-    const [item] = normalizeDecisionItems({ flowReviews: [{ ...STEP, ai_approver: { state: "queued", reason: "", token: "boss_ai" } }] });
+    const [item] = normalizeDecisionItems({ flowReviews: [{ ...STEP, assignees: ["mcp:boss_ai"] }] });
     expect(item.kind).toBe("flow_review");
     expect(item.title).toBe("Review fix_web v3");
-    expect(item.subtitle).toContain("waiting for kim");
-    expect(item.subtitle).toContain("AI approver boss_ai");
+    expect(item.subtitle).toContain("waiting for mcp:boss_ai");
+    expect(item.subtitle).toContain("a token reviews only when used over MCP");
     expect([item.severity, item.requester]).toEqual(["major", "mcp:ai_op"]);
     expect(resolveDecisionDeepLink(parseHash("#approvals/review/fr-1"))).toEqual({ kind: "flow_review", id: "fr-1" });
   });
@@ -88,7 +88,7 @@ describe("flow reviews in the Decisions Inbox", () => {
 
   it("shows each review state on the Workflows list", () => {
     render(<ReviewStateCell r={{ state: "needs_review", assignees: ["kim", "mcp:boss_ai"], ai_approver: "boss_ai", since_ms: Date.now() - 7_200_000, step: "fr-1" }} />);
-    expect(screen.getByTestId("review-state")).toHaveTextContent("needs review waiting for kim, mcp:boss_ai AI approver");
+    expect(screen.getByTestId("review-state")).toHaveTextContent("needs review waiting for kim, mcp:boss_ai (a token reviews only when used over MCP)");
     expect(screen.getByRole("link")).toHaveAttribute("href", "#approvals/review/fr-1");
     cleanup();
     render(<ReviewStateCell r={{ state: "rejected", by: "kim", reason: "x".repeat(80), step: "fr-2" }} />);
@@ -96,9 +96,16 @@ describe("flow reviews in the Decisions Inbox", () => {
     expect(screen.getByTestId("review-state")).toHaveTextContent("rejected by kim · " + "x".repeat(60) + "…");
     cleanup();
     render(<ReviewStateCell r={{ state: "reviewed", by: "mcp:boss_ai", ai_approver: true, ms: Date.now() }} />);
-    expect(screen.getByTestId("review-state")).toHaveTextContent("reviewed by mcp:boss_ai (AI approver)");
+    expect(screen.getByTestId("review-state")).toHaveTextContent("reviewed by mcp:boss_ai (token over MCP)");
     cleanup();
     render(<ReviewStateCell r={{ state: "passed_on", assignees: ["lee"], reason: "passed on: no review within 60 min", step: "fr-3" }} />);
     expect(screen.getByTestId("review-state")).toHaveTextContent("passed on waiting for lee");
+  });
+
+  it("says a step assigned to a token waits for someone to use it over MCP", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ...DETAIL, assignees: ["mcp:boss_ai"], can_decide: false }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><FlowReviewPane id="fr-1" onMutated={() => {}} /></ToastProvider></QueryClientProvider>);
+    expect(await screen.findByTestId("flow-review-token-hint")).toHaveTextContent("it reviews only when someone uses it over MCP");
   });
 });

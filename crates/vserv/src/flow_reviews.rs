@@ -4,8 +4,9 @@
 //! (`flow_not_reviewed`). When a valid version that is not reviewed yet is saved, a pending review
 //! step is opened with assignees from the approval line for the review decision (the author's upline
 //! that holds `flow.review` over the flow's severity, else the default approvers). The AI approver
-//! picks it up like a run step when one of its tokens is assigned; the step timeout passes a step on
-//! like anyone's, and a review by anyone closes it. People see their steps in the Decisions Inbox
+//! does not take review steps (it decides run approvals only): a step assigned to a token waits for
+//! someone to use that token over MCP, or for the step timeout to pass it on. A review by anyone
+//! closes it. People see their steps in the Decisions Inbox
 //! (approve = the same review as the flow screen; reject = close the step with a reason, the version
 //! stays unreviewed, and the author is told).
 
@@ -149,7 +150,6 @@ pub fn open(s: &State, name: &str) -> Option<String> {
         .ok()?;
     s.store.audit(&f.created_by, "flow_review.open", name, &format!("v{} -> {}", f.version, assignees.join(", ")), now);
     notify(s, &id);
-    crate::ai_approver::notice(s, &id);
     Some(id)
 }
 
@@ -179,7 +179,6 @@ pub fn pass_on(s: &State, id: &str, from: &str, reason: &str, actor: &str) -> Ve
     );
     s.store.audit(actor, "flow_review.escalate", &r.name, &format!("{from} -> {} ({reason})", to.join(", ")), now_ms());
     notify(s, id);
-    crate::ai_approver::notice(s, id);
     to
 }
 

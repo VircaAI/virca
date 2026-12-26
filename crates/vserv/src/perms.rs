@@ -228,7 +228,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-supervisor",
-        "For the AI approver: decides run and schedule approvals and flow reviews routed to it, within its ceiling and never its own. Function deploys and function requests stay with people. Administers nothing.",
+        "For the AI approver: decides run and schedule approvals routed to it as the AI approver, within its ceiling and never its own; can review flows when a person uses it over MCP. Function deploys and function requests stay with people. Administers nothing.",
         &["view", "flow.review", "run.approve"],
         Some(Severity::Major),
     ),

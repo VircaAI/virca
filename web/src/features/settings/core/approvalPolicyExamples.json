@@ -608,78 +608,6 @@
       ]
     },
     {
-      "id": "t35",
-      "theme": "Flow reviews",
-      "title": "Review: read-only flows on at most 10 hosts, batched",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "max_function_severity": "minor",
-        "max_target_hosts": 10,
-        "allow_parallel_all": false
-      },
-      "body": "Approve the review when every function is normal or minor, the fan-out reaches at most 10 hosts (as of now) and runs are not started on all hosts at once. More hosts, parallel to all, or an unknown host count: defer to a person.",
-      "use_when": "Small read-only or cleanup flows should not wait for a person.",
-      "facts": [
-        "breakdown.summary.max_function_severity",
-        "breakdown.fan_out.max_hosts",
-        "breakdown.fan_out.parallel",
-        "breakdown.fan_out.flags"
-      ]
-    },
-    {
-      "id": "t36",
-      "theme": "Flow reviews",
-      "title": "Review: restarts go to a person",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "uses_any_functions": [
-          "service_restart*",
-          "*_restart"
-        ]
-      },
-      "body": "Defer the review of any flow that calls a restart function (service_restart, nginx_restart): a person reviews it.",
-      "use_when": "Restart flows change running services.",
-      "facts": [
-        "breakdown.functions[].name"
-      ]
-    },
-    {
-      "id": "t37",
-      "theme": "Flow reviews",
-      "title": "Review: major functions defer",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "max_function_severity": "critical"
-      },
-      "body": "Defer the review when the breakdown's max_function_severity is major or critical.",
-      "use_when": "Put after the approve item, so higher-impact flows reach a person.",
-      "facts": [
-        "breakdown.summary.max_function_severity"
-      ]
-    },
-    {
-      "id": "t38",
-      "theme": "Flow reviews",
-      "title": "Review: unbounded hosts or loops \u2014 defer",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ]
-      },
-      "body": "Defer the review when breakdown.fan_out.flags contains unbounded_hosts (all hosts, or a host param with no value) or unbounded_loop, or when max_hosts is unknown: a person checks how far it can reach.",
-      "use_when": "Put before any approve item for reviews, so unbounded flows reach a person.",
-      "facts": [
-        "breakdown.fan_out.flags",
-        "breakdown.fan_out.max_hosts"
-      ]
-    },
-    {
       "id": "t39",
       "theme": "Maintenance windows",
       "title": "Run: more than 50 hosts \u2014 defer outside maintenance windows",
@@ -695,24 +623,6 @@
       "facts": [
         "breakdown.fan_out.max_hosts",
         "request_time.date"
-      ]
-    },
-    {
-      "id": "t40",
-      "theme": "Flow reviews",
-      "title": "Review: parallel to many hosts \u2014 person",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "allow_parallel_all": true,
-        "allow_unbounded": true
-      },
-      "body": "Defer the review when breakdown.fan_out.parallel is true and the flow starts runs on more than 10 hosts at once (parallel_all flag): a person checks the load.",
-      "use_when": "Catches parallel fan-out the other review items do not cover.",
-      "facts": [
-        "breakdown.fan_out.parallel",
-        "breakdown.fan_out.flags"
       ]
     }
   ],

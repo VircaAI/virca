@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS ai_approval (
   item_n       INTEGER NOT NULL DEFAULT 0, -- the item the AI cited
   item_title   TEXT NOT NULL DEFAULT '',
   hosts        TEXT NOT NULL DEFAULT '',   -- the target host names, comma separated (for the log's host filter)
-  kind         TEXT NOT NULL DEFAULT 'run' -- run | review (a flow review step, approval_id fr-...)
+  kind         TEXT NOT NULL DEFAULT 'book' -- book | flow (what the run approval is for)
 );
 CREATE INDEX IF NOT EXISTS ai_approval_state ON ai_approval(state, created_ms);
 ";
@@ -167,22 +167,6 @@ pub fn sweep(s: &State) -> usize {
             Some(_) => {}
         }
     }
-    for r in crate::flow_reviews::pending(s) {
-        if step_token(s, &r.assignees).is_none() {
-            continue;
-        }
-        match row(s, &r.id) {
-            Some((_, st, _)) if st == "queued" || st == "running" => {
-                enqueue(&r.id);
-                n += 1;
-            }
-            Some(_) => {}
-            None => {
-                notice(s, &r.id);
-                n += 1;
-            }
-        }
-    }
     n
 }
 
@@ -193,10 +177,6 @@ pub fn sweep(s: &State) -> usize {
 /// assignees are not changed. Its own request, a severity above its decide_max or a token that is not
 /// live go straight to the token's upline.
 pub fn notice(s: &State, id: &str) {
-    if id.starts_with("fr-") {
-        notice_review(s, id);
-        return;
-    }
     let Ok(Some(a)) = s.store.approval(id) else { return };
     if a.status != "pending" {
         return;
@@ -211,9 +191,9 @@ pub fn notice(s: &State, id: &str) {
         .collect::<Vec<_>>()
         .join(",");
     let _ = s.store.db.lock().unwrap().execute(
-        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item, hosts)
-         VALUES (?1,?2,'queued','',?3,?3,?4,?5,?6)",
-        params![id, token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version), hosts],
+        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item, hosts, kind)
+         VALUES (?1,?2,'queued','',?3,?3,?4,?5,?6,?7)",
+        params![id, token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version), hosts, a.kind],
     );
     if a.requester == me {
         escalate(s, id, "the requester is the AI approver itself");
@@ -228,47 +208,6 @@ pub fn notice(s: &State, id: &str) {
             &format!(
                 "{} is above the AI approver's decide_max ({})",
                 a.severity,
-                p.decide_max.map(|m| m.as_str().to_string()).unwrap_or_else(|| "none".into())
-            ),
-        ),
-        Some(_) => enqueue(id),
-    }
-}
-
-/// A flow review step became current or was passed on: when it names a switched-on AI approver token,
-/// take it up. Its own flow, a token that is not live or a flow above its decide_max go straight on.
-fn notice_review(s: &State, id: &str) {
-    let Some(r) = crate::flow_reviews::find(s, id) else { return };
-    if r.status != "pending" {
-        return;
-    }
-    let Some(token) = step_token(s, &r.assignees) else { return };
-    let me = format!("mcp:{token}");
-    let bd = crate::flow_reviews::breakdown(s, &r);
-    let hosts = bd["hosts"]
-        .as_array()
-        .map(|h| h.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(","))
-        .unwrap_or_default();
-    let now = now_ms();
-    let _ = s.store.db.lock().unwrap().execute(
-        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item, hosts, kind)
-         VALUES (?1,?2,'queued','',?3,?3,?4,?5,?6,'review')",
-        params![id, token, now, r.author, format!("flow:{} v{}", r.name, r.version), hosts],
-    );
-    if r.author == me {
-        escalate(s, id, "the flow was written by the AI approver itself");
-        return;
-    }
-    let sev = actionbook::Severity::parse(bd["summary"]["max_function_severity"].as_str().unwrap_or("normal"))
-        .unwrap_or_default();
-    match token_perms(s, &token) {
-        None => escalate(s, id, &format!("the AI approver token {token} is not live or no longer has the {ROLE} role")),
-        Some(p) if !p.may_decide("flow.review", sev) => escalate(
-            s,
-            id,
-            &format!(
-                "the flow uses {} functions, above the AI approver's decide_max ({})",
-                sev.as_str(),
                 p.decide_max.map(|m| m.as_str().to_string()).unwrap_or_else(|| "none".into())
             ),
         ),
@@ -342,10 +281,6 @@ pub fn escalate(s: &State, id: &str, reason: &str) {
     }
     set_state(s, id, "escalated", reason);
     let me = format!("mcp:{token}");
-    if id.starts_with("fr-") {
-        crate::flow_reviews::pass_on(s, id, &me, &format!("escalated by AI approver: {reason}"), &actor(&token));
-        return;
-    }
     let passed = crate::approvers::pass_on(
         s,
         id,
@@ -425,9 +360,6 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
     let Some((token, state, _)) = row(s, id) else { return Ok(()) };
     if state != "queued" {
         return Ok(());
-    }
-    if id.starts_with("fr-") {
-        return handle_review(s, id, &token).await;
     }
     let a = match s.store.approval(id) {
         Ok(Some(a)) => a,
@@ -531,180 +463,6 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The facts for a flow review: the flow version, its diff against the last reviewed version, the
-/// breakdown, the author, and the deploy and review state of what it references.
-fn review_facts(s: &State, r: &crate::flow_reviews::ReviewRequest, f: &crate::repo::Book) -> (Value, Vec<String>) {
-    use chrono::{Datelike, Timelike};
-    let now = chrono::Local::now();
-    let bd = crate::flow_reviews::breakdown(s, r);
-    let versions = s.store.book_versions("flow", &r.name).unwrap_or_default();
-    let last = versions
-        .iter()
-        .filter(|v| v.version < r.version)
-        .find(|v| s.store.flow_review(&r.name, &v.sha256).ok().flatten().is_some());
-    let diff = match last {
-        Some(l) => {
-            let old: Vec<&str> = l.content.lines().collect();
-            let new: Vec<&str> = f.content.lines().collect();
-            let removed: Vec<String> = old.iter().filter(|x| !new.contains(x)).map(|x| format!("- {x}")).collect();
-            let added: Vec<String> = new.iter().filter(|x| !old.contains(x)).map(|x| format!("+ {x}")).collect();
-            json!({"last_reviewed_version": l.version, "removed": removed, "added": added})
-        }
-        None => json!({"last_reviewed_version": Value::Null, "note": "no earlier reviewed version"}),
-    };
-    let cat = crate::content::approved_catalog(s).unwrap_or_default();
-    let deployed = crate::content::deployed_names(s).unwrap_or_default();
-    let mut books = vec![];
-    for b in actionbook::parse(&f.content).map(|sc| sc.book_refs()).unwrap_or_default() {
-        let bk = s.store.book("book", &b, None).ok().flatten();
-        let imports =
-            bk.as_ref().and_then(|x| actionbook::parse(&x.content).ok()).map(|sc| sc.imports()).unwrap_or_default();
-        books.push(json!({"name": b, "exists": bk.is_some(), "version": bk.as_ref().map(|x| x.version), "valid": bk.as_ref().map(|x| x.valid),
-                          "imports_deployed": imports.iter().all(|i| deployed.contains(i))}));
-    }
-    let functions: Vec<Value> = bd["functions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|fun| {
-            let name = fun["name"].as_str().unwrap_or("");
-            json!({"name": name, "severity": fun["severity"], "approved": cat.get(name).is_some()})
-        })
-        .collect();
-    let (kind, name) = match r.author.strip_prefix("mcp:") {
-        Some(t) => ("token", t.to_string()),
-        None => ("person", r.author.clone()),
-    };
-    let role = if kind == "token" {
-        s.store.mcp_tokens().ok().and_then(|v| v.into_iter().find(|t| t.name == name)).map(|t| t.role)
-    } else {
-        s.store.user(&name).ok().flatten().map(|u| u.role)
-    }
-    .unwrap_or_default();
-    let weekday = now.weekday();
-    let targets: Vec<Value> = bd["hosts"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|h| {
-            let host = h.as_str().and_then(|x| crate::exec::resolve_host(s, x).ok().flatten());
-            json!({"hostname": h, "group": host.as_ref().map(|x| x.action_group.clone()).unwrap_or_default(),
-               "tags": host.as_ref().map(|x| x.tags.clone()).unwrap_or_default(),
-               "state": host.as_ref().map(|x| x.state.clone()).unwrap_or_default()})
-        })
-        .collect();
-    let data = json!({
-        "request_kind": "review",
-        "request": {"kind": "review", "name": r.name, "version": r.version, "severity": bd["summary"]["max_function_severity"],
-                    "requester": r.author},
-        "request_time": {"local": now.format("%Y-%m-%d %H:%M").to_string(), "date": now.format("%Y-%m-%d").to_string(),
-                         "weekday": weekday.to_string(), "local_hour": now.hour(),
-                         "weekend": matches!(weekday, chrono::Weekday::Sat | chrono::Weekday::Sun), "timezone": timezone_name(&now)},
-        "requester": {"name": name, "kind": kind, "role": role},
-        "item": {"kind": "flow", "name": r.name, "version_requested": r.version, "version_current": f.version,
-                 "sha256": f.sha256, "content": f.content.chars().take(4_000).collect::<String>()},
-        "diff": diff,
-        "breakdown": bd,
-        "references": {"books": books, "functions": functions},
-        "targets": targets,
-    });
-    let checks = ["request_kind", "item_version_sha", "diff", "breakdown", "references", "requester", "request_time"];
-    (data, checks.iter().map(|c| c.to_string()).collect())
-}
-
-/// Decides one flow review step: the same checks as a person (never one's own flow, the flow valid,
-/// its functions within decide_max), the token's review items, then `review_flow` like a person.
-async fn handle_review(s: &Arc<State>, id: &str, token: &str) -> Result<(), String> {
-    let Some(r) = crate::flow_reviews::find(s, id) else { return Ok(()) };
-    if r.status != "pending" {
-        set_state(s, id, "escalated", &format!("already {}", r.status));
-        return Ok(());
-    }
-    if !is_on(s, token) {
-        escalate(s, id, &format!("the AI approver {token} was turned off"));
-        return Ok(());
-    }
-    if !claim(s, id) {
-        return Ok(());
-    }
-    let Some(p) = principal(s, token) else {
-        escalate(s, id, &format!("the AI approver token {token} is not live or no longer has the {ROLE} role"));
-        return Ok(());
-    };
-    let Some(f) = s.store.book("flow", &r.name, None).ok().flatten() else {
-        escalate(s, id, "the flow no longer exists");
-        return Ok(());
-    };
-    if f.sha256 != r.sha256 {
-        escalate(s, id, "the flow changed after the review step opened");
-        return Ok(());
-    }
-    if p.check_not_self(&f.created_by).is_err() || f.created_by == format!("mcp:{token}") {
-        escalate(s, id, "the flow was written by the AI approver itself");
-        return Ok(());
-    }
-    if !f.valid {
-        escalate(s, id, &format!("the flow is invalid: {}", f.last_error));
-        return Ok(());
-    }
-    let (data, checks) = review_facts(s, &r, &f);
-    if let Some(e) = data["breakdown"]["errors"].as_array().and_then(|v| v.first()).and_then(Value::as_str) {
-        escalate(s, id, &format!("the flow cannot be broken down: {e}"));
-        return Ok(());
-    }
-    let sev = actionbook::Severity::parse(data["request"]["severity"].as_str().unwrap_or("normal")).unwrap_or_default();
-    if !p.perms.may_decide("flow.review", sev) {
-        escalate(s, id, &format!("the flow uses {} functions, above the AI approver's decide_max", sev.as_str()));
-        return Ok(());
-    }
-    let (policy, version) = policy_of(s, token);
-    let eval = crate::ai_policy::evaluate(&policy, &data);
-    record_matched(s, id, &eval, version);
-    let items = crate::ai_policy::applying(&policy, &eval);
-    if items.is_empty() {
-        let _ = s.store.db.lock().unwrap().execute(
-            "UPDATE ai_approval SET decision='no_item', decided_ms=?2 WHERE approval_id=?1",
-            params![id, now_ms()],
-        );
-        escalate(s, id, "no policy item applies");
-        return Ok(());
-    }
-    let (answer, given) = match ask(s, token, id, &data, checks, &items, version).await {
-        Ok(v) => v,
-        Err(e) => {
-            escalate(s, id, &short(&e));
-            return Err(e);
-        }
-    };
-    let cited = items.iter().find(|(n, _)| *n as i64 == answer.item).map(|(_, it)| it.title.clone());
-    record_answer(s, id, &answer, &given, cited.as_deref().unwrap_or(""));
-    let reason = short(answer.reason.trim());
-    let reason = if reason.is_empty() { "no reason given".to_string() } else { reason };
-    match answer.decision.as_str() {
-        "approve" if cited.is_some() => match crate::api_ops::review_flow(s, &p, &r.name, &r.sha256, &reason) {
-            Ok(_) => {
-                set_state(s, id, "approved", &reason);
-                s.store.audit(
-                    &actor(token),
-                    "approval.ai.reviewed",
-                    &r.name,
-                    &format!("v{} {reason} (trace: pilot/#traces?ref={id})", r.version),
-                    now_ms(),
-                );
-            }
-            Err(e) => escalate(s, id, &format!("the review failed: {}", e.1)),
-        },
-        "approve" | "reject" if cited.is_none() => {
-            escalate(s, id, &format!("the AI cited item {}, which does not apply to this request", answer.item))
-        }
-        "reject" => escalate(s, id, &format!("the AI rejected the review: {reason}")),
-        _ => escalate(s, id, &format!("the AI deferred: {reason}")),
-    }
-    Ok(())
-}
-
 fn short(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     one.chars().take(400).collect()
@@ -793,7 +551,6 @@ fn facts_at(s: &State, a: &crate::repo::Approval, now: chrono::DateTime<chrono::
     .unwrap_or_default();
     let weekday = now.weekday();
     let data = json!({
-        "request_kind": "run",
         "request": {"id": a.id, "kind": a.kind, "name": a.name, "version": a.version, "severity": a.severity,
                     "params": a.params, "purpose": a.purpose, "requester": a.requester, "via": a.via},
         "request_time": {"local": now.format("%Y-%m-%d %H:%M").to_string(), "date": now.format("%Y-%m-%d").to_string(),
@@ -826,7 +583,6 @@ fn facts_at(s: &State, a: &crate::repo::Approval, now: chrono::DateTime<chrono::
 /// Every fact the AI is given, as paths into the facts (`[]` marks a list). Policy examples may only
 /// rely on these (a test checks the AI approver page's examples, web/src/features/settings/core/approvalPolicyExamples.json, against them).
 pub const FACT_KEYS: &[&str] = &[
-    "request_kind",
     "request.severity",
     "request.params",
     "request.purpose",
@@ -872,17 +628,9 @@ pub const FACT_KEYS: &[&str] = &[
 
 /// The run's system prompt: base + approve_work + site_policy + the approval policy (the
 /// `task:approve_work` overlay), composed like every work prompt; and that policy's version.
-fn system_prompt(s: &State, items: &[(usize, &crate::ai_policy::Item)], review: bool) -> (String, String) {
+fn system_prompt(s: &State, items: &[(usize, &crate::ai_policy::Item)]) -> (String, String) {
     let r = crate::ai::prompt_store::compose_with_task_scope(s, crate::ai::prompt_store::APPROVE_WORK, None);
-    let mut sys = format!("{}\n\n{}", r.system, crate::ai_policy::render_for_ai(items));
-    if review {
-        sys.push_str(
-            "\n\n<request_kind>This request is an ActionFlow review, not a run: approve means this flow version is \
-             reviewed and may run (each run still needs its own approval above the approval-free level); reject or defer \
-             passes the review to a person. Judge the flow by its breakdown, its diff against the last reviewed version and \
-             the state of what it references.</request_kind>",
-        );
-    }
+    let sys = format!("{}\n\n{}", r.system, crate::ai_policy::render_for_ai(items));
     let sha = {
         use sha2::Digest;
         hex::encode(sha2::Sha256::digest(sys.as_bytes()))
@@ -900,7 +648,7 @@ async fn ask(
     items: &[(usize, &crate::ai_policy::Item)],
     policy_version: i64,
 ) -> Result<(Answer, Given), String> {
-    let (system, prompt_sha) = system_prompt(s, items, data["request_kind"].as_str() == Some("review"));
+    let (system, prompt_sha) = system_prompt(s, items);
     let user =
         format!("<request untrusted=\"true\">\n{}\n</request>", serde_json::to_string_pretty(data).unwrap_or_default());
     let given = Given { policy_version, prompt_sha, checks };
@@ -1066,7 +814,7 @@ pub struct HistoryQuery {
     pub host: String,
     /// "1": an operator flagged it (wrong or right).
     pub flagged: String,
-    /// `run` | `review` ("": both).
+    /// `book` | `flow` ("": both).
     pub kind: String,
     pub offset: i64,
     pub limit: i64,
@@ -1134,8 +882,7 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
         "SELECT approval_id, requester, item, decision, reason, policy_quote, policy_version, prompt_sha, trace_ref, checks,
                 decided_ms, run_id, run_status, incident_after, human_decision, human_by, flag, flag_note, flag_by, state, token,
                 item_n, item_title, matched, hosts,
-                COALESCE((SELECT severity FROM approval WHERE approval.id = ai_approval.approval_id),
-                         (SELECT severity FROM flow_review_request f WHERE f.id = ai_approval.approval_id)), kind
+                (SELECT severity FROM approval WHERE approval.id = ai_approval.approval_id), kind
          FROM ai_approval WHERE {w} ORDER BY decided_ms DESC LIMIT ?{} OFFSET ?{}",
         n + 1,
         n + 2
@@ -2331,95 +2078,30 @@ mod tests {
     const FLOW: &str = "ACTION \"f\" {\n  STEP \"a\" { book_run(\"h\", \"fix_disk\", {}); ok(\"\"); }\n}\n";
 
     #[tokio::test]
-    async fn flow_reviews_reach_the_token_by_the_line_and_it_reviews_like_a_person_within_its_limits() {
+    async fn a_review_step_assigned_to_a_token_is_left_to_people_and_the_timeout() {
         let _g = SERIAL.lock().await;
         let s = setup();
-        // ops_ai's reviews go to its upline, the AI approver token.
+        // ops_ai's reviews go to the switched-on AI approver token by the line.
         s.store.set_approvers("mcp:ops_ai", &["mcp:boss_ai".to_string()], "boss", 1).unwrap();
-        add_flow(&s, "f_rev", "mcp:ops_ai", FLOW);
-        let id = crate::flow_reviews::open(&s, "f_rev").expect("a review step");
+        set_policy(&s, "boss_ai", json!([{"id": "all", "title": "Everything", "body": "Approve."}]));
+        add_flow(&s, "f_tok", "mcp:ops_ai", FLOW);
+        let id = crate::flow_reviews::open(&s, "f_tok").unwrap();
+        assert_eq!(crate::flow_reviews::find(&s, &id).unwrap().assignees, vec!["mcp:boss_ai".to_string()]);
+        // The AI approver takes up run approvals only: no row, no queue, nothing in the sweep.
+        notice(&s, &id);
+        assert_eq!(label(&s, &id), Value::Null);
+        assert_eq!(sweep(&s), 0);
+        // The step timeout passes it on like anyone's.
+        s.store.db.lock().unwrap().execute("UPDATE flow_review_request SET assigned_ms=1 WHERE id=?1", [&id]).unwrap();
+        assert_eq!(crate::flow_reviews::sweep_timeouts(&s, now_ms()), 1);
         let r = crate::flow_reviews::find(&s, &id).unwrap();
-        assert_eq!(r.assignees, vec!["mcp:boss_ai".to_string()]);
-        assert_eq!(label(&s, &id)["token"], "boss_ai");
-        // Items without request_kinds apply to runs only: the review passes on, no AI call.
-        *LAST.lock().unwrap() = None;
-        handle(&s, &id).await.unwrap();
-        assert_eq!(state(&s, &id), ("escalated".into(), "no policy item applies".into()));
-        assert!(LAST.lock().unwrap().is_none());
-        assert_eq!(
-            crate::flow_reviews::find(&s, &id).unwrap().assignees,
-            vec!["kim".to_string()],
-            "passed to the upline"
-        );
-        // An item opted in to reviews: approve goes through review_flow, audited as the token.
-        set_policy(
-            &s,
-            "boss_ai",
-            json!([
-            {"id": "rv", "title": "Review read-only flows", "applies_when": {"request_kinds": ["review"], "max_function_severity": "minor"}, "body": "Approve flows whose functions are normal or minor."},
-            {"id": "rest", "title": "Runs", "body": "Defer."}]),
-        );
-        add_flow(&s, "f_rev", "mcp:ops_ai", &format!("{FLOW}// v2\n"));
-        let id2 = crate::flow_reviews::open(&s, "f_rev").unwrap();
-        assert_eq!(crate::flow_reviews::find(&s, &id).unwrap().status, "superseded");
-        fake(Ok(("approve", "only normal functions | Approve flows whose functions are normal or minor. | 1")));
-        handle(&s, &id2).await.unwrap();
-        *FAKE.lock().unwrap() = None;
-        assert!(last_system().contains("This request is an ActionFlow review"));
-        let f = s.store.book("flow", "f_rev", None).unwrap().unwrap();
-        assert_eq!(s.store.flow_review("f_rev", &f.sha256).unwrap().unwrap().review_by, "mcp:boss_ai");
-        assert_eq!(crate::flow_reviews::find(&s, &id2).unwrap().status, "reviewed");
-        assert_eq!(state(&s, &id2).0, "approved");
-        let audit = s.store.audit_recent(30).unwrap();
-        assert!(audit.iter().any(|e| e.action == "flow.review" && e.actor == "mcp:boss_ai"));
-        assert!(audit.iter().any(|e| e.action == "approval.ai.reviewed" && e.actor == "mcp:boss_ai (ai approver)"));
-        let h = history(&s, &admin(&s), &HistoryQuery { kind: "review".into(), ..Default::default() }).unwrap();
-        assert_eq!(h["total"], 2);
-        assert_eq!(h["rows"][0]["kind"], "review");
-        // Never its own flow.
-        add_flow(&s, "f_own", "mcp:boss_ai", FLOW);
-        let own = crate::flow_reviews::open(&s, "f_own").unwrap();
-        s.store
-            .db
-            .lock()
-            .unwrap()
-            .execute("UPDATE flow_review_request SET assignees='[\"mcp:boss_ai\"]' WHERE id=?1", [&own])
-            .unwrap();
-        notice(&s, &own);
-        assert!(state(&s, &own).1.contains("written by the AI approver itself"), "{:?}", state(&s, &own));
-        // Functions above its decide_max (major): passes on before the AI.
-        let yaml = "wipe:\n  description: \"Wipe\"\n  type: shell\n  severity: critical\n  command: echo wipe\n  parser: raw\n  returns: string\n";
-        let v = crate::content::save_function_file(&s, "crit", "linux", yaml, "v1", "boss").unwrap().version;
-        s.store.set_function_state("crit", "linux", v, &["draft"], "approved", "boss", "", 0).unwrap();
-        add_book(&s, "wipe_all", "import crit;\nACTION \"w\" {\n  STEP \"a\" { wipe(); ok(\"\"); }\n}\n");
-        add_flow(
-            &s,
-            "f_crit",
-            "mcp:ops_ai",
-            "ACTION \"c\" {\n  STEP \"a\" { book_run(\"h\", \"wipe_all\", {}); ok(\"\"); }\n}\n",
-        );
-        let hi = crate::flow_reviews::open(&s, "f_crit").unwrap();
-        assert_eq!(
-            crate::flow_reviews::find(&s, &hi).unwrap().assignees,
-            vec!["kim".to_string()],
-            "the line skips a token that cannot cover it"
-        );
-        // Even when a step names it anyway, the hard check passes it on.
-        s.store
-            .db
-            .lock()
-            .unwrap()
-            .execute("UPDATE flow_review_request SET assignees='[\"mcp:boss_ai\"]' WHERE id=?1", [&hi])
-            .unwrap();
-        notice(&s, &hi);
-        assert!(
-            state(&s, &hi).1.contains("critical functions, above the AI approver's decide_max"),
-            "{:?}",
-            state(&s, &hi)
-        );
-        // The review breakdown is served for the review step too.
-        let b = crate::breakdown::get(&s, &admin(&s), &hi).unwrap();
-        assert_eq!(b["summary"]["max_function_severity"], "critical");
+        assert_eq!((r.status.as_str(), r.assignees.clone()), ("pending", vec!["kim".to_string()]));
+        // Used over MCP by a person, the token can still review it by hand.
+        let tok = Principal::for_test(&s, "mcp:boss_ai", "ai-supervisor", true);
+        let f = s.store.book("flow", "f_tok", None).unwrap().unwrap();
+        assert!(tok.has("flow.review"));
+        crate::api_ops::review_flow(&s, &tok, "f_tok", &f.sha256, "by hand").unwrap();
+        assert!(s.store.flow_review("f_tok", &f.sha256).unwrap().is_some());
     }
 
     #[tokio::test]
