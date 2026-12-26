@@ -103,7 +103,7 @@ export function StarterAccountsCard() {
             <CardTitle>Starter accounts</CardTitle>
             <p className="mt-1 m-0 text-xs text-[var(--text-muted)]">
               Create the default people and AI tokens in one step. Untick any you do not want. The approval line becomes operman → superman →
-              admin, and aisuperman is listed as an AI approver, switched off. What each role may do:{" "}
+              admin, and ai_superman is listed as an AI approver, switched off. What each role may do:{" "}
               <a className="text-[var(--accent)] hover:underline" href="#roles">Roles and permissions</a>.
             </p>
           </div>

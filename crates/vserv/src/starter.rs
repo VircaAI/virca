@@ -23,9 +23,9 @@ use virca_proto::now_ms;
 pub const ACCOUNTS: [(&str, &str, bool); 5] = [
     ("superman", "supervisor", true),
     ("operman", "operator", true),
-    ("aisuperman", "ai-supervisor", false),
-    ("aioperman", "ai-operator", false),
-    ("aisetman", "ai-setup", false),
+    ("ai_superman", "ai-supervisor", false),
+    ("ai_operman", "ai-operator", false),
+    ("ai_setman", "ai-setup", false),
 ];
 
 /// The upper approver each starter person gets: operman -> superman -> admin.
@@ -157,9 +157,9 @@ mod tests {
         assert_eq!(s.store.user("operman").unwrap().unwrap().role, "operator");
         assert_eq!(s.store.approvers_of("operman").unwrap(), vec!["superman"]);
         assert_eq!(s.store.approvers_of("superman").unwrap(), vec!["admin"]);
-        // aisuperman is listed as an AI approver, switched off.
-        assert_eq!(s.store.setting(&crate::ai_approver::on_key("aisuperman")).unwrap().as_deref(), Some("false"));
-        assert!(!crate::ai_approver::is_on(&s, "aisuperman"));
+        // ai_superman is listed as an AI approver, switched off.
+        assert_eq!(s.store.setting(&crate::ai_approver::on_key("ai_superman")).unwrap().as_deref(), Some("false"));
+        assert!(!crate::ai_approver::is_on(&s, "ai_superman"));
         // Again: everything exists, nothing is created.
         let again = create(&s, &admin, &body(&all, "Starter-pass-1234")).unwrap();
         assert_eq!((again["created"].as_array().unwrap().len(), again["skipped"].as_array().unwrap().len()), (0, 5));
@@ -174,12 +174,12 @@ mod tests {
         s.store.create_user("lee", "x", "supervisor", 0).unwrap();
         let admin = Principal::for_test(&s, "admin", "admin", false);
         let lee = Principal::for_test(&s, "lee", "supervisor", false);
-        assert!(view(&s, &lee).is_err() && create(&s, &lee, &body(&["aioperman"], "")).is_err());
-        assert!(create(&s, &admin, &body(&["superman", "aioperman"], "")).is_err(), "a person needs a password");
+        assert!(view(&s, &lee).is_err() && create(&s, &lee, &body(&["ai_operman"], "")).is_err());
+        assert!(create(&s, &admin, &body(&["superman", "ai_operman"], "")).is_err(), "a person needs a password");
         assert!(s.store.mcp_tokens().unwrap().is_empty(), "a refused request creates nothing");
         assert!(create(&s, &admin, &body(&["nobody"], "")).is_err());
-        let r = create(&s, &admin, &body(&["aioperman"], "")).unwrap();
-        assert_eq!(r["created"], json!(["aioperman"]));
+        let r = create(&s, &admin, &body(&["ai_operman"], "")).unwrap();
+        assert_eq!(r["created"], json!(["ai_operman"]));
         assert!(s.store.user("superman").unwrap().is_none());
     }
 }

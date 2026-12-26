@@ -14,16 +14,16 @@ afterEach(() => {
 const ACCOUNTS = [
   { name: "superman", role: "supervisor", kind: "person", exists: false },
   { name: "operman", role: "operator", kind: "person", exists: false },
-  { name: "aisuperman", role: "ai-supervisor", kind: "token", exists: false },
-  { name: "aioperman", role: "ai-operator", kind: "token", exists: true },
-  { name: "aisetman", role: "ai-setup", kind: "token", exists: false },
+  { name: "ai_superman", role: "ai-supervisor", kind: "token", exists: false },
+  { name: "ai_operman", role: "ai-operator", kind: "token", exists: true },
+  { name: "ai_setman", role: "ai-setup", kind: "token", exists: false },
 ];
 
 function mount(posts: unknown[]) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
     if (init?.method === "POST") {
       posts.push(JSON.parse(String(init.body)));
-      return Response.json({ created: ["superman", "operman", "aisetman"], skipped: [], line: [], tokens: [{ name: "aisetman", token: "vmcp_abc" }] });
+      return Response.json({ created: ["superman", "operman", "ai_setman"], skipped: [], line: [], tokens: [{ name: "ai_setman", token: "vmcp_abc" }] });
     }
     return Response.json({ accounts: ACCOUNTS });
   });
@@ -41,20 +41,20 @@ describe("starter accounts", () => {
     const posts: unknown[] = [];
     mount(posts);
     expect(await screen.findByText("Starter accounts")).toBeInTheDocument();
-    expect(screen.queryByText("aioperman")).toBeNull();
+    expect(screen.queryByText("ai_operman")).toBeNull();
     expect(screen.getByRole("link", { name: "Roles and permissions" })).toHaveAttribute("href", "#roles");
     const create = screen.getByRole("button", { name: "Create 4" });
     expect(create).toBeDisabled();
-    // Skip aisuperman; one password for both people.
-    fireEvent.click(screen.getByRole("checkbox", { name: /aisuperman/ }));
+    // Skip ai_superman; one password for both people.
+    fireEvent.click(screen.getByRole("checkbox", { name: /ai_superman/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Use the same password for both" }));
     fireEvent.change(screen.getByLabelText("Password for superman"), { target: { value: "1qaz2wsx" } });
     const go = screen.getByRole("button", { name: "Create 3" });
     expect(go).toBeEnabled();
     fireEvent.click(go);
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toEqual({ names: ["superman", "operman", "aisetman"], passwords: { superman: "1qaz2wsx", operman: "1qaz2wsx" } });
+    expect(posts[0]).toEqual({ names: ["superman", "operman", "ai_setman"], passwords: { superman: "1qaz2wsx", operman: "1qaz2wsx" } });
     expect(await screen.findByTestId("starter-tokens")).toHaveTextContent("vmcp_abc");
-    expect(screen.getByRole("button", { name: "Copy aisetman token" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy ai_setman token" })).toBeInTheDocument();
   });
 });
