@@ -20,6 +20,7 @@ import {
 } from "./FunctionDetailPage";
 import { DeployStatus, GroupChip, statusText, type GroupStatus } from "./FunctionGroups";
 import { GroupBulkActions } from "./GroupBulkActions";
+import { GroupSync } from "./GroupSync";
 
 interface FunctionsListResponse {
   files: (FunctionFileRecord & { groups?: GroupStatus[] })[];
@@ -187,6 +188,8 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
               {filtered.length} of {totalFiles} file{totalFiles === 1 ? "" : "s"}
             </span>
           </div>
+
+          {selected && <GroupSync me={me} group={group} />}
 
           {filtered.length === 0 ? (
             <EmptyState

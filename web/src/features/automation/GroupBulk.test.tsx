@@ -39,6 +39,7 @@ function mount(posts: { url: string; body: Record<string, unknown> }[]) {
       if (url.includes("/api/deploy-requests") && body.name === "cron") return Response.json({ error: "no such function file version" }, { status: 404 });
       return Response.json({ id: "dr-new" });
     }
+    if (url.endsWith("/sync")) return Response.json({ group: "mac", total: 0, in_sync: 0, syncing: 0, failed: 0, offline: 0, hosts: [] });
     if (url.includes("/api/groups")) return Response.json({ groups: [{ name: "mac", os: "darwin" }] });
     return Response.json({ files: FILES });
   });

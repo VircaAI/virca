@@ -28,6 +28,7 @@ afterEach(() => {
 function mount() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
+    if (url.endsWith("/sync")) return Response.json({ group: "mac", total: 0, in_sync: 0, syncing: 0, failed: 0, offline: 0, hosts: [] });
     if (url.includes("/api/groups")) return Response.json({ groups: [{ name: "mac", os: "darwin" }, { name: "mac-lab", os: "darwin" }, { name: "web", os: "linux" }] });
     return Response.json({ files });
   });
