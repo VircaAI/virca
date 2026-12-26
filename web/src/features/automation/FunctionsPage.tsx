@@ -215,6 +215,8 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                     <th>File</th>
                     <th>Latest</th>
                     <th>File state</th>
+                    <th>Severity</th>
+                    <th>Functions</th>
                     <th>
                       In {group} ({selected.os})
                     </th>
@@ -239,6 +241,10 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                         <td>
                           <StatePill state={f.state} />
                         </td>
+                        <td>
+                          <SeverityPill severity={f.severity} />
+                        </td>
+                        <td>{Array.isArray(f.functions) ? f.functions.length : 0}</td>
                         <td className="text-xs">
                           {g ? <GroupChip g={g} /> : "—"}
                           {g?.deployed && g.status !== "deployed" && <span className="ml-1 text-[var(--ink-3)]">v{g.deployed.version} deployed</span>}

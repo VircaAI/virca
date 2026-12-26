@@ -17,7 +17,7 @@ const groups = [
   { action_group: "mac", status: "deployed", deployed: { version: 1, by: "boss", ms: 1 }, pending: null, rejected: null },
   { action_group: "mac-lab", status: "rejected", deployed: null, pending: null, rejected: { id: "d1", version: 1, by: "boss", ms: 2, note: "not on lab Macs" } },
 ];
-const files = [{ name: "disk", os: "darwin", version: 2, severity: "normal", state: "approved", created_by: "op", created_ms: 1, functions: [], groups }];
+const files = [{ name: "disk", os: "darwin", version: 2, severity: "normal", state: "approved", created_by: "op", created_ms: 1, functions: [{ name: "a" }, { name: "b" }, { name: "c" }], groups }];
 
 afterEach(() => {
   cleanup();
@@ -56,6 +56,11 @@ describe("Host Functions per action group", () => {
     // A group fixes the OS: no OS filter or OS column, the OS shown once.
     expect(screen.queryByLabelText("Filter by OS")).toBeNull();
     expect(screen.getByTestId("group-os")).toHaveTextContent("darwin");
+    const view0 = await screen.findByTestId("functions-group-view");
+    expect(within(view0).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+      "File", "Latest", "File state", "Severity", "Functions", "In mac (darwin)", "Last rejection", "Actions",
+    ]);
+    expect(within(view0).getByRole("cell", { name: "3" })).toBeInTheDocument();
     const view = await screen.findByTestId("functions-group-view");
     expect(within(view).getByText("newer version available (v2)")).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: /Request deploy/ })).toBeInTheDocument();
