@@ -1800,6 +1800,8 @@ mod tests {
         assert_eq!(state.store.perms_of("runner").run_max, None, "'' = cannot run");
 
         // AI tools: separate operator and supervisor tokens.
+        let (st, _) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"no_role","role":""}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "a token needs at least one role");
         let (_, op) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_op","role":"operator"}))).await;
         let (_, sup) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_sup","role":"supervisor"}))).await;
         let (op, sup) = (op["token"].as_str().unwrap().to_string(), sup["token"].as_str().unwrap().to_string());

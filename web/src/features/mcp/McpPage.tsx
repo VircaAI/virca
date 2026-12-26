@@ -46,7 +46,7 @@ export function McpPage({ me }: RoutePageProps) {
   // Create token dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newRoles, setNewRoles] = useState<string[]>(["operator"]);
+  const [newRoles, setNewRoles] = useState<string[]>([]);
   const [newExpiry, setNewExpiry] = useState("0");
   const [createBusy, setCreateBusy] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
@@ -136,7 +136,7 @@ export function McpPage({ me }: RoutePageProps) {
 
   function openCreateDialog() {
     setNewName("");
-    setNewRoles(["operator"]);
+    setNewRoles([]);
     setNewExpiry("0");
     setCreateErr(null);
     setCreateOpen(true);
@@ -504,7 +504,8 @@ export function McpPage({ me }: RoutePageProps) {
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createBusy}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => void handleCreateToken()} disabled={createBusy}>
+            {newRoles.length === 0 && <span className="text-xs text-[var(--text-muted)]" data-testid="mcp-token-no-role">Select at least one role</span>}
+            <Button variant="primary" onClick={() => void handleCreateToken()} disabled={createBusy || newRoles.length === 0}>
               {createBusy ? "Creating..." : "Create"}
             </Button>
           </>
@@ -523,6 +524,9 @@ export function McpPage({ me }: RoutePageProps) {
           </div>
           <div>
             <Label>Roles</Label>
+            <p className="m-0 mb-1 text-xs" data-testid="mcp-token-selected">
+              Selected: {newRoles.length ? <span className="font-mono">{newRoles.join(", ")}</span> : <span className="text-[var(--text-muted)]">none</span>}
+            </p>
             <div className="max-h-44 overflow-y-auto rounded-lg border border-[var(--border-default)] p-2 space-y-1.5">
               {roles.map((r) => (
                 <label key={r.name} className="flex items-start gap-2 text-xs cursor-pointer">
