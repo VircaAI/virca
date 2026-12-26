@@ -79,7 +79,7 @@ const SWEEP_SEC: u64 = 30;
 
 /// Per token: `ai_approver.on.<token>` = "true" turns that token's AI approver on (default off).
 /// Each token's approval policy is its own overlay, `task:approve_work:<token>`.
-fn on_key(token: &str) -> String {
+pub fn on_key(token: &str) -> String {
     format!("ai_approver.on.{token}")
 }
 

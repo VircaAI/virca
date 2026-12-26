@@ -1152,14 +1152,14 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
 
 // ---- token management (Web UI, admin) --------------------------------------------
 
-#[derive(Deserialize)]
-struct NewToken {
+#[derive(Deserialize, Default)]
+pub struct NewToken {
     #[serde(default)]
-    name: String,
-    role: String,
+    pub name: String,
+    pub role: String,
     /// Temporary token: hours until it stops working; 0 or absent = no end.
     #[serde(default)]
-    expires_hours: Option<i64>,
+    pub expires_hours: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1193,15 +1193,21 @@ async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json
 }
 
 async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<NewToken>) -> ApiResult<Json<Value>> {
-    a.need("tokens.manage")?;
+    issue_token(&s, &(&a).into(), &b).map(Json)
+}
+
+/// Issues an MCP token; the value is returned once (only its hash is stored).
+pub fn issue_token(s: &State, p: &crate::api_ops::Principal, b: &NewToken) -> ApiResult<Value> {
+    p.need("tokens.manage")?;
+    let who = p.who();
     let roles = s.store.normalize_roles(&b.role).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
-    roles_within(&s, &a.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+    roles_within(s, &p.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
     if !crate::content::valid_name(&b.name) {
         return Err(err(StatusCode::BAD_REQUEST, "name must be 1-64 chars of a-z 0-9 _"));
     }
     let expires = expiry_from(b.expires_hours)?;
     let token = format!("vmcp_{}", crate::auth::token(24));
-    if !s.store.add_mcp_token(&b.name, &crate::auth::token_hash(&token), &roles, &a.user.username, now_ms())? {
+    if !s.store.add_mcp_token(&b.name, &crate::auth::token_hash(&token), &roles, &who, now_ms())? {
         return Err(err(StatusCode::CONFLICT, "a token with that name exists"));
     }
     if expires != 0 {
@@ -1211,19 +1217,13 @@ async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<Ne
     }
     // An ai-setup token asks the person who made it: its deploy requests and runs go to them.
     if roles.split(',').any(|r| r.trim() == "ai-setup") {
-        s.store.set_approvers(
-            &format!("mcp:{}", b.name),
-            std::slice::from_ref(&a.user.username),
-            &a.user.username,
-            now_ms(),
-        )?;
+        s.store.set_approvers(&format!("mcp:{}", b.name), std::slice::from_ref(&who), &who, now_ms())?;
     }
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
     let new = format!("issued · roles={roles} · expires={}", crate::store::fmt_end(expires));
-    s.store.audit_change(&a.user.username, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
-    // Shown once; only the hash is stored.
-    Ok(Json(json!({"name": b.name, "token": token})))
+    s.store.audit_change(&who, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
+    Ok(json!({"name": b.name, "token": token}))
 }
 
 /// What still refers to MCP token `name` (a delete or retention must not leave these dangling):

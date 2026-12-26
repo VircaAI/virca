@@ -240,6 +240,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::incidents::routes())
         .merge(crate::notify::routes())
         .merge(crate::mcp::routes())
+        .merge(crate::starter::routes())
         .merge(crate::pages::routes())
         .merge(crate::dbadmin::routes())
         .layer(axum::middleware::from_fn(json_api_errors))
@@ -2600,7 +2601,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 14, "ui-contract.json must declare all 14 settings pages");
+        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]

@@ -56,6 +56,8 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   pages: FileText,
   mcp: KeyRound,
   users: Users,
+  roles: ShieldCheck,
+  chain: GitBranch,
   audit: ShieldCheck,
   "server-log": FileText,
   "vgent-log": Server,

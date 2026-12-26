@@ -143,7 +143,7 @@ flowchart LR
 
 Single binaries, SQLite storage, and no external services required. VSERV holds no LLM keys and never calls a model provider: only VPILOT does, and only when an admin configures AI in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), which VSERV forwards to VPILOT after checking the session; keys go to VPILOT only.
 
-- **One or more VPILOTs.** VSERV keeps the list (Settings → AI → VPILOT instances: address, pinned certificate, secret, on/off). A new conversation goes to the next enabled VPILOT in turn, skipping one that is down or busy; a conversation then stays on its VPILOT (an Ask, a Web chat thread, an incident session) and moves, with its context, only when that VPILOT is turned off, removed or unreachable.
+- **One or more VPILOTs.** VSERV keeps the list (Settings → VPILOT instances: address, pinned certificate, secret, on/off). A new conversation goes to the next enabled VPILOT in turn, skipping one that is down or busy; a conversation then stays on its VPILOT (an Ask, a Web chat thread, an incident session) and moves, with its context, only when that VPILOT is turned off, removed or unreachable.
 - **One AI switch, in VSERV.** Turning AI off stops every LLM call VIRCA makes, without contacting a VPILOT. MCP stays on for AI clients with a token.
 - **One change record each.** VSERV's audit log and each VPILOT's audit log record every configuration change once, with old → new; Settings history is a view of it.
 

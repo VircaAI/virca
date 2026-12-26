@@ -31,11 +31,13 @@ curl -s http://127.0.0.1:7801/api/health
 
 `mkdir` without `-p` makes the program's own directory and fails when it already exists, which stops the line before anything is unpacked: a fresh install never lands on an existing one (to upgrade, follow the Upgrade section of your platform guide).
 
-`bin/virca.sh start` also starts VPILOT (`bin/vpilot`, on `127.0.0.1:7802`), which runs the AI work. VSERV registers it as `local` under Settings → AI → VPILOT instances. To use AI, add a model key in the VPILOT console (`/pilot/`, linked from the Web UI).
+`bin/virca.sh start` also starts VPILOT (`bin/vpilot`, on `127.0.0.1:7802`), which runs the AI work. VSERV registers it as `local` under Settings → VPILOT instances. To use AI, add a model key in the VPILOT console (`/pilot/`, linked from the Web UI).
 
 `setup` asks its questions in the terminal, and Enter keeps the value shown. Skip it to run with the defaults; you can run it later.
 
 Open `http://127.0.0.1:7801` and create the first admin with the one-time setup code. VSERV prints it only on its console when it starts with no account yet, never in its program log: `grep 'Setup code' vserv/logs/vserv.out` (the last line is the current one; `bin/virca.sh start` creates this file readable only by you), or the journal when systemd runs VSERV (`sudo journalctl -u vserv`, or `journalctl --user -u vserv`). `setup` can also create the admin, without a code. For remote access, put VSERV behind an HTTPS reverse proxy and set `http.secure_cookie=true` in `vserv/conf/vserv.conf`.
+
+Nothing else is created at first start. Admin → Users then shows **Starter accounts**: the people `superman` (supervisor) and `operman` (operator), and the MCP tokens `aisuperman` (ai-supervisor, listed on the AI approver page with its switch off), `aioperman` (ai-operator) and `aisetman` (ai-setup). Untick any you do not want, give the people a password ("Use the same password for both" is there), and Create: the approval line becomes operman → superman → admin, the token values are shown once to copy, and an account that already exists is skipped (`POST /api/starter-accounts`, admin only, audited as `starter.accounts`). Users, Roles and permissions and Approver chain are in the sidebar under Admin.
 
 ## 3. Start VIRCA Action Agent (VGENT) on each host
 

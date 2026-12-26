@@ -485,10 +485,10 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               Check approver chains in{" "}
               <button
                 type="button"
-                onClick={() => navigate("settings/chain")}
+                onClick={() => navigate("chain")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Settings → Approver chain
+                Admin → Approver chain
               </button>{" "}
               and{" "}
               <button
@@ -1027,7 +1027,7 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
           {me.permissions.includes("roles.manage") && (
             <button
               type="button"
-              onClick={() => navigate("settings/roles")}
+              onClick={() => navigate("roles")}
               className="text-[var(--accent)] hover:underline cursor-pointer"
             >
               Manage roles

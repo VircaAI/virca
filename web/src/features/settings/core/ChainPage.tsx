@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PageLayout } from "../../../components/layout/PageLayout";
+import type { RoutePageProps } from "../../../router/routes";
 import { AiApproverLink, aiApproverOn, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
@@ -339,5 +341,14 @@ export function ChainPage({ me }: { me: MeResponse }) {
         onSaved={refresh}
       />
     </div>
+  );
+}
+
+/** The page on its own screen (sidebar Admin). */
+export function ChainView({ me }: RoutePageProps) {
+  return (
+    <PageLayout archetype="fluid">
+      <ChainPage me={me} />
+    </PageLayout>
   );
 }

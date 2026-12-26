@@ -126,6 +126,11 @@ export function useHashRoute(): ParsedRoute {
         return;
       }
     }
+    // Roles and permissions and Approver chain moved from Settings → Access to the sidebar.
+    if (route.originalView === "settings" && (route.originalSegments[0] === "roles" || route.originalSegments[0] === "chain")) {
+      navigate(route.originalSegments[0], true);
+      return;
+    }
     // The combined Decisions Inbox is now two screens: Approvals and Requests.
     if (route.originalView === "decisions") {
       const [k, id] = route.originalSegments;

@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **VIRCA Action Server** (VSERV) | `vserv` | one server or VM | Stores functions and books, handles review, approval, deploy and runs; serves the Web UI, the MCP endpoint and Slack |
 | **VIRCA Action Agent** (VGENT) | `vgent` | every managed host | Receives approved function files, runs ActionBooks, inspects the host read-only, reports results |
-| **VIRCA PILOT** (VPILOT) | `vpilot` | next to VSERV (in the vserv package); one or more instances | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web AI chat, `ai_ask`); acts only through VSERV's MCP with a run token. VSERV registers the instances (Settings → AI → VPILOT instances) and spreads conversations across them |
+| **VIRCA PILOT** (VPILOT) | `vpilot` | next to VSERV (in the vserv package); one or more instances | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web AI chat, `ai_ask`); acts only through VSERV's MCP with a run token. VSERV registers the instances (Settings → VPILOT instances) and spreads conversations across them |
 
 VSERV listens on two ports by default: `7800` (gRPC for VGENT, TLS by default) and `7801` (Web UI, REST API, `/mcp`). VPILOT listens on `127.0.0.1:7802` (the pilot API and its console, reached only through VSERV).
 

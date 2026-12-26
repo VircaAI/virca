@@ -49,6 +49,8 @@
       "items": [
         { "view": "mcp", "label": "MCP", "permissions": ["tokens.manage"] },
         { "view": "users", "label": "Users", "permissions": ["users.manage"] },
+        { "view": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
+        { "view": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] },
         { "view": "settings", "label": "Settings", "derivedFromSettings": true, "permissions": [] },
         { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
         { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
@@ -60,13 +62,6 @@
   ],
   "utilityViews": ["account", "help", "about"],
   "settingsPages": [
-    {
-      "group": "Access",
-      "items": [
-        { "key": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
-        { "key": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] }
-      ]
-    },
     {
       "group": "Approval",
       "items": [

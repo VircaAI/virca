@@ -29,6 +29,7 @@ import {
 } from "./ApproverDialog";
 
 import { SlackMapping } from "./SlackMapping";
+import { StarterAccountsCard } from "./StarterAccountsCard";
 import type { IssuedInvite, OneTimeResult } from "./InviteBanner";
 
 interface ApproverOfEntry {
@@ -297,6 +298,7 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   return (
     <div className="space-y-4">
+      {me.roles.includes("admin") && <StarterAccountsCard />}
       <Card>
         <CardHeader>
           <div>

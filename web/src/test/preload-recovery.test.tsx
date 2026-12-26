@@ -11,7 +11,7 @@ import { UI_CONTRACT } from "../contracts";
 
 vi.mock("../features/fleet/HostsPage", () => { throw new Error("Missing route chunk"); });
 vi.mock("../features/overview/OverviewPage", () => ({ OverviewPage: () => <div>Working overview</div> }));
-vi.mock("../features/settings/core/RolesPage", () => { throw new Error("Missing settings chunk"); });
+vi.mock("../features/settings/core/GeneralPage", () => { throw new Error("Missing settings chunk"); });
 vi.mock("../features/settings/core/LimitsPage", () => ({ LimitsPage: () => <div>Working limits</div> }));
 vi.mock("../components/editor/CodeMirrorEditor", () => { throw new Error("Missing editor chunk"); });
 
@@ -47,7 +47,7 @@ it("isolates a rejected route and recovers via the sidebar", async () => {
 });
 
 it("keeps settings navigation mounted when a settings chunk rejects", async () => {
-  shell("#settings/roles");
+  shell("#settings/general");
   expect(await screen.findByText("Could not display this page")).toBeVisible();
   const nav = screen.getByRole("navigation", { name: "Settings navigation" });
   fireEvent.click(screen.getByRole("button", { name: "Action log limits" }));

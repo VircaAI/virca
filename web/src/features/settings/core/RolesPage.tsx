@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PageLayout } from "../../../components/layout/PageLayout";
+import type { RoutePageProps } from "../../../router/routes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -357,5 +359,14 @@ export function RolesPage({ me }: { me: MeResponse }) {
         onConfirm={handleDelete}
       />
     </div>
+  );
+}
+
+/** The page on its own screen (sidebar Admin). */
+export function RolesView({ me }: RoutePageProps) {
+  return (
+    <PageLayout archetype="fluid">
+      <RolesPage me={me} />
+    </PageLayout>
   );
 }

@@ -201,7 +201,7 @@ describe("Sidebar & Topbar", () => {
 });
 
 it("assigns a layout to every route including the combined inbox", () => {
-  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(28);
+  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(30);
   expect(Object.keys(ROUTE_ARCHETYPES).sort()).toEqual(Object.keys(ROUTE_COMPONENTS).sort());
   expect(Object.keys(ROUTE_ARCHETYPES).filter((key) => Reflect.get(ROUTE_ARCHETYPES, key) === "workspace"))
     .toEqual(["approvals", "requests", "decisions"]);

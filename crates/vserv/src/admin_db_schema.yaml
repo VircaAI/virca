@@ -12,7 +12,7 @@ main:
   role_def:
     description: "Roles: named permission sets and decision ceilings"
     group: "Access"
-    screens: ["#settings/roles"]
+    screens: ["#roles"]
     protected: "roles and permissions: use Settings > Roles"
     columns:
       name: {"kind": "text", "label": "Name"}
@@ -624,7 +624,7 @@ main:
   principal_approver:
     description: "Who approves for whom"
     group: "Approvals"
-    screens: ["#settings/lines", "#approvals"]
+    screens: ["#chain", "#settings/lines", "#approvals"]
     columns:
       principal: {"kind": "text", "label": "Principal", "description": "username, or mcp:<token name>"}
       approver: {"kind": "text", "label": "Approver", "description": "username"}
@@ -633,7 +633,7 @@ main:
   approver_delegate:
     description: "Approver delegations for a period"
     group: "Approvals"
-    screens: ["#settings/lines", "#approvals"]
+    screens: ["#chain", "#settings/lines", "#approvals"]
     columns:
       approver: {"kind": "text", "label": "Approver"}
       delegate: {"kind": "text", "label": "Delegate"}

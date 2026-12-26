@@ -60,6 +60,7 @@ mod server_log;
 mod setup;
 mod setup_cli;
 mod smtp;
+mod starter;
 mod store;
 mod templates;
 #[cfg(test)]

@@ -344,7 +344,7 @@ export function LinesPage({ me }: { me: MeResponse }) {
             <p className="text-xs text-[var(--ink-2)]">
               The first matching rule wins. Group policies apply when all targets belong to the policy’s groups.
               Workflows use common rules. Each step walks the{" "}
-              <a className="text-[var(--accent)]" href="#settings/chain">
+              <a className="text-[var(--accent)]" href="#chain">
                 approver chain
               </a>
               .
