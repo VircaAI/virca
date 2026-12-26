@@ -28,7 +28,7 @@ afterEach(() => {
 function mount() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url.includes("/api/groups")) return Response.json({ groups: [{ name: "mac", os: "darwin" }, { name: "mac-lab", os: "darwin" }] });
+    if (url.includes("/api/groups")) return Response.json({ groups: [{ name: "mac", os: "darwin" }, { name: "mac-lab", os: "darwin" }, { name: "web", os: "linux" }] });
     return Response.json({ files });
   });
   render(
@@ -53,11 +53,21 @@ describe("Host Functions per action group", () => {
     mount();
     fireEvent.change(await screen.findByLabelText("Action group"), { target: { value: "mac" } });
     expect(window.location.hash).toBe("#functions?group=mac");
+    // A group fixes the OS: no OS filter or OS column, the OS shown once.
+    expect(screen.queryByLabelText("Filter by OS")).toBeNull();
+    expect(screen.getByTestId("group-os")).toHaveTextContent("darwin");
     const view = await screen.findByTestId("functions-group-view");
     expect(within(view).getByText("newer version available (v2)")).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: /Request deploy/ })).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: "Undeploy disk from mac" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Action group"), { target: { value: "mac-lab" } });
     expect(within(await screen.findByTestId("functions-group-view")).getByText("v1: not on lab Macs (boss, ", { exact: false })).toBeInTheDocument();
+  });
+
+  it("the OS filter in All groups also narrows the group list to that OS", async () => {
+    mount();
+    const pick = await screen.findByLabelText("Action group");
+    fireEvent.change(screen.getByLabelText("Filter by OS"), { target: { value: "linux" } });
+    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual(["All groups", "web (linux)"]);
   });
 });

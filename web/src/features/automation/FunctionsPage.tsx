@@ -70,8 +70,8 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
     const files = listQuery.data?.files ?? [];
     const q = search.trim().toLowerCase();
     return files.filter((f) => {
-      if (osFilter !== "all" && f.os !== osFilter) return false;
-      if (selected && f.os !== selected.os) return false;
+      // A group is OS + business area: choosing one fixes the OS; the OS filter is for All groups.
+      if (selected ? f.os !== selected.os : osFilter !== "all" && f.os !== osFilter) return false;
       if (!q) return true;
       const fnNames = (f.functions || []).map((x) => x.name).join(" ").toLowerCase();
       const groups = (f.deployed || []).map((d) => d.action_group).join(" ").toLowerCase();
@@ -160,13 +160,16 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
             <div className="w-48">
               <Select value={group} onChange={(e) => setGroup(e.target.value)} aria-label="Action group">
                 <option value="">All groups</option>
-                {groupList.map((g) => (
+                {groupList.filter((g) => osFilter === "all" || g.os === osFilter || g.name === group).map((g) => (
                   <option key={g.name} value={g.name}>
                     {g.name} ({g.os})
                   </option>
                 ))}
               </Select>
             </div>
+            {selected ? (
+              <span data-testid="group-os"><Badge tone="neutral">{selected.os}</Badge></span>
+            ) : (
             <div className="w-36">
               <Select value={osFilter} onChange={(e) => setOsFilter(e.target.value)} aria-label="Filter by OS">
                 <option value="all">All OS</option>
@@ -175,6 +178,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                 <option value="windows">windows</option>
               </Select>
             </div>
+            )}
             <span className="text-xs text-[var(--text-muted)] ml-auto">
               {filtered.length} of {totalFiles} file{totalFiles === 1 ? "" : "s"}
             </span>
@@ -211,7 +215,9 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                     <th>File</th>
                     <th>Latest</th>
                     <th>File state</th>
-                    <th>In {group}</th>
+                    <th>
+                      In {group} ({selected.os})
+                    </th>
                     <th>Last rejection</th>
                     <th className="text-right">Actions</th>
                   </tr>

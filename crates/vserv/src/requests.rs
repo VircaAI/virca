@@ -2198,6 +2198,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_deploy_request_for_a_group_of_another_os_is_refused() {
+        let (s, _boss, op) = deploy_setup(&[]);
+        crate::content::save_function_file(&s, "mac_only", "darwin", FN_YAML, "init", "op1").unwrap();
+        let b = NewDeployRequest {
+            name: "mac_only".into(),
+            os: "darwin".into(),
+            version: 1,
+            action_group: "web".into(),
+            purpose: "install".into(),
+            ..Default::default()
+        };
+        let e = request_deploy(&s, &op, &b).unwrap_err();
+        assert_eq!((e.0, e.1.as_str()), (StatusCode::BAD_REQUEST, "group web is for linux; this file is for darwin"));
+    }
+
+    #[tokio::test]
     async fn bundle_decision_sees_every_pending_request_past_the_list_limit() {
         let (s, boss, op) = deploy_setup(&["a"]);
         let template = s.store.deploy_request(&request(&s, &op, "a", "")).unwrap().unwrap();
