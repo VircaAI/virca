@@ -360,10 +360,10 @@ pub fn summary(w: &AppliesWhen) -> String {
         p.push(format!("at most {n} hosts"));
     }
     if w.allow_parallel_all == Some(false) {
-        p.push("not parallel to all".into());
+        p.push("flows: not parallel to all".into());
     }
     if w.allow_unbounded == Some(true) {
-        p.push("unbounded allowed".into());
+        p.push("flows: unbounded allowed".into());
     }
     if p.is_empty() {
         "Always".into()
@@ -480,12 +480,19 @@ mod tests {
         assert!(failed(&when(json!({"allow_parallel_all": false, "allow_unbounded": true})), &flow)
             .contains(&"starts runs on many hosts at once (parallel to all)".to_string()));
         assert!(failed(&when(json!({"allow_parallel_all": true, "allow_unbounded": true})), &flow).is_empty());
-        // A book: its targets are the hosts.
+        // A book: its targets are the hosts; the flow-only conditions are ignored (no fan-out).
+        assert!(failed(&when(json!({"allow_parallel_all": false})), &mon_noon).is_empty());
+        assert!(failed(&when(json!({"allow_unbounded": false})), &mon_noon).is_empty());
+        assert!(failed(
+            &when(json!({"allow_parallel_all": false, "allow_unbounded": false, "max_target_hosts": 2})),
+            &mon_noon
+        )
+        .is_empty());
         assert!(failed(&when(json!({"max_target_hosts": 2})), &mon_noon).is_empty());
         assert!(!failed(&when(json!({"max_target_hosts": 1})), &mon_noon).is_empty());
         assert_eq!(
             summary(&when(json!({"max_target_hosts": 10, "allow_parallel_all": false}))),
-            "at most 10 hosts · not parallel to all"
+            "at most 10 hosts · flows: not parallel to all"
         );
     }
 

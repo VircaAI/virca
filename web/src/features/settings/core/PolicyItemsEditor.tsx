@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../../api/client";
 import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
@@ -45,6 +45,21 @@ interface OverlayVersion {
 
 const norm = (items: PolicyItem[]) => JSON.stringify(items.map((i) => ({ ...i, applies_when: clean(i.applies_when) })));
 
+/**
+ * Values typed into a condition but not added yet (a time or date range, chip text). The editor
+ * blocks Save and collapsing a card while any is pending, naming the item.
+ */
+const PendingContext = createContext<{ set: (key: string, what: string | null) => void }>({ set: () => {} });
+
+/** Reports `what` as pending under `key` while it is non-empty; clears it on unmount. */
+function usePending(key: string, what: string | null) {
+  const ctx = useContext(PendingContext);
+  useEffect(() => {
+    ctx.set(key, what);
+    return () => ctx.set(key, null);
+  }, [ctx, key, what]);
+}
+
 /** Chips for one list condition, with autocomplete from `options`; × clears one, Enter adds. */
 function ChipList({ id, label, values, options, placeholder, onChange }: {
   id: string;
@@ -55,6 +70,7 @@ function ChipList({ id, label, values, options, placeholder, onChange }: {
   onChange: (v: string[]) => void;
 }) {
   const [text, setText] = useState("");
+  usePending(id, text.trim() ? `"${text.trim()}" is typed in ${label} but not added` : null);
   const add = () => {
     const v = text.trim();
     if (v && !values.includes(v)) onChange([...values, v]);
@@ -94,8 +110,22 @@ function ChipList({ id, label, values, options, placeholder, onChange }: {
 function Conditions({ w, onChange, suggest, idp }: { w: AppliesWhen; onChange: (w: AppliesWhen) => void; suggest: Suggest; idp: string }) {
   const set = (patch: Partial<AppliesWhen>) => onChange({ ...w, ...patch });
   const days = w.weekdays ?? [];
-  const [t, setT] = useState({ from: "09:00", to: "18:00" });
+  const [t, setT] = useState({ from: "", to: "" });
   const [d, setD] = useState({ from: "", to: "" });
+  // A complete range is added as soon as both ends are set (leaving the field); half a range is
+  // reported as pending so Save says so instead of dropping it.
+  const addTime = (v = t) => {
+    if (!v.from || !v.to) return;
+    set({ times: [...new Set([...(w.times ?? []), `${v.from}-${v.to}`])] });
+    setT({ from: "", to: "" });
+  };
+  const addDates = (v = d) => {
+    if (!v.from) return;
+    set({ dates: [...(w.dates ?? []), { from: v.from, to: v.to || v.from }] });
+    setD({ from: "", to: "" });
+  };
+  usePending(`${idp}:time`, t.from || t.to ? "a time range is typed but not added" : null);
+  usePending(`${idp}:date`, d.from || d.to ? "a date range is typed but not added" : null);
   const sev = (key: "max_severity" | "max_function_severity", label: string) => (
     <div className="space-y-1">
       <Label htmlFor={`${idp}-${key}`}>{label}</Label>
@@ -135,9 +165,9 @@ function Conditions({ w, onChange, suggest, idp }: { w: AppliesWhen; onChange: (
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-1">
-          <Input aria-label="From time" type="time" className="h-7 w-28 text-xs" value={t.from} onChange={(e) => setT({ ...t, from: e.target.value })} />
-          <Input aria-label="To time" type="time" className="h-7 w-28 text-xs" value={t.to} onChange={(e) => setT({ ...t, to: e.target.value })} />
-          <Button size="sm" variant="secondary" onClick={() => t.from && t.to && set({ times: [...new Set([...(w.times ?? []), `${t.from}-${t.to}`])] })}>Add time</Button>
+          <Input aria-label="From time" type="time" className="h-7 w-28 text-xs" value={t.from} onChange={(e) => setT({ ...t, from: e.target.value })} onBlur={() => addTime()} />
+          <Input aria-label="To time" type="time" className="h-7 w-28 text-xs" value={t.to} onChange={(e) => setT({ ...t, to: e.target.value })} onBlur={() => addTime()} />
+          <Button size="sm" variant="secondary" disabled={!t.from || !t.to} onClick={() => addTime()}>Add time</Button>
           <Button size="sm" variant="ghost" onClick={() => set({ times: [...new Set([...(w.times ?? []), "09:00-18:00"])] })}>Office hours</Button>
           <Button size="sm" variant="ghost" onClick={() => set({ times: [...new Set([...(w.times ?? []), "18:00-09:00"])] })}>After hours</Button>
         </div>
@@ -154,43 +184,52 @@ function Conditions({ w, onChange, suggest, idp }: { w: AppliesWhen; onChange: (
         </div>
         <div className="flex flex-wrap items-center gap-1">
           <Input aria-label="From date" type="date" className="h-7 w-36 text-xs" value={d.from} onChange={(e) => setD({ ...d, from: e.target.value })} />
-          <Input aria-label="To date" type="date" className="h-7 w-36 text-xs" value={d.to} onChange={(e) => setD({ ...d, to: e.target.value })} />
-          <Button size="sm" variant="secondary" disabled={!d.from} onClick={() => { set({ dates: [...(w.dates ?? []), { from: d.from, to: d.to || d.from }] }); setD({ from: "", to: "" }); }}>Add dates</Button>
+          <Input aria-label="To date" type="date" className="h-7 w-36 text-xs" value={d.to} onChange={(e) => setD({ ...d, to: e.target.value })}
+            onBlur={() => d.from && d.to && addDates()} />
+          <Button size="sm" variant="secondary" disabled={!d.from} onClick={() => addDates()}>Add dates</Button>
         </div>
       </div>
       <ChipList id={`${idp}-tags`} label="Host tags (every host has one of)" values={w.host_tags ?? []} options={suggest.tags} onChange={(v) => set({ host_tags: v })} />
       <ChipList id={`${idp}-groups`} label="Host groups" values={w.host_groups ?? []} options={suggest.groups} onChange={(v) => set({ host_groups: v })} />
-      <ChipList id={`${idp}-hosts`} label="Host name patterns (web-*)" values={w.host_names ?? []} options={suggest.hosts} placeholder="prod-*" onChange={(v) => set({ host_names: v })} />
+      <ChipList id={`${idp}-hosts`} label="Host name patterns (web-*)" values={w.host_names ?? []} options={suggest.hosts} placeholder="e.g. prod-*" onChange={(v) => set({ host_names: v })} />
       <ChipList id={`${idp}-req`} label="Requesters" values={w.requesters ?? []} options={suggest.requesters} onChange={(v) => set({ requesters: v })} />
       <ChipList id={`${idp}-roles`} label="Requester roles" values={w.requester_roles ?? []} options={suggest.roles} onChange={(v) => set({ requester_roles: v })} />
       <ChipList id={`${idp}-kinds`} label="Item kind" values={w.item_kinds ?? []} options={["book", "flow"]} onChange={(v) => set({ item_kinds: v })} />
-      <ChipList id={`${idp}-names`} label="Item name patterns" values={w.item_names ?? []} placeholder="fix_*" onChange={(v) => set({ item_names: v })} />
-      <ChipList id={`${idp}-uses`} label="Uses any of functions" values={w.uses_any_functions ?? []} options={suggest.functions} placeholder="service_*" onChange={(v) => set({ uses_any_functions: v })} />
+      <ChipList id={`${idp}-names`} label="Item name patterns" values={w.item_names ?? []} placeholder="e.g. fix_*" onChange={(v) => set({ item_names: v })} />
+      <ChipList id={`${idp}-uses`} label="Uses any of functions" values={w.uses_any_functions ?? []} options={suggest.functions} placeholder="e.g. service_*" onChange={(v) => set({ uses_any_functions: v })} />
       <ChipList id={`${idp}-nouse`} label="Uses none of functions" values={w.uses_no_functions ?? []} options={suggest.functions} onChange={(v) => set({ uses_no_functions: v })} />
       {sev("max_severity", "Max request severity")}
       {sev("max_function_severity", "Max function severity")}
-      <div className="space-y-1">
-        <Label htmlFor={`${idp}-maxhosts`}>Max target hosts (flow fan-out; unknown never matches)</Label>
-        <div className="flex items-center gap-1">
-          <Input id={`${idp}-maxhosts`} type="number" min={1} className="h-8 w-28" value={w.max_target_hosts ?? ""}
-            onChange={(e) => set({ max_target_hosts: e.target.value ? Math.max(1, Number(e.target.value)) : null })} />
-          {w.max_target_hosts ? <Button size="sm" variant="ghost" aria-label="Clear Max target hosts" onClick={() => set({ max_target_hosts: null })}>×</Button> : null}
+      <fieldset className="space-y-2 rounded border border-[var(--line-subtle)] p-2 md:col-span-2" data-testid="fanout-fields">
+        <legend className="px-1 text-xs font-semibold">Flow fan-out (flows only)</legend>
+        <div className="grid gap-3 md:grid-cols-3">
+          <div className="space-y-1">
+            <Label htmlFor={`${idp}-maxhosts`}>Max target hosts</Label>
+            <div className="flex items-center gap-1">
+              <Input id={`${idp}-maxhosts`} type="number" min={1} className="h-8 w-28" value={w.max_target_hosts ?? ""} placeholder="e.g. 10"
+                onChange={(e) => set({ max_target_hosts: e.target.value ? Math.max(1, Number(e.target.value)) : null })} />
+              {w.max_target_hosts ? <Button size="sm" variant="ghost" aria-label="Clear Max target hosts" onClick={() => set({ max_target_hosts: null })}>×</Button> : null}
+            </div>
+            <p className="m-0 text-[11px] text-[var(--text-muted)]">A flow: the hosts it reaches (as of now; unknown never matches). For a book: its target host count.</p>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${idp}-par`}>Parallel to many hosts (flows only)</Label>
+            <Select id={`${idp}-par`} value={w.allow_parallel_all === false ? "no" : w.allow_parallel_all === true ? "yes" : ""}
+              onChange={(e) => set({ allow_parallel_all: e.target.value === "" ? null : e.target.value === "yes" })}>
+              <option value="">Any</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
+            </Select>
+            <p className="m-0 text-[11px] text-[var(--text-muted)]">Ignored for a book request.</p>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${idp}-unb`}>Unbounded hosts or loops (flows only)</Label>
+            <Select id={`${idp}-unb`} value={w.allow_unbounded === true ? "yes" : w.allow_unbounded === false ? "no" : ""}
+              onChange={(e) => set({ allow_unbounded: e.target.value === "" ? null : e.target.value === "yes" })}>
+              <option value="">Not allowed once a fan-out limit is set</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
+            </Select>
+            <p className="m-0 text-[11px] text-[var(--text-muted)]">Ignored for a book request.</p>
+          </div>
         </div>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${idp}-par`}>Parallel to many hosts</Label>
-        <Select id={`${idp}-par`} value={w.allow_parallel_all === false ? "no" : w.allow_parallel_all === true ? "yes" : ""}
-          onChange={(e) => set({ allow_parallel_all: e.target.value === "" ? null : e.target.value === "yes" })}>
-          <option value="">Any</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
-        </Select>
-      </div>
-      <div className="space-y-1">
-        <Label htmlFor={`${idp}-unb`}>Unbounded hosts or loops</Label>
-        <Select id={`${idp}-unb`} value={w.allow_unbounded === true ? "yes" : w.allow_unbounded === false ? "no" : ""}
-          onChange={(e) => set({ allow_unbounded: e.target.value === "" ? null : e.target.value === "yes" })}>
-          <option value="">Not allowed once a fan-out limit is set</option><option value="no">Not allowed</option><option value="yes">Allowed</option>
-        </Select>
-      </div>
+      </fieldset>
     </div>
   );
 }
@@ -479,6 +518,11 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const dragFrom = useRef<number | null>(null);
+  const pending = useRef(new Map<string, string>());
+  const pendingCtx = useMemo(
+    () => ({ set: (key: string, what: string | null) => (what ? pending.current.set(key, what) : pending.current.delete(key)) as unknown as void }),
+    [],
+  );
   const saved = useMemo(() => q.data?.items ?? [], [q.data]);
   useEffect(() => {
     if (q.data) setItems(q.data.items.map((x) => ({ ...x, applies_when: x.applies_when ?? {} })));
@@ -506,7 +550,21 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
     setOpen(it.id);
   };
 
+  /** The first pending (typed but not added) value, as "Item n: …". */
+  function pendingProblem(itemId?: string): string | null {
+    for (const [key, what] of pending.current) {
+      const n = list.findIndex((x) => key.startsWith(x.id));
+      if (n >= 0 && (!itemId || list[n].id === itemId)) return `Item ${n + 1}: ${what}`;
+    }
+    return null;
+  }
+
   async function save() {
+    const p = pendingProblem();
+    if (p) {
+      setError(`${p}. Add it (or clear it) before saving.`);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -543,6 +601,7 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
   const scope = q.data.scope;
 
   return (
+    <PendingContext.Provider value={pendingCtx}>
     <div className="space-y-4" data-testid="policy-editor">
       {canEdit && list.length === 0 && (
         <>
@@ -585,7 +644,14 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
                     canEdit={canEdit}
                     suggest={suggest}
                     scope={scope}
-                    onToggle={() => setOpen(open === it.id ? null : it.id)}
+                    onToggle={() => {
+                      const p = open === it.id ? pendingProblem(it.id) : null;
+                      if (p) {
+                        setError(`${p}. Add it (or clear it) before closing the item.`);
+                        return;
+                      }
+                      setOpen(open === it.id ? null : it.id);
+                    }}
                     onChange={(x) => update(i, x)}
                     onMove={(d) => move(i, i + d)}
                     onDuplicate={() => {
@@ -636,5 +702,6 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
       <PolicyHistory scope={scope} canEdit={canEdit} onReverted={() => { void q.refetch(); onSaved(); }} />
       <PolicyExamples canEdit={canEdit} onAdd={add} />
     </div>
+    </PendingContext.Provider>
   );
 }

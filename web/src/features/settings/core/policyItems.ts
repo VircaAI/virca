@@ -86,8 +86,8 @@ export function summary(w: AppliesWhen): string {
   if (w.max_severity) p.push(`up to ${w.max_severity}`);
   if (w.max_function_severity) p.push(`functions up to ${w.max_function_severity}`);
   if (w.max_target_hosts) p.push(`at most ${w.max_target_hosts} hosts`);
-  if (w.allow_parallel_all === false) p.push("not parallel to all");
-  if (w.allow_unbounded === true) p.push("unbounded allowed");
+  if (w.allow_parallel_all === false) p.push("flows: not parallel to all");
+  if (w.allow_unbounded === true) p.push("flows: unbounded allowed");
   return p.length ? p.join(" · ") : "Always";
 }
 

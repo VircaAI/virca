@@ -61,7 +61,7 @@ describe("policy items editor", () => {
   it("summarises conditions in plain English, reads as text and diffs per item", () => {
     expect(summary({ weekdays: ["sat", "sun"], host_tags: ["dev"], max_severity: "warning" })).toBe("Weekends · tags dev · up to warning");
     expect(summary({})).toBe("Always");
-    expect(summary({ max_target_hosts: 10, allow_parallel_all: false })).toBe("at most 10 hosts · not parallel to all");
+    expect(summary({ max_target_hosts: 10, allow_parallel_all: false })).toBe("at most 10 hosts · flows: not parallel to all");
     expect(summary({ weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["18:00-09:00"] })).toBe("Weekdays · 18:00-09:00");
     expect(asText(saved)).toContain("1. Weekend cleanups\n   When: Weekends · up to warning\n   Approve log cleanup.");
     const after = [{ ...saved[1], body: "Approve on dev and test." }, saved[0], { id: "c", title: "New", enabled: true, applies_when: {}, body: "x" }];
@@ -93,11 +93,11 @@ describe("policy items editor", () => {
     fireEvent.keyDown(tags, { key: "Enter" });
     fireEvent.change(within(card).getByLabelText("Max function severity"), { target: { value: "minor" } });
     fireEvent.change(within(card).getByLabelText(/Max target hosts/), { target: { value: "10" } });
-    fireEvent.change(within(card).getByLabelText("Parallel to many hosts"), { target: { value: "no" } });
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor · at most 10 hosts · not parallel to all");
+    fireEvent.change(within(card).getByLabelText("Parallel to many hosts (flows only)"), { target: { value: "no" } });
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor · at most 10 hosts · flows: not parallel to all");
     // × clears one condition.
     fireEvent.click(within(card).getByRole("button", { name: "Remove prod" }));
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · functions up to minor · at most 10 hosts · not parallel to all");
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · functions up to minor · at most 10 hosts · flows: not parallel to all");
     fireEvent.change(within(card).getByLabelText("Body"), { target: { value: "Defer changes at night." } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
@@ -233,5 +233,37 @@ describe("policy items editor", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Ask AI" }));
     expect(await screen.findByTestId("policy-ask-explain")).toHaveTextContent("web-1 has none");
     expect(within(panel).queryByRole("button", { name: "Apply" })).toBeNull();
+  });
+
+  it("groups the flow-only fan-out fields, and adds or reports values typed but not added", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    mount(calls);
+    await screen.findByTestId("item-1");
+    fireEvent.click(screen.getByRole("button", { name: "Add item" }));
+    const card = screen.getByTestId("item-3");
+    const fan = within(card).getByTestId("fanout-fields");
+    expect(fan).toHaveTextContent("Flow fan-out (flows only)");
+    expect(fan).toHaveTextContent("For a book: its target host count");
+    expect(within(fan).getByLabelText("Unbounded hosts or loops (flows only)")).toBeInTheDocument();
+    expect(within(card).getByLabelText("Item name patterns")).toHaveAttribute("placeholder", "e.g. fix_*");
+    fireEvent.change(within(card).getByLabelText("Title"), { target: { value: "Nights" } });
+    fireEvent.change(within(card).getByLabelText("Body"), { target: { value: "Defer." } });
+    // A complete time range is added when the field is left, nothing is lost.
+    fireEvent.change(within(card).getByLabelText("From time"), { target: { value: "22:00" } });
+    fireEvent.change(within(card).getByLabelText("To time"), { target: { value: "06:00" } });
+    fireEvent.blur(within(card).getByLabelText("To time"));
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("22:00-06:00");
+    // Half a range blocks Save and names the item.
+    fireEvent.change(within(card).getByLabelText("From date"), { target: { value: "2026-12-30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Item 3: a date range is typed but not added/)).toBeInTheDocument();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    // Closing the card is blocked too, until it is added.
+    fireEvent.click(within(card).getByRole("button", { name: "Add dates" }));
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("2026-12-30");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    const items = (calls.find((c) => c.method === "PUT")!.body as { items: PolicyItem[] }).items;
+    expect(items[2].applies_when).toMatchObject({ times: ["22:00-06:00"], dates: [{ from: "2026-12-30", to: "2026-12-30" }] });
   });
 });
