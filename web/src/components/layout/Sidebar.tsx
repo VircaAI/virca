@@ -9,7 +9,6 @@ import {
   FileText,
   CheckSquare,
   Cpu,
-  ExternalLink,
   Database,
   FileCode2,
   GitBranch,
@@ -89,6 +88,8 @@ function groupItems(items: NavItemContract[]): NavEntry[] {
   }
   return out;
 }
+
+const FOOTER_ICON = "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-md)] no-underline";
 
 export function Sidebar({
   me,
@@ -290,79 +291,66 @@ export function Sidebar({
         ))}
       </nav>
 
-      {canOpenPilot(me.permissions) && (
-        <div className="shrink-0 px-3 pb-1">
-          <a
-            href={pilotHref("#settings")} target={PILOT_WINDOW}
-            data-testid="pilot-link"
-            className="flex items-center gap-2 rounded-[var(--r-md)] px-2.5 py-1.5 text-[length:var(--fs-base)] font-medium no-underline text-[var(--ink-2)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"
-          >
-            <Cpu className="h-[15px] w-[15px] shrink-0" />
-            <span className="truncate">VPILOT console</span>
-            <ExternalLink className="ml-auto h-3 w-3 text-[var(--ink-3)]" />
-          </a>
-        </div>
-      )}
-
-      <div className="shrink-0 px-3 pt-1.5 pb-1 flex items-center gap-1 border-t border-[var(--line-subtle)]">
-        <a
-          href="#help"
-          data-view="help"
-          aria-current={activeView === "help" ? "page" : undefined}
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("#help");
-          }}
-          className={cn(
-            "flex-1 inline-flex items-center justify-center gap-1.5 rounded-[var(--r-md)] px-2 py-1 text-[length:var(--fs-base)] font-medium no-underline",
-            activeView === "help"
-              ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
-              : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
-          )}
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-          Help
-        </a>
-        <a
-          href="#about"
-          data-view="about"
-          aria-current={activeView === "about" ? "page" : undefined}
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("#about");
-          }}
-          className={cn(
-            "flex-1 inline-flex items-center justify-center gap-1.5 rounded-[var(--r-md)] px-2 py-1 text-[length:var(--fs-base)] font-medium no-underline",
-            activeView === "about"
-              ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
-              : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
-          )}
-        >
-          <Info className="h-3.5 w-3.5" />
-          About
-        </a>
-      </div>
-
-      <div className="shrink-0 border-t border-[var(--line-default)] px-3 py-2.5 flex items-center gap-2">
+      {/* Footer: the account and small icon links (VPILOT console, Help, About) on one row. */}
+      <div className="shrink-0 border-t border-[var(--line-default)] px-2 py-1.5 flex items-center gap-0.5" data-testid="sidebar-footer">
         <button
           type="button"
           data-testid="account-button"
           onClick={() => navigate("#account")}
           aria-current={activeView === "account" ? "page" : undefined}
+          aria-label={`Account: ${me.username} (${roleLabel})`}
           className={cn(
-            "flex-1 min-w-0 flex items-center gap-2 rounded-[var(--r-md)] px-1 py-0.5 text-left cursor-pointer",
+            "flex-1 min-w-0 flex items-center gap-1.5 rounded-[var(--r-md)] px-1 py-0.5 text-left cursor-pointer",
             activeView === "account" ? "bg-[var(--shell-chrome-active)]" : "hover:bg-[var(--shell-chrome-hover)]",
           )}
           title={`${me.username} (${roleLabel})`}
         >
-          <span className="h-7 w-7 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center text-xs font-bold shrink-0">
+          <span className="h-5 w-5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center text-[10px] font-bold shrink-0">
             {initial}
           </span>
-          <span className="min-w-0 flex-1 leading-tight">
-            <span className="block truncate text-xs font-semibold text-[var(--ink-1)]">{me.username}</span>
-            <span className="block truncate text-xs text-[var(--ink-3)]">{roleLabel}</span>
+          <span className="min-w-0 truncate text-xs leading-tight">
+            <span className="font-semibold text-[var(--ink-1)]">{me.username}</span>
+            <span className="text-[var(--ink-3)]"> · {roleLabel}</span>
           </span>
         </button>
+        {canOpenPilot(me.permissions) && (
+          <a
+            href={pilotHref("#settings")}
+            target={PILOT_WINDOW}
+            data-testid="pilot-link"
+            aria-label="VPILOT console (opens in a new tab)"
+            title="VPILOT console"
+            className={FOOTER_ICON + " text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"}
+          >
+            <Cpu className="h-3.5 w-3.5" />
+          </a>
+        )}
+        {(["help", "about"] as const).map((v) => {
+          const Icon = v === "help" ? HelpCircle : Info;
+          const label = v === "help" ? "Help" : "About";
+          return (
+            <a
+              key={v}
+              href={`#${v}`}
+              data-view={v}
+              aria-label={label}
+              title={label}
+              aria-current={activeView === v ? "page" : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(`#${v}`);
+              }}
+              className={cn(
+                FOOTER_ICON,
+                activeView === v
+                  ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
+                  : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </a>
+          );
+        })}
       </div>
     </aside>
   );
