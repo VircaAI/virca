@@ -826,7 +826,8 @@ pub fn check_params(flow: &Book, params: &BTreeMap<String, String>) -> Result<()
     typed_params(&script, params).map(|_| ())
 }
 
-/// Starts a flow run in the background. The flow must be valid and reviewed at its current content.
+/// Starts a flow run in the background. The flow must be valid; above the approval-free level the
+/// caller has already had the run approved, like a book run.
 pub fn start(
     state: Arc<State>,
     flow: Book,
@@ -837,11 +838,6 @@ pub fn start(
     let script = actionbook::parse(&flow.content).map_err(|d| ("invalid".to_string(), d[0].to_string()))?;
     if !flow.valid {
         return Err(("invalid".into(), flow.last_error.clone()));
-    }
-    match state.store.flow_review(&flow.name, &flow.sha256) {
-        Ok(Some(_)) => {}
-        Ok(None) => return Err(("flow_not_reviewed".into(), "this flow content has no review".into())),
-        Err(e) => return Err(("internal".into(), e.to_string())),
     }
     let typed = typed_params(&script, &params).map_err(|m| ("invalid_params".to_string(), m))?;
     // Refused at once, before any run row exists, when flow.max.concurrent runs are running.

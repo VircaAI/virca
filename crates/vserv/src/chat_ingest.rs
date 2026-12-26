@@ -1022,7 +1022,6 @@ mod tests {
             )
             .unwrap();
         let f = st.store.book("flow", "f_vs_dedup", None).unwrap().unwrap();
-        st.store.add_flow_review("f_vs_dedup", &f.sha256, "kim", "", 0).unwrap();
         let id = crate::approval::request(
             &st,
             &op,
@@ -1179,7 +1178,6 @@ mod tests {
                 )
                 .unwrap();
             let f = st.store.book("flow", name, None).unwrap().unwrap();
-            st.store.add_flow_review(name, &f.sha256, "lead", "", 0).unwrap();
             crate::approval::request(
                 &st,
                 &op,
@@ -1480,7 +1478,6 @@ mod tests {
             )
             .unwrap();
         let f = st.store.book("flow", "f_x", None).unwrap().unwrap();
-        st.store.add_flow_review("f_x", &f.sha256, "kim", "", 0).unwrap();
         let ap = crate::approval::request(
             &st,
             &op,

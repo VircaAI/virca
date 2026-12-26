@@ -1686,7 +1686,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("put_event_adapter", "Save a new version of an adapter definition (YAML; its name must match). Needs event.manage. Try it first with test_event_adapter.", json!({"name": s, "yaml": s}), &["name", "yaml"]),
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
         t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
-        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
+        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (an ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
         t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. fixed_yaml is the rules in the fixed format (2-space indentation, actions listed under do:, keys in the order name, when, do, continue) with mechanical mistakes fixed (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows), and fixes lists what changed by line; errors and warnings then refer to fixed_yaml. Save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
@@ -2590,8 +2590,6 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let src =
             "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
-        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
-        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
         let yaml = "- name: tri\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
         let v = put_rules(&s, &admin, yaml, "").unwrap();
         assert!(v["approvals_requested"].as_array().unwrap().is_empty(), "run_max normal: no approval");
@@ -2648,8 +2646,6 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let src =
             "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
-        let f = s.store.book("flow", "triage", None).unwrap().unwrap();
-        crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
         let yaml = |hosts: &str| {
             format!("- name: tri\n  when: {{}}\n  do:\n    - flow: {{name: triage, run_as: boss_ai, params: {{hosts: '{hosts}'}}}}\n")

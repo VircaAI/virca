@@ -34,8 +34,6 @@ pub fn overview(s: &State, p: &Principal) -> ApiResult<Value> {
         s.store.deployments(None, None)?.into_iter().map(|d| d.name).collect();
     let books = s.store.books("book")?;
     let flows = s.store.books("flow")?;
-    let reviewed_flows =
-        flows.iter().filter(|f| s.store.flow_review(&f.name, &f.sha256).ok().flatten().is_some()).count();
 
     // Counted in the database: a busy day can have far more runs than any list we would load.
     let runs_24h: BTreeMap<String, i64> = s.store.execution_status_counts(now - DAY_MS)?.into_iter().collect();
@@ -67,7 +65,7 @@ pub fn overview(s: &State, p: &Principal) -> ApiResult<Value> {
         "functions": {"files": files.len(), "deployed": deployed.len(),
                       "in_review": files.iter().filter(|f| f.state == "review").count()},
         "books": books.len(),
-        "flows": {"total": flows.len(), "reviewed": reviewed_flows},
+        "flows": {"total": flows.len()},
         "runs_24h": runs_24h,
         "flow_runs_24h": flow_runs_24h,
         "recent_runs": recent,

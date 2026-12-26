@@ -3,8 +3,6 @@
 /** An AI approver token's Approval policy: ordered, numbered items (mirrors crates/vserv/src/ai_policy.rs). */
 
 export interface AppliesWhen {
-  /** run | review (a flow review). Empty: runs only. */
-  request_kinds?: string[];
   weekdays?: string[];
   times?: string[];
   dates?: { from: string; to: string }[];
@@ -72,7 +70,6 @@ function days(d: string[]): string {
 /** One line in plain English ("Weekends · tags dev · up to warning", or "Always"). */
 export function summary(w: AppliesWhen): string {
   const p: string[] = [];
-  if (w.request_kinds?.includes("review")) p.push(w.request_kinds.length > 1 ? "runs and reviews" : "reviews");
   if (w.weekdays?.length) p.push(days(w.weekdays));
   if (w.times?.length) p.push(w.times.join(", "));
   if (w.dates?.length) p.push(w.dates.map((d) => (d.from === d.to ? d.from : `${d.from} to ${d.to}`)).join(", "));

@@ -59,7 +59,6 @@ export interface ScheduleRecord {
   stages?: ScheduleStage[];
   stage?: number;
   severity?: string;
-  reviewed?: boolean;
   approval_valid?: boolean;
   can_decide?: boolean;
   problem?: string;
@@ -498,27 +497,6 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                     )}
                   </td>
                 </tr>
-                {x.kind === "flow" && (
-                  <tr>
-                    <td className="text-xs font-medium text-[var(--text-secondary)]">Flow review</td>
-                    <td>
-                      {x.reviewed ? (
-                        <Badge tone="ok">reviewed</Badge>
-                      ) : (
-                        <div className="flex items-center gap-2">
-                          <Badge tone="warn">not reviewed</Badge>
-                          <button
-                            type="button"
-                            className="text-[var(--accent)] hover:underline cursor-pointer"
-                            onClick={() => navigate(`flows/${encodeURIComponent(x.target)}`)}
-                          >
-                            Review workflow
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                )}
                 {paramEntries.length > 0 && (
                   <tr>
                     <td className="text-xs font-medium text-[var(--text-secondary)]">Params</td>
@@ -551,7 +529,7 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
           <FieldError message={actionErr} />
 
           <div className="flex flex-wrap items-center gap-2">
-            {needsApproval && canApprove && x.reviewed !== false && !x.problem && (
+            {needsApproval && canApprove && !x.problem && (
               <Button variant="primary" size="sm" onClick={() => setApproveOpen(true)} disabled={busy}>
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 Approve schedule

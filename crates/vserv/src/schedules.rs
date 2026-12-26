@@ -8,7 +8,6 @@
 //!   severity and what the content calls (function hashes for a book, ActionBook versions for a
 //!   flow). When any of these change, the schedule stops running (`approval_expired`) until it is
 //!   approved again. Editing what runs (target, group, hosts, params) also needs a new approval.
-//! - An ActionFlow must also be reviewed in its current content.
 //! - A run that would overlap the previous run of the same schedule is skipped. Missed fire times
 //!   (vserv was down) are not caught up: one `skipped_misfire` entry, then the next time.
 //! - Runs are requested as `schedule:<name>` and show up in Runs like any other run.
@@ -68,7 +67,7 @@ CREATE TABLE IF NOT EXISTS schedule_run (
   schedule_id TEXT NOT NULL,
   planned_ms  INTEGER NOT NULL,
   fired_ms    INTEGER NOT NULL,
-  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed
+  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | owner_inactive | role_exceeded | ai_disabled | failed
   ref         TEXT NOT NULL DEFAULT '',
   detail      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (schedule_id, planned_ms)
@@ -298,7 +297,6 @@ struct Live {
     sha256: String,
     severity: crate::content::LiveSeverity,
     deps: Value,
-    reviewed: bool,
 }
 
 fn ask_schedule_sha256(prompt: &str, run_as: &str) -> String {
@@ -358,7 +356,6 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
             sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as),
             severity: sev,
             deps: json!({ "run_as": sch.run_as, "run_max": run_max.map(|m| m.as_str()).unwrap_or(""), "ai_limits": ai_bounds(&sch.ai_limits) }),
-            reviewed: true,
         });
     }
     if sch.kind == "flow" {
@@ -371,12 +368,10 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
         if !f.valid {
             return Err(format!("ActionFlow {} is invalid: {}", f.name, f.last_error));
         }
-        let reviewed = s.store.flow_review(&f.name, &f.sha256).ok().flatten().is_some();
         Ok(Live {
             severity: crate::flow::live_severity(s, &f),
             deps: crate::flow::full_dependencies(s, &f),
             sha256: f.sha256,
-            reviewed,
         })
     } else {
         let (_, vids, b, severity) =
@@ -386,7 +381,6 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
             severity,
             deps: json!(crate::requests::used_function_hashes(s, &b.content, &first)),
             sha256: b.sha256,
-            reviewed: true,
         })
     }
 }
@@ -637,7 +631,6 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
     match live(s, sch) {
         Ok(l) => {
             v["severity"] = json!(l.severity.as_str());
-            v["reviewed"] = json!(l.reviewed);
             v["approval_valid"] = json!(approval_valid(s, sch, &l).is_ok());
             if let Some(p) = p_opt {
                 let me = p.who();
@@ -651,7 +644,6 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
                         (&sch.assignees, sch.stage, &sch.stages)
                     };
                 let can_decide = needs(s, sch, l.severity)
-                    && l.reviewed
                     && sch.approval_state != "approved"
                     && p.perms.may_decide("run.approve", l.severity.severity())
                     && p.check_not_self(&sch.created_by).is_ok()
@@ -679,9 +671,6 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
 /// Ok when the schedule may run its content now, with the no-approval rule that lets it run
 /// without approval if one did; Err(status, detail) otherwise.
 fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<Option<NoApprovalRule>, (&'static str, String)> {
-    if !l.reviewed {
-        return Err(("flow_not_reviewed", "the ActionFlow content is not reviewed".into()));
-    }
     let (need, why) = decide(s, sch, l.severity);
     if !need {
         return Ok(why);
@@ -757,7 +746,6 @@ pub fn preview(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         Ok(l) => {
             out["severity"] = json!(l.severity.as_str());
             out["needs_approval"] = json!(needs(s, &probe, l.severity));
-            out["reviewed"] = json!(l.reviewed);
             if b.kind == "book" {
                 if let Ok((_, vids, _, _)) = crate::api_ops::group_targets(s, &b.group, &b.targets, &b.target) {
                     out["hosts"] = json!(vids.len());
@@ -954,9 +942,6 @@ pub fn approve(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     let l = live(s, &sch).map_err(bad)?;
     if !needs(s, &sch, l.severity) {
         return Err(bad("this schedule does not need approval"));
-    }
-    if !l.reviewed {
-        return Err(bad("review the ActionFlow first"));
     }
     if sch.assignees.is_empty() || sch.approval_state == "expired" || sch.stages.is_empty() {
         let line = line_for(s, &sch, l.severity);
@@ -1286,12 +1271,7 @@ mod tests {
     use actionbook::Severity;
 
     fn live_of(sev: Severity, sha: &str) -> Live {
-        Live {
-            sha256: sha.into(),
-            severity: crate::content::LiveSeverity::for_test(sev),
-            deps: json!({"disk": "h1"}),
-            reviewed: true,
-        }
+        Live { sha256: sha.into(), severity: crate::content::LiveSeverity::for_test(sev), deps: json!({"disk": "h1"}) }
     }
 
     #[test]
@@ -1310,9 +1290,6 @@ mod tests {
         let mut l = live_of(Severity::Major, "a");
         l.deps = json!({"disk": "h2"});
         assert_eq!(approval_valid(&st, &sch, &l).unwrap_err().0, "approval_expired");
-        l = live_of(Severity::Major, "a");
-        l.reviewed = false;
-        assert_eq!(approval_valid(&st, &sch, &l).unwrap_err().0, "flow_not_reviewed");
         sch.approval_state = "pending".into();
         assert_eq!(approval_valid(&st, &sch, &live_of(Severity::Major, "a")).unwrap_err().0, "approval_needed");
         // At or below the approval-free level nothing is needed.

@@ -71,7 +71,7 @@ incident.fingerprint.by=source,name,host
 incident.open_level=warning
 incident.min_count=1
 incident.keep.days=90
-# action.*: what incident rules start. flow: reviewed ActionFlows at the same time.
+# action.*: what incident rules start. flow: ActionFlows at the same time.
 action.rerun.min=30
 action.flow.max=4
 # ai: the built-in AI agent (model of the incident_remediate route in VPILOT console -> AI settings; without one the

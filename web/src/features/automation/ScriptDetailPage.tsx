@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
-  CheckCircle2,
   ChevronRight,
   Edit3,
   Play,
@@ -46,16 +45,7 @@ export interface ScriptRecord {
   last_error?: string;
   created_by: string;
   created_ms: number;
-  reviewed?: boolean;
   durable?: boolean;
-}
-
-interface FlowReviewRecord {
-  name: string;
-  sha256: string;
-  review_by: string;
-  review_ms: number;
-  note?: string;
 }
 
 interface RecentRunRecord {
@@ -72,7 +62,6 @@ interface ScriptDetailResponse {
   durable?: boolean;
   item: ScriptRecord;
   versions: ScriptRecord[];
-  review?: FlowReviewRecord | null;
   runs?: RecentRunRecord[];
 }
 
@@ -342,8 +331,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
   const canWrite = me.permissions.includes("book.write");
   const canDelete = me.permissions.includes("book.delete");
   const canRun = me.permissions.includes("run.execute");
-  const canFlowReview = me.permissions.includes("flow.review");
-  const canSelfDecide = me.permissions.includes("self.decide");
 
   const [editing, setEditing] = useState(mode === "new");
   const [formName, setFormName] = useState(name ?? "");
@@ -357,9 +344,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
 
   const [runOpen, setRunOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [reviewOpen, setReviewOpen] = useState(false);
-  const [reviewNote, setReviewNote] = useState("");
-  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     setEditing(mode === "new");
@@ -399,7 +383,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
 
   const item = detailQuery.data?.item;
   const versions = detailQuery.data?.versions ?? [];
-  const review = detailQuery.data?.review ?? null;
   const runs = detailQuery.data?.runs?.slice(0, 10) ?? [];
 
   const syntaxHints = useMemo(() => {
@@ -472,25 +455,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
     },
   });
 
-  const reviewMut = useMutation({
-    mutationFn: () => {
-      if (!item) return Promise.resolve(null);
-      return api.post(`/api/flows/${encodeURIComponent(item.name)}/review`, {
-        sha256: item.sha256,
-        note: reviewNote.trim(),
-      });
-    },
-    onSuccess: () => {
-      toast.push(`Reviewed ${item?.name} v${item?.version}.`, "ok");
-      setReviewOpen(false);
-      setReviewNote("");
-      void qc.invalidateQueries({ queryKey: ["script-detail", kind, name] });
-      void qc.invalidateQueries({ queryKey: ["scripts", kind] });
-    },
-    onError: (err) => {
-      setReviewError(err instanceof Error ? err.message : "Flow review failed.");
-    },
-  });
 
   const startEdit = () => {
     if (!item) return;
@@ -716,10 +680,7 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
 
   // Detail read-only view
   const isLatest = versions.length === 0 || versions[0].version === item!.version;
-  const mine = me.username === item!.created_by;
-  const canReview =
-    kind === "flow" && canFlowReview && item!.valid && !review && isLatest && (!mine || canSelfDecide);
-  const canStartRun = canRun && isLatest && item!.valid && (kind === "book" || !!review);
+  const canStartRun = canRun && isLatest && item!.valid;
 
   return (
     <PageLayout archetype="fluid" className="space-y-4" data-testid={`script-detail-${kind}`}>
@@ -741,12 +702,9 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
               <SeverityPill severity={item!.severity} />
               {detailQuery.data?.durable && <DurableBadge />}
               {!item!.valid && <Badge tone="danger">invalid</Badge>}
-              {kind === "flow" &&
-                (review ? <Badge tone="ok">reviewed</Badge> : <Badge tone="warn">needs review</Badge>)}
             </div>
             <p className="text-xs text-[var(--text-muted)] m-0 mt-0.5">
               {meta.label} · by {item!.created_by} {ago(item!.created_ms)}
-              {review ? ` · reviewed by ${review.review_by} ${ago(review.review_ms)}` : ""}
             </p>
           </div>
         </div>
@@ -762,20 +720,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
             <Button variant="primary" size="sm" onClick={() => setRunOpen(true)}>
               <Play className="h-3.5 w-3.5" />
               Run…
-            </Button>
-          )}
-          {canReview && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setReviewError(null);
-                setReviewNote("");
-                setReviewOpen(true);
-              }}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Review &amp; allow runs
             </Button>
           )}
           {canWrite && (
@@ -805,12 +749,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
         </div>
       )}
 
-      {kind === "flow" && !review && mine && !canSelfDecide && (
-        <div className="rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]">
-          Another person with <code className="font-mono">flow.review</code> must review this workflow before it can
-          run.
-        </div>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-8 space-y-4">
@@ -916,36 +854,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
         </div>
       </div>
 
-      {/* Flow Review Dialog */}
-      <Dialog
-        open={reviewOpen}
-        onOpenChange={setReviewOpen}
-        title={`Review ${item!.name} v${item!.version}`}
-        description="The review is bound to this exact sha256 content. Any edit requires a fresh review."
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setReviewOpen(false)} disabled={reviewMut.isPending}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => reviewMut.mutate()} disabled={reviewMut.isPending}>
-              {reviewMut.isPending ? "Reviewing..." : "Allow runs"}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <div>
-            <Label htmlFor="flow-review-note">Review note (optional)</Label>
-            <Input
-              id="flow-review-note"
-              value={reviewNote}
-              onChange={(e) => setReviewNote(e.target.value)}
-              placeholder="Verified steps and target guards"
-            />
-          </div>
-          <FieldError message={reviewError} />
-        </div>
-      </Dialog>
 
       <RunScriptDialog
         open={runOpen}

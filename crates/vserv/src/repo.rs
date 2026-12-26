@@ -56,14 +56,6 @@ CREATE TABLE IF NOT EXISTS book (
   created_ms  INTEGER NOT NULL,
   PRIMARY KEY (kind, name, version)
 );
-CREATE TABLE IF NOT EXISTS flow_review (
-  name        TEXT NOT NULL,
-  sha256      TEXT NOT NULL,
-  review_by   TEXT NOT NULL,
-  review_ms   INTEGER NOT NULL,
-  note        TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (name, sha256)
-);
 CREATE TABLE IF NOT EXISTS execution (
   br_exid        TEXT PRIMARY KEY,
   book        TEXT NOT NULL,
@@ -196,7 +188,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::vpilots::SCHEMA)?;
     db.execute_batch(crate::vpilot_affinity::SCHEMA)?;
     db.execute_batch(crate::ai_approver::SCHEMA)?;
-    db.execute_batch(crate::flow_reviews::SCHEMA)?;
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
@@ -323,15 +314,6 @@ pub struct Book {
     pub last_error: String,
     pub created_by: String,
     pub created_ms: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FlowReview {
-    pub name: String,
-    pub sha256: String,
-    pub review_by: String,
-    pub review_ms: i64,
-    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -947,39 +929,6 @@ impl Store {
     pub fn delete_book(&self, kind: &str, name: &str) -> anyhow::Result<bool> {
         let db = self.db.lock().unwrap();
         Ok(db.execute("DELETE FROM book WHERE kind=?1 AND name=?2", params![kind, name])? > 0)
-    }
-
-    pub fn add_flow_review(&self, name: &str, sha: &str, by: &str, note: &str, now: i64) -> anyhow::Result<()> {
-        let db = self.db.lock().unwrap();
-        db.execute(
-            "INSERT OR REPLACE INTO flow_review (name, sha256, review_by, review_ms, note) VALUES (?1,?2,?3,?4,?5)",
-            params![name, sha, by, now, note],
-        )?;
-        // A review closes the version's review step, whoever made it.
-        db.execute(
-            "UPDATE flow_review_request SET status='reviewed', decided_by=?3, decided_ms=?4 WHERE name=?1 AND sha256=?2 AND status='pending'",
-            params![name, sha, by, now],
-        )?;
-        Ok(())
-    }
-
-    pub fn flow_review(&self, name: &str, sha: &str) -> anyhow::Result<Option<FlowReview>> {
-        let db = self.db.lock().unwrap();
-        db.query_row(
-            "SELECT name, sha256, review_by, review_ms, note FROM flow_review WHERE name=?1 AND sha256=?2",
-            params![name, sha],
-            |r| {
-                Ok(FlowReview {
-                    name: r.get(0)?,
-                    sha256: r.get(1)?,
-                    review_by: r.get(2)?,
-                    review_ms: r.get(3)?,
-                    note: r.get(4)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(Into::into)
     }
 
     // ---- executions ----------------------------------------------------------

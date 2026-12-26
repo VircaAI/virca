@@ -47,8 +47,6 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
     return items.filter((b) => {
       if (statusFilter === "valid" && !b.valid) return false;
       if (statusFilter === "invalid" && b.valid) return false;
-      if (statusFilter === "reviewed" && !(b.valid && b.reviewed)) return false;
-      if (statusFilter === "needs_review" && !(b.valid && !b.reviewed)) return false;
       if (!q) return true;
       return (
         b.name.toLowerCase().includes(q) ||
@@ -138,14 +136,7 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
                 aria-label="Filter by status"
               >
                 <option value="all">All statuses</option>
-                {kind === "flow" ? (
-                  <>
-                    <option value="reviewed">Reviewed</option>
-                    <option value="needs_review">Needs review</option>
-                  </>
-                ) : (
-                  <option value="valid">Valid</option>
-                )}
+                <option value="valid">Valid</option>
                 <option value="invalid">Invalid</option>
               </Select>
             </div>
@@ -209,12 +200,6 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
                           <Badge tone="danger" className="cursor-help">
                             invalid
                           </Badge>
-                        ) : kind === "flow" ? (
-                          b.reviewed ? (
-                            <Badge tone="ok">reviewed</Badge>
-                          ) : (
-                            <Badge tone="warn">needs review</Badge>
-                          )
                         ) : (
                           <Badge tone="ok">valid</Badge>
                         )}

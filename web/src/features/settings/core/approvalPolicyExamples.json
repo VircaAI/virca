@@ -597,59 +597,6 @@
         "request.params",
         "request.purpose"
       ]
-    },
-    {
-      "id": "t35",
-      "theme": "Flow reviews",
-      "title": "Review: read-only and cleanup flows",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "max_function_severity": "minor"
-      },
-      "body": "Approve the review when every function in the breakdown is normal or minor (disk_usage, log_rotate) and every book it starts exists. Defer if the breakdown shows an unknown function (writes unknown).",
-      "use_when": "Flows that only look or clean up should not wait for a person to review them.",
-      "facts": [
-        "breakdown.summary.max_function_severity",
-        "breakdown.summary.writes",
-        "breakdown.functions[].name"
-      ]
-    },
-    {
-      "id": "t36",
-      "theme": "Flow reviews",
-      "title": "Review: restarts go to a person",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "uses_any_functions": [
-          "service_restart*",
-          "*_restart"
-        ]
-      },
-      "body": "Defer the review of any flow that calls a restart function (service_restart, nginx_restart): a person reviews it.",
-      "use_when": "Restart flows change running services.",
-      "facts": [
-        "breakdown.functions[].name"
-      ]
-    },
-    {
-      "id": "t37",
-      "theme": "Flow reviews",
-      "title": "Review: major functions defer",
-      "applies_when": {
-        "request_kinds": [
-          "review"
-        ],
-        "max_function_severity": "critical"
-      },
-      "body": "Defer the review when the breakdown's max_function_severity is major or critical.",
-      "use_when": "Put after the approve item, so higher-impact flows reach a person.",
-      "facts": [
-        "breakdown.summary.max_function_severity"
-      ]
     }
   ],
   "starter_sets": [

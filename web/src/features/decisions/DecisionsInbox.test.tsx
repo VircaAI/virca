@@ -407,9 +407,10 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     const dialog = within(await screen.findByRole("dialog"));
     expect(posts).toEqual([]);
     expect(dialog.getByRole("button", { name: BUTTON_LABELS.REJECT })).toBeDisabled();
-    fireEvent.change(dialog.getByLabelText("Reason (sent to the requester)"), { target: { value: " wrong host " } });
+    fireEvent.change(dialog.getByLabelText("Category"), { target: { value: "review_failed" } });
+    fireEvent.change(dialog.getByLabelText("Reason (sent to the requester)"), { target: { value: " deletes /var/lib " } });
     fireEvent.click(dialog.getByRole("button", { name: BUTTON_LABELS.REJECT }));
-    await waitFor(() => expect(posts).toEqual([["/api/approvals/apr-single/reject", { note: "wrong host" }]]));
+    await waitFor(() => expect(posts).toEqual([["/api/approvals/apr-single/reject", { note: "deletes /var/lib", category: "review_failed" }]]));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 

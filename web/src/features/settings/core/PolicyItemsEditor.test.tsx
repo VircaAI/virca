@@ -61,7 +61,6 @@ describe("policy items editor", () => {
   it("summarises conditions in plain English, reads as text and diffs per item", () => {
     expect(summary({ weekdays: ["sat", "sun"], host_tags: ["dev"], max_severity: "warning" })).toBe("Weekends · tags dev · up to warning");
     expect(summary({})).toBe("Always");
-    expect(summary({ request_kinds: ["review"], max_function_severity: "minor" })).toBe("reviews · functions up to minor");
     expect(summary({ weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["18:00-09:00"] })).toBe("Weekdays · 18:00-09:00");
     expect(asText(saved)).toContain("1. Weekend cleanups\n   When: Weekends · up to warning\n   Approve log cleanup.");
     const after = [{ ...saved[1], body: "Approve on dev and test." }, saved[0], { id: "c", title: "New", enabled: true, applies_when: {}, body: "x" }];
@@ -92,11 +91,6 @@ describe("policy items editor", () => {
     fireEvent.change(tags, { target: { value: "prod" } });
     fireEvent.keyDown(tags, { key: "Enter" });
     fireEvent.change(within(card).getByLabelText("Max function severity"), { target: { value: "minor" } });
-    // Runs only by default; Flow reviews opts the item in.
-    expect(within(card).getByRole("button", { name: "Run approvals" })).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
-    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("runs and reviews");
-    fireEvent.click(within(card).getByRole("button", { name: "Flow reviews" }));
     expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor");
     // × clears one condition.
     fireEvent.click(within(card).getByRole("button", { name: "Remove prod" }));
@@ -149,6 +143,14 @@ describe("policy items editor", () => {
     expect(screen.getByTestId("bd-node-book-restart_svc")).toHaveTextContent("only inside a condition");
     expect(screen.getByText(/svc = "nginx"/)).toBeInTheDocument();
     expect(screen.getByText("web-1")).toBeInTheDocument();
+    cleanup();
+    // On an approval request the breakdown also carries what deciding it reviews.
+    render(<RunBreakdownView b={{ ...b, context: { author: "mcp:ai_op", diff: { base_version: 1, added: ["+ service_restart(\"x\")"], removed: [] },
+      references: { books: [{ name: "restart_svc", exists: true, version: 1, valid: true, imports_deployed: false }], functions: [], imports_deployed: true } } }} />);
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("Author mcp:ai_op");
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("since v1 (last approved or successful): 1 line(s) added");
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("restart_svc: imports not deployed");
+    expect(screen.getByTestId("bd-diff")).toHaveTextContent('+ service_restart("x")');
     cleanup();
     render(<RunBreakdownView b={{ ...b, errors: ["book:x v1: unexpected end"], summary: { ...b.summary, errors: 1 } }} />);
     expect(screen.getByTestId("bd-errors")).toHaveTextContent("unexpected end");

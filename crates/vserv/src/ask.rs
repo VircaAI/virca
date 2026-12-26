@@ -2932,7 +2932,6 @@ mod tests {
                             &[
                                 ("t1", "approve_run", json!({"approval_id": ap})),
                                 ("t2", "decide_deploy_request", json!({"request_id": dr, "approve": true})),
-                                ("t3", "review_actionflow", json!({"name": "f_hook"})),
                                 ("t4", "approve_schedule", json!({"id": "nightly"})),
                             ],
                             40,
@@ -3013,7 +3012,6 @@ mod tests {
             );
             assert_eq!(s.store.approval(&ap_id).unwrap().unwrap().status, "pending", "{src}: run not approved");
             assert_eq!(s.store.deploy_request(&dr_id).unwrap().unwrap().status, "pending", "{src}: deploy not decided");
-            assert!(s.store.flow_review("f_hook", &flow.sha256).unwrap().is_none(), "{src}: flow not reviewed");
             assert_eq!(load(&s, ask_id).unwrap().unwrap().status, "done");
         }
     }

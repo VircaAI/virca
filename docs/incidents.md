@@ -1,6 +1,6 @@
 # Events and incidents
 
-VIRCA does not monitor anything. Your monitoring tools send it **events**, and VIRCA decides what to do with them: tell people, run a reviewed workflow, or start an AI investigation.
+VIRCA does not monitor anything. Your monitoring tools send it **events**, and VIRCA decides what to do with them: tell people, run a workflow, or start an AI investigation.
 
 ```
 Event ──adapter──▶ Alert ──group──▶ Incident ──incident rules──▶ Action
@@ -109,7 +109,7 @@ Rules are YAML, checked top to bottom; the first match wins (`continue: true` ke
 | Action | What it does |
 |---|---|
 | `notify` | sends `incident.opened`; notification rules decide who gets it |
-| `flow` | runs a reviewed ActionFlow with the incident as a parameter, as its Run-as token (`run_as`, required) |
+| `flow` | runs an ActionFlow (approved like any flow run above the approval-free level) with the incident as a parameter, as its Run-as token (`run_as`, required) |
 | `ai` | starts the AI agent with your guide, as its Run-as token (`run_as`, required) |
 | `record` | records only |
 

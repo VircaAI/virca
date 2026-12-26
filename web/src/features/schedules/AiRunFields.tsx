@@ -38,7 +38,7 @@ export function capabilities(
   const free = roles.approval_free_max ?? "normal";
   return {
     text: `${role} · ${canRun ? `runs up to ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
-      has("run.approve", "deploy.decide", "flow.review"),
+      has("run.approve", "deploy.decide"),
     )} · incident close ${mark(has("incident.resolve"))}`,
     canRun,
     runMax,

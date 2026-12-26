@@ -51,7 +51,6 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     ("book.delete", "Automation", "Delete ActionBooks and ActionFlows", false, true),
     ("page.write", "Reports", "Write ActionPage report templates (running and reading reports needs only view)", false, false),
     ("page.delete", "Reports", "Delete ActionPage report templates", false, true),
-    ("flow.review", "Automation", "Review an ActionFlow so it can run (not your own, unless admin)", false, false),
     (
         "run.execute",
         "Runs",
@@ -68,7 +67,7 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
     ),
     ("schedule.manage", "Runs", "Create, edit, turn on/off and delete schedules", false, false),
-    ("self.decide", "Decisions", "Decide your own requests (approve your own run or schedule, deploy your own file, review your own flow); recorded as self-approved", false, false),
+    ("self.decide", "Decisions", "Decide your own requests (approve your own run or schedule, deploy your own file); recorded as self-approved", false, false),
     ("users.manage", "Admin", "Manage users and their roles", false, true),
     ("roles.manage", "Admin", "Create and edit roles", false, true),
     ("tokens.manage", "Admin", "Issue and revoke MCP tokens", false, true),
@@ -201,7 +200,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "supervisor",
-        "Decides: deploy requests, run and schedule approvals, flow reviews, action groups.",
+        "Decides: deploy requests, run and schedule approvals (books and flows), action groups.",
         &[
             "view",
             "host.inspect",
@@ -212,7 +211,6 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "function.undeploy",
             "function.delete",
             "function_request.decline",
-            "flow.review",
             "run.approve",
             "approval.trust",
             "ask.view",
@@ -228,8 +226,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-supervisor",
-        "For the AI approver: decides run and schedule approvals and flow reviews routed to it, within its ceiling and never its own. Function deploys and function requests stay with people. Administers nothing.",
-        &["view", "flow.review", "run.approve"],
+        "For the AI approver: decides run and schedule approvals for books and flows routed to it, reviewing their content as part of the decision, within its ceiling and never its own. Function deploys and function requests stay with people.",
+        &["view", "run.approve"],
         Some(Severity::Major),
     ),
     (

@@ -124,7 +124,7 @@ export function normalizeDecisionItems(input: {
       kind: "approval",
       id: a.id,
       title: `${a.name} v${a.version}`,
-      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}${aiApproverText(a.ai_approver) ? ` · ${aiApproverText(a.ai_approver)}` : ""}`,
+      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}${aiApproverText(a.ai_approver) ? ` · ${aiApproverText(a.ai_approver)}` : ""}${a.reject_category === "review_failed" ? " · rejected — review failed" : ""}`,
       status: a.status,
       severity: a.severity,
       requester: a.requester,

@@ -22,7 +22,7 @@ import { Badge, SeverityPill, StatePill } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
 import { Dialog } from "../../components/ui/Dialog";
-import { FieldError, Label, Textarea } from "../../components/ui/Input";
+import { FieldError, Label, Select, Textarea } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { BUTTON_LABELS } from "../../contracts";
 import { when } from "../../lib/format";
@@ -54,6 +54,8 @@ export interface ApprovalRecord {
   can_decide?: boolean;
   /** The AI approver's part, when it had one. */
   ai_approver?: AiApproverState | null;
+  /** A rejected request: review_failed (the content itself) or other. */
+  reject_category?: "review_failed" | "other";
 }
 
 export interface ApprovalTargetHost {
@@ -70,6 +72,7 @@ export interface ApprovalDetailResponse {
   familiarity?: FamiliarityFacts;
   can_trust?: boolean;
   ai_approver?: AiApproverState | null;
+  reject_category?: "review_failed" | "other" | null;
 }
 
 export interface ApprovalDetailPaneProps {
@@ -200,7 +203,9 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
   const [actionError, setActionError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
+  const [category, setCategory] = useState<"review_failed" | "other">("other");
   const reasonId = useId();
+  const categoryId = useId();
 
   const query = useQuery({
     queryKey: ["approval", id],
@@ -288,7 +293,7 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
     setBusy(true);
     setActionError(null);
     try {
-      await api.post(`/api/approvals/${encodeURIComponent(id)}/reject`, { note: reason.trim() });
+      await api.post(`/api/approvals/${encodeURIComponent(id)}/reject`, { note: reason.trim(), category });
       setNote("");
       setRejecting(false);
       toast.push("Approval request rejected", "info");
@@ -377,6 +382,14 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
             </>
           }
         >
+          <Label htmlFor={categoryId}>Category</Label>
+          <Select id={categoryId} value={category} onChange={(e) => setCategory(e.target.value as "review_failed" | "other")}>
+            <option value="other">Other (wrong target, timing, purpose…)</option>
+            <option value="review_failed">Review failed (the book or flow itself is unsafe or wrong)</option>
+          </Select>
+          <p className="m-0 text-xs text-[var(--ink-3)]">
+            Deciding a run reviews its content: see "What this run does". There is no separate review step.
+          </p>
           <Label htmlFor={reasonId}>Reason (sent to the requester)</Label>
           <Textarea id={reasonId} value={reason} onChange={(e) => setReason(e.target.value)} required />
           <FieldError message={actionError} />
@@ -531,6 +544,7 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
                 <strong className="text-[var(--ink-1)]">{a.approver}</strong>
                 <span className="text-[var(--ink-3)]">· {when(a.decided_ms)}</span>
                 {a.self_approved && <Badge tone="accent">self approved</Badge>}
+                {query.data.reject_category === "review_failed" && <Badge tone="danger">review failed</Badge>}
                 {a.note && <span className="text-[var(--ink-2)]">· {a.note}</span>}
               </div>
             )}
