@@ -27,13 +27,14 @@ import {
   Users,
 } from "lucide-react";
 import { Bot, ChevronDown, ChevronRight, Workflow } from "lucide-react";
-import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { api } from "../../api/client";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
 import { cn } from "../../lib/format";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { SidebarFooter } from "./SidebarFooter";
 import { navigate } from "../../router/hashRouter";
 
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
@@ -88,8 +89,6 @@ function groupItems(items: NavItemContract[]): NavEntry[] {
   }
   return out;
 }
-
-const FOOTER_ICON = "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-md)] no-underline";
 
 export function Sidebar({
   me,
@@ -152,7 +151,6 @@ export function Sidebar({
       // The choice is only remembered when storage works.
     }
   }
-  const initial = (me.username || "U").slice(0, 1).toUpperCase();
   const roleLabel = (me.roles || [me.role]).join(" · ");
 
 
@@ -291,67 +289,29 @@ export function Sidebar({
         ))}
       </nav>
 
-      {/* Footer: the account and small icon links (VPILOT console, Help, About) on one row. */}
-      <div className="shrink-0 border-t border-[var(--line-default)] px-2 py-1.5 flex items-center gap-0.5" data-testid="sidebar-footer">
-        <button
-          type="button"
-          data-testid="account-button"
-          onClick={() => navigate("#account")}
-          aria-current={activeView === "account" ? "page" : undefined}
-          aria-label={`Account: ${me.username} (${roleLabel})`}
-          className={cn(
-            "flex-1 min-w-0 flex items-center gap-1.5 rounded-[var(--r-md)] px-1 py-0.5 text-left cursor-pointer",
-            activeView === "account" ? "bg-[var(--shell-chrome-active)]" : "hover:bg-[var(--shell-chrome-hover)]",
-          )}
-          title={`${me.username} (${roleLabel})`}
-        >
-          <span className="h-5 w-5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center text-[10px] font-bold shrink-0">
-            {initial}
-          </span>
-          <span className="min-w-0 truncate text-xs leading-tight">
-            <span className="font-semibold text-[var(--ink-1)]">{me.username}</span>
-            <span className="text-[var(--ink-3)]"> · {roleLabel}</span>
-          </span>
-        </button>
-        {canOpenPilot(me.permissions) && (
-          <a
-            href={pilotHref("#settings")}
-            target={PILOT_WINDOW}
-            data-testid="pilot-link"
-            aria-label="VPILOT console (opens in a new tab)"
-            title="VPILOT console"
-            className={FOOTER_ICON + " text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]"}
-          >
-            <Cpu className="h-3.5 w-3.5" />
-          </a>
-        )}
-        {(["help", "about"] as const).map((v) => {
-          const Icon = v === "help" ? HelpCircle : Info;
-          const label = v === "help" ? "Help" : "About";
-          return (
-            <a
-              key={v}
-              href={`#${v}`}
-              data-view={v}
-              aria-label={label}
-              title={label}
-              aria-current={activeView === v ? "page" : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate(`#${v}`);
-              }}
-              className={cn(
-                FOOTER_ICON,
-                activeView === v
-                  ? "bg-[var(--shell-chrome-active)] text-[var(--accent-ink)]"
-                  : "text-[var(--ink-3)] hover:bg-[var(--shell-chrome-hover)] hover:text-[var(--ink-1)]",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" />
-            </a>
-          );
-        })}
-      </div>
+      <SidebarFooter
+        username={me.username}
+        role={roleLabel}
+        onAccount={() => navigate("#account")}
+        accountActive={activeView === "account"}
+        links={[
+          ...(canOpenPilot(me.permissions)
+            ? [{ key: "pilot", label: "VPILOT console (opens in a new tab)", href: pilotHref("#settings"), target: PILOT_WINDOW, icon: Cpu, testId: "pilot-link" }]
+            : []),
+          ...(["help", "about"] as const).map((v) => ({
+            key: v,
+            label: v === "help" ? "Help" : "About",
+            href: `#${v}`,
+            view: v,
+            icon: v === "help" ? HelpCircle : Info,
+            active: activeView === v,
+            onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+              e.preventDefault();
+              navigate(`#${v}`);
+            },
+          })),
+        ]}
+      />
     </aside>
   );
 }

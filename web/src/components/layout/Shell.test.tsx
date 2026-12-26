@@ -102,12 +102,18 @@ describe("Sidebar & Topbar", () => {
   it("keeps the footer on one compact row of labelled icon links and the account", () => {
     render(<Sidebar me={makeMe("admin", ["view", "pilot.view"])} activeView="help" pendingApprovals={0} pendingRequests={0} />);
     const footer = screen.getByTestId("sidebar-footer");
-    expect(within(footer).getByRole("link", { name: "VPILOT console (opens in a new tab)" })).toHaveAttribute("title", "VPILOT console");
+    expect(within(footer).getByRole("link", { name: "VPILOT console (opens in a new tab)" })).toBeInTheDocument();
     expect(within(footer).getByRole("link", { name: "Help" })).toHaveAttribute("aria-current", "page");
     expect(within(footer).getByRole("link", { name: "About" })).toHaveAttribute("href", "#about");
     expect(within(footer).getByRole("button", { name: /^Account: / })).toBeInTheDocument();
     // One row: no separate VPILOT block or Help/About bar above it.
     expect(footer.children).toHaveLength(4);
+    // Each icon link has a visible tooltip (shown on hover and focus) with the same label.
+    expect(within(footer).getAllByRole("tooltip", { hidden: true }).map((t) => t.textContent)).toEqual([
+      "VPILOT console (opens in a new tab)",
+      "Help",
+      "About",
+    ]);
   });
 
   it("folds a section and opens it again for a page inside it", () => {
