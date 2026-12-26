@@ -457,6 +457,12 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               of the Audit Log, and each change links to its Audit Log entry.
             </li>
             <li>
+              Revoked MCP tokens are hidden on the MCP page (Show revoked) and deleted automatically after the days set in
+              Settings → General → Data retention (empty = the audit log days, 0 = keep all). A revoked token can also be
+              deleted by hand once nothing refers to it any more; the dialog lists what does (approver chain, schedules, incident
+              rules, the AI approver, pending steps).
+            </li>
+            <li>
               Review runs in{" "}
               <button
                 type="button"

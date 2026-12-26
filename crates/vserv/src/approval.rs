@@ -535,6 +535,8 @@ pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
         "host_auto_remove_hours": s.store.setting(crate::registry::AUTO_REMOVE_KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
         "run_keep_days": crate::retention::run_keep_days(s),
         "audit_keep_days": crate::retention::audit_keep_days(s),
+        // Unset (null) follows the audit keep days.
+        "token_revoked_keep_days": if crate::retention::token_keep_set(s) { json!(crate::retention::token_keep_days(s)) } else { Value::Null },
         "approval_step_timeout_min": crate::approvers::step_timeout_min(s),
         "retention_last_sweep": crate::retention::last_sweep(s),
         "languages": LANGUAGES.iter().map(|(c, n)| json!({"code": c, "name": n})).collect::<Vec<_>>(),
@@ -643,6 +645,9 @@ struct SettingsBody {
     run_keep_days: Option<i64>,
     #[serde(default)]
     audit_keep_days: Option<i64>,
+    /// Days revoked MCP tokens are kept; -1 = follow the audit keep days.
+    #[serde(default)]
+    token_revoked_keep_days: Option<i64>,
     #[serde(default)]
     approval_step_timeout_min: Option<i64>,
 }
@@ -696,6 +701,10 @@ pub fn routes() -> Router<Arc<State>> {
                     }
                     if let Some(d) = b.run_keep_days {
                         out["run_keep_days"] = crate::retention::set_keep_days(&s, &p, crate::retention::RUN_KEEP_KEY, d)?;
+                    }
+                    if let Some(d) = b.token_revoked_keep_days {
+                        out["token_revoked_keep_days"] =
+                            crate::retention::set_token_keep_days(&s, &p, if d < 0 { None } else { Some(d) })?;
                     }
                     if let Some(d) = b.audit_keep_days {
                         out["audit_keep_days"] = crate::retention::set_keep_days(&s, &p, crate::retention::AUDIT_KEEP_KEY, d)?;

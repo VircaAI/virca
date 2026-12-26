@@ -22,6 +22,8 @@ interface GeneralSettingsResponse {
   host_auto_remove_hours: number;
   run_keep_days: number;
   audit_keep_days: number;
+  /** Days revoked MCP tokens are kept; null follows the audit log days. */
+  token_revoked_keep_days?: number | null;
   retention_last_sweep: RetentionSweep | null;
   can_edit: boolean;
 }
@@ -56,6 +58,7 @@ export function GeneralPage(_props: { me: MeResponse }) {
   const [autoRemoveHours, setAutoRemoveHours] = useState(0);
   const [runKeepDays, setRunKeepDays] = useState("90");
   const [auditKeepDays, setAuditKeepDays] = useState("365");
+  const [tokenKeepDays, setTokenKeepDays] = useState("");
   const [keepBusy, setKeepBusy] = useState(false);
   const [keepErr, setKeepErr] = useState<string | null>(null);
 
@@ -89,6 +92,7 @@ export function GeneralPage(_props: { me: MeResponse }) {
       setAutoRemoveHours(settingsQ.data.host_auto_remove_hours);
       setRunKeepDays(String(settingsQ.data.run_keep_days));
       setAuditKeepDays(String(settingsQ.data.audit_keep_days));
+      setTokenKeepDays(settingsQ.data.token_revoked_keep_days == null ? "" : String(settingsQ.data.token_revoked_keep_days));
     }
   }, [settingsQ.data]);
 
@@ -141,7 +145,7 @@ export function GeneralPage(_props: { me: MeResponse }) {
 
   async function saveRetention() {
     const ok = (v: string) => /^\d+$/.test(v) && Number(v) <= KEEP_MAX;
-    if (!ok(runKeepDays) || !ok(auditKeepDays)) {
+    if (!ok(runKeepDays) || !ok(auditKeepDays) || (tokenKeepDays !== "" && !ok(tokenKeepDays))) {
       setKeepErr(`Days must be whole numbers from 0 to ${KEEP_MAX}.`);
       return;
     }
@@ -151,6 +155,8 @@ export function GeneralPage(_props: { me: MeResponse }) {
       await api.put("/api/settings", {
         run_keep_days: Number(runKeepDays),
         audit_keep_days: Number(auditKeepDays),
+        // Empty follows the audit log days.
+        token_revoked_keep_days: tokenKeepDays === "" ? -1 : Number(tokenKeepDays),
       });
       toast.push("Data retention saved.", "ok");
       refresh();
@@ -355,6 +361,19 @@ export function GeneralPage(_props: { me: MeResponse }) {
                 disabled={!st.can_edit}
                 value={auditKeepDays}
                 onChange={(e) => setAuditKeepDays(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="gen-token-keep">Revoked MCP tokens (days)</Label>
+              <Input
+                id="gen-token-keep"
+                type="number"
+                min={0}
+                max={KEEP_MAX}
+                disabled={!st.can_edit}
+                value={tokenKeepDays}
+                placeholder={`same as audit log (${auditKeepDays})`}
+                onChange={(e) => setTokenKeepDays(e.target.value)}
               />
             </div>
             {st.can_edit && (

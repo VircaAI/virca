@@ -798,6 +798,24 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
     (n, used, pr.enabled, version)
 }
 
+/// Names of the current incident rules whose flow or AI action runs as MCP token `token`.
+pub fn rules_running_as(token: &str) -> Vec<String> {
+    let Ok(st) = store() else { return vec![] };
+    let (_, yaml) = current_rules(&st.db.lock().unwrap());
+    let is = |r: &str| r.trim_start_matches("mcp:") == token;
+    rules::parse_stored(&yaml)
+        .map(|(r, _)| r)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| {
+            r.actions
+                .iter()
+                .any(|a| a.flow_action().is_some_and(|f| is(&f.run_as)) || a.ai_action().is_some_and(|x| is(&x.run_as)))
+        })
+        .map(|r| r.name)
+        .collect()
+}
+
 /// Names of the current incident rules that start this ActionFlow.
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };

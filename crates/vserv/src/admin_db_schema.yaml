@@ -526,6 +526,7 @@ main:
       last_used_ms: {"kind": "timestamp_ms", "label": "Last used ms"}
       revoked: {"kind": "bool", "label": "Revoked"}
       owner: {"kind": "text", "label": "Owner", "description": "the person who made it for themselves; '' = issued by an admin"}
+      revoked_ms: {"kind": "timestamp_ms", "label": "Revoked at", "description": "retention deletes it after token.revoked.keep.days"}
       expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
   setting:
     description: "Settings and one-time migration markers"

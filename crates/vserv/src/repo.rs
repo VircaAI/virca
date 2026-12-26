@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS mcp_token (
   created_ms  INTEGER NOT NULL,
   last_used_ms INTEGER NOT NULL DEFAULT 0,
   revoked     INTEGER NOT NULL DEFAULT 0,
-  owner       TEXT NOT NULL DEFAULT ''    -- the person who made it for themselves; '' = issued by an admin
+  owner       TEXT NOT NULL DEFAULT '',   -- the person who made it for themselves; '' = issued by an admin
+  revoked_ms  INTEGER NOT NULL DEFAULT 0  -- when it was revoked (retention deletes it later)
 );
 CREATE TABLE IF NOT EXISTS setting (
   key         TEXT PRIMARY KEY,
@@ -385,6 +386,8 @@ pub struct McpToken {
     pub created_ms: i64,
     pub last_used_ms: i64,
     revoked: bool,
+    /// When it was revoked; 0 = active.
+    pub revoked_ms: i64,
     /// A temporary token stops working at this time; 0 = no end.
     pub expires_ms: i64,
     /// The person who made it for themselves (Account -> My MCP tokens); empty when an admin issued it.
@@ -392,6 +395,10 @@ pub struct McpToken {
 }
 
 impl McpToken {
+    pub fn is_revoked(&self) -> bool {
+        self.revoked
+    }
+
     pub fn live(&self, now: i64) -> bool {
         !self.revoked && (self.expires_ms == 0 || now < self.expires_ms)
     }
@@ -531,7 +538,7 @@ pub(crate) fn delegate_of_in(db: &Connection, approver: &str) -> rusqlite::Resul
 pub(crate) fn live_token_in(db: &Connection, name: &str, now: i64) -> rusqlite::Result<Option<McpToken>> {
     let t = db
         .query_row(
-            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner
+            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner, revoked_ms
              FROM mcp_token WHERE name=?1",
             [name],
             |r| {
@@ -545,6 +552,7 @@ pub(crate) fn live_token_in(db: &Connection, name: &str, now: i64) -> rusqlite::
                     revoked: r.get(6)?,
                     expires_ms: r.get(7)?,
                     owner: r.get(8)?,
+                    revoked_ms: r.get(9)?,
                 })
             },
         )
@@ -1543,7 +1551,7 @@ impl Store {
     pub fn mcp_tokens(&self) -> anyhow::Result<Vec<McpToken>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner FROM mcp_token ORDER BY id",
+            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner, revoked_ms FROM mcp_token ORDER BY id",
         )?;
         let v = st
             .query_map([], |r| {
@@ -1557,6 +1565,7 @@ impl Store {
                     revoked: r.get(6)?,
                     expires_ms: r.get(7)?,
                     owner: r.get(8)?,
+                    revoked_ms: r.get(9)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1579,7 +1588,7 @@ impl Store {
     pub fn mcp_token_by_hash(&self, token_hash: &str) -> anyhow::Result<Option<McpToken>> {
         let db = self.db.lock().unwrap();
         db.query_row(
-            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner
+            "SELECT id, name, role, created_by, created_ms, last_used_ms, revoked, expires_ms, owner, revoked_ms
              FROM mcp_token WHERE token_hash=?1 AND revoked=0",
             [token_hash],
             |r| {
@@ -1593,6 +1602,7 @@ impl Store {
                     revoked: r.get(6)?,
                     expires_ms: r.get(7)?,
                     owner: r.get(8)?,
+                    revoked_ms: r.get(9)?,
                 })
             },
         )
@@ -1614,7 +1624,16 @@ impl Store {
 
     pub fn revoke_mcp_token(&self, id: i64) -> anyhow::Result<bool> {
         let db = self.db.lock().unwrap();
-        Ok(db.execute("UPDATE mcp_token SET revoked=1 WHERE id=?1 AND revoked=0", [id])? > 0)
+        Ok(db.execute(
+            "UPDATE mcp_token SET revoked=1, revoked_ms=?2 WHERE id=?1 AND revoked=0",
+            params![id, virca_proto::now_ms()],
+        )? > 0)
+    }
+
+    /// Deletes a revoked token row (retention or a manual delete; the caller checks references).
+    pub fn delete_revoked_mcp_token(&self, id: i64) -> anyhow::Result<bool> {
+        let db = self.db.lock().unwrap();
+        Ok(db.execute("DELETE FROM mcp_token WHERE id=?1 AND revoked=1", [id])? > 0)
     }
 }
 

@@ -38,6 +38,7 @@ export function McpPage({ me }: RoutePageProps) {
   const qc = useQueryClient();
   const toast = useToast();
   const canApprovers = me.permissions.includes("approvers.manage");
+  const canManage = me.permissions.includes("tokens.manage");
 
   const [createdBanner, setCreatedBanner] = useState<CreatedTokenBanner | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -66,6 +67,11 @@ export function McpPage({ me }: RoutePageProps) {
   // Revoke confirm dialog
   const [revokeTarget, setRevokeTarget] = useState<McpTokenRecord | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  // Revoked tokens are hidden unless asked for; a revoked one can be deleted when nothing refers to it.
+  const [showRevoked, setShowRevoked] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<McpTokenRecord | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   // Upper approver dialog
   const [approverTarget, setApproverTarget] = useState<string | null>(null);
@@ -219,6 +225,22 @@ export function McpPage({ me }: RoutePageProps) {
     }
   }
 
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteErr(null);
+    try {
+      await api.del(`/api/mcp-tokens/${deleteTarget.id}`);
+      toast.push(`Token ${deleteTarget.name} deleted.`, "ok");
+      setDeleteTarget(null);
+      refreshAll();
+    } catch (e) {
+      setDeleteErr(e instanceof Error ? e.message : "Failed to delete token");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function handleConfirmRevoke() {
     if (!revokeTarget) return;
     setRevokeBusy(true);
@@ -335,7 +357,15 @@ export function McpPage({ me }: RoutePageProps) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Tokens</CardTitle>
+            <div className="flex flex-wrap items-center gap-3">
+              <CardTitle>Tokens</CardTitle>
+              {tokens.some((t) => t.revoked) && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-normal">
+                  <input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
+                  Show revoked ({tokens.filter((t) => t.revoked).length})
+                </label>
+              )}
+            </div>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               A token starts with <code className="font-mono">vmcp_</code> and is shown only once.
               vserv keeps only its hash. Lost or leaked? Revoke it and create a new one.
@@ -383,7 +413,7 @@ export function McpPage({ me }: RoutePageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {tokens.map((t) => {
+                  {tokens.filter((t) => showRevoked || !t.revoked).map((t) => {
                     const tokenRoles = splitRoles(t.role);
                     const isSetup = tokenRoles.includes("ai-setup");
                     const isExpired = Boolean(t.expires_ms && t.expires_ms <= now);
@@ -437,6 +467,13 @@ export function McpPage({ me }: RoutePageProps) {
                           </div>
                         </td>
                         <td>
+                          {t.revoked && canManage && (
+                            <Button size="sm" variant="ghost" onClick={() => { setDeleteErr(null); setDeleteTarget(t); }}
+                              title={t.refs?.length ? `Still referred to: ${t.refs.join("; ")}` : undefined}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </Button>
+                          )}
                           {!t.revoked && (
                             <div className="flex justify-end flex-wrap gap-1">
                               <Button
@@ -664,6 +701,33 @@ export function McpPage({ me }: RoutePageProps) {
           </div>
           <FieldError message={editExpiryErr} />
         </div>
+      </Dialog>
+
+      {/* Delete (revoked token) Dialog */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(v) => {
+          if (!v && !deleteBusy) {
+            setDeleteTarget(null);
+            setDeleteErr(null);
+          }
+        }}
+        title={deleteTarget ? `Delete revoked token ${deleteTarget.name}?` : "Delete token?"}
+        description={
+          deleteTarget?.refs?.length
+            ? `It cannot be deleted while something refers to it: ${deleteTarget.refs.join("; ")}.`
+            : "The row is removed; the audit log, decisions and runs keep its name. Revoked tokens are also deleted automatically after the retention days (Settings → General)."
+        }
+        footer={
+          <>
+            <Button variant="secondary" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="danger" disabled={deleteBusy || Boolean(deleteTarget?.refs?.length)} onClick={() => void handleConfirmDelete()}>
+              {deleteBusy ? "Deleting..." : "Delete token"}
+            </Button>
+          </>
+        }
+      >
+        <FieldError message={deleteErr} />
       </Dialog>
 
       {/* Revoke Confirm Dialog */}

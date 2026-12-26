@@ -1179,8 +1179,13 @@ async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json
         .into_iter()
         .map(|t| {
             let stopped = t.live(now) && !s.store.token_live(&t, now);
+            let revoked = t.is_revoked();
             let mut v = json!(t);
             v["owner_inactive"] = json!(stopped);
+            if revoked {
+                // What still blocks deleting it (shown on the row's Delete).
+                v["refs"] = json!(token_refs(&s, &t.name));
+            }
             v
         })
         .collect();
@@ -1219,6 +1224,77 @@ async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<Ne
     s.store.audit_change(&a.user.username, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
     // Shown once; only the hash is stored.
     Ok(Json(json!({"name": b.name, "token": token})))
+}
+
+/// What still refers to MCP token `name` (a delete or retention must not leave these dangling):
+/// the approver chain, default approvers, schedules and incident rules running as it, the AI
+/// approver switch or policy, and pending approval or review steps assigned to it. History
+/// (audit, decisions, runs) keeps the name and is no blocker.
+pub fn token_refs(s: &State, name: &str) -> Vec<String> {
+    let me = format!("mcp:{name}");
+    let mut out = vec![];
+    for (principal, approver) in s.store.approver_pairs().unwrap_or_default() {
+        if principal == me {
+            out.push(format!("approver chain: its upper approver is {approver}"));
+        } else if approver == me {
+            out.push(format!("approver chain: upper approver of {principal}"));
+        }
+    }
+    if crate::approvers::default_approvers(s).contains(&me) {
+        out.push("default approvers".into());
+    }
+    for sch in s.store.schedules().unwrap_or_default() {
+        if sch.run_as.trim_start_matches("mcp:") == name {
+            out.push(format!("schedule {} runs as it", sch.name));
+        }
+    }
+    for r in crate::incidents::rules_running_as(name) {
+        out.push(format!("incident rule {r} runs as it"));
+    }
+    if crate::ai_approver::is_on(s, name) {
+        out.push("AI approver switch is on".into());
+    }
+    if crate::ai::prompt_store::latest_overlay(s, &crate::ai_approver::policy_scope(name))
+        .is_some_and(|o| !o.content.trim().is_empty())
+    {
+        out.push("AI approver policy".into());
+    }
+    for a in s.store.approvals(true, 5000).unwrap_or_default() {
+        if a.status == "pending" && a.assignees.contains(&me) {
+            out.push(format!("pending approval {} is assigned to it", &a.id[..a.id.len().min(8)]));
+        }
+    }
+    for r in crate::flow_reviews::pending(s) {
+        if r.assignees.contains(&me) {
+            out.push(format!("pending review of {} v{} is assigned to it", r.name, r.version));
+        }
+    }
+    out
+}
+
+/// `DELETE /api/mcp-tokens/:id`: deletes a revoked token that nothing refers to any more.
+pub fn delete_token(s: &State, who: &str, perms: &crate::perms::Perms, id: i64) -> ApiResult<Value> {
+    if !perms.has("tokens.manage") {
+        return Err(err(StatusCode::FORBIDDEN, "missing permission tokens.manage"));
+    }
+    let t = s
+        .store
+        .mcp_tokens()?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such token"))?;
+    if !t.is_revoked() {
+        return Err(err(StatusCode::CONFLICT, "revoke the token first; only revoked tokens can be deleted"));
+    }
+    let refs = token_refs(s, &t.name);
+    if !refs.is_empty() {
+        return Err(err(StatusCode::CONFLICT, format!("{} is still referred to: {}", t.name, refs.join("; "))));
+    }
+    if !s.store.delete_revoked_mcp_token(id)? {
+        return Err(err(StatusCode::CONFLICT, "revoke the token first; only revoked tokens can be deleted"));
+    }
+    s.store.audit_change(who, "mcp.token.delete", &t.name, "", Some("revoked"), "deleted", false, now_ms());
+    Ok(json!({"deleted": true}))
 }
 
 async fn revoke_token(
@@ -1339,6 +1415,14 @@ pub fn routes() -> Router<Arc<State>> {
         .route("/mcp", post(handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/api/mcp-tokens", get(list_tokens).post(create_token))
         .route("/api/mcp-tokens/:id/revoke", post(revoke_token))
+        .route(
+            "/api/mcp-tokens/:id",
+            axum::routing::delete(
+                |AxState(s): AxState<Arc<State>>, a: Auth, axum::extract::Path(id): axum::extract::Path<i64>| async move {
+                    delete_token(&s, &a.user.username, &a.perms, id).map(Json)
+                },
+            ),
+        )
         .route("/api/me/tokens", get(my_tokens).post(create_my_token))
         .route("/api/me/tokens/:id/revoke", post(revoke_my_token))
         .route(

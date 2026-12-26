@@ -64,7 +64,7 @@ describe("GeneralPage data retention", () => {
     fireEvent.change(screen.getByLabelText("Runs (days)"), { target: { value: "30" } });
     fireEvent.change(screen.getByLabelText("Audit log (days)"), { target: { value: "0" } });
     saveRetention();
-    await vi.waitFor(() => expect(puts).toEqual([{ run_keep_days: 30, audit_keep_days: 0 }]));
+    await vi.waitFor(() => expect(puts).toEqual([{ run_keep_days: 30, audit_keep_days: 0, token_revoked_keep_days: -1 }]));
   });
 
   it("rejects out-of-range days without sending", async () => {

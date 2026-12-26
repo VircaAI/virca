@@ -25,6 +25,10 @@ export interface McpTokenRecord {
   owner: string;
   /** A personal token whose owner is disabled or expired: refused although not revoked. */
   owner_inactive?: boolean;
+  /** When it was revoked (0 = active). */
+  revoked_ms?: number;
+  /** A revoked token: what still refers to it (blocks deleting it). */
+  refs?: string[];
 }
 
 export interface RoleDef {
