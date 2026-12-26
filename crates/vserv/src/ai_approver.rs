@@ -1082,7 +1082,6 @@ pub fn put_policy(s: &State, p: &Principal, name: &str, b: &PolicyBody) -> ApiRe
 pub struct DraftBody {
     /// What the operator wants, in plain words ("weekends only, dev servers…", "merge items 2 and 4",
     /// "explain why request X would not match").
-    #[serde(alias = "goal")]
     pub instruction: String,
     /// The items in the editor now (unsaved ones included); empty for a new policy.
     #[serde(default)]
