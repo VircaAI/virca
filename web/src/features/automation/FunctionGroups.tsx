@@ -53,3 +53,27 @@ export function GroupChip({ g }: { g: GroupStatus }) {
     </Tooltip>
   );
 }
+
+/**
+ * The status in one group as plain text for the one-group view: "not deployed", "✓ v1",
+ * "⏳ v2 pending" or "✗ v1 rejected", plus "· vN available" when a newer approved version exists.
+ * The tooltip gives who, when and why.
+ */
+export function DeployStatus({ g, available }: { g: GroupStatus; available?: number }) {
+  const base =
+    g.status === "deployed"
+      ? `✓ v${g.deployed?.version}`
+      : g.status === "pending"
+        ? `⏳ v${g.pending?.version} pending`
+        : g.status === "rejected"
+          ? `✗ v${g.rejected?.version} rejected`
+          : "not deployed";
+  const text = available ? `${base} · v${available} available` : base;
+  return (
+    <Tooltip label={describe(g)}>
+      <span tabIndex={0} data-testid="deploy-status" aria-label={`${text}. ${describe(g)}`} className="whitespace-nowrap">
+        {text}
+      </span>
+    </Tooltip>
+  );
+}

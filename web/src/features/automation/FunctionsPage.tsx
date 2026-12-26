@@ -18,7 +18,7 @@ import {
   UndeployFunctionDialog,
   type FunctionFileRecord,
 } from "./FunctionDetailPage";
-import { GroupChip, statusText, type GroupStatus } from "./FunctionGroups";
+import { DeployStatus, GroupChip, statusText, type GroupStatus } from "./FunctionGroups";
 
 interface FunctionsListResponse {
   files: (FunctionFileRecord & { groups?: GroupStatus[] })[];
@@ -217,9 +217,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                     <th>File state</th>
                     <th>Severity</th>
                     <th>Functions</th>
-                    <th>
-                      In {group} ({selected.os})
-                    </th>
+                    <th>Deploy</th>
                     <th>Last rejection</th>
                     <th className="text-right">Actions</th>
                   </tr>
@@ -246,9 +244,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                         </td>
                         <td>{Array.isArray(f.functions) ? f.functions.length : 0}</td>
                         <td className="text-xs">
-                          {g ? <GroupChip g={g} /> : "—"}
-                          {g?.deployed && g.status !== "deployed" && <span className="ml-1 text-[var(--ink-3)]">v{g.deployed.version} deployed</span>}
-                          {newer && deployedV > 0 && <span className="ml-1 text-[var(--warn-ink)]">newer version available (v{f.version})</span>}
+                          {g ? <DeployStatus g={g} available={newer && deployedV > 0 ? f.version : undefined} /> : "not deployed"}
                         </td>
                         <td className="text-xs text-[var(--ink-3)]">{g?.rejected ? `v${g.rejected.version}: ${g.rejected.note} (${g.rejected.by}, ${ago(g.rejected.ms)})` : "—"}</td>
                         <td>

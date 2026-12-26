@@ -58,15 +58,20 @@ describe("Host Functions per action group", () => {
     expect(screen.getByTestId("group-os")).toHaveTextContent("darwin");
     const view0 = await screen.findByTestId("functions-group-view");
     expect(within(view0).getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
-      "File", "Latest", "File state", "Severity", "Functions", "In mac (darwin)", "Last rejection", "Actions",
+      "File", "Latest", "File state", "Severity", "Functions", "Deploy", "Last rejection", "Actions",
     ]);
     expect(within(view0).getByRole("cell", { name: "3" })).toBeInTheDocument();
     const view = await screen.findByTestId("functions-group-view");
-    expect(within(view).getByText("newer version available (v2)")).toBeInTheDocument();
+    // Plain text, no group chip: deployed v1 with a newer approved v2.
+    expect(within(view).getByTestId("deploy-status")).toHaveTextContent(/^✓ v1 · v2 available$/);
+    expect(within(view).queryByLabelText(/^mac: /)).toBeNull();
     expect(within(view).getByRole("button", { name: /Request deploy/ })).toBeInTheDocument();
     expect(within(view).getByRole("button", { name: "Undeploy disk from mac" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Action group"), { target: { value: "mac-lab" } });
-    expect(within(await screen.findByTestId("functions-group-view")).getByText("v1: not on lab Macs (boss, ", { exact: false })).toBeInTheDocument();
+    const lab = await screen.findByTestId("functions-group-view");
+    expect(within(lab).getByTestId("deploy-status")).toHaveTextContent(/^✗ v1 rejected$/);
+    expect(within(lab).getByTestId("deploy-status")).toHaveAccessibleName(/not on lab Macs/);
+    expect(within(lab).getByText("v1: not on lab Macs (boss, ", { exact: false })).toBeInTheDocument();
   });
 
   it("the OS filter in All groups also narrows the group list to that OS", async () => {
