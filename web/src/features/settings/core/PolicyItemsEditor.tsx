@@ -10,7 +10,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../../components/
 import { Switch } from "../../../components/ui/Switch";
 import { useToast } from "../../../components/ui/Toast";
 import { when } from "../../../lib/format";
-import { PolicyExamples } from "./PolicyExamples";
+import { PolicyExamples, STARTER_SETS } from "./PolicyExamples";
 import { PolicyTestPanel } from "./PolicyTestPanel";
 import {
   asText, blankItem, clean, diffItems, newId, parseItems, SEVERITIES, summary, WEEKDAYS,
@@ -272,6 +272,66 @@ function ItemCard({ it, n, count, open, canEdit, suggest, scope, onToggle, onCha
   );
 }
 
+/** For an empty policy: complete starter sets, and Ask AI to draft a list from a goal (fills the editor only). */
+function StartPanel({ token, onFill }: { token: string; onFill: (items: PolicyItem[], from: string) => void }) {
+  const [goal, setGoal] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function draft() {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api.post<{ items: PolicyItem[]; problem?: string | null }>(`/api/ai-approver/tokens/${encodeURIComponent(token)}/draft`, { goal });
+      if (r.items.length === 0) {
+        setError("Ask AI returned no items; try describing the goal differently.");
+        return;
+      }
+      onFill(r.items.map((x) => ({ ...x, applies_when: x.applies_when ?? {} })), "Ask AI draft");
+      if (r.problem) setError(`Check the draft before saving: ${r.problem}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Card data-testid="policy-start">
+      <CardHeader>
+        <div>
+          <CardTitle>Start from a template</CardTitle>
+          <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
+            Pick a complete starter policy, or describe your goal and let Ask AI draft one. Either fills the editor below for
+            you to review and adjust; nothing is saved until you Save.
+          </p>
+        </div>
+      </CardHeader>
+      <CardBody className="space-y-3 text-xs">
+        <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-5">
+          {STARTER_SETS.map((set) => (
+            <div key={set.id} className="flex flex-col gap-1 rounded border border-[var(--line-default)] p-2" data-testid={`starter-${set.id}`}>
+              <div className="font-semibold">{set.title}</div>
+              <div className="text-[var(--text-muted)]">{set.description}</div>
+              <ol className="m-0 flex-1 pl-4">
+                {set.items.map((it) => <li key={it.id}>{it.title} <span className="text-[var(--text-muted)]">({summary(it.applies_when)})</span></li>)}
+              </ol>
+              <Button size="sm" variant="secondary" onClick={() => onFill(set.items.map((it) => ({ ...structuredClone(it), id: newId(), enabled: true })), set.title)}>
+                Use this set
+              </Button>
+            </div>
+          ))}
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="pi-goal">Or ask AI to draft</Label>
+          <Textarea id="pi-goal" rows={2} value={goal} placeholder="Approve disk cleanup and restarts on staging at night; never touch prod; defer the rest."
+            onChange={(e) => setGoal(e.target.value)} />
+          <Button size="sm" disabled={busy || !goal.trim()} onClick={() => void draft()}>{busy ? "Drafting…" : "Draft with AI"}</Button>
+          <FieldError message={error} />
+        </div>
+      </CardBody>
+    </Card>
+  );
+}
+
 /** Version list, per-item diff against the version before, and Revert. */
 function PolicyHistory({ scope, canEdit, onReverted }: { scope: string; canEdit: boolean; onReverted: () => void }) {
   const toast = useToast();
@@ -419,6 +479,9 @@ export function PolicyItemsEditor({ token, canEdit, others, suggest, onSaved, on
 
   return (
     <div className="space-y-4" data-testid="policy-editor">
+      {canEdit && list.length === 0 && (
+        <StartPanel token={token} onFill={(its, from) => { setItems(its); toast.push(`${from}: ${its.length} item(s) in the editor (not saved).`, "ok"); }} />
+      )}
       <Card>
         <CardHeader>
           <div className="flex w-full flex-wrap items-start justify-between gap-2">

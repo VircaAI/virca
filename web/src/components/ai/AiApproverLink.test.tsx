@@ -16,7 +16,7 @@ describe("links to the AI approver settings", () => {
   it("are links for settings.manage and plain text for everyone else", () => {
     setSessionPermissions(["settings.manage"]);
     render(<AiApproverLink tab="history">history</AiApproverLink>);
-    expect(screen.getByRole("link", { name: "history" })).toHaveAttribute("href", "#ai-approver?tab=history");
+    expect(screen.getByRole("link", { name: "history" })).toHaveAttribute("href", "#ai-approver-decisions");
     cleanup();
     setSessionPermissions(["view"]);
     render(<AiApproverLink>settings</AiApproverLink>);
@@ -27,7 +27,7 @@ describe("links to the AI approver settings", () => {
   it("the inbox label links an escalated decision to the Decision history", () => {
     setSessionPermissions(["settings.manage"]);
     render(<AiApproverLabel ai={{ state: "escalated", reason: "the AI deferred", token: "boss_ai" }} />);
-    expect(screen.getByRole("link", { name: "AI approver decision history" })).toHaveAttribute("href", "#ai-approver?tab=history&token=boss_ai");
+    expect(screen.getByRole("link", { name: "AI approver decision history" })).toHaveAttribute("href", "#ai-approver-decisions?token=boss_ai");
   });
 
   it("old #settings/aiapprover links open the AI approver view", () => {

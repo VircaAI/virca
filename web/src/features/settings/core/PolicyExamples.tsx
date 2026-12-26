@@ -15,12 +15,23 @@ export interface PolicyExample {
   /** Suggested conditions (only existing condition fields; checked by a server test). */
   applies_when: AppliesWhen;
   body: string;
-  does: string;
+  /** When this item is the right one, in one line. */
+  use_when: string;
   /** The facts the AI is given that this example relies on (checked by a server test). */
   facts: string[];
 }
 
-export const POLICY_EXAMPLES: PolicyExample[] = data.examples as PolicyExample[];
+export const POLICY_EXAMPLES: PolicyExample[] = data.templates as PolicyExample[];
+
+export interface StarterSet {
+  id: string;
+  title: string;
+  description: string;
+  items: { id: string; title: string; applies_when: AppliesWhen; body: string }[];
+}
+
+/** Complete starter policies for a token with no items. */
+export const STARTER_SETS: StarterSet[] = data.starter_sets as StarterSet[];
 
 /** A new policy item from an example. */
 export function itemFromExample(e: PolicyExample): PolicyItem {
@@ -33,7 +44,7 @@ export function PolicyExamples({ onAdd, canEdit }: { onAdd: (item: PolicyItem) =
   const [q, setQ] = useState("");
   const shown = useMemo(() => {
     const k = q.trim().toLowerCase();
-    return POLICY_EXAMPLES.filter((e) => !k || `${e.theme} ${e.title} ${e.body} ${e.does} ${summary(e.applies_when)}`.toLowerCase().includes(k));
+    return POLICY_EXAMPLES.filter((e) => !k || `${e.theme} ${e.title} ${e.body} ${e.use_when} ${summary(e.applies_when)}`.toLowerCase().includes(k));
   }, [q]);
   const themes = [...new Set(shown.map((e) => e.theme))];
   async function copy(e: PolicyExample) {
@@ -70,6 +81,7 @@ export function PolicyExamples({ onAdd, canEdit }: { onAdd: (item: PolicyItem) =
                   <div className="font-semibold">{e.title}</div>
                   <div className="text-[var(--text-muted)]">When: {summary(e.applies_when)}</div>
                   <p className="m-0 text-[var(--text-primary)]">{e.body}</p>
+                  <div className="text-[var(--text-muted)]">Use when: {e.use_when}</div>
                   <div className="flex flex-wrap gap-1">
                     <Button size="sm" variant="ghost" onClick={() => void copy(e)}>Copy</Button>
                     {canEdit && <Button size="sm" variant="ghost" onClick={() => onAdd(itemFromExample(e))}>Add as item</Button>}

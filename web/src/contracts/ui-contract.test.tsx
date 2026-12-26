@@ -19,10 +19,10 @@ describe("ui-contract completeness lock (PR9)", () => {
       ["overview", "hosts", "approvals", "ai-approver", "requests"],
       ["ask", "incidents", "incident-pipeline", "pages"],
       ["runs", "schedules", "action-logs", "groups", "functions", "books", "flows"],
-      ["mcp", "users", "settings", "audit", "server-log", "vgent-log", "database"],
+      ["mcp", "users", "settings", "audit", "server-log", "vgent-log", "ai-approver-decisions", "database"],
     ]);
     const allViews = [...UI_CONTRACT.pillars.flatMap((p) => p.items.map((i) => i.view)), ...UI_CONTRACT.utilityViews];
-    expect(allViews).toHaveLength(26);
+    expect(allViews).toHaveLength(27);
     for (const view of allViews) {
       expect(Object.hasOwn(ROUTE_COMPONENTS, view), `Missing ROUTE_COMPONENTS entry for view "${view}"`).toBe(true);
       expect(VIEW_TITLES[view], `Missing VIEW_TITLES entry for view "${view}"`).toBeTruthy();

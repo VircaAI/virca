@@ -108,11 +108,23 @@ export function useHashRoute(): ParsedRoute {
   }, []);
 
   useEffect(() => {
-    // The AI approver moved out of Settings: keep old links working, with their query.
-    if (route.originalView === "settings" && route.originalSegments[0] === "aiapprover") {
-      const q = window.location.hash.includes("?") ? window.location.hash.slice(window.location.hash.indexOf("?")) : "";
-      navigate(`ai-approver${q}`, true);
-      return;
+    // The AI approver moved out of Settings, and its Decision history to its own log screen:
+    // keep old links working, with their query.
+    const old = route.originalView === "settings" && route.originalSegments[0] === "aiapprover";
+    if (old || route.view === "ai-approver") {
+      const hash = window.location.hash;
+      const p = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "");
+      if (p.get("tab") === "history") {
+        p.delete("tab");
+        const qs = p.toString();
+        navigate(`ai-approver-decisions${qs ? `?${qs}` : ""}`, true);
+        return;
+      }
+      if (old) {
+        const qs = p.toString();
+        navigate(`ai-approver${qs ? `?${qs}` : ""}`, true);
+        return;
+      }
     }
     if (route.view === "runs" && route.segments[0] === "exec" && route.originalSegments[0] !== "exec") {
       navigate(`runs/exec/${encodeURIComponent(route.segments[1])}`, true);

@@ -20,14 +20,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mount(calls: { url: string; method: string; body?: unknown }[]) {
+function mount(calls: { url: string; method: string; body?: unknown }[], start: PolicyItem[] = saved) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ url, method, body });
     if (url.endsWith("/policy") && method === "PUT") return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 2, by: "ada", ms: 2, items: body.items });
-    if (url.endsWith("/policy")) return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 1, by: "ada", ms: 1, items: saved });
+    if (url.endsWith("/policy")) return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 1, by: "ada", ms: 1, items: start });
+    if (url.endsWith("/draft")) {
+      return Response.json({ items: [{ id: "d1", title: "Staging nights", enabled: true, applies_when: { host_tags: ["env=staging"], times: ["18:00-09:00"] }, body: "Approve restarts." },
+        { id: "d2", title: "Defer everything else", enabled: true, applies_when: {}, body: "Defer." }], problem: null });
+    }
     if (url.endsWith("/test")) {
       return Response.json({
         outcome: "the AI would decide with the items that apply",
@@ -141,5 +145,24 @@ describe("policy items editor", () => {
     cleanup();
     render(<RunBreakdownView b={{ ...b, errors: ["book:x v1: unexpected end"], summary: { ...b.summary, errors: 1 } }} />);
     expect(screen.getByTestId("bd-errors")).toHaveTextContent("unexpected end");
+  });
+
+  it("offers starter sets and an Ask AI draft for an empty policy; both only fill the editor", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    mount(calls, []);
+    const start = await screen.findByTestId("policy-start");
+    expect(within(start).getByTestId("starter-read-only")).toHaveTextContent("Read-only only");
+    expect(start.querySelectorAll("[data-testid^=starter-]")).toHaveLength(5);
+    fireEvent.click(within(screen.getByTestId("starter-weekend-on-call")).getByRole("button", { name: "Use this set" }));
+    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("Weekends · hosts prod-*");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    // Back to empty: Ask AI drafts a list into the editor, unsaved.
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    fireEvent.change(await screen.findByLabelText("Or ask AI to draft"), { target: { value: "Restarts on staging at night; defer the rest." } });
+    fireEvent.click(screen.getByRole("button", { name: "Draft with AI" }));
+    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("18:00-09:00 · tags env=staging");
+    expect(calls.find((c) => c.url.endsWith("/draft"))?.body).toEqual({ goal: "Restarts on staging at night; defer the rest." });
+    expect(calls.some((c) => c.method === "PUT")).toBe(false);
   });
 });

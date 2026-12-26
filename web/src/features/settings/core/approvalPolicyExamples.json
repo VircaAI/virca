@@ -1,125 +1,296 @@
 {
-  "version": 2,
-  "examples": [
+  "version": 3,
+  "templates": [
     {
-      "id": "time-1",
-      "theme": "Time of day",
-      "title": "Office hours, low severity",
-      "applies_when": {
-        "weekdays": [
-          "mon",
-          "tue",
-          "wed",
-          "thu",
-          "fri"
-        ],
-        "times": [
-          "09:00-18:00"
-        ],
-        "max_severity": "warning"
-      },
-      "body": "Approve routine maintenance (log cleanup, cache clears, config reloads) when the targets match the purpose. Reject anything that restarts a production service.",
-      "does": "Weekdays 09-18, warning or below.",
-      "facts": [
-        "request_time.weekday",
-        "request_time.local_hour",
-        "request.severity",
-        "breakdown.functions[].name"
-      ]
-    },
-    {
-      "id": "time-2",
-      "theme": "Time of day",
-      "title": "After hours: defer changes",
-      "applies_when": {
-        "times": [
-          "18:00-09:00"
-        ],
-        "max_function_severity": "critical"
-      },
-      "body": "Defer anything that changes a host after hours; approve only read-only runs (every function normal).",
-      "does": "Nights: only read-only runs are approved.",
-      "facts": [
-        "request_time.local_hour",
-        "breakdown.summary.writes"
-      ]
-    },
-    {
-      "id": "time-3",
-      "theme": "Time of day",
-      "title": "Night freeze",
-      "applies_when": {
-        "times": [
-          "22:00-07:00"
-        ]
-      },
-      "body": "Defer every request above minor at night; approve minor log rotation on hosts with no open incident.",
-      "does": "22:00-07:00.",
-      "facts": [
-        "request_time.local_hour",
-        "request.severity",
-        "recent_incidents[].state"
-      ]
-    },
-    {
-      "id": "weekday-4",
-      "theme": "Weekday and weekend",
-      "title": "Weekend-only cleanups",
+      "id": "t01",
+      "theme": "Weekend on-call",
+      "title": "Weekend: approve cleanup on non-prod",
       "applies_when": {
         "weekdays": [
           "sat",
           "sun"
         ],
-        "max_severity": "warning"
+        "host_names": [
+          "web-*",
+          "app-*",
+          "stg-*"
+        ],
+        "max_function_severity": "minor"
       },
-      "body": "Approve disk and log cleanup on weekends when the last runs of the same book on these hosts succeeded.",
-      "does": "Weekends, up to warning.",
+      "body": "Approve when every function in the breakdown is normal or minor (disk_usage, log_rotate, cache_clear) and all target hosts are web-*, app-* or stg-*. Reject if any target host name starts with prod- or db-. Defer if recent_runs show a failed run of the same book on the same target.",
+      "use_when": "Nobody is watching the queue on weekends and routine cleanup should not wait.",
       "facts": [
-        "request_time.weekend",
+        "breakdown.functions[].severity",
+        "targets[].hostname",
         "recent_runs[].status",
         "recent_runs[].same_target"
       ]
     },
     {
-      "id": "weekday-5",
-      "theme": "Weekday and weekend",
-      "title": "No weekend changes",
+      "id": "t02",
+      "theme": "Weekend on-call",
+      "title": "Weekend: restart a stuck service on staging",
       "applies_when": {
         "weekdays": [
           "sat",
           "sun"
-        ]
+        ],
+        "host_tags": [
+          "env=staging"
+        ],
+        "uses_any_functions": [
+          "service_restart*",
+          "*_restart"
+        ],
+        "max_severity": "major"
       },
-      "body": "Defer every request that changes a host on a weekend.",
-      "does": "Weekends go to a person.",
+      "body": "Approve a service restart on hosts tagged env=staging when recent_incidents on those hosts has an open incident. Reject if the run also calls any function at critical. Defer when there is no open incident on the target.",
+      "use_when": "On-call fixes on staging during the weekend.",
       "facts": [
-        "request_time.weekend",
-        "breakdown.summary.writes"
+        "breakdown.functions[].name",
+        "breakdown.functions[].severity",
+        "targets[].tags",
+        "recent_incidents[].state"
       ]
     },
     {
-      "id": "weekday-6",
-      "theme": "Weekday and weekend",
-      "title": "Friday afternoon caution",
+      "id": "t03",
+      "theme": "Weekend on-call",
+      "title": "Weekend: nothing on prod",
       "applies_when": {
         "weekdays": [
-          "fri"
+          "sat",
+          "sun"
         ],
-        "times": [
-          "15:00-24:00"
+        "host_names": [
+          "prod-*"
         ]
       },
-      "body": "Defer anything above minor on Friday afternoons.",
-      "does": "Friday after 15:00.",
+      "body": "Defer every request that touches a prod-* host on a weekend, whatever it calls. A person decides.",
+      "use_when": "Keep production changes to weekdays.",
       "facts": [
-        "request_time.weekday",
-        "request_time.local_hour",
+        "targets[].hostname",
+        "request_time.weekend"
+      ]
+    },
+    {
+      "id": "t04",
+      "theme": "Dev servers",
+      "title": "Dev: approve anything up to major",
+      "applies_when": {
+        "host_tags": [
+          "dev"
+        ],
+        "max_severity": "major"
+      },
+      "body": "Approve any book or flow on hosts tagged dev up to major, including service_restart and package installs, when the purpose says what it changes. Reject when the purpose is empty.",
+      "use_when": "Dev hosts are disposable; do not block developers.",
+      "facts": [
+        "targets[].tags",
+        "request.purpose",
         "request.severity"
       ]
     },
     {
-      "id": "maintenance-7",
-      "theme": "Maintenance windows and dates",
+      "id": "t05",
+      "theme": "Dev servers",
+      "title": "Dev: critical functions still go to a person",
+      "applies_when": {
+        "host_tags": [
+          "dev"
+        ],
+        "max_function_severity": "critical"
+      },
+      "body": "Defer when the breakdown shows a function at critical (file delete, restore, format) even on dev hosts.",
+      "use_when": "Hard-to-undo actions need a person everywhere.",
+      "facts": [
+        "breakdown.functions[].severity",
+        "targets[].tags"
+      ]
+    },
+    {
+      "id": "t06",
+      "theme": "Dev servers",
+      "title": "Dev group: config reloads",
+      "applies_when": {
+        "host_groups": [
+          "dev-linux"
+        ],
+        "uses_any_functions": [
+          "*_reload",
+          "*_config_test"
+        ]
+      },
+      "body": "Approve config tests and reloads (nginx_config_test, nginx_reload) on the dev-linux group. Reject if the same run also calls a restart.",
+      "use_when": "Developers iterate on config often.",
+      "facts": [
+        "breakdown.functions[].name",
+        "targets[].group"
+      ]
+    },
+    {
+      "id": "t07",
+      "theme": "Read-only checks",
+      "title": "Read-only: approve",
+      "applies_when": {
+        "max_function_severity": "normal"
+      },
+      "body": "Approve: every function in the breakdown is normal (read-only, for example disk_usage, nginx_version, os_check). Reject nothing here; reject rules belong in other items.",
+      "use_when": "Status checks and diagnostics should never wait for a person.",
+      "facts": [
+        "breakdown.summary.max_function_severity",
+        "breakdown.summary.writes"
+      ]
+    },
+    {
+      "id": "t08",
+      "theme": "Read-only checks",
+      "title": "Unknown functions: defer",
+      "applies_when": {},
+      "body": "Defer when breakdown.summary.writes is unknown (a function the catalog does not know). Otherwise this item does not cover the request.",
+      "use_when": "Never approve what the server cannot describe.",
+      "facts": [
+        "breakdown.summary.writes"
+      ]
+    },
+    {
+      "id": "t09",
+      "theme": "Read-only checks",
+      "title": "Inspect on prod only during office hours",
+      "applies_when": {
+        "host_names": [
+          "prod-*"
+        ],
+        "max_function_severity": "normal",
+        "times": [
+          "09:00-18:00"
+        ]
+      },
+      "body": "Approve read-only runs on prod-* between 09:00 and 18:00 server time.",
+      "use_when": "Diagnostics on prod while people are around.",
+      "facts": [
+        "targets[].hostname",
+        "request_time.local_hour",
+        "breakdown.summary.max_function_severity"
+      ]
+    },
+    {
+      "id": "t10",
+      "theme": "Cleanup jobs",
+      "title": "Log and disk cleanup",
+      "applies_when": {
+        "item_names": [
+          "fix_disk",
+          "rotate_logs",
+          "clean_*"
+        ],
+        "max_function_severity": "minor"
+      },
+      "body": "Approve fix_disk, rotate_logs and clean_* books when every function is normal or minor and the version requested equals the current version. Reject if item.version_requested differs from item.version_current.",
+      "use_when": "Disk-full alerts at any hour.",
+      "facts": [
+        "item.name",
+        "item.version_requested",
+        "item.version_current",
+        "breakdown.functions[].severity"
+      ]
+    },
+    {
+      "id": "t11",
+      "theme": "Cleanup jobs",
+      "title": "Cleanup that restarts nothing",
+      "applies_when": {
+        "uses_any_functions": [
+          "log_*",
+          "disk_*",
+          "cache_*"
+        ],
+        "uses_no_functions": [
+          "*restart*",
+          "*stop*"
+        ]
+      },
+      "body": "Approve when the run calls log_*, disk_* or cache_* functions and no restart or stop. Defer if any target host is in a critical state.",
+      "use_when": "Cleanup without service impact.",
+      "facts": [
+        "breakdown.functions[].name",
+        "targets[].state"
+      ]
+    },
+    {
+      "id": "t12",
+      "theme": "Cleanup jobs",
+      "title": "Cleanup on database hosts",
+      "applies_when": {
+        "host_names": [
+          "db-*"
+        ],
+        "uses_any_functions": [
+          "log_*",
+          "disk_*"
+        ]
+      },
+      "body": "Defer cleanup on db-* hosts: a person checks the data directories first.",
+      "use_when": "Database disks hold data, not only logs.",
+      "facts": [
+        "targets[].hostname",
+        "breakdown.functions[].name"
+      ]
+    },
+    {
+      "id": "t13",
+      "theme": "Restart after an incident",
+      "title": "Restart with an open incident",
+      "applies_when": {
+        "uses_any_functions": [
+          "service_restart*",
+          "*_restart"
+        ],
+        "max_severity": "major"
+      },
+      "body": "Approve a restart when recent_incidents on the target hosts has an open incident whose title names the same service, and the last run of this book on the same target did not fail. Reject when there is no open incident.",
+      "use_when": "Restarts are the usual fix for a hung service.",
+      "facts": [
+        "breakdown.functions[].name",
+        "recent_incidents[].state",
+        "recent_incidents[].title",
+        "recent_runs[].status"
+      ]
+    },
+    {
+      "id": "t14",
+      "theme": "Restart after an incident",
+      "title": "After-hours incident fix",
+      "applies_when": {
+        "times": [
+          "18:00-09:00"
+        ],
+        "max_severity": "major",
+        "max_function_severity": "major"
+      },
+      "body": "Approve after hours only when an open critical incident exists on the target hosts and the breakdown calls at most one restart function. Defer anything else after hours.",
+      "use_when": "Night incidents should not wait for the morning.",
+      "facts": [
+        "recent_incidents[].severity",
+        "recent_incidents[].state",
+        "breakdown.functions[].name"
+      ]
+    },
+    {
+      "id": "t15",
+      "theme": "Restart after an incident",
+      "title": "Repeat failures",
+      "applies_when": {},
+      "body": "Defer when recent_runs shows two or more failed runs of the same item on the same target.",
+      "use_when": "Restarting again rarely helps.",
+      "facts": [
+        "recent_runs[].status",
+        "recent_runs[].same_target"
+      ]
+    },
+    {
+      "id": "t16",
+      "theme": "Maintenance windows",
       "title": "Year-end window",
       "applies_when": {
         "dates": [
@@ -128,10 +299,13 @@
             "to": "2027-01-02"
           }
         ],
+        "host_tags": [
+          "maint"
+        ],
         "max_severity": "major"
       },
-      "body": "During the year-end window, approve planned restarts on hosts tagged maint when the purpose mentions the change ticket.",
-      "does": "A dated window.",
+      "body": "Approve planned restarts and package updates on hosts tagged maint when the purpose names the change ticket (CHG-...). Reject without a ticket.",
+      "use_when": "A planned window with a change ticket.",
       "facts": [
         "request_time.date",
         "targets[].tags",
@@ -139,8 +313,8 @@
       ]
     },
     {
-      "id": "maintenance-8",
-      "theme": "Maintenance windows and dates",
+      "id": "t17",
+      "theme": "Maintenance windows",
       "title": "Change freeze",
       "applies_when": {
         "dates": [
@@ -148,158 +322,45 @@
             "from": "2026-12-20",
             "to": "2026-12-31"
           }
-        ]
+        ],
+        "max_function_severity": "critical"
       },
-      "body": "Reject every change during the freeze unless the purpose names an open incident; then defer.",
-      "does": "A freeze that rejects changes.",
+      "body": "Reject every run that changes a host (writes true) during the freeze unless the purpose names an open incident; then defer.",
+      "use_when": "A release freeze.",
       "facts": [
         "request_time.date",
-        "request.purpose",
-        "breakdown.summary.writes"
-      ]
-    },
-    {
-      "id": "target-9",
-      "theme": "Target hosts and groups",
-      "title": "Dev hosts",
-      "applies_when": {
-        "host_tags": [
-          "dev"
-        ]
-      },
-      "body": "Approve any run on dev hosts up to major when the purpose explains it.",
-      "does": "Every target tagged dev.",
-      "facts": [
-        "targets[].tags",
+        "breakdown.summary.writes",
         "request.purpose"
       ]
     },
     {
-      "id": "target-10",
-      "theme": "Target hosts and groups",
-      "title": "Web tier cleanups",
+      "id": "t18",
+      "theme": "Maintenance windows",
+      "title": "Weekly patch night",
       "applies_when": {
-        "host_groups": [
-          "web"
+        "weekdays": [
+          "tue"
         ],
-        "item_names": [
-          "fix_disk",
-          "rotate_logs"
+        "times": [
+          "22:00-02:00"
+        ],
+        "uses_any_functions": [
+          "pkg_*",
+          "*_update"
         ]
       },
-      "body": "Approve log cleanup on the web group.",
-      "does": "Group web, named books.",
+      "body": "Approve package updates (pkg_*, *_update) on Tuesday nights 22:00-02:00 on non-prod hosts. Defer on prod-*.",
+      "use_when": "A recurring patch slot.",
       "facts": [
-        "targets[].group",
-        "item.name"
+        "request_time.weekday",
+        "request_time.local_hour",
+        "breakdown.functions[].name",
+        "targets[].hostname"
       ]
     },
     {
-      "id": "target-11",
-      "theme": "Target hosts and groups",
-      "title": "Production by name",
-      "applies_when": {
-        "host_names": [
-          "prod-*"
-        ]
-      },
-      "body": "Defer every change on prod-* hosts unless it only reads (all functions normal).",
-      "does": "Hosts named prod-*.",
-      "facts": [
-        "targets[].hostname",
-        "breakdown.summary.writes"
-      ]
-    },
-    {
-      "id": "target-12",
-      "theme": "Target hosts and groups",
-      "title": "Staging",
-      "applies_when": {
-        "host_tags": [
-          "env=staging"
-        ],
-        "max_severity": "major"
-      },
-      "body": "Approve on staging when recent runs of the same item succeeded.",
-      "does": "Staging up to major.",
-      "facts": [
-        "targets[].tags",
-        "recent_runs[].status"
-      ]
-    },
-    {
-      "id": "target-13",
-      "theme": "Target hosts and groups",
-      "title": "Hosts in trouble",
-      "applies_when": {},
-      "body": "Defer when a target host is in a warning or critical state.",
-      "does": "Any request; looks at host state.",
-      "facts": [
-        "targets[].state"
-      ]
-    },
-    {
-      "id": "requester-14",
-      "theme": "Requester",
-      "title": "The ops AI token",
-      "applies_when": {
-        "requesters": [
-          "mcp:ai_op"
-        ],
-        "max_severity": "warning"
-      },
-      "body": "Approve the ops AI token's routine maintenance up to warning.",
-      "does": "One requester.",
-      "facts": [
-        "requester.name",
-        "request.severity"
-      ]
-    },
-    {
-      "id": "requester-15",
-      "theme": "Requester",
-      "title": "Operators' role",
-      "applies_when": {
-        "requester_roles": [
-          "operator",
-          "ai-operator"
-        ]
-      },
-      "body": "Approve operators' read-only runs; defer their changes.",
-      "does": "By role.",
-      "facts": [
-        "requester.role",
-        "breakdown.summary.writes"
-      ]
-    },
-    {
-      "id": "requester-16",
-      "theme": "Requester",
-      "title": "People, not tokens",
-      "applies_when": {},
-      "body": "Defer requests made by people (requester kind person); this approver handles AI tokens only.",
-      "does": "Requester kind.",
-      "facts": [
-        "requester.kind"
-      ]
-    },
-    {
-      "id": "functions-17",
-      "theme": "Functions used",
-      "title": "Only read-only functions",
-      "applies_when": {
-        "max_function_severity": "normal"
-      },
-      "body": "Approve: the run only calls read-only functions (every function is normal).",
-      "does": "Read-only runs.",
-      "facts": [
-        "breakdown.summary.max_function_severity",
-        "breakdown.summary.writes"
-      ]
-    },
-    {
-      "id": "functions-18",
-      "theme": "Functions used",
+      "id": "t19",
+      "theme": "Never on prod",
       "title": "Never restart prod",
       "applies_when": {
         "host_names": [
@@ -310,238 +371,426 @@
           "*_restart"
         ]
       },
-      "body": "Reject: never approve anything that calls a service restart on prod-* hosts.",
-      "does": "Restarts on prod.",
+      "body": "Reject: never approve a service restart on prod-* hosts. A person must do it.",
+      "use_when": "Production restarts go through people.",
       "facts": [
         "breakdown.functions[].name",
         "targets[].hostname"
       ]
     },
     {
-      "id": "functions-19",
-      "theme": "Functions used",
-      "title": "No deletes",
+      "id": "t20",
+      "theme": "Never on prod",
+      "title": "Never delete on prod",
       "applies_when": {
+        "host_names": [
+          "prod-*"
+        ],
         "uses_any_functions": [
           "*delete*",
           "*remove*",
-          "rm_*"
+          "file_rm*"
         ]
       },
-      "body": "Defer any run that calls a delete or remove function.",
-      "does": "Delete-like functions (by function name pattern).",
-      "facts": [
-        "breakdown.functions[].name"
-      ]
-    },
-    {
-      "id": "functions-20",
-      "theme": "Functions used",
-      "title": "Cleanup without restarts",
-      "applies_when": {
-        "uses_any_functions": [
-          "log_*",
-          "disk_*"
-        ],
-        "uses_no_functions": [
-          "*restart*"
-        ],
-        "max_function_severity": "minor"
-      },
-      "body": "Approve log and disk cleanup that restarts nothing.",
-      "does": "Uses log/disk functions, no restart.",
+      "body": "Reject any run on prod-* that calls a delete or remove function (file_delete, dir_remove).",
+      "use_when": "Deletes on production are irreversible.",
       "facts": [
         "breakdown.functions[].name",
-        "breakdown.functions[].severity"
+        "targets[].hostname"
       ]
     },
     {
-      "id": "functions-21",
-      "theme": "Functions used",
-      "title": "Up to warning functions on dev",
+      "id": "t21",
+      "theme": "Never on prod",
+      "title": "Prod group: read-only only",
       "applies_when": {
-        "host_tags": [
-          "dev"
+        "host_groups": [
+          "prod"
+        ]
+      },
+      "body": "Approve on the prod group only when every function is normal. Defer anything that writes.",
+      "use_when": "Production is look, do not touch.",
+      "facts": [
+        "targets[].group",
+        "breakdown.summary.writes"
+      ]
+    },
+    {
+      "id": "t22",
+      "theme": "Requester rules",
+      "title": "The ops AI token",
+      "applies_when": {
+        "requesters": [
+          "mcp:ai_op"
+        ],
+        "max_severity": "warning"
+      },
+      "body": "Approve mcp:ai_op's maintenance up to warning when its purpose names the alert it is fixing. Defer anything else from it.",
+      "use_when": "One trusted AI operator.",
+      "facts": [
+        "requester.name",
+        "request.severity",
+        "request.purpose"
+      ]
+    },
+    {
+      "id": "t23",
+      "theme": "Requester rules",
+      "title": "Operators' changes",
+      "applies_when": {
+        "requester_roles": [
+          "operator",
+          "ai-operator"
         ],
         "max_function_severity": "warning"
       },
-      "body": "Approve when every function is at most warning on dev hosts.",
-      "does": "Function severity cap.",
+      "body": "Approve operators' runs whose functions are at most warning on non-prod hosts. Defer on prod-*.",
+      "use_when": "Operators fix routine things themselves.",
       "facts": [
+        "requester.role",
         "breakdown.functions[].severity",
-        "targets[].tags"
+        "targets[].hostname"
       ]
     },
     {
-      "id": "actionbook-22",
-      "theme": "ActionBook or ActionFlow",
-      "title": "Named cleanup books",
-      "applies_when": {
-        "item_kinds": [
-          "book"
-        ],
-        "item_names": [
-          "fix_disk",
-          "rotate_*"
-        ]
-      },
-      "body": "Approve these cleanup books when the version requested is the current one.",
-      "does": "Book names.",
+      "id": "t24",
+      "theme": "Requester rules",
+      "title": "People decide people",
+      "applies_when": {},
+      "body": "Defer when requester.kind is person: this approver handles AI tokens only.",
+      "use_when": "Keep the AI approver for AI requests.",
       "facts": [
-        "item.name",
-        "item.version_requested",
-        "item.version_current"
+        "requester.kind"
       ]
     },
     {
-      "id": "actionbook-23",
-      "theme": "ActionBook or ActionFlow",
+      "id": "t25",
+      "theme": "Books and flows",
       "title": "Flows go to a person",
       "applies_when": {
         "item_kinds": [
           "flow"
         ]
       },
-      "body": "Defer every ActionFlow.",
-      "does": "Flows.",
+      "body": "Defer every ActionFlow: flows start several books across hosts.",
+      "use_when": "Multi-step changes need a person.",
       "facts": [
-        "item.kind"
+        "item.kind",
+        "breakdown.summary.books"
       ]
     },
     {
-      "id": "actionbook-24",
-      "theme": "ActionBook or ActionFlow",
+      "id": "t26",
+      "theme": "Books and flows",
+      "title": "Flows of read-only books",
+      "applies_when": {
+        "item_kinds": [
+          "flow"
+        ],
+        "max_function_severity": "normal"
+      },
+      "body": "Approve a flow when every book it starts calls only normal functions.",
+      "use_when": "Fleet-wide checks via flows.",
+      "facts": [
+        "item.kind",
+        "breakdown.summary.max_function_severity"
+      ]
+    },
+    {
+      "id": "t27",
+      "theme": "Books and flows",
       "title": "Old versions",
       "applies_when": {},
-      "body": "Reject when the requested version is not the current version.",
-      "does": "Version check.",
+      "body": "Reject when item.version_requested is not item.version_current: the reviewed version changed.",
+      "use_when": "Approve only what was reviewed.",
       "facts": [
         "item.version_requested",
         "item.version_current"
       ]
     },
     {
-      "id": "severity-25",
-      "theme": "Severity",
+      "id": "t28",
+      "theme": "Severity limits",
       "title": "Minor and below",
       "applies_when": {
         "max_severity": "minor"
       },
-      "body": "Approve minor requests whose targets match the purpose.",
-      "does": "Up to minor.",
+      "body": "Approve minor and normal requests whose target hosts match the purpose text.",
+      "use_when": "Low-impact work.",
       "facts": [
-        "request.severity"
+        "request.severity",
+        "request.purpose",
+        "targets[].hostname"
       ]
     },
     {
-      "id": "severity-26",
-      "theme": "Severity",
-      "title": "Major needs a reason",
+      "id": "t29",
+      "theme": "Severity limits",
+      "title": "Major needs a ticket",
       "applies_when": {
         "max_severity": "major"
       },
-      "body": "Approve major only when the purpose names an incident or ticket; otherwise defer.",
-      "does": "Up to major.",
+      "body": "Approve major requests only when the purpose names a ticket (CHG- or INC-). Defer without one.",
+      "use_when": "Higher impact needs a reference.",
       "facts": [
         "request.severity",
         "request.purpose"
       ]
     },
     {
-      "id": "linked-27",
-      "theme": "Linked incidents",
-      "title": "Fixing an open incident",
-      "applies_when": {
-        "max_severity": "major"
-      },
-      "body": "Approve when the purpose refers to an open incident on the same hosts and the run's functions fit it.",
-      "does": "Open incidents.",
+      "id": "t30",
+      "theme": "Host health",
+      "title": "Hosts in trouble",
+      "applies_when": {},
+      "body": "Defer when any target host state is warning or critical: a person looks first.",
+      "use_when": "Don't change unhealthy hosts automatically.",
       "facts": [
-        "recent_incidents[].state",
-        "recent_incidents[].title",
-        "breakdown.functions[].name"
+        "targets[].state"
       ]
     },
     {
-      "id": "linked-28",
-      "theme": "Linked incidents",
+      "id": "t31",
+      "theme": "Host health",
       "title": "Critical incident nearby",
       "applies_when": {},
-      "body": "Defer when a target host had a critical incident in the last 7 days.",
-      "does": "Recent critical incidents.",
+      "body": "Defer when a target host had a critical incident in recent_incidents (last 7 days) that is still open.",
+      "use_when": "Avoid stacking changes on an active outage.",
       "facts": [
-        "recent_incidents[].severity"
+        "recent_incidents[].severity",
+        "recent_incidents[].state"
       ]
     },
     {
-      "id": "recent-29",
-      "theme": "Recent failures",
-      "title": "Failed before",
+      "id": "t32",
+      "theme": "Catch-all",
+      "title": "Defer everything else",
       "applies_when": {},
-      "body": "Defer when the last run of the same item on the same target failed.",
-      "does": "Recent failures.",
-      "facts": [
-        "recent_runs[].status",
-        "recent_runs[].same_target"
-      ]
-    },
-    {
-      "id": "recent-30",
-      "theme": "Recent failures",
-      "title": "Proven book",
-      "applies_when": {
-        "max_severity": "warning"
-      },
-      "body": "Approve when the same item ran successfully on these targets before.",
-      "does": "Proven runs.",
-      "facts": [
-        "recent_runs[].status",
-        "recent_runs[].same_target"
-      ]
-    },
-    {
-      "id": "purpose-31",
-      "theme": "Purpose and parameters",
-      "title": "Needs a ticket",
-      "applies_when": {},
-      "body": "Reject runs whose purpose does not mention a ticket or incident.",
-      "does": "Purpose text.",
-      "facts": [
-        "request.purpose"
-      ]
-    },
-    {
-      "id": "purpose-32",
-      "theme": "Purpose and parameters",
-      "title": "Parameters match purpose",
-      "applies_when": {},
-      "body": "Defer when the parameters do not match what the purpose says.",
-      "does": "Params.",
-      "facts": [
-        "request.params",
-        "request.purpose"
-      ]
-    },
-    {
-      "id": "defer-33",
-      "theme": "Defer rules / when unsure",
-      "title": "Catch-all: defer",
-      "applies_when": {},
-      "body": "Defer anything no earlier item clearly covers.",
-      "does": "A last item.",
+      "body": "Defer: no earlier item covered this request.",
+      "use_when": "Put last, so nothing is approved by accident.",
       "facts": [
         "request.severity"
       ]
     },
     {
-      "id": "defer-34",
-      "theme": "Defer rules / when unsure",
-      "title": "Unknown functions",
-      "applies_when": {},
-      "body": "Defer when the breakdown shows writes as unknown (an unknown function).",
-      "does": "Unknown functions.",
+      "id": "t33",
+      "theme": "Catch-all",
+      "title": "Reject everything else on prod",
+      "applies_when": {
+        "host_names": [
+          "prod-*"
+        ]
+      },
+      "body": "Reject requests on prod-* that no earlier item approved.",
+      "use_when": "Strict production.",
       "facts": [
-        "breakdown.summary.writes"
+        "targets[].hostname"
+      ]
+    },
+    {
+      "id": "t34",
+      "theme": "Catch-all",
+      "title": "Params must match purpose",
+      "applies_when": {},
+      "body": "Defer when request.params name a host or service that the purpose does not mention.",
+      "use_when": "Catch mismatched requests.",
+      "facts": [
+        "request.params",
+        "request.purpose"
+      ]
+    }
+  ],
+  "starter_sets": [
+    {
+      "id": "read-only",
+      "title": "Read-only only",
+      "description": "Approve read-only runs; defer the rest.",
+      "items": [
+        {
+          "id": "ro",
+          "title": "Read-only runs",
+          "applies_when": {
+            "max_function_severity": "normal"
+          },
+          "body": "Approve: every function in the breakdown is normal (read-only)."
+        },
+        {
+          "id": "unknown",
+          "title": "Unknown functions",
+          "applies_when": {},
+          "body": "Defer when breakdown.summary.writes is unknown."
+        },
+        {
+          "id": "rest",
+          "title": "Defer everything else",
+          "applies_when": {},
+          "body": "Defer: no earlier item covered this request."
+        }
+      ]
+    },
+    {
+      "id": "weekend-on-call",
+      "title": "Weekend on-call",
+      "description": "Weekends only: cleanup and restarts on non-prod.",
+      "items": [
+        {
+          "id": "noprod",
+          "title": "Nothing on prod",
+          "applies_when": {
+            "weekdays": [
+              "sat",
+              "sun"
+            ],
+            "host_names": [
+              "prod-*"
+            ]
+          },
+          "body": "Defer every request on prod-* hosts."
+        },
+        {
+          "id": "clean",
+          "title": "Cleanup",
+          "applies_when": {
+            "weekdays": [
+              "sat",
+              "sun"
+            ],
+            "max_function_severity": "minor"
+          },
+          "body": "Approve cleanup whose functions are normal or minor (disk_usage, log_rotate)."
+        },
+        {
+          "id": "restart",
+          "title": "Restarts with an incident",
+          "applies_when": {
+            "weekdays": [
+              "sat",
+              "sun"
+            ],
+            "uses_any_functions": [
+              "service_restart*",
+              "*_restart"
+            ],
+            "max_severity": "major"
+          },
+          "body": "Approve a service restart when an open incident exists on the target host; otherwise defer."
+        },
+        {
+          "id": "rest",
+          "title": "Defer everything else",
+          "applies_when": {},
+          "body": "Defer: no earlier item covered this request."
+        }
+      ]
+    },
+    {
+      "id": "dev-only",
+      "title": "Dev servers only",
+      "description": "Decide on hosts tagged dev; never on prod.",
+      "items": [
+        {
+          "id": "prod",
+          "title": "Never prod",
+          "applies_when": {
+            "host_names": [
+              "prod-*"
+            ]
+          },
+          "body": "Defer: production is never decided by this approver."
+        },
+        {
+          "id": "crit",
+          "title": "Critical functions",
+          "applies_when": {
+            "host_tags": [
+              "dev"
+            ],
+            "max_function_severity": "critical"
+          },
+          "body": "Defer when any function is critical."
+        },
+        {
+          "id": "dev",
+          "title": "Dev hosts",
+          "applies_when": {
+            "host_tags": [
+              "dev"
+            ],
+            "max_severity": "major"
+          },
+          "body": "Approve runs on dev hosts when the purpose says what changes; reject an empty purpose."
+        },
+        {
+          "id": "rest",
+          "title": "Defer everything else",
+          "applies_when": {},
+          "body": "Defer: no earlier item covered this request."
+        }
+      ]
+    },
+    {
+      "id": "after-hours-incidents",
+      "title": "After-hours incidents",
+      "description": "After hours: restart only, with an open critical incident.",
+      "items": [
+        {
+          "id": "night",
+          "title": "Night restart",
+          "applies_when": {
+            "times": [
+              "18:00-09:00"
+            ],
+            "uses_any_functions": [
+              "service_restart*",
+              "*_restart"
+            ],
+            "max_severity": "major"
+          },
+          "body": "Approve one service restart when an open critical incident exists on the target host. Reject anything that also deletes or updates packages."
+        },
+        {
+          "id": "nightother",
+          "title": "Other night changes",
+          "applies_when": {
+            "times": [
+              "18:00-09:00"
+            ]
+          },
+          "body": "Defer every other change after hours."
+        },
+        {
+          "id": "rest",
+          "title": "Defer everything else",
+          "applies_when": {},
+          "body": "Defer: no earlier item covered this request."
+        }
+      ]
+    },
+    {
+      "id": "conservative",
+      "title": "Conservative general",
+      "description": "Low severity and no writes; defer everything else.",
+      "items": [
+        {
+          "id": "low",
+          "title": "Low severity, read-only",
+          "applies_when": {
+            "max_severity": "minor",
+            "max_function_severity": "normal"
+          },
+          "body": "Approve minor or normal requests that only read (every function normal)."
+        },
+        {
+          "id": "version",
+          "title": "Changed version",
+          "applies_when": {},
+          "body": "Reject when the requested version is not the current version."
+        },
+        {
+          "id": "rest",
+          "title": "Defer everything else",
+          "applies_when": {},
+          "body": "Defer: no earlier item covered this request."
+        }
       ]
     }
   ]

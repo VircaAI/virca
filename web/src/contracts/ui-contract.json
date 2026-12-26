@@ -53,6 +53,7 @@
         { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
         { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
         { "view": "vgent-log", "label": "VGENT Log", "group": "Logs", "permissions": ["log.read"] },
+        { "view": "ai-approver-decisions", "label": "AI Approver Decisions", "group": "Logs", "permissions": ["settings.manage"] },
         { "view": "database", "label": "DB Explorer", "permissions": ["db.manage"] }
       ]
     }

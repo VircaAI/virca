@@ -58,6 +58,7 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   audit: ShieldCheck,
   "server-log": FileText,
   "vgent-log": Server,
+  "ai-approver-decisions": Bot,
   database: Database,
   settings: Settings,
 };

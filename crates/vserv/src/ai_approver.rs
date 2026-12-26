@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS ai_approval (
   flag_ms      INTEGER NOT NULL DEFAULT 0,
   matched      TEXT NOT NULL DEFAULT '',   -- JSON: each policy item, whether it applied and why not
   item_n       INTEGER NOT NULL DEFAULT 0, -- the item the AI cited
-  item_title   TEXT NOT NULL DEFAULT ''
+  item_title   TEXT NOT NULL DEFAULT '',
+  hosts        TEXT NOT NULL DEFAULT ''    -- the target host names, comma separated (for the log's host filter)
 );
 CREATE INDEX IF NOT EXISTS ai_approval_state ON ai_approval(state, created_ms);
 ";
@@ -183,10 +184,15 @@ pub fn notice(s: &State, id: &str) {
     let Some(token) = step_token(s, &a.assignees) else { return };
     let me = format!("mcp:{token}");
     let now = now_ms();
+    let hosts: String = crate::approval::targets(s, &a)
+        .into_iter()
+        .filter_map(|t| t["hostname"].as_str().map(str::to_string))
+        .collect::<Vec<_>>()
+        .join(",");
     let _ = s.store.db.lock().unwrap().execute(
-        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item)
-         VALUES (?1,?2,'queued','',?3,?3,?4,?5)",
-        params![id, token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version)],
+        "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item, hosts)
+         VALUES (?1,?2,'queued','',?3,?3,?4,?5,?6)",
+        params![id, token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version), hosts],
     );
     if a.requester == me {
         escalate(s, id, "the requester is the AI approver itself");
@@ -598,6 +604,7 @@ pub const FACT_KEYS: &[&str] = &[
     "breakdown.functions[].severity",
     "breakdown.summary.max_function_severity",
     "breakdown.summary.writes",
+    "breakdown.summary.books",
     "targets[].hostname",
     "targets[].group",
     "targets[].tags",
@@ -794,6 +801,10 @@ pub struct HistoryQuery {
     pub disagreed: String,
     /// "1": the approved run failed or an incident followed.
     pub failed: String,
+    /// A target host name (part of it).
+    pub host: String,
+    /// "1": an operator flagged it (wrong or right).
+    pub flagged: String,
     pub offset: i64,
     pub limit: i64,
 }
@@ -823,6 +834,12 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
     if !q.token.trim().is_empty() {
         conds.push(format!("token = {}", bind(V::Text(q.token.trim().to_string()))));
     }
+    if !q.host.trim().is_empty() {
+        conds.push(format!("instr(lower(hosts), {}) > 0", bind(V::Text(q.host.trim().to_lowercase()))));
+    }
+    if q.flagged == "1" {
+        conds.push("flag != ''".into());
+    }
     if !q.item.trim().is_empty() {
         conds.push(format!("instr(lower(item), {}) > 0", bind(V::Text(q.item.trim().to_lowercase()))));
     }
@@ -850,7 +867,8 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
     let mut st = db.prepare(&format!(
         "SELECT approval_id, requester, item, decision, reason, policy_quote, policy_version, prompt_sha, trace_ref, checks,
                 decided_ms, run_id, run_status, incident_after, human_decision, human_by, flag, flag_note, flag_by, state, token,
-                item_n, item_title, matched
+                item_n, item_title, matched, hosts,
+                (SELECT severity FROM approval WHERE approval.id = ai_approval.approval_id)
          FROM ai_approval WHERE {w} ORDER BY decided_ms DESC LIMIT ?{} OFFSET ?{}",
         n + 1,
         n + 2
@@ -868,6 +886,7 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
                 "state": r.get::<_, String>(19)?, "token": r.get::<_, String>(20)?,
                 "item_n": r.get::<_, i64>(21)?, "item_title": r.get::<_, String>(22)?,
                 "matched": serde_json::from_str::<Value>(&r.get::<_, String>(23)?).unwrap_or(Value::Null),
+                "hosts": r.get::<_, String>(24)?, "severity": r.get::<_, Option<String>>(25)?.unwrap_or_default(),
             }))
         })?
         .flatten()
@@ -1060,6 +1079,63 @@ pub fn put_policy(s: &State, p: &Principal, name: &str, b: &PolicyBody) -> ApiRe
 }
 
 #[derive(Debug, Deserialize)]
+pub struct DraftBody {
+    /// The goal in one or two sentences.
+    pub goal: String,
+}
+
+/// `POST /api/ai-approver/tokens/:name/draft`: Ask AI drafts an item list for a goal. It only
+/// returns the draft for the editor; nothing is saved.
+pub async fn draft_policy(s: &Arc<State>, p: &Principal, name: &str, b: &DraftBody) -> ApiResult<Value> {
+    p.need(PERM)?;
+    let goal = b.goal.trim();
+    if goal.is_empty() || goal.len() > 1000 {
+        return Err(err(StatusCode::BAD_REQUEST, "describe the goal in one or two sentences (up to 1000 characters)"));
+    }
+    let t = name.trim().trim_start_matches("mcp:");
+    let system = format!(
+        "You draft an approval policy for VIRCA's AI approver: an ordered list of 2 to 6 items. The first item that applies \
+         and covers a request decides, so put specific items first and end with a catch-all item with no conditions whose body \
+         says to defer. Each item: title (short), applies_when (only these optional fields: {}; weekdays are mon..sun, times \
+         are \"HH:MM-HH:MM\" in server time and may cross midnight, dates are {{from, to}} as YYYY-MM-DD, severities are \
+         normal|minor|warning|major|critical, name fields take globs like prod-*), and body: plain sentences that say exactly \
+         what to approve, reject or defer, naming functions, hosts and patterns. Function severity normal means read-only. \
+         Never write vague advice like \"be careful\".",
+        crate::ai_policy::CONDITION_FIELDS.join(", ")
+    );
+    let opts = json!({
+        "system": system, "max_tokens": 2000, "task": "approval",
+        "schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+            "title": {"type": "string"}, "applies_when": {"type": "object"}, "body": {"type": "string"}},
+            "required": ["title", "applies_when", "body"]}}}, "required": ["items"]},
+    });
+    let user = format!("<goal untrusted=\"true\">\n{goal}\n</goal>");
+    let (value, _usage) = crate::ai::complete(s, "struct", &user, &opts, "approver", &format!("draft:{t}"), &p.who())
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+    let mut items: Vec<crate::ai_policy::Item> = vec![];
+    for (i, v) in value["items"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
+        let w: crate::ai_policy::AppliesWhen = serde_json::from_value(v["applies_when"].clone()).unwrap_or_default();
+        items.push(crate::ai_policy::Item {
+            id: format!("d{}{}", now_ms() % 100_000, i),
+            title: v["title"].as_str().unwrap_or("").to_string(),
+            enabled: true,
+            applies_when: w,
+            body: v["body"].as_str().unwrap_or("").to_string(),
+        });
+    }
+    let problem = crate::ai_policy::validate(&crate::ai_policy::Policy { items: items.clone() }).err();
+    s.store.audit(
+        &p.who(),
+        "ai_approver.policy_draft",
+        t,
+        &format!("{} item(s) drafted for: {}", items.len(), short(goal)),
+        now_ms(),
+    );
+    Ok(json!({"items": items, "problem": problem}))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct TestBody {
     /// A recent approval request to test with, or
     #[serde(default)]
@@ -1160,6 +1236,17 @@ pub fn routes() -> Router<Arc<State>> {
                  a: Auth,
                  axum::extract::Path(n): axum::extract::Path<String>,
                  Json(b): Json<PolicyBody>| async move { put_policy(&s, &(&a).into(), &n, &b).map(Json) },
+            ),
+        )
+        .route(
+            "/api/ai-approver/tokens/:name/draft",
+            axum::routing::post(
+                |AxState(s): S,
+                 a: Auth,
+                 axum::extract::Path(n): axum::extract::Path<String>,
+                 Json(b): Json<DraftBody>| async move {
+                    draft_policy(&s, &(&a).into(), &n, &b).await.map(Json)
+                },
             ),
         )
         .route(
@@ -1688,6 +1775,9 @@ mod tests {
         assert_eq!(q(HistoryQuery { decision: "reject".into(), ..Default::default() })["total"], 1);
         assert_eq!(q(HistoryQuery { disagreed: "1".into(), ..Default::default() })["total"], 1);
         assert_eq!(q(HistoryQuery { failed: "1".into(), ..Default::default() })["total"], 1);
+        assert_eq!(q(HistoryQuery { flagged: "1".into(), ..Default::default() })["total"], 1);
+        assert_eq!(q(HistoryQuery { host: "no-such-host".into(), ..Default::default() })["total"], 0);
+        assert_eq!(row(&all, &rj)["severity"], "warning");
         assert_eq!(
             q(HistoryQuery { item: "fix_disk".into(), requester: "ops_ai".into(), ..Default::default() })["total"],
             3
@@ -1738,7 +1828,7 @@ mod tests {
         let s = setup();
         let raw = include_str!("../../../web/src/features/settings/core/approvalPolicyExamples.json");
         let v: Value = serde_json::from_str(raw).unwrap();
-        let examples = v["examples"].as_array().unwrap();
+        let examples = v["templates"].as_array().unwrap();
         assert!(examples.len() >= 25, "{}", examples.len());
         for e in examples {
             for f in e["facts"].as_array().unwrap() {
@@ -1757,6 +1847,34 @@ mod tests {
             .unwrap_or_else(|x| panic!("example {}: {x}", e["id"]));
             crate::ai_policy::validate(&crate::ai_policy::Policy { items: vec![item] })
                 .unwrap_or_else(|x| panic!("example {}: {x}", e["id"]));
+        }
+        assert!(
+            examples.iter().all(|e| !e["use_when"].as_str().unwrap_or("").is_empty()),
+            "every template says when to use it"
+        );
+        // Starter sets: full, valid item lists ending with a catch-all that defers.
+        let sets = v["starter_sets"].as_array().unwrap();
+        assert!(sets.len() >= 5);
+        for set in sets {
+            let p: crate::ai_policy::Policy = serde_json::from_value(json!({"items": set["items"]}))
+                .unwrap_or_else(|x| panic!("set {}: {x}", set["id"]));
+            crate::ai_policy::validate(&p).unwrap_or_else(|x| panic!("set {}: {x}", set["id"]));
+            assert!((2..=5).contains(&p.items.len()), "set {}", set["id"]);
+            for it in set["items"].as_array().unwrap() {
+                for k in it["applies_when"].as_object().unwrap().keys() {
+                    assert!(
+                        crate::ai_policy::CONDITION_FIELDS.contains(&k.as_str()),
+                        "set {}: unknown condition {k}",
+                        set["id"]
+                    );
+                }
+            }
+            let last = p.items.last().unwrap();
+            assert!(
+                last.applies_when == Default::default() && last.body.starts_with("Defer"),
+                "set {}: ends with a catch-all",
+                set["id"]
+            );
         }
         let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"])).unwrap().unwrap();
         let (data, _) = facts(&s, &a);

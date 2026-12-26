@@ -69,6 +69,9 @@ const ServerLogPage = lazy(() =>
 const VgentLogPage = lazy(() =>
   import("../features/vgent-log/VgentLogPage").then((m) => ({ default: m.VgentLogPage })),
 );
+const AiApproverDecisionsView = lazy(() =>
+  import("../features/ai-approver-decisions/AiApproverDecisionsPage").then((m) => ({ default: m.AiApproverDecisionsView })),
+);
 const AccountPage = lazy(() =>
   import("../features/account/AccountPage").then((m) => ({ default: m.AccountPage })),
 );
@@ -109,6 +112,7 @@ export const ROUTE_COMPONENTS = {
   audit: AuditPage,
   "server-log": ServerLogPage,
   "vgent-log": VgentLogPage,
+  "ai-approver-decisions": AiApproverDecisionsView,
   account: AccountPage,
   help: HelpPage,
   about: AboutPage,
@@ -145,6 +149,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   audit: "fluid",
   "server-log": "fluid",
   "vgent-log": "fluid",
+  "ai-approver-decisions": "fluid",
   database: "fluid",
   account: "settings",
   help: "docs",
@@ -175,6 +180,7 @@ export const VIEW_TITLES: Record<string, string> = {
   audit: "Audit Log",
   "server-log": "Server Log",
   "vgent-log": "VGENT Log",
+  "ai-approver-decisions": "AI Approver Decisions",
   database: "DB Explorer",
   settings: "Settings",
   account: "Account",

@@ -540,7 +540,7 @@ main:
   ai_approval:
     description: "The AI approver's part in a run request: queued, deciding, approved, rejected or escalated (and why)"
     group: "Approvals"
-    screens: ["#ai-approver"]
+    screens: ["#ai-approver", "#ai-approver-decisions"]
     protected: "written by the AI approver"
     columns:
       approval_id: {"kind": "id", "label": "Approval"}
@@ -571,6 +571,7 @@ main:
       matched: {"kind": "json", "label": "Policy items: applied or why not"}
       item_n: {"kind": "integer", "label": "Policy item cited"}
       item_title: {"kind": "text", "label": "Policy item title"}
+      hosts: {"kind": "text", "label": "Target hosts"}
   approval:
     description: "Run approvals"
     group: "Approvals"

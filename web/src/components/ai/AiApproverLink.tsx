@@ -34,12 +34,12 @@ export function isAiApprover(who: AiApproverWho | undefined, principal: string |
   return aiApproverOn(who, principal) === true;
 }
 
+/** The AI approver page, or with `tab: "history"` the AI Approver Decisions log, filtered to `token`. */
 export function aiApproverHref(tab?: "history", token?: string): string {
   const q = new URLSearchParams();
-  if (tab) q.set("tab", tab);
   if (token) q.set("token", token);
   const qs = q.toString();
-  return `#ai-approver${qs ? `?${qs}` : ""}`;
+  return `#${tab === "history" ? "ai-approver-decisions" : "ai-approver"}${qs ? `?${qs}` : ""}`;
 }
 
 /**
