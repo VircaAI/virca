@@ -96,7 +96,7 @@ export function FlowReviewPane({ id, onMutated }: { id: string; onMutated: () =>
               <a className="hover:underline" href={`#flows/${encodeURIComponent(r.name)}`}>{r.name}</a> v{r.version}
             </CardTitle>
             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-              Written by <span className="font-mono">{r.author}</span> · opened {when(r.created_ms)} · waiting {ago(r.assigned_ms)} for{" "}
+              Written by <span className="font-mono">{r.author}</span> · opened {when(r.created_ms)} · assigned {ago(r.assigned_ms)} to{" "}
               <span className="font-mono">{r.assignees.join(", ") || "-"}</span>
               {r.assign_reason && <> ({r.assign_reason})</>}
             </p>
