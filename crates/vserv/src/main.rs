@@ -68,6 +68,7 @@ mod test_llm;
 mod tls;
 #[cfg(test)]
 mod ts_bindings;
+mod user_delete;
 mod vpilot_affinity;
 mod vpilots;
 mod watch;

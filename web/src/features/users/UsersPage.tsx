@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, LockOpen, Plus, Search, ShieldCheck, UserCog } from "lucide-react";
+import { AlertTriangle, LockOpen, Plus, Search, ShieldCheck, Trash2, UserCog } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
@@ -30,6 +30,7 @@ import {
 
 import { SlackMapping } from "./SlackMapping";
 import { StarterAccountsCard } from "./StarterAccountsCard";
+import { DeleteUserDialog } from "./DeleteUserDialog";
 import type { IssuedInvite, OneTimeResult } from "./InviteBanner";
 
 interface ApproverOfEntry {
@@ -114,6 +115,7 @@ function UserManagement({ me, route }: RoutePageProps) {
   const [replaceWith, setReplaceWith] = useState("");
   const [disableBusy, setDisableBusy] = useState(false);
   const [disableErr, setDisableErr] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   // Upper approver dialog state
   const [approverTarget, setApproverTarget] = useState<string | null>(null);
@@ -298,6 +300,7 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   return (
     <div className="space-y-4">
+      <DeleteUserDialog username={deleteTarget} onClose={() => setDeleteTarget(null)} />
       {me.roles.includes("admin") && <StarterAccountsCard />}
       <Card>
         <CardHeader>
@@ -433,6 +436,12 @@ function UserManagement({ me, route }: RoutePageProps) {
                               <UserCog className="h-3.5 w-3.5" />
                               Edit
                             </Button>
+                            {u.disabled && u.username !== "admin" && u.username !== me.username && (
+                              <Button size="sm" variant="danger" onClick={() => setDeleteTarget(u.username)}>
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete…
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
