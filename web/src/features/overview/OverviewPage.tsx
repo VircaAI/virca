@@ -100,7 +100,7 @@ export function OverviewPage({ me }: RoutePageProps) {
   const canInspect = canOpenHosts && me.permissions.includes("host.inspect");
   const canOpenRuns = allowed("#runs");
   const waitingTotal =
-    d.waiting.approvals_for_me + d.waiting.deploy_requests_for_me + d.waiting.open_function_requests;
+    d.waiting.approvals_for_me + (d.waiting.flow_reviews_for_me ?? 0) + d.waiting.deploy_requests_for_me + d.waiting.open_function_requests;
   const runs24hTotal = Object.values(d.runs_24h || {}).reduce((acc, n) => acc + n, 0) + (d.flow_runs_24h || 0);
   const runs24hFailed = d.runs_24h?.failed || 0;
 
@@ -171,7 +171,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               {waitingTotal}
             </div>
             <div className="mt-2 text-xs text-[var(--ink-3)]">
-              {d.waiting.approvals_for_me} approvals · {d.waiting.deploy_requests_for_me} deploys ·{" "}
+              {d.waiting.approvals_for_me} approvals · {d.waiting.flow_reviews_for_me ?? 0} flow reviews · {d.waiting.deploy_requests_for_me} deploys ·{" "}
               {d.waiting.open_function_requests} requests
             </div>
           </CardBody>

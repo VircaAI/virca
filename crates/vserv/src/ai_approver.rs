@@ -850,6 +850,9 @@ pub const FACT_KEYS: &[&str] = &[
     "breakdown.summary.max_function_severity",
     "breakdown.summary.writes",
     "breakdown.summary.books",
+    "breakdown.context.author",
+    "breakdown.context.diff",
+    "breakdown.context.references",
     "targets[].hostname",
     "targets[].group",
     "targets[].tags",
@@ -2039,6 +2042,10 @@ mod tests {
         assert!(data["request_time"]["weekday"].is_string() && data["requester"]["role"] == "ai-operator", "{data}");
         assert!(data["item"]["sha256"].as_str().is_some() && data["recent_runs"].is_array());
         assert_eq!(data["breakdown"]["summary"]["writes"], false);
+        // What deciding the run reviews: the author, changes since the last good version, what it uses.
+        assert_eq!(data["breakdown"]["context"]["author"], "boss");
+        assert!(data["breakdown"]["context"]["diff"]["base_version"].is_null());
+        assert!(data["breakdown"]["context"]["references"]["functions"].is_array());
     }
 
     #[tokio::test]
@@ -2404,5 +2411,62 @@ mod tests {
         // The review breakdown is served for the review step too.
         let b = crate::breakdown::get(&s, &admin(&s), &hi).unwrap();
         assert_eq!(b["summary"]["max_function_severity"], "critical");
+    }
+
+    #[tokio::test]
+    async fn people_see_their_review_steps_and_reject_closes_one_with_a_reason_for_the_author() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        // ops_ai's flows go to kim for review (a person, not the AI approver).
+        s.store.set_approvers("mcp:ops_ai", &["kim".to_string()], "boss", 1).unwrap();
+        add_flow(&s, "f_inbox", "mcp:ops_ai", FLOW);
+        let id = crate::flow_reviews::open(&s, "f_inbox").unwrap();
+        let kim = Principal::for_test(&s, "kim", "admin", false);
+        s.store.create_user("lee", "x", "supervisor", 0).unwrap();
+        let lee = Principal::for_test(&s, "lee", "supervisor", false);
+        let mine = |p: &Principal| {
+            crate::flow_reviews::list(&s, p, &crate::flow_reviews::ListQ { mine: true }).unwrap()["reviews"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!((mine(&kim), mine(&lee)), (1, 0), "only the assignee");
+        assert_eq!(
+            crate::flow_reviews::list(&s, &lee, &Default::default()).unwrap()["reviews"].as_array().unwrap().len(),
+            1,
+            "all pending"
+        );
+        assert_eq!(crate::flow_reviews::count_for(&s, &kim), 1);
+        let d = crate::flow_reviews::get_api(&s, &kim, &id).unwrap();
+        assert_eq!((d["can_decide"].as_bool(), d["context"]["diff"]["base_version"].is_null()), (Some(true), true));
+        assert!(d["context"]["references"]["books"][0]["exists"] == true, "{d}");
+        // Someone not assigned cannot reject; a reason is required.
+        assert!(crate::flow_reviews::reject(&s, &lee, &id, "no").is_err());
+        assert!(crate::flow_reviews::reject(&s, &kim, &id, " ").is_err());
+        crate::flow_reviews::reject(&s, &kim, &id, "calls a book that is not deployed").unwrap();
+        let r = crate::flow_reviews::find(&s, &id).unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.note.as_str(), r.decided_by.as_str()),
+            ("rejected", "calls a book that is not deployed", "kim")
+        );
+        let f = s.store.book("flow", "f_inbox", None).unwrap().unwrap();
+        assert!(s.store.flow_review("f_inbox", &f.sha256).unwrap().is_none(), "the version stays unreviewed");
+        let st = crate::flow_reviews::state_of(&s, &f);
+        assert_eq!((st["state"].as_str(), st["by"].as_str()), (Some("rejected"), Some("kim")));
+        assert!(s.store.audit_recent(20).unwrap().iter().any(|e| e.action == "flow.review.reject" && e.actor == "kim"));
+        assert_eq!(crate::flow_reviews::count_for(&s, &kim), 0);
+        // A new version opens a new step; approving it goes through review_flow.
+        add_flow(&s, "f_inbox", "mcp:ops_ai", &format!("{FLOW}// v2\n"));
+        let id2 = crate::flow_reviews::open(&s, "f_inbox").unwrap();
+        assert_eq!(
+            crate::flow_reviews::state_of(&s, &s.store.book("flow", "f_inbox", None).unwrap().unwrap())["state"],
+            "needs_review"
+        );
+        assert!(crate::flow_reviews::approve(&s, &lee, &id2, "").is_err(), "not an assignee");
+        crate::flow_reviews::approve(&s, &kim, &id2, "looks fine").unwrap();
+        let f2 = s.store.book("flow", "f_inbox", None).unwrap().unwrap();
+        assert_eq!(crate::flow_reviews::state_of(&s, &f2)["state"], "reviewed");
+        assert_eq!(crate::flow_reviews::find(&s, &id2).unwrap().status, "reviewed");
+        assert_eq!(crate::flow_reviews::history(&s, "f_inbox").len(), 2);
     }
 }

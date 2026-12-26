@@ -20,8 +20,9 @@ import { DeployDetailPane, type DeployRequestSummary } from "./DeployDetailPane"
 import { FunctionRequestPane, type FunctionRequestSummary, NewFunctionRequestDialog } from "./FunctionRequestPane";
 import { ProposalDetailPane, type ProposalRecord } from "./ProposalDetailPane";
 import { AiActionPane, type AiActionApproval } from "./AiActionPane";
+import { FlowReviewPane, type FlowReviewStep } from "./FlowReviewPane";
 
-export type DecisionKind = "approval" | "deploy" | "function_request" | "proposal" | "ai_action";
+export type DecisionKind = "approval" | "flow_review" | "deploy" | "function_request" | "proposal" | "ai_action";
 export type DecisionFilter = "all" | DecisionKind;
 export type StatusScope = "pending" | "all" | "mine";
 
@@ -38,7 +39,7 @@ export interface DecisionItem {
   isPending: boolean;
   canDecide: boolean;
   bundle?: string;
-  raw: ApprovalRecord | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
+  raw: ApprovalRecord | FlowReviewStep | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
 }
 
 export interface DeepLinkTarget {
@@ -53,6 +54,7 @@ export function resolveDecisionDeepLink(route: ParsedRoute): DeepLinkTarget | nu
   const segs = route.segments;
 
   if (ov === "approvals") {
+    if (os[0] === "review") return os[1] ? { kind: "flow_review", id: os[1] } : { filter: "flow_review" };
     return os[0] ? { kind: "approval", id: os[0] } : { filter: "approval" };
   }
   if (ov === "requests") {
@@ -97,8 +99,26 @@ export function normalizeDecisionItems(input: {
   functionRequests?: FunctionRequestSummary[];
   proposals?: ProposalRecord[];
   aiActions?: AiActionApproval[];
+  flowReviews?: FlowReviewStep[];
 }): DecisionItem[] {
   const items: DecisionItem[] = [];
+
+  for (const r of input.flowReviews ?? []) {
+    items.push({
+      key: `flow_review:${r.id}`,
+      kind: "flow_review",
+      id: r.id,
+      title: `Review ${r.name} v${r.version}`,
+      subtitle: `ActionFlow review · waiting for ${r.assignees.join(", ") || "-"}${aiApproverText(r.ai_approver) ? ` · ${aiApproverText(r.ai_approver)}` : ""}`,
+      status: r.status,
+      severity: r.max_function_severity,
+      requester: r.author,
+      created_ms: r.created_ms,
+      isPending: r.status === "pending",
+      canDecide: Boolean(r.can_decide),
+      raw: r,
+    });
+  }
 
   for (const a of input.aiActions ?? []) {
     items.push({
@@ -218,6 +238,7 @@ export function filterDecisionItems(
 
 const KIND_LABELS: Record<DecisionKind, string> = {
   approval: "Run",
+  flow_review: "Flow review",
   deploy: "Deploy",
   function_request: "Function",
   proposal: "Proposal",
@@ -284,6 +305,12 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     enabled: canView,
   });
 
+  const flowReviewsQ = useQuery({
+    queryKey: ["decisions", "flow-reviews"],
+    queryFn: () => api.get<{ reviews: FlowReviewStep[] }>("/api/flow-reviews"),
+    enabled: canView,
+  });
+
   const aiActionsQ = useQuery({
     queryKey: ["decisions", "incident-action-approvals"],
     queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-action-approvals"),
@@ -298,8 +325,9 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
         deploys: mine ? mineQ.data?.deploy_requests : deploysQ.data?.requests,
         functionRequests: mine ? mineQ.data?.function_requests : fnReqsQ.data?.requests,
         proposals: mine ? [] : proposalsQ.data?.proposals,
+        flowReviews: mine ? [] : flowReviewsQ.data?.reviews,
       }),
-    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, mine, mineQ.data],
+    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, flowReviewsQ.data, mine, mineQ.data],
   );
 
   // Sync selection & filters once per route deep link.
@@ -341,6 +369,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     const c: Record<DecisionFilter, number> = {
       all: 0,
       approval: 0,
+      flow_review: 0,
       deploy: 0,
       function_request: 0,
       proposal: 0,
@@ -445,6 +474,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
   const filterTabs: Array<{ id: DecisionFilter; label: string }> = [
     { id: "all", label: "All" },
     { id: "approval", label: "Approvals" },
+    { id: "flow_review", label: "Flow reviews" },
     { id: "deploy", label: "Deploys" },
     { id: "function_request", label: "Functions" },
     { id: "proposal", label: "Proposals" },
@@ -661,6 +691,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       {activeItem ? (
         activeItem.kind === "approval" ? (
           <ApprovalDetailPane id={activeItem.id} me={me} onMutated={refreshAll} />
+        ) : activeItem.kind === "flow_review" ? (
+          <FlowReviewPane key={activeItem.key} id={activeItem.id} onMutated={refreshAll} />
         ) : activeItem.kind === "deploy" ? (
           <DeployDetailPane
             key={activeItem.key}
@@ -693,6 +725,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       ) : directTarget ? (
         directTarget.kind === "approval" ? (
           <ApprovalDetailPane id={directTarget.id} me={me} onMutated={refreshAll} />
+        ) : directTarget.kind === "flow_review" ? (
+          <FlowReviewPane id={directTarget.id} onMutated={refreshAll} />
         ) : directTarget.kind === "deploy" ? (
           <DeployDetailPane
             id={directTarget.id}

@@ -111,6 +111,14 @@ describe("Sidebar & Topbar", () => {
     expect(screen.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
   });
 
+  it("shows the real server version, not a hardcoded one", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ vserv: { version: "0.2.0" } }));
+    render(<Sidebar me={makeMe("admin", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(await screen.findByText("v0.2.0")).toBeInTheDocument();
+    expect(screen.queryByText("v0.1")).toBeNull();
+    spy.mockRestore();
+  });
+
   it("opens the Logs group while one of its pages is shown", () => {
     window.localStorage.clear();
     render(<Sidebar me={makeMe("admin", ["view", "log.read"])} activeView="vgent-log" pendingApprovals={0} pendingRequests={0} />);

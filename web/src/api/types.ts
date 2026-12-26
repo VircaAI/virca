@@ -76,6 +76,8 @@ export interface OverviewResponse {
   }>;
   waiting: {
     approvals_for_me: number;
+    /** Pending flow review steps the viewer may decide. */
+    flow_reviews_for_me?: number;
     deploy_requests_for_me: number;
     open_function_requests: number;
     fulfilled_function_requests: number;

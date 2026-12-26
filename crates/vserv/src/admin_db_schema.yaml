@@ -549,13 +549,14 @@ main:
       sha256: {"kind": "readonly", "label": "SHA-256"}
       author: {"kind": "text", "label": "Author"}
       severity: {"kind": "text", "label": "Severity"}
-      status: {"kind": "enum", "label": "Status", "values": ["pending", "reviewed", "superseded"]}
+      status: {"kind": "enum", "label": "Status", "values": ["pending", "reviewed", "rejected", "superseded"]}
       assignees: {"kind": "json", "label": "Assignees"}
       assign_reason: {"kind": "text", "label": "Why assigned"}
       created_ms: {"kind": "timestamp_ms", "label": "Opened"}
       assigned_ms: {"kind": "timestamp_ms", "label": "Assigned"}
       decided_by: {"kind": "text", "label": "Reviewed by"}
       decided_ms: {"kind": "timestamp_ms", "label": "Closed"}
+      note: {"kind": "text", "label": "Reject reason"}
   ai_approval:
     description: "The AI approver's part in a run request: queued, deciding, approved, rejected or escalated (and why)"
     group: "Approvals"

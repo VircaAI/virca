@@ -12,6 +12,7 @@ import { Input, Select } from "../../components/ui/Input";
 import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { DurableBadge } from "./DurableBadge";
+import { REVIEW_STATES, ReviewStateCell } from "./ReviewState";
 import type { RoutePageProps } from "../../router/routes";
 import {
   DeleteScriptDialog,
@@ -47,8 +48,9 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
     return items.filter((b) => {
       if (statusFilter === "valid" && !b.valid) return false;
       if (statusFilter === "invalid" && b.valid) return false;
-      if (statusFilter === "reviewed" && !(b.valid && b.reviewed)) return false;
-      if (statusFilter === "needs_review" && !(b.valid && !b.reviewed)) return false;
+      if (["reviewed", "needs_review", "passed_on", "rejected"].includes(statusFilter)) {
+        if (!b.valid || (b.review_state?.state ?? (b.reviewed ? "reviewed" : "needs_review")) !== statusFilter) return false;
+      }
       if (!q) return true;
       return (
         b.name.toLowerCase().includes(q) ||
@@ -106,6 +108,11 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
         <CardHeader className="flex-wrap">
           <div>
             <CardTitle>{meta.title}</CardTitle>
+            {kind === "book" && (
+              <p className="m-0 mt-0.5 text-xs text-[var(--text-muted)]" data-testid="books-review-hint">
+                No review needed: each run needs approval by its severity. Flows act on many hosts, so a flow version is reviewed before it can run.
+              </p>
+            )}
             <p className="text-xs text-[var(--text-muted)] m-0 mt-0.5">{meta.subtitle}</p>
           </div>
           <a className="ml-auto text-xs text-[var(--accent)]" href="#settings/lines">
@@ -140,8 +147,7 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
                 <option value="all">All statuses</option>
                 {kind === "flow" ? (
                   <>
-                    <option value="reviewed">Reviewed</option>
-                    <option value="needs_review">Needs review</option>
+                    {REVIEW_STATES.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
                   </>
                 ) : (
                   <option value="valid">Valid</option>
@@ -210,11 +216,7 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
                             invalid
                           </Badge>
                         ) : kind === "flow" ? (
-                          b.reviewed ? (
-                            <Badge tone="ok">reviewed</Badge>
-                          ) : (
-                            <Badge tone="warn">needs review</Badge>
-                          )
+                          <ReviewStateCell r={b.review_state ?? (b.reviewed ? { state: "reviewed" } : null)} />
                         ) : (
                           <Badge tone="ok">valid</Badge>
                         )}

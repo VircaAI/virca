@@ -150,6 +150,14 @@ describe("policy items editor", () => {
     expect(screen.getByText(/svc = "nginx"/)).toBeInTheDocument();
     expect(screen.getByText("web-1")).toBeInTheDocument();
     cleanup();
+    // On an approval request the breakdown also carries what deciding it reviews.
+    render(<RunBreakdownView b={{ ...b, context: { author: "mcp:ai_op", diff: { base_version: 1, added: ["+ service_restart(\"x\")"], removed: [] },
+      references: { books: [{ name: "restart_svc", exists: true, version: 1, valid: true, imports_deployed: false }], functions: [], imports_deployed: true } } }} />);
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("Author mcp:ai_op");
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("since v1 (last approved or successful): 1 line(s) added");
+    expect(screen.getByTestId("bd-context")).toHaveTextContent("restart_svc: imports not deployed");
+    expect(screen.getByTestId("bd-diff")).toHaveTextContent('+ service_restart("x")');
+    cleanup();
     render(<RunBreakdownView b={{ ...b, errors: ["book:x v1: unexpected end"], summary: { ...b.summary, errors: 1 } }} />);
     expect(screen.getByTestId("bd-errors")).toHaveTextContent("unexpected end");
   });
