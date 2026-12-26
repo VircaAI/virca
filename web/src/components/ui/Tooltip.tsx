@@ -16,7 +16,7 @@ export function Tooltip({ label, side = "top", children, className }: { label: s
         role="tooltip"
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute z-50 whitespace-nowrap rounded-[var(--r-sm,4px)] border border-[var(--line-default)] bg-[var(--ink-1)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--bg-canvas)] shadow-sm",
+          "pointer-events-none absolute z-50 w-max max-w-[18rem] whitespace-normal rounded-[var(--r-sm,4px)] border border-[var(--line-default)] bg-[var(--ink-1)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--bg-canvas)] shadow-sm",
           "opacity-0 transition-opacity duration-100 delay-0",
           "group-hover/tt:opacity-100 group-hover/tt:delay-150 group-focus-within/tt:opacity-100 group-focus-within/tt:delay-150",
           side === "top" ? "bottom-full left-1/2 mb-1 -translate-x-1/2" : "left-full top-1/2 ml-1 -translate-y-1/2",

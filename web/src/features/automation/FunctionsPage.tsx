@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Search, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Plus, Rocket, Search, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
 import { Badge, SeverityPill, StatePill } from "../../components/ui/Badge";
@@ -18,9 +18,15 @@ import {
   UndeployFunctionDialog,
   type FunctionFileRecord,
 } from "./FunctionDetailPage";
+import { GroupChip, statusText, type GroupStatus } from "./FunctionGroups";
 
 interface FunctionsListResponse {
-  files: FunctionFileRecord[];
+  files: (FunctionFileRecord & { groups?: GroupStatus[] })[];
+}
+
+/** The action group chosen at the top (#functions?group=x); "" is all groups. */
+function groupFromHash(): string {
+  return new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("group") ?? "";
 }
 
 export function FunctionsPage({ me, route }: RoutePageProps) {
@@ -29,6 +35,26 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
   const [search, setSearch] = useState("");
   const [undeployTarget, setUndeployTarget] = useState<{ os: string; name: string; group: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ os: string; name: string } | null>(null);
+  const [group, setGroupState] = useState(groupFromHash);
+  useEffect(() => {
+    const on = () => {
+      if (window.location.hash.startsWith("#functions") && !window.location.hash.startsWith("#functions/")) setGroupState(groupFromHash());
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  const setGroup = (g: string) => {
+    setGroupState(g);
+    window.history.replaceState(null, "", g ? `#functions?group=${encodeURIComponent(g)}` : "#functions");
+  };
+  const groupsQuery = useQuery({
+    queryKey: ["groups"],
+    queryFn: () => api.get<{ groups: { name: string; os: string }[] }>("/api/groups"),
+    enabled: route.segments.length === 0,
+  });
+  const groupList = groupsQuery.data?.groups ?? [];
+  const selected = groupList.find((g) => g.name === group);
+  const canRequestDeploy = me.permissions.includes("deploy.request");
 
   const canWrite = me.permissions.includes("function.write");
   const canUndeploy = me.permissions.includes("function.undeploy");
@@ -45,6 +71,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
     const q = search.trim().toLowerCase();
     return files.filter((f) => {
       if (osFilter !== "all" && f.os !== osFilter) return false;
+      if (selected && f.os !== selected.os) return false;
       if (!q) return true;
       const fnNames = (f.functions || []).map((x) => x.name).join(" ").toLowerCase();
       const groups = (f.deployed || []).map((d) => d.action_group).join(" ").toLowerCase();
@@ -56,7 +83,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
         groups.includes(q)
       );
     });
-  }, [listQuery.data, osFilter, search]);
+  }, [listQuery.data, osFilter, search, selected]);
 
   // Sub-routes: #functions/new, #functions/:os/:name, #functions/:os/:name/:ver
   if (route.segments[0] === "new") {
@@ -106,8 +133,8 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
           <div>
             <CardTitle>Host Functions</CardTitle>
             <p className="text-xs text-[var(--text-muted)] m-0 mt-0.5">
-              YAML command definitions deployed to Action Groups and imported by Host Books. Draft → review → approved →
-              deployed.
+              YAML command definitions deployed to Action Groups and imported by Host Books. The file state is about its content
+              (draft → review → approved); each action group deploys, waits for or refuses a version on its own.
             </p>
           </div>
           {canWrite && (
@@ -129,6 +156,16 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                 aria-label="Search host functions"
                 className="pl-8"
               />
+            </div>
+            <div className="w-48">
+              <Select value={group} onChange={(e) => setGroup(e.target.value)} aria-label="Action group">
+                <option value="">All groups</option>
+                {groupList.map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name} ({g.os})
+                  </option>
+                ))}
+              </Select>
             </div>
             <div className="w-36">
               <Select value={osFilter} onChange={(e) => setOsFilter(e.target.value)} aria-label="Filter by OS">
@@ -160,6 +197,76 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
               }
             />
           ) : (
+            selected ? (
+            <div
+              className="overflow-x-auto rounded-lg border border-[var(--border-default)]"
+              data-testid="functions-group-view"
+              role="region"
+              aria-label={`Host functions in ${group}`}
+              tabIndex={0}
+            >
+              <table className="virca-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Latest</th>
+                    <th>File state</th>
+                    <th>In {group}</th>
+                    <th>Last rejection</th>
+                    <th className="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((f) => {
+                    const g = (f.groups ?? []).find((x) => x.action_group === group);
+                    const deployedV = g?.deployed?.version ?? 0;
+                    const newer = f.state === "approved" && f.version > deployedV;
+                    const href = `#functions/${encodeURIComponent(f.os)}/${encodeURIComponent(f.name)}`;
+                    return (
+                      <tr key={`${f.os}/${f.name}`}>
+                        <td>
+                          <a href={href} className="font-mono font-semibold text-[var(--accent)] hover:underline">
+                            {f.name}
+                          </a>
+                        </td>
+                        <td className="font-mono">v{f.version}</td>
+                        <td>
+                          <StatePill state={f.state} />
+                        </td>
+                        <td className="text-xs">
+                          {g ? <GroupChip g={g} /> : "—"}
+                          {g?.deployed && g.status !== "deployed" && <span className="ml-1 text-[var(--ink-3)]">v{g.deployed.version} deployed</span>}
+                          {newer && deployedV > 0 && <span className="ml-1 text-[var(--warn-ink)]">newer version available (v{f.version})</span>}
+                        </td>
+                        <td className="text-xs text-[var(--ink-3)]">{g?.rejected ? `v${g.rejected.version}: ${g.rejected.note} (${g.rejected.by}, ${ago(g.rejected.ms)})` : "—"}</td>
+                        <td>
+                          <div className="flex justify-end gap-1.5">
+                            {canRequestDeploy && g?.status !== "pending" && (f.version > deployedV) && (
+                              <Button size="sm" variant="secondary" onClick={() => navigate(`${href}?deploy=${encodeURIComponent(group)}`)}>
+                                <Rocket className="h-3.5 w-3.5" />
+                                Request deploy
+                              </Button>
+                            )}
+                            {canUndeploy && g?.deployed && (
+                              <Button size="sm" variant="ghost" aria-label={`Undeploy ${f.name} from ${group}`} onClick={() => setUndeployTarget({ os: f.os, name: f.name, group })}>
+                                <X className="h-3.5 w-3.5" />
+                                Undeploy
+                              </Button>
+                            )}
+                            {g?.pending && (
+                              <a className="text-xs text-[var(--accent)] hover:underline self-center" href={`#requests/deploy/${encodeURIComponent(g.pending.id)}`}>
+                                {statusText(g)}
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            ) : (
             <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
               <table className="virca-table">
                 <thead>
@@ -167,10 +274,10 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                     <th>File</th>
                     <th>OS</th>
                     <th>Latest</th>
-                    <th>State</th>
+                    <th>File state</th>
                     <th>Severity</th>
                     <th>Functions</th>
-                    <th>Deployed to</th>
+                    <th>Groups</th>
                     <th>Updated</th>
                   </tr>
                 </thead>
@@ -204,29 +311,12 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                         </td>
                         <td>{fnCount}</td>
                         <td>
-                          {deployed.length === 0 ? (
-                            <span className="text-xs text-[var(--text-muted)]">—</span>
+                          {(f.groups ?? []).length === 0 ? (
+                            <span className="text-xs text-[var(--text-muted)]">no {f.os} group</span>
                           ) : (
-                            <div className="flex flex-wrap gap-1.5">
-                              {deployed.map((d) => (
-                                <Badge key={d.action_group} tone="accent" className="pr-1">
-                                  <span>
-                                    {d.action_group} v{d.version}
-                                  </span>
-                                  {canUndeploy && (
-                                    <button
-                                      type="button"
-                                      title={`Undeploy from ${d.action_group}`}
-                                      aria-label={`Undeploy ${f.name} from ${d.action_group}`}
-                                      onClick={() =>
-                                        setUndeployTarget({ os: f.os, name: f.name, group: d.action_group })
-                                      }
-                                      className="ml-0.5 rounded-full p-0.5 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
-                                    >
-                                      <X className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                </Badge>
+                            <div className="flex flex-wrap gap-1">
+                              {(f.groups ?? []).map((g) => (
+                                <GroupChip key={g.action_group} g={g} />
                               ))}
                             </div>
                           )}
@@ -255,6 +345,7 @@ export function FunctionsPage({ me, route }: RoutePageProps) {
                 </tbody>
               </table>
             </div>
+            )
           )}
         </CardBody>
       </Card>

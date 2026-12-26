@@ -389,8 +389,8 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "decide_deploy_request",
-            "Supervisor tokens only: deploy (approve=true) or reject (note required) a pending deploy request. Not for requests or versions your token made.",
-            json!({"request_id": s, "approve": {"type": "boolean"}, "note": s}),
+            "Supervisor tokens only: deploy (approve=true) or reject (note required) a pending deploy request. A reject refuses only that action group; set reject_file=true when the file content itself is wrong, to reject the file version too. Not for requests or versions your token made.",
+            json!({"request_id": s, "approve": {"type": "boolean"}, "note": s, "reject_file": {"type": "boolean"}}),
             &["request_id", "approve"],
         ),
         tool(
@@ -668,7 +668,8 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         "list_deploy_requests" => crate::requests::list_deploy_requests(s, p, str_arg(a, "scope")),
         "decide_deploy_request" => {
             let approve = a.get("approve").and_then(Value::as_bool).unwrap_or(false);
-            crate::requests::decide(s, p, str_arg(a, "request_id"), approve, str_arg(a, "note")).await
+            let reject_file = a.get("reject_file").and_then(Value::as_bool).unwrap_or(false);
+            crate::requests::decide_as(s, p, str_arg(a, "request_id"), approve, str_arg(a, "note"), reject_file).await
         }
         "get_reference" => {
             p.need("view")?;

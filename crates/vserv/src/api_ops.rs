@@ -307,9 +307,53 @@ fn check_os(os: &str) -> ApiResult<()> {
 
 // ---- functions -----------------------------------------------------------------
 
+/// Each action group of the file's OS and where the file stands there: `deployed` (vN), `pending`
+/// (a request waits), `rejected` (the last decision after the deployed version refused it) or
+/// `none`. A deploy is decided per group, so this, not the file state, says where a file runs.
+fn group_status(
+    name: &str,
+    os: &str,
+    groups: &[crate::groups::ActionGroup],
+    deployed: &[crate::repo::Deployment],
+    requests: &[crate::requests::DeployRequest],
+) -> Vec<Value> {
+    groups
+        .iter()
+        .filter(|g| g.os == os)
+        .map(|g| {
+            let dep = deployed.iter().find(|d| d.action_group == g.name && d.name == name && d.os == os);
+            let mine = |d: &&crate::requests::DeployRequest| d.action_group == g.name && d.name == name && d.os == os;
+            let pending = requests.iter().filter(mine).filter(|d| d.status == "pending").max_by_key(|d| d.created_ms);
+            let rejected = requests
+                .iter()
+                .filter(mine)
+                .filter(|d| d.status == "rejected" && d.decided_ms > dep.map(|x| x.deployed_ms).unwrap_or(0))
+                .max_by_key(|d| d.decided_ms);
+            let status = if pending.is_some() {
+                "pending"
+            } else if rejected.is_some() {
+                "rejected"
+            } else if dep.is_some() {
+                "deployed"
+            } else {
+                "none"
+            };
+            json!({
+                "action_group": g.name,
+                "status": status,
+                "deployed": dep.map(|d| json!({"version": d.version, "by": d.deployed_by, "ms": d.deployed_ms})),
+                "pending": pending.map(|d| json!({"id": d.id, "version": d.version, "by": d.requester, "ms": d.created_ms})),
+                "rejected": rejected.map(|d| json!({"id": d.id, "version": d.version, "by": d.decided_by, "ms": d.decided_ms, "note": d.note})),
+            })
+        })
+        .collect()
+}
+
 pub fn list_functions(s: &State, p: &Principal) -> ApiResult<Value> {
     p.need("view")?;
     let deployed = s.store.deployments(None, None)?;
+    let groups_all = s.store.groups()?;
+    let requests = s.store.deploy_requests()?;
     let files: Vec<Value> = s
         .store
         .function_files()?
@@ -322,6 +366,7 @@ pub fn list_functions(s: &State, p: &Principal) -> ApiResult<Value> {
                 .collect();
             let mut v = serde_json::to_value(&f).unwrap_or_default();
             v["deployed"] = Value::Array(groups);
+            v["groups"] = json!(group_status(&f.name, &f.os, &groups_all, &deployed, &requests));
             v
         })
         .collect();
@@ -333,7 +378,9 @@ pub fn get_function(s: &State, p: &Principal, name: &str, os: &str, version: Opt
     let f =
         s.store.function_file(name, os, version)?.ok_or_else(|| not_found(format!("no function file {os}/{name}")))?;
     let versions = s.store.function_versions(name, os)?;
-    Ok(json!({ "file": f, "versions": versions }))
+    let groups =
+        group_status(name, os, &s.store.groups()?, &s.store.deployments(None, None)?, &s.store.deploy_requests()?);
+    Ok(json!({ "file": f, "versions": versions, "groups": groups }))
 }
 
 pub fn save_function(s: &State, p: &Principal, name: &str, os: &str, content: &str, note: &str) -> ApiResult<Value> {

@@ -35,9 +35,14 @@ Every function declares a **severity** (`normal`, `minor`, `warning`, `major`, `
 ```
 edit ──▶ draft ──request_deploy──▶ review ──approve──▶ approved + deployed to the group
                                      │
-                                     ├─reject (reason)──▶ rejected   (AI reads the reason, fixes, new draft)
+                                     ├─reject (reason)──▶ refused for that group only; the file stays in review
+                                     ├─reject + "the content itself is wrong"──▶ rejected (AI reads the reason, fixes, new draft)
                                      └─withdraw─────────▶ draft
 ```
+
+The file state is about the content only: draft, review, approved, or rejected when a decider said the content itself is wrong. Where a file runs is decided per action group, because groups differ and can be added at any time: each group has the file deployed (vN), a pending request, a rejection (with its reason) or nothing. Rejecting a deploy request refuses its group only; the reject dialog's "The content itself is wrong: reject this file version" (API and MCP `reject_file: true`) also rejects the file version.
+
+Host Functions has an action group selector (`#functions?group=<name>`). **All groups** lists each file with its content state and one chip per group of its OS (✓ deployed, ⏳ pending, ✗ rejected, — none; the tooltip says which version, who, when and why). One group's view shows, per file, that group's status, the last rejection reason, "newer version available" when an approved version is newer than the deployed one, and Request deploy / Undeploy. A file's page has the same per-group list under **Action groups**.
 
 - Every edit creates a new version. The deployed version keeps running until a new one is approved.
 - A deploy is a (Action Group, function file) pair. Only files whose OS matches the group's OS can be deployed there.
