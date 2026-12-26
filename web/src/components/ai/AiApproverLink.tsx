@@ -5,19 +5,33 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { sessionHas } from "../../lib/session";
 
-/** Who the AI approver is (`GET /api/ai-approver/who`, any viewer). */
-export function useAiApprover(enabled = true): { enabled: boolean; token: string } | undefined {
+/** The ai-supervisor tokens and whether each one's AI approver is on. */
+export interface AiApproverWho {
+  tokens: { name: string; enabled: boolean }[];
+}
+
+/** The AI approver tokens (`GET /api/ai-approver/who`, any viewer). */
+export function useAiApprover(enabled = true): AiApproverWho | undefined {
   return useQuery({
     queryKey: ["ai-approver", "who"],
-    queryFn: () => api.get<{ enabled: boolean; token: string }>("/api/ai-approver/who"),
+    queryFn: () => api.get<AiApproverWho>("/api/ai-approver/who"),
     staleTime: 60_000,
     enabled,
   }).data;
 }
 
-/** Whether `principal` (`mcp:<token>` or a token name) is the configured AI approver. */
-export function isAiApprover(who: { token: string } | undefined, principal: string | null | undefined): boolean {
-  return Boolean(who?.token && principal && principal.replace(/^mcp:/, "") === who.token);
+/**
+ * Whether `principal` (`mcp:<token>` or a token name) can be an AI approver (an ai-supervisor
+ * token): `true` when its AI approver is on, `false` when off, `undefined` when it cannot be one.
+ */
+export function aiApproverOn(who: AiApproverWho | undefined, principal: string | null | undefined): boolean | undefined {
+  if (!who || !principal) return undefined;
+  return who.tokens.find((t) => t.name === principal.replace(/^mcp:/, ""))?.enabled;
+}
+
+/** Whether `principal` is an AI approver token that is on. */
+export function isAiApprover(who: AiApproverWho | undefined, principal: string | null | undefined): boolean {
+  return aiApproverOn(who, principal) === true;
 }
 
 export function aiApproverHref(tab?: "history", token?: string): string {
@@ -34,7 +48,7 @@ export function aiApproverHref(tab?: "history", token?: string): string {
  */
 export function AiApproverLink({ tab, token, children = "AI approver settings", className }: {
   tab?: "history";
-  /** Preselect this token in the AI approver picker (saved only on Save). */
+  /** Select this token on the AI approver page. */
   token?: string;
   children?: ReactNode;
   className?: string;

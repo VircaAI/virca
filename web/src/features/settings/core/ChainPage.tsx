@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { AiApproverLink, isAiApprover, useAiApprover } from "../../../components/ai/AiApproverLink";
+import { AiApproverLink, aiApproverOn, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -195,14 +195,16 @@ export function ChainPage({ me }: { me: MeResponse }) {
                         </td>
                         <td>
                           <ApproverCell principal={p} />
-                          {isAiApprover(aiApprover, p.upper) && (
+                          {p.upper?.startsWith("mcp:") && aiApproverOn(aiApprover, p.upper) !== undefined && (
                             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]" data-testid="chain-ai-approver-note">
-                              This token decides as the AI approver → <AiApproverLink />
+                              Decides as an AI approver ({aiApproverOn(aiApprover, p.upper) ? "on" : "off"}) →{" "}
+                              <AiApproverLink token={p.upper.slice(4)}>{p.upper.slice(4)}</AiApproverLink>
                             </p>
                           )}
-                          {p.upper?.startsWith("mcp:") && !aiApprover?.token && (
+                          {p.upper?.startsWith("mcp:") && aiApprover && aiApproverOn(aiApprover, p.upper) === undefined && (
                             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-                              An AI token decides only when it is the AI approver: <AiApproverLink>set one</AiApproverLink>.
+                              An AI token decides only when it has the ai-supervisor role and its{" "}
+                              <AiApproverLink>AI approver</AiApproverLink> is on.
                             </p>
                           )}
                         </td>

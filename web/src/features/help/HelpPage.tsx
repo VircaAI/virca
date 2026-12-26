@@ -762,15 +762,16 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
-          The AI approver page (sidebar, below Approvals) lets an MCP token decide the run approvals the approval line routes to it (for example
+          The AI approver page (sidebar, below Approvals) lets MCP tokens decide the run approvals the approval line routes to them (for example
           as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
-          under the same rules; it never decides its own request. The token must have the ai-supervisor role (create one in
-          Settings → MCP); if it loses that role, its steps pass on to the next approver. It decides by the Approval policy you write in plain language (for example
+          under the same rules; it never decides its own request. Every token with the ai-supervisor role (create one in
+          Settings → MCP) is listed with its own switch (off by default) and its own policy; several can be on at once. A token
+          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy you write in plain language (for example
           "Approve log cleanup on web-* hosts. Never approve restarts on prod-* during office hours. Defer anything on
           databases."), kept with history, diff and revert, and quotes the line it relied on; without a policy, or when the
           policy does not cover a request, it defers. Above its decide_max, when it defers or fails, when AI is off and after
           the step passes on to its upper approver, as the approval line does (a step that waits too long is passed on by the
-          step timeout, like anyone's). The policy editor has a gallery of examples to copy or insert. The Decision history tab shows what it
+          step timeout, like anyone's). The policy editor has a gallery of examples to copy or insert, and can copy another token's policy. The Decision history tab shows what it
           decided, the policy line and version, the run's outcome and people's follow-up, and lets you flag a decision; only
           people change the policy.
         </p>

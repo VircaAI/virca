@@ -72,24 +72,28 @@ pub const TASK: &str = "ai_approver";
 const QUEUE: usize = 256;
 const SWEEP_SEC: u64 = 30;
 
-const K_ENABLED: &str = "ai_approver.enabled";
-// Not "...token": a key named token is treated as a secret, and this is only a token name.
-const K_TOKEN: &str = "ai_approver.run_as";
-/// The approval policy: the `task:approve_work` overlay (history, diff and revert on both pages).
-pub const POLICY_SCOPE: &str = "task:approve_work";
+/// Per token: `ai_approver.on.<token>` = "true" turns that token's AI approver on (default off).
+/// Each token's approval policy is its own overlay, `task:approve_work:<token>`.
+fn on_key(token: &str) -> String {
+    format!("ai_approver.on.{token}")
+}
+
+pub fn policy_scope(token: &str) -> String {
+    format!("task:approve_work:{token}")
+}
+
+/// Whether `token`'s AI approver is switched on (it may still be unusable: see [`usable_token`]).
+pub fn is_on(s: &State, token: &str) -> bool {
+    s.store.setting(&on_key(token)).ok().flatten().as_deref() == Some("true")
+}
+
+/// The AI approver token of a step: the first assignee that is a switched-on AI approver token.
+fn step_token(s: &State, assignees: &[String]) -> Option<String> {
+    assignees.iter().filter_map(|x| x.strip_prefix("mcp:")).find(|t| is_on(s, t)).map(str::to_string)
+}
+
 /// How long after a run an incident on its hosts counts as following it.
 const INCIDENT_WINDOW_MS: i64 = 24 * 3_600_000;
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct Config {
-    pub enabled: bool,
-    pub token: String,
-}
-
-pub fn config(s: &State) -> Config {
-    let get = |k: &str| s.store.setting(k).ok().flatten().unwrap_or_default();
-    Config { enabled: get(K_ENABLED) == "true", token: get(K_TOKEN) }
-}
 
 // ---- queue ---------------------------------------------------------------------------------------
 
@@ -138,17 +142,12 @@ pub fn spawn(s: Arc<State>) {
     });
 }
 
-/// Finds the work: every pending request whose current step names the AI approver's token. New ones
-/// are taken up (as when the step became current), waiting ones queued again.
+/// Finds the work: every pending request whose current step names a switched-on AI approver token.
+/// New ones are taken up (as when the step became current), waiting ones queued again.
 pub fn sweep(s: &State) -> usize {
-    let c = config(s);
-    if !c.enabled || c.token.is_empty() {
-        return 0;
-    }
-    let me = format!("mcp:{}", c.token);
     let mut n = 0;
     for a in s.store.approvals(true, 5000).unwrap_or_default() {
-        if a.status != "pending" || !a.assignees.contains(&me) {
+        if a.status != "pending" || step_token(s, &a.assignees).is_none() {
             continue;
         }
         match row(s, &a.id) {
@@ -173,30 +172,26 @@ pub fn sweep(s: &State) -> usize {
 /// assignees are not changed. Its own request, a severity above its decide_max or a token that is not
 /// live go straight to the token's upline.
 pub fn notice(s: &State, id: &str) {
-    let c = config(s);
-    if !c.enabled || c.token.is_empty() {
-        return;
-    }
     let Ok(Some(a)) = s.store.approval(id) else { return };
-    let me = format!("mcp:{}", c.token);
-    if a.status != "pending" || !a.assignees.contains(&me) {
+    if a.status != "pending" {
         return;
     }
+    // A step for a token that is off is left to people and the step timeout.
+    let Some(token) = step_token(s, &a.assignees) else { return };
+    let me = format!("mcp:{token}");
     let now = now_ms();
     let _ = s.store.db.lock().unwrap().execute(
         "INSERT OR REPLACE INTO ai_approval (approval_id, token, state, reason, created_ms, updated_ms, requester, item)
          VALUES (?1,?2,'queued','',?3,?3,?4,?5)",
-        params![id, c.token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version)],
+        params![id, token, now, a.requester, format!("{}:{} v{}", a.kind, a.name, a.version)],
     );
     if a.requester == me {
         escalate(s, id, "the requester is the AI approver itself");
         return;
     }
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
-    match token_perms(s, &c.token) {
-        None => {
-            escalate(s, id, &format!("the AI approver token {} is not live or no longer has the {ROLE} role", c.token))
-        }
+    match token_perms(s, &token) {
+        None => escalate(s, id, &format!("the AI approver token {token} is not live or no longer has the {ROLE} role")),
         Some(p) if !p.may_decide("run.approve", sev) => escalate(
             s,
             id,
@@ -345,9 +340,8 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
         set_state(s, id, "escalated", &format!("already {} by {}", a.status, a.approver));
         return Ok(());
     }
-    let c = config(s);
-    if !c.enabled || c.token != token {
-        escalate(s, id, "the AI approver was turned off or changed");
+    if !is_on(s, &token) {
+        escalate(s, id, &format!("the AI approver {token} was turned off"));
         return Ok(());
     }
     if !claim(s, id) {
@@ -362,7 +356,7 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
         escalate(s, id, &format!("cannot decide it: {}", e.1));
         return Ok(());
     }
-    let (answer, given) = match ask(s, &c, &a).await {
+    let (answer, given) = match ask(s, &token, &a).await {
         Ok(v) => v,
         Err(e) => {
             escalate(s, id, &short(&e));
@@ -564,11 +558,12 @@ pub const FACT_KEYS: &[&str] = &[
 
 /// The run's system prompt: base + approve_work + site_policy + the approval policy (the
 /// `task:approve_work` overlay), composed like every work prompt; and that policy's version.
-fn system_prompt(s: &State) -> (String, i64, String) {
-    let r = crate::ai::prompt_store::compose_for_task(s, crate::ai::prompt_store::APPROVE_WORK);
+fn system_prompt(s: &State, token: &str) -> (String, i64, String) {
+    let scope = policy_scope(token);
+    let r = crate::ai::prompt_store::compose_with_task_scope(s, crate::ai::prompt_store::APPROVE_WORK, &scope);
     let mut sys = r.system;
     // No policy yet, or an emptied one: tell it to defer everything.
-    if crate::ai::prompt_store::latest_overlay(s, POLICY_SCOPE).is_none_or(|o| o.content.trim().is_empty()) {
+    if crate::ai::prompt_store::latest_overlay(s, &scope).is_none_or(|o| o.content.trim().is_empty()) {
         sys.push_str(
             "\n\n<task_addendum>\n(No approval policy has been written yet: defer every request.)\n</task_addendum>",
         );
@@ -577,8 +572,8 @@ fn system_prompt(s: &State) -> (String, i64, String) {
 }
 
 /// One decision on a VPILOT (route `approval`): the composed prompt and the facts, no tools.
-async fn ask(s: &Arc<State>, c: &Config, a: &crate::repo::Approval) -> Result<(Answer, Given), String> {
-    let (system, policy_version, prompt_sha) = system_prompt(s);
+async fn ask(s: &Arc<State>, token: &str, a: &crate::repo::Approval) -> Result<(Answer, Given), String> {
+    let (system, policy_version, prompt_sha) = system_prompt(s, token);
     let (data, checks) = facts(s, a);
     let user = format!(
         "<request untrusted=\"true\">\n{}\n</request>",
@@ -604,7 +599,7 @@ async fn ask(s: &Arc<State>, c: &Config, a: &crate::repo::Approval) -> Result<(A
             "policy_quote": {"type": "string"}},
             "required": ["decision", "reason", "policy_quote"], "additionalProperties": false},
     });
-    let who = format!("mcp:{}", c.token);
+    let who = format!("mcp:{token}");
     let (value, usage) = crate::ai::complete(s, "struct", &user, &opts, "approver", &a.id, &who).await?;
     crate::ai::trace_store::audit_ai_call(
         s,
@@ -731,6 +726,8 @@ pub struct HistoryQuery {
     pub decision: String,
     pub requester: String,
     pub item: String,
+    /// One AI approver token ("": all).
+    pub token: String,
     /// "1": an operator flagged it wrong, or a person decided otherwise after a defer.
     pub disagreed: String,
     /// "1": the approved run failed or an incident followed.
@@ -761,6 +758,9 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
     if !q.requester.trim().is_empty() {
         conds.push(format!("instr(lower(requester), {}) > 0", bind(V::Text(q.requester.trim().to_lowercase()))));
     }
+    if !q.token.trim().is_empty() {
+        conds.push(format!("token = {}", bind(V::Text(q.token.trim().to_string()))));
+    }
     if !q.item.trim().is_empty() {
         conds.push(format!("instr(lower(item), {}) > 0", bind(V::Text(q.item.trim().to_lowercase()))));
     }
@@ -787,7 +787,7 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
     pa.push(V::Integer(q.offset.max(0)));
     let mut st = db.prepare(&format!(
         "SELECT approval_id, requester, item, decision, reason, policy_quote, policy_version, prompt_sha, trace_ref, checks,
-                decided_ms, run_id, run_status, incident_after, human_decision, human_by, flag, flag_note, flag_by, state
+                decided_ms, run_id, run_status, incident_after, human_decision, human_by, flag, flag_note, flag_by, state, token
          FROM ai_approval WHERE {w} ORDER BY decided_ms DESC LIMIT ?{} OFFSET ?{}",
         n + 1,
         n + 2
@@ -802,7 +802,7 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
                 "decided_ms": r.get::<_, i64>(10)?, "run_id": r.get::<_, String>(11)?, "run_status": r.get::<_, String>(12)?,
                 "incident_after": r.get::<_, i64>(13)?, "human_decision": r.get::<_, String>(14)?, "human_by": r.get::<_, String>(15)?,
                 "flag": r.get::<_, String>(16)?, "flag_note": r.get::<_, String>(17)?, "flag_by": r.get::<_, String>(18)?,
-                "state": r.get::<_, String>(19)?,
+                "state": r.get::<_, String>(19)?, "token": r.get::<_, String>(20)?,
             }))
         })?
         .flatten()
@@ -842,33 +842,70 @@ pub fn label(s: &State, id: &str) -> Value {
     .unwrap_or(Value::Null)
 }
 
-/// `GET /api/ai-approver`: the settings, the token's role facts, status and recent decisions.
-pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
-    p.need(PERM)?;
-    let c = config(s);
-    let tokens: Vec<Value> = s
-        .store
-        .mcp_tokens()?
+/// The ai-supervisor tokens (live), each with its switch, policy version, decisions in the last 7
+/// days and its upper approver. For screens that point at the AI approver page too.
+fn token_rows(s: &State) -> Vec<Value> {
+    let now = now_ms();
+    let since = now - 7 * 86_400_000;
+    s.store
+        .mcp_tokens()
+        .unwrap_or_default()
         .into_iter()
-        // Only live tokens with the ai-supervisor role may be the AI approver.
-        .filter(|t| s.store.token_live(t, now_ms()) && has_role(&t.role))
+        .filter(|t| s.store.token_live(t, now) && has_role(&t.role))
         .map(|t| {
             let perms = s.store.perms_of(&t.role);
-            json!({"name": t.name, "role": t.role,
+            let policy = crate::ai::prompt_store::latest_overlay(s, &policy_scope(&t.name));
+            let count = |where_: &str| -> i64 {
+                s.store
+                    .db
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM ai_approval WHERE token=?1 AND updated_ms >= ?2 AND {where_}"),
+                        params![t.name, since],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0)
+            };
+            json!({"name": t.name, "role": t.role, "enabled": is_on(s, &t.name),
                    "decide_max": perms.decide_max.map(|m| m.as_str().to_string()),
-                   "can_approve": perms.has("run.approve") && perms.decide_max.is_some()})
+                   "policy_version": policy.as_ref().filter(|o| !o.content.trim().is_empty()).map(|o| o.version).unwrap_or(0),
+                   "upper": crate::lines::chain(s, &format!("mcp:{}", t.name)).into_iter().next().unwrap_or_default(),
+                   "week": {"approved": count("state='approved'"), "rejected": count("state='rejected'"),
+                            "escalated": count("state='escalated'")}})
         })
-        .collect();
+        .collect()
+}
+
+/// Tokens switched on that are no longer usable (revoked, expired or without the role).
+fn unusable_on(s: &State) -> Vec<String> {
+    let db = s.store.db.lock().unwrap();
+    let Ok(mut st) = db.prepare("SELECT key FROM setting WHERE key LIKE 'ai_approver.on.%' AND value='true'") else {
+        return vec![];
+    };
+    let keys: Vec<String> =
+        st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect()).unwrap_or_default();
+    drop(st);
+    drop(db);
+    keys.into_iter()
+        .filter_map(|k| k.strip_prefix("ai_approver.on.").map(str::to_string))
+        .filter(|t| usable_token(s, t).is_none())
+        .collect()
+}
+
+/// `GET /api/ai-approver`: the AI approver tokens, status and recent decisions.
+pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
+    p.need(PERM)?;
     let recent: Vec<Value> = {
         let db = s.store.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT approval_id, state, reason, created_ms, updated_ms FROM ai_approval ORDER BY updated_ms DESC LIMIT 20",
+            "SELECT approval_id, state, reason, created_ms, updated_ms, token FROM ai_approval ORDER BY updated_ms DESC LIMIT 20",
         )?;
         let rows = st
             .query_map([], |r| {
                 let id: String = r.get(0)?;
                 Ok(json!({"approval_id": id.clone(), "state": r.get::<_, String>(1)?, "reason": r.get::<_, String>(2)?,
-                      "created_ms": r.get::<_, i64>(3)?, "updated_ms": r.get::<_, i64>(4)?,
+                      "created_ms": r.get::<_, i64>(3)?, "updated_ms": r.get::<_, i64>(4)?, "token": r.get::<_, String>(5)?,
                       "trace": format!("pilot/#traces?ref={id}")}))
             })?
             .flatten()
@@ -876,19 +913,13 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         rows
     };
     let task = crate::incidents::health::task_snapshot(TASK);
-    let policy = crate::ai::prompt_store::latest_overlay(s, POLICY_SCOPE);
     Ok(json!({
-        "config": c,
-        "policy": {"scope": POLICY_SCOPE, "version": policy.as_ref().map(|o| o.version).unwrap_or(0),
-                   "content": policy.as_ref().map(|o| o.content.clone()).unwrap_or_default(),
-                   "by": policy.as_ref().map(|o| o.by.clone()).unwrap_or_default(),
-                   "ms": policy.as_ref().map(|o| o.ms).unwrap_or(0)},
-        "tokens": tokens,
+        "tokens": token_rows(s),
+        // Switched on, but no longer live or no longer an ai-supervisor: their steps pass on.
+        "unusable_on": unusable_on(s),
         "status": {"queue_depth": depth(), "queue_capacity": QUEUE, "consumer": task,
                     "ai_enabled": crate::ai::profiles::ai_enabled(s)},
         "recent": recent,
-        // The configured token is no longer live or no longer an ai-supervisor: its steps pass on.
-        "token_unusable": !c.token.is_empty() && usable_token(s, &c.token).is_none(),
         // The facts the AI is given, for the policy examples and anyone writing a policy.
         "fact_keys": FACT_KEYS,
         "can_edit": p.has(PERM),
@@ -896,37 +927,29 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ConfigBody {
-    pub enabled: Option<bool>,
-    pub token: Option<String>,
+pub struct TokenBody {
+    pub enabled: bool,
 }
 
-/// `PUT /api/ai-approver`: each changed setting is audited old -> new by the store.
-pub fn put(s: &State, p: &Principal, b: &ConfigBody) -> ApiResult<Value> {
+/// `PUT /api/ai-approver/tokens/:name`: switches one token's AI approver on or off (audited old ->
+/// new as the setting `ai_approver.on.<token>`). Only ai-supervisor tokens can be AI approvers.
+pub fn set_token(s: &State, p: &Principal, name: &str, b: &TokenBody) -> ApiResult<Value> {
     p.need(PERM)?;
-    let mut writes: Vec<(&str, String)> = Vec::new();
-    if let Some(t) = &b.token {
-        let t = t.trim().trim_start_matches("mcp:").to_string();
-        let live = s.store.mcp_tokens()?.into_iter().any(|x| x.name == t && s.store.token_live(&x, now_ms()));
-        if !t.is_empty() && !live {
-            return Err(err(StatusCode::BAD_REQUEST, format!("no live MCP token {t}")));
-        }
-        if !t.is_empty() && usable_token(s, &t).is_none() {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                format!("the AI approver must be an MCP token with the {ROLE} role; {t} does not have it"),
-            ));
-        }
-        writes.push((K_TOKEN, t));
+    let t = name.trim().trim_start_matches("mcp:");
+    let live = s.store.mcp_tokens()?.into_iter().any(|x| x.name == t && s.store.token_live(&x, now_ms()));
+    if !live {
+        return Err(err(StatusCode::BAD_REQUEST, format!("no live MCP token {t}")));
     }
-    if let Some(on) = b.enabled {
-        let token = b.token.clone().unwrap_or_else(|| config(s).token);
-        if on && token.trim().is_empty() {
-            return Err(err(StatusCode::BAD_REQUEST, "choose the AI approver's Run-as token first"));
-        }
-        writes.push((K_ENABLED, if on { "true" } else { "false" }.into()));
+    if usable_token(s, t).is_none() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("an AI approver must be an MCP token with the {ROLE} role; {t} does not have it"),
+        ));
     }
-    s.store.set_settings(&writes, &p.who(), now_ms())?;
+    s.store.set_setting(&on_key(t), if b.enabled { "true" } else { "false" }, &p.who(), now_ms())?;
+    if b.enabled {
+        sweep(s);
+    }
     view(s, p)
 }
 
@@ -934,10 +957,14 @@ type S = AxState<Arc<State>>;
 
 pub fn routes() -> Router<Arc<State>> {
     Router::new()
+        .route("/api/ai-approver", get(|AxState(s): S, a: Auth| async move { view(&s, &(&a).into()).map(Json) }))
         .route(
-            "/api/ai-approver",
-            get(|AxState(s): S, a: Auth| async move { view(&s, &(&a).into()).map(Json) }).put(
-                |AxState(s): S, a: Auth, Json(b): Json<ConfigBody>| async move { put(&s, &(&a).into(), &b).map(Json) },
+            "/api/ai-approver/tokens/:name",
+            axum::routing::put(
+                |AxState(s): S,
+                 a: Auth,
+                 axum::extract::Path(n): axum::extract::Path<String>,
+                 Json(b): Json<TokenBody>| async move { set_token(&s, &(&a).into(), &n, &b).map(Json) },
             ),
         )
         .route(
@@ -945,8 +972,10 @@ pub fn routes() -> Router<Arc<State>> {
             "/api/ai-approver/who",
             get(|AxState(s): S, a: Auth| async move {
                 Principal::from(&a).need("view")?;
-                let c = config(&s);
-                Ok::<_, crate::api::ApiError>(Json(json!({"enabled": c.enabled, "token": c.token})))
+                // The ai-supervisor tokens and whether each is on (no policies, no history).
+                let tokens: Vec<Value> =
+                    token_rows(&s).into_iter().map(|t| json!({"name": t["name"], "enabled": t["enabled"]})).collect();
+                Ok::<_, crate::api::ApiError>(Json(json!({"tokens": tokens})))
             }),
         )
         .route(
@@ -1023,7 +1052,7 @@ mod tests {
         // The approval line passes past the AI approver to its upline, kim.
         s.store.create_user("kim", "x", "admin", 0).unwrap();
         s.store.set_approvers("mcp:boss_ai", &["kim".to_string()], "boss", 1).unwrap();
-        put(&s, &admin(&s), &ConfigBody { enabled: Some(true), token: Some("boss_ai".into()) }).unwrap();
+        set_token(&s, &admin(&s), "boss_ai", &TokenBody { enabled: true }).unwrap();
         s
     }
 
@@ -1104,7 +1133,9 @@ mod tests {
         let lost = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         assert_eq!(people(&lost), vec!["kim".to_string()]);
         assert!(state(&s, &lost).1.contains("no longer has the ai-supervisor role"), "{:?}", state(&s, &lost));
-        assert_eq!(view(&s, &admin(&s)).unwrap()["token_unusable"], true);
+        // It is no longer listed as an AI approver token (the page warns about a switched-on token that is gone).
+        assert!(!view(&s, &admin(&s)).unwrap()["tokens"].to_string().contains("boss_ai"));
+        assert!(view(&s, &admin(&s)).unwrap()["unusable_on"].to_string().contains("boss_ai"));
         s.store
             .db
             .lock()
@@ -1192,40 +1223,81 @@ mod tests {
     }
 
     #[test]
-    fn settings_need_settings_manage_and_every_change_is_audited_old_to_new() {
+    fn each_ai_supervisor_token_is_switched_on_by_itself_and_audited_old_to_new() {
         let s = State::for_test();
         token(&s, "boss_ai", "ai-supervisor");
+        token(&s, "both_ai", "ai-operator,ai-supervisor");
+        token(&s, "ops_ai", "ai-operator");
         let viewer = Principal::for_test(&s, "v", "viewer", false);
         assert!(view(&s, &viewer).is_err());
-        let b = ConfigBody { enabled: Some(true), token: None };
-        assert_eq!(put(&s, &admin(&s), &b).unwrap_err().0, StatusCode::BAD_REQUEST, "a token first");
-        let b = ConfigBody { enabled: Some(true), token: Some("mcp:boss_ai".into()) };
-        let v = put(&s, &admin(&s), &b).unwrap();
-        assert_eq!(v["config"]["token"], "boss_ai");
-        let t = v["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "boss_ai").unwrap().clone();
-        assert_eq!((t["decide_max"].as_str(), t["can_approve"].as_bool()), (Some("major"), Some(true)));
-        let rows: Vec<(String, Option<String>, Option<String>)> = {
-            let db = s.store.db.lock().unwrap();
-            let mut st = db.prepare("SELECT target, old_value, new_value FROM audit_log WHERE action='setting.change' AND target LIKE 'ai_approver.%' ORDER BY id").unwrap();
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().flatten().collect()
-        };
-        assert!(rows.contains(&("ai_approver.run_as".into(), None, Some("boss_ai".into()))), "{rows:?}");
-        assert!(rows.contains(&("ai_approver.enabled".into(), None, Some("true".into()))), "{rows:?}");
-        assert!(put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("nope".into()) }).is_err());
-        // Only an ai-supervisor token may be the AI approver (a multi-role list counts).
-        token(&s, "ops_ai", "ai-operator");
-        let e = put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("ops_ai".into()) }).unwrap_err();
+        assert!(set_token(&s, &viewer, "boss_ai", &TokenBody { enabled: true }).is_err());
+        let v = set_token(&s, &admin(&s), "mcp:boss_ai", &TokenBody { enabled: true }).unwrap();
+        let rows = v["tokens"].as_array().unwrap();
+        let names: Vec<&str> = rows.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"boss_ai") && names.contains(&"both_ai") && !names.contains(&"ops_ai"), "{names:?}");
+        let boss = rows.iter().find(|t| t["name"] == "boss_ai").unwrap();
+        assert_eq!((boss["enabled"].as_bool(), boss["decide_max"].as_str()), (Some(true), Some("major")));
+        assert_eq!(rows.iter().find(|t| t["name"] == "both_ai").unwrap()["enabled"], false, "each token on its own");
+        assert!(set_token(&s, &admin(&s), "nope", &TokenBody { enabled: true }).is_err());
+        let e = set_token(&s, &admin(&s), "ops_ai", &TokenBody { enabled: true }).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST);
         assert!(e.1.contains("ai-supervisor role"), "{}", e.1);
-        token(&s, "both_ai", "ai-operator,ai-supervisor");
-        put(&s, &admin(&s), &ConfigBody { enabled: None, token: Some("both_ai".into()) }).unwrap();
-        let names: Vec<String> = view(&s, &admin(&s)).unwrap()["tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect();
-        assert!(names.contains(&"both_ai".to_string()) && !names.contains(&"ops_ai".to_string()), "{names:?}");
+        set_token(&s, &admin(&s), "boss_ai", &TokenBody { enabled: false }).unwrap();
+        let rows: Vec<(Option<String>, Option<String>)> = {
+            let db = s.store.db.lock().unwrap();
+            let mut st = db
+                .prepare("SELECT old_value, new_value FROM audit_log WHERE action='setting.change' AND target='ai_approver.on.boss_ai' ORDER BY id")
+                .unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+        };
+        assert_eq!(rows, vec![(None, Some("true".into())), (Some("true".into()), Some("false".into()))]);
+    }
+
+    #[tokio::test]
+    async fn two_tokens_with_their_own_policies_each_decide_only_their_own_steps() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        token(&s, "web_ai", "ai-supervisor");
+        set_token(&s, &admin(&s), "web_ai", &TokenBody { enabled: true }).unwrap();
+        crate::ai::prompt_store::put_overlay(
+            &s,
+            &admin(&s),
+            &policy_scope("boss_ai"),
+            "Approve database log cleanup.",
+            "",
+        )
+        .unwrap();
+        crate::ai::prompt_store::put_overlay(&s, &admin(&s), &policy_scope("web_ai"), "Approve web cache purges.", "")
+            .unwrap();
+        let a = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
+        let b = request(&s, "mcp:ops_ai", "warning", &["mcp:web_ai"]);
+        assert_eq!(label(&s, &a)["token"], "boss_ai");
+        assert_eq!(label(&s, &b)["token"], "web_ai");
+        // Each run gets its own token's policy.
+        assert!(system_prompt(&s, "boss_ai").0.contains("Approve database log cleanup."));
+        assert!(!system_prompt(&s, "boss_ai").0.contains("web cache"));
+        assert!(system_prompt(&s, "web_ai").0.contains("Approve web cache purges."));
+        fake(Ok(("reject", "not a database cleanup | ")));
+        handle(&s, &a).await.unwrap();
+        fake(Ok(("approve", "a web cache purge | Approve web cache purges.")));
+        handle(&s, &b).await.unwrap();
+        *FAKE.lock().unwrap() = None;
+        assert_eq!(s.store.approval(&a).unwrap().unwrap().approver, "mcp:boss_ai");
+        assert_eq!(s.store.approval(&b).unwrap().unwrap().approver, "mcp:web_ai");
+        let h = history(&s, &admin(&s), &HistoryQuery { token: "web_ai".into(), ..Default::default() }).unwrap();
+        assert_eq!(h["total"], 1);
+        // A token that is off leaves its steps to people and the step timeout.
+        set_token(&s, &admin(&s), "web_ai", &TokenBody { enabled: false }).unwrap();
+        let off = request(&s, "mcp:ops_ai", "warning", &["mcp:web_ai"]);
+        assert_eq!(label(&s, &off), Value::Null);
+        assert_eq!(sweep(&s), 0, "nothing for a token that is off");
+        s.store.db.lock().unwrap().execute("UPDATE approval SET created_ms=1 WHERE id=?1", [&off]).unwrap();
+        assert_eq!(crate::approvers::sweep_step_timeouts(&s, now_ms()), 1);
+        assert_ne!(
+            s.store.approval(&off).unwrap().unwrap().assignees,
+            vec!["mcp:web_ai".to_string()],
+            "passed on by the timeout"
+        );
     }
 
     const POLICY: &str =
@@ -1238,18 +1310,18 @@ mod tests {
         *FAKE.lock().unwrap() = None;
         // No policy yet: the prompt says to defer everything (the model call itself fails here).
         let a = s.store.approval(&request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"])).unwrap().unwrap();
-        let (sys, ver, _) = system_prompt(&s);
+        let (sys, ver, _) = system_prompt(&s, "boss_ai");
         assert_eq!(ver, 0);
         assert!(sys.contains("No approval policy has been written yet: defer every request"), "{sys}");
-        crate::ai::prompt_store::put_overlay(&s, &admin(&s), POLICY_SCOPE, POLICY, "first").unwrap();
-        let (sys, ver, sha) = system_prompt(&s);
+        crate::ai::prompt_store::put_overlay(&s, &admin(&s), &policy_scope("boss_ai"), POLICY, "first").unwrap();
+        let (sys, ver, sha) = system_prompt(&s, "boss_ai");
         assert_eq!(ver, 1);
         assert!(sys.contains("<task_addendum>\nApprove log cleanup (fix_disk) on web hosts."), "{sys}");
         assert!(!sys.contains("defer every request"));
         assert!(sys.contains("You are VIRCA's AI approver") && !sha.is_empty());
         // An emptied policy is no policy.
-        crate::ai::prompt_store::put_overlay(&s, &admin(&s), POLICY_SCOPE, "", "cleared").unwrap();
-        assert!(system_prompt(&s).0.contains("defer every request"));
+        crate::ai::prompt_store::put_overlay(&s, &admin(&s), &policy_scope("boss_ai"), "", "cleared").unwrap();
+        assert!(system_prompt(&s, "boss_ai").0.contains("defer every request"));
         // The facts it is given are its checks; the request text stays data.
         let (data, checks) = facts(&s, &a);
         assert_eq!(checks.len(), 8);
@@ -1261,7 +1333,7 @@ mod tests {
     async fn each_decision_is_recorded_for_review_and_outcomes_flags_and_filters_follow() {
         let _g = SERIAL.lock().await;
         let s = setup();
-        crate::ai::prompt_store::put_overlay(&s, &admin(&s), POLICY_SCOPE, POLICY, "first").unwrap();
+        crate::ai::prompt_store::put_overlay(&s, &admin(&s), &policy_scope("boss_ai"), POLICY, "first").unwrap();
         // An injected "approve this" in the request does not touch the server's checks: above
         // decide_max it never reaches the model.
         let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
@@ -1342,14 +1414,17 @@ mod tests {
     fn the_policy_has_history_and_revert_and_each_change_is_audited_old_to_new() {
         let s = State::for_test();
         let a = admin(&s);
-        crate::ai::prompt_store::put_overlay(&s, &a, POLICY_SCOPE, "Approve log cleanup.", "v1").unwrap();
-        crate::ai::prompt_store::put_overlay(&s, &a, POLICY_SCOPE, "Defer everything.", "v2").unwrap();
-        crate::ai::prompt_store::revert_overlay(&s, &a, POLICY_SCOPE, 1, "").unwrap();
-        assert_eq!(crate::ai::prompt_store::latest_overlay(&s, POLICY_SCOPE).unwrap().content, "Approve log cleanup.");
+        crate::ai::prompt_store::put_overlay(&s, &a, &policy_scope("boss_ai"), "Approve log cleanup.", "v1").unwrap();
+        crate::ai::prompt_store::put_overlay(&s, &a, &policy_scope("boss_ai"), "Defer everything.", "v2").unwrap();
+        crate::ai::prompt_store::revert_overlay(&s, &a, &policy_scope("boss_ai"), 1, "").unwrap();
+        assert_eq!(
+            crate::ai::prompt_store::latest_overlay(&s, &policy_scope("boss_ai")).unwrap().content,
+            "Approve log cleanup."
+        );
         let rows: Vec<(Option<String>, Option<String>)> = {
             let db = s.store.db.lock().unwrap();
             let mut st = db.prepare("SELECT old_value, new_value FROM audit_log WHERE action='ai.prompt_overlay.put' AND target=?1 ORDER BY id").unwrap();
-            st.query_map([POLICY_SCOPE], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
+            st.query_map([policy_scope("boss_ai")], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect()
         };
         assert_eq!(
             rows,
@@ -1361,7 +1436,7 @@ mod tests {
         );
         let viewer = Principal::for_test(&s, "v", "viewer", false);
         assert!(
-            crate::ai::prompt_store::put_overlay(&s, &viewer, POLICY_SCOPE, "x", "").is_err(),
+            crate::ai::prompt_store::put_overlay(&s, &viewer, &policy_scope("boss_ai"), "x", "").is_err(),
             "people with settings.manage only"
         );
     }

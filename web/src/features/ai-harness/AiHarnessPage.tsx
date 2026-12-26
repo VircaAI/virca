@@ -329,7 +329,7 @@ export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay
   title?: string;
   label?: string;
   /** Text to put in the editor (unsaved until Save): at the cursor, or appended. `n` changes per request. */
-  insert?: { text: string; mode: "cursor" | "append"; n: number } | null;
+  insert?: { text: string; mode: "cursor" | "append" | "replace"; n: number } | null;
 }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -354,7 +354,9 @@ export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay
     if (!insert || !canEdit) return;
     const cur = draft ?? active?.content ?? "";
     const el = area.current;
-    if (insert.mode === "cursor" && el && el.selectionStart !== null && document.activeElement === el) {
+    if (insert.mode === "replace") {
+      setDraft(insert.text);
+    } else if (insert.mode === "cursor" && el && el.selectionStart !== null && document.activeElement === el) {
       const at = el.selectionStart;
       setDraft(cur.slice(0, at) + insert.text + cur.slice(el.selectionEnd ?? at));
     } else {
@@ -389,12 +391,11 @@ export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay
           <CardTitle className={title ? undefined : "font-mono"}>{title ?? scope}</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             {scope === "site_policy" ? "Added to every run's system prompt." : `Added to the ${scope.slice(5)} prompt only.`}{" "}
-            {scope === "task:approve_work" && (
+            {scope.startsWith("task:approve_work:") && (
               <>
-                This is the AI approver's Approval policy (also on the{" "}
-                <a className="text-[var(--accent)] hover:underline" href="#ai-approver">AI approver</a> page; on the{" "}
-                <a className="text-[var(--accent)] hover:underline" href="#settings/aiharness">AI harness</a> page as{" "}
-                <span className="font-mono">task:approve_work</span>).{" "}
+                This is an AI approver token's Approval policy (scope <span className="font-mono">{scope}</span>; the{" "}
+                <a className="text-[var(--accent)] hover:underline" href="#settings/aiharness">AI harness</a> shows the
+                approve_work prompt it adds to).{" "}
               </>
             )}
             {active ? `Active: v${active.version} by ${active.by}, ${when(active.ms)}.` : "No overlay yet."}

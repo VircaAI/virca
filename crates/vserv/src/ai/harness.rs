@@ -156,10 +156,10 @@ pub const PROMPT_USES: &[PromptUse] = &[
     PromptUse {
         id: crate::ai::prompt_store::APPROVE_WORK,
         route: "approval",
-        overlays: &["site_policy", "task:approve_work"],
+        overlays: &["site_policy", "task:approve_work:<token>"],
         entries: &[
             e("AI approver (decides run approvals routed to it)", "#ai-approver"),
-            e("task:approve_work is its Approval policy", "#ai-approver"),
+            e("each AI approver token's Approval policy is task:approve_work:<token>", "#ai-approver"),
         ],
     },
     PromptUse {
@@ -419,7 +419,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("prompt {id} has no PROMPT_USES entry"));
             assert!(!u.route.is_empty() && !u.entries.is_empty(), "{id}");
             for o in u.overlays {
-                assert!(*o == "site_policy" || crate::ai::prompt_store::validate_scope(o).is_ok(), "{id}: {o}");
+                let o = o.replace("<token>", "t");
+                assert!(o == "site_policy" || crate::ai::prompt_store::validate_scope(&o).is_ok(), "{id}: {o}");
             }
         }
         for u in PROMPT_USES {

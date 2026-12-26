@@ -35,7 +35,7 @@ pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
 pub const ASSIST: &str = "harness_assist";
 /// The ActionPage editor assistant's prompt.
 pub const PAGE_ASSIST: &str = "page_assist";
-/// The AI approver's prompt; its `task:approve_work` overlay is the approval policy people write.
+/// The AI approver's prompt; each AI approver token's policy is its `task:approve_work:<token>` overlay.
 pub const APPROVE_WORK: &str = "approve_work";
 /// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
 /// policy is never added (a bad site policy must not steer the tools used to write and fix things).
@@ -106,13 +106,23 @@ pub fn validate_scope(scope: &str) -> ApiResult<()> {
         return Ok(());
     }
     if let Some(task_id) = s.strip_prefix("task:") {
-        if task_id != "base" && !ASSISTANTS.contains(&task_id) && catalog().contains(task_id) {
+        // The AI approver's policies are per token: task:approve_work:<token>.
+        if let Some(tok) = task_id.strip_prefix("approve_work:") {
+            if !tok.is_empty() && tok.len() <= 64 && tok.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+            {
+                return Ok(());
+            }
+        } else if task_id != "base"
+            && task_id != APPROVE_WORK
+            && !ASSISTANTS.contains(&task_id)
+            && catalog().contains(task_id)
+        {
             return Ok(());
         }
     }
     Err(err(
         StatusCode::BAD_REQUEST,
-        "scope must be 'site_policy' or 'task:<prompt_id>' (Layer 0 base prompt cannot be overwritten)",
+        "scope must be 'site_policy', 'task:<prompt_id>' or 'task:approve_work:<token>' (Layer 0 base prompt cannot be overwritten)",
     ))
 }
 
@@ -153,6 +163,12 @@ pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
 }
 
 pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
+    compose_with_task_scope(s, prompt_id, &format!("task:{prompt_id}"))
+}
+
+/// Like [`compose_for_task`], with the task overlay read from `task_scope` (the AI approver's
+/// per-token policy, `task:approve_work:<token>`).
+pub fn compose_with_task_scope(s: &State, prompt_id: &str, task_scope: &str) -> RenderedPrompt {
     let cat = catalog();
     let base = cat.get("base").expect("embedded base prompt");
     let task = cat.get(prompt_id);
@@ -160,7 +176,7 @@ pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
     let builtin_ver = task.map(|d| d.version).unwrap_or(base.version);
     let lang = crate::approval::language_rule(s);
     let sp = latest_overlay(s, "site_policy");
-    let ta = latest_overlay(s, &format!("task:{prompt_id}"));
+    let ta = latest_overlay(s, task_scope);
     let overlay_ver = sp.as_ref().map(|o| o.version).unwrap_or(0) + ta.as_ref().map(|o| o.version).unwrap_or(0);
     let system = compose_system_prompt(
         &base.body,
@@ -214,7 +230,8 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 
     let mut scopes = vec!["site_policy".to_string()];
     for d in cat.list() {
-        if d.id != "base" && !ASSISTANTS.contains(&d.id.as_str()) {
+        // approve_work's overlays are per AI approver token (on the AI approver page).
+        if d.id != "base" && d.id != APPROVE_WORK && !ASSISTANTS.contains(&d.id.as_str()) {
             scopes.push(format!("task:{}", d.id));
         }
     }

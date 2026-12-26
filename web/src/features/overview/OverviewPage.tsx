@@ -150,9 +150,9 @@ export function OverviewPage({ me }: RoutePageProps) {
           <strong>AI (LLM) is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
           ActionBooks and ActionFlows are refused until an admin turns it on (MCP clients with a token keep working)
           {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOT instances</a></> : ""}.
-          {aiApprover?.enabled && (
+          {(aiApprover?.tokens.filter((t) => t.enabled).length ?? 0) > 0 && (
             <span data-testid="overview-ai-approver-paused">
-              {" "}The AI approver is paused: its steps pass to the next approver (
+              {" "}{aiApprover!.tokens.filter((t) => t.enabled).length} AI approver(s) paused: their steps pass to the next approver (
               <AiApproverLink className="font-medium underline">AI approver settings</AiApproverLink>).
             </span>
           )}

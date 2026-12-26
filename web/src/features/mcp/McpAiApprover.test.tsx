@@ -20,7 +20,7 @@ function mount(perms: string[]) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url.endsWith("/api/mcp-tokens")) return Response.json({ tokens: [tok(1, "boss_ai", "ai-supervisor"), tok(2, "sup2", "ai-operator,ai-supervisor"), tok(3, "ops_ai", "ai-operator")] });
-    if (url.endsWith("/api/ai-approver/who")) return Response.json({ enabled: true, token: "boss_ai" });
+    if (url.endsWith("/api/ai-approver/who")) return Response.json({ tokens: [{ name: "boss_ai", enabled: true }, { name: "sup2", enabled: false }] });
     if (url.endsWith("/api/approvers")) return Response.json({ principals: [], gaps: 0, default_approvers: [] });
     if (url.endsWith("/api/roles")) return Response.json({ roles: [], permissions: [] });
     return Response.json({});
@@ -36,19 +36,17 @@ afterEach(() => {
 });
 
 describe("MCP tokens and the AI approver", () => {
-  it("badges the AI approver and offers ai-supervisor tokens 'Set as AI approver' with the token preselected", async () => {
+  it("shows each ai-supervisor token's AI approver switch state, linking to that token", async () => {
     mount(me.permissions);
-    const badge = await screen.findByText("AI approver");
-    expect(badge.closest("a")).toHaveAttribute("href", "#ai-approver");
-    const set = screen.getByRole("link", { name: "Set as AI approver →" });
-    expect(set).toHaveAttribute("href", "#ai-approver?token=sup2");
+    expect(await screen.findByRole("link", { name: "AI approver: on →" })).toHaveAttribute("href", "#ai-approver?token=boss_ai");
+    expect(screen.getByRole("link", { name: "AI approver: off →" })).toHaveAttribute("href", "#ai-approver?token=sup2");
     const opsRow = screen.getByText("ops_ai").closest("tr")!;
     expect(within(opsRow).queryByText(/AI approver/)).toBeNull();
   });
 
   it("shows no link without settings.manage", async () => {
     mount(["tokens.manage", "view"]);
-    expect(await screen.findByText("AI approver")).toBeInTheDocument();
+    expect(await screen.findByText("AI approver: on")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /AI approver/ })).toBeNull();
   });
 });

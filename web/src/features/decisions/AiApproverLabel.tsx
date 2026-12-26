@@ -15,11 +15,11 @@ export function aiApproverText(ai: AiApproverState | null | undefined): string |
   switch (ai.state) {
     case "approved":
     case "rejected":
-      return `Decided by AI approver (${ai.state}): ${ai.reason}`;
+      return `Decided by AI approver ${ai.token} (${ai.state}): ${ai.reason}`;
     case "escalated":
-      return `Escalated by AI approver: ${ai.reason}`;
+      return `Escalated by AI approver ${ai.token}: ${ai.reason}`;
     default:
-      return "Waiting for the AI approver";
+      return `Waiting for the AI approver ${ai.token}`;
   }
 }
 
@@ -30,7 +30,7 @@ export function AiApproverLabel({ ai }: { ai: AiApproverState | null | undefined
     <p className="m-0 rounded border border-[var(--line-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-xs text-[var(--text-secondary)]" data-testid="ai-approver-label">
       {text}
       {" "}·{" "}
-      <AiApproverLink tab="history">AI approver decision history</AiApproverLink>
+      <AiApproverLink tab="history" token={ai?.token}>AI approver decision history</AiApproverLink>
     </p>
   );
 }

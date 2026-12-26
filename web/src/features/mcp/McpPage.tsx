@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { AiApproverLink, isAiApprover, useAiApprover } from "../../components/ai/AiApproverLink";
+import { AiApproverLink, aiApproverOn, useAiApprover } from "../../components/ai/AiApproverLink";
 import { sessionHas } from "../../lib/session";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Clock, Copy, KeyRound, Plus, ShieldCheck, Trash2, X } from "lucide-react";
@@ -391,14 +391,9 @@ export function McpPage({ me }: RoutePageProps) {
                       <tr key={t.id}>
                         <td className="font-semibold font-mono text-[var(--text-primary)]">
                           {t.name}
-                          {!t.revoked && isAiApprover(aiApprover, t.name) && (
-                            <AiApproverLink className="ml-2">
-                              <Badge tone="accent">AI approver</Badge>
-                            </AiApproverLink>
-                          )}
-                          {!t.revoked && !isAiApprover(aiApprover, t.name) && splitRoles(t.role).includes("ai-supervisor") && sessionHas("settings.manage") && (
+                          {!t.revoked && splitRoles(t.role).includes("ai-supervisor") && (
                             <AiApproverLink token={t.name} className="ml-2 text-xs font-normal text-[var(--accent)] hover:underline">
-                              Set as AI approver →
+                              AI approver: {aiApproverOn(aiApprover, t.name) ? "on" : "off"}{sessionHas("settings.manage") ? " →" : ""}
                             </AiApproverLink>
                           )}
                         </td>

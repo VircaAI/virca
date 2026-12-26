@@ -19,26 +19,27 @@ import type { SettingsSubPageProps } from "../SettingsLayout";
 import { PageLayout } from "../../../components/layout/PageLayout";
 import type { RoutePageProps } from "../../../router/routes";
 
-interface TokenFacts {
+export interface TokenRow {
   name: string;
   role: string;
+  enabled: boolean;
   decide_max: string | null;
-  can_approve: boolean;
+  policy_version: number;
+  upper: string;
+  week: { approved: number; rejected: number; escalated: number };
 }
 
 export interface AiApproverResponse {
-  config: { enabled: boolean; token: string };
-  policy: { scope: string; version: number; content: string; by: string; ms: number };
-  tokens: TokenFacts[];
+  tokens: TokenRow[];
+  /** Tokens switched on that are no longer live or no longer have the ai-supervisor role. */
+  unusable_on?: string[];
   status: {
     queue_depth: number;
     queue_capacity: number;
     ai_enabled: boolean;
     consumer: { last_run_ms: number; runs: number; restarts: number; last_error: string };
   };
-  recent: { approval_id: string; state: string; reason: string; updated_ms: number; trace: string }[];
-  /** The configured token is no longer live or no longer has the ai-supervisor role. */
-  token_unusable?: boolean;
+  recent: { approval_id: string; state: string; reason: string; updated_ms: number; trace: string; token?: string }[];
   can_edit: boolean;
 }
 
@@ -49,33 +50,41 @@ export function hasSupervisorRole(roles: string): boolean {
   return roles.split(",").map((r) => r.trim()).includes("ai-supervisor");
 }
 
+/** Each AI approver token's policy overlay. */
+export const policyScope = (token: string) => `task:approve_work:${token}`;
+
 const TONE: Record<string, "ok" | "danger" | "warn" | "neutral"> = { approved: "ok", rejected: "danger", escalated: "warn" };
 
-/** Settings → AI approver: an MCP token that decides run approvals routed to it, in place of a person. */
+/**
+ * The AI approver: every MCP token with the ai-supervisor role can decide the run approvals the
+ * approval line routes to it, each switched on by itself and with its own Approval policy.
+ */
 export function AiApproverPage(_props: SettingsSubPageProps) {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: KEY, queryFn: () => api.get<AiApproverResponse>("/api/ai-approver"), refetchInterval: 15_000 });
-  const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
-  // `#ai-approver?tab=history` opens the Decision history (links from the inbox).
+  const asked = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("token") ?? "";
+  // `?token=<name>` selects a token (from the MCP page); `?tab=history` opens the Decision history.
+  const [selected, setSelected] = useState(asked);
   const [tab, setTab] = useState(() => (window.location.hash.includes("tab=history") ? "history" : "settings"));
-  const [insert, setInsert] = useState<{ text: string; mode: "cursor" | "append"; n: number } | null>(null);
+  const [insert, setInsert] = useState<{ text: string; mode: "cursor" | "append" | "replace"; n: number } | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const c = q.data?.config;
-  useEffect(() => {
-    if (!c) return;
-    // `?token=<name>` (from the MCP page) preselects a token; it is saved only on Save.
-    const asked = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("token");
-    setToken(asked || c.token);
-  }, [c]);
+  const [copyFrom, setCopyFrom] = useState("");
 
-  async function save(body: Record<string, unknown>, done: string) {
+  const d = q.data;
+  const choices = (d?.tokens ?? []).filter((t) => hasSupervisorRole(t.role));
+  useEffect(() => {
+    if (!selected && choices.length > 0) setSelected(choices[0].name);
+  }, [selected, choices]);
+
+  async function toggle(t: TokenRow, on: boolean) {
     setBusy(true);
     setError("");
     try {
-      qc.setQueryData(KEY, await api.put<AiApproverResponse>("/api/ai-approver", body));
-      toast.push(done, "ok");
+      qc.setQueryData(KEY, await api.put<AiApproverResponse>(`/api/ai-approver/tokens/${encodeURIComponent(t.name)}`, { enabled: on }));
+      void qc.invalidateQueries({ queryKey: ["ai-approver", "who"] });
+      toast.push(`AI approver ${t.name} turned ${on ? "on" : "off"}.`, "ok");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -83,112 +92,127 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
     }
   }
 
+  async function copyPolicy() {
+    if (!copyFrom) return;
+    try {
+      const h = await api.get<{ versions: { content: string }[] }>(`/api/ai/prompts/overlays/${encodeURIComponent(policyScope(copyFrom))}/history`);
+      const text = h.versions[0]?.content ?? "";
+      if (!text.trim()) {
+        toast.push(`${copyFrom} has no policy to copy.`, "error");
+        return;
+      }
+      setInsert((p) => ({ text, mode: "replace", n: (p?.n ?? 0) + 1 }));
+      toast.push(`Copied the policy of ${copyFrom} into the editor (not saved).`, "ok");
+    } catch (e) {
+      toast.push(e instanceof Error ? e.message : String(e), "error");
+    }
+  }
+
   if (q.error) return <ErrorNotice onRetry={() => void q.refetch()}>{q.error.message}</ErrorNotice>;
-  if (!q.data || !c) return <Skeleton className="h-64 w-full" />;
-  const d = q.data;
-  // Only ai-supervisor tokens may be the AI approver (the server checks it too).
-  const choices = d.tokens.filter((t) => hasSupervisorRole(t.role));
-  const picked = choices.find((t) => t.name === token);
+  if (!d) return <Skeleton className="h-64 w-full" />;
+  const current = choices.find((t) => t.name === selected);
   const consumer = d.status.consumer;
 
   return (
     <div className="virca-sections">
-      <Tabs value={tab} onValueChange={setTab} items={[{ value: "settings", label: "Settings" }, { value: "history", label: "Decision history" }]}>
-      <TabContent value="history" className="mt-3"><DecisionHistory canFlag={d.can_edit} /></TabContent>
+      <Tabs value={tab} onValueChange={setTab} items={[{ value: "settings", label: "Tokens and policies" }, { value: "history", label: "Decision history" }]}>
+      <TabContent value="history" className="mt-3"><DecisionHistory canFlag={d.can_edit} tokens={choices.map((t) => t.name)} initialToken={tab === "history" ? asked : ""} /></TabContent>
       <TabContent value="settings" className="mt-3 virca-sections">
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>AI approver</CardTitle>
+            <CardTitle>AI approver tokens</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
-              An MCP token that decides run approvals in place of a person, at once and under the same rules. It never
-              decides its own request. It decides by the Approval policy below (and the site policy), with one AI call on
-              a VPILOT (prompt approve_work, route approval), and quotes the policy line it relied on; with no policy, or
-              when the policy does not clearly cover a request, it defers. Above its decide_max, when it defers or fails,
-              or when AI is off, the step passes on to the token's upper approver (or the default approvers), as the
-              approval line does; a step that waits too long is passed on by the approval line's step timeout (set in
-              Approval lines), like anyone's. Only people change the policy.
+              Every MCP token with the ai-supervisor role can decide run approvals in place of a person, under the same
+              rules, on the steps where the approval line names it (for example as the upper approver of an AI token,
+              mcp:ai_op → mcp:ai_sup, set in <a className="text-[var(--accent)] hover:underline" href="#settings/chain">Approver chain</a>{" "}
+              and <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>). Each token is
+              switched on by itself and decides by its own Approval policy, with one AI call on a VPILOT (prompt
+              approve_work), quoting the policy line it relied on; with no policy, or when the policy does not clearly cover
+              a request, it defers. It never decides its own request. Above its decide_max, when it defers or fails, or when
+              AI is off, the step passes on to its upper approver; a step that waits too long is passed on by the step
+              timeout like anyone's. A token that is off leaves its steps to people. Only people change the policies.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <Badge tone={c.enabled ? "ok" : "neutral"}>{c.enabled ? "On" : "Off"}</Badge>
-            <Switch label="AI approver enabled" checked={c.enabled} disabled={!d.can_edit || busy}
-              onChange={(on) => void save({ enabled: on }, on ? "AI approver turned on." : "AI approver turned off.")} />
-          </div>
         </CardHeader>
-        <CardBody className="space-y-3">
-          <div className="grid gap-3 md:grid-cols-2">
-            <div>
-              <Label htmlFor="aa-token">Run as (MCP token)</Label>
-              <Select id="aa-token" value={token} disabled={!d.can_edit} onChange={(e) => setToken(e.target.value)}>
-                <option value="">Choose a token</option>
-                {choices.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.role})</option>)}
-              </Select>
-              {choices.length === 0 && (
-                <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]" data-testid="aa-no-tokens">
-                  Create an MCP token with the ai-supervisor role (view + run.approve) in{" "}
-                  <a className="text-[var(--accent)] hover:underline" href="#mcp">Settings → MCP</a>, then choose it here.
-                </p>
-              )}
-              {d.token_unusable && (
-                <p className="mt-1 mb-0 text-xs text-[var(--warn-ink)]" data-testid="aa-token-unusable">
-                  The AI approver token {c.token} is no longer live or no longer has the ai-supervisor role: its steps pass on
-                  to the next approver. Choose another token.
-                </p>
-              )}
-              {picked && (
-                <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]" data-testid="aa-token-facts">
-                  Role {picked.role} · decides up to {picked.decide_max ?? "nothing"} ·{" "}
-                  {picked.can_approve ? "holds run.approve" : <span className="text-[var(--warn-ink)]">this role cannot approve runs: every request will be escalated</span>}
-                </p>
-              )}
-            </div>
-          </div>
-          <p className="m-0 text-xs text-[var(--text-muted)]" data-testid="aa-where">
-            It acts on the approval steps where the approval line names this token, for example as the upper approver of an
-            AI token (mcp:ai_op → mcp:ai_sup). Set that in <a className="text-[var(--accent)] hover:underline" href="#settings/chain">Approver chain</a>{" "}
-            and <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
-          </p>
-          <FieldError message={error} />
-          {d.can_edit && (
-            <Button variant="primary" disabled={busy} onClick={() => void save({
-              token,
-            }, "AI approver saved.")}>Save</Button>
+        <CardBody className="space-y-2 p-0">
+          {(d.unusable_on ?? []).length > 0 && (
+            <p className="m-3 text-xs text-[var(--warn-ink)]" data-testid="aa-token-unusable">
+              Switched on but no longer live or no longer ai-supervisor: {(d.unusable_on ?? []).join(", ")}. Their steps pass
+              on to the next approver.
+            </p>
           )}
+          {choices.length === 0 ? (
+            <p className="m-3 text-xs text-[var(--text-muted)]" data-testid="aa-no-tokens">
+              Create an MCP token with the ai-supervisor role (view + run.approve) in{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#mcp">Settings → MCP</a>, then choose it here.
+            </p>
+          ) : (
+            <div className="overflow-x-auto" role="region" aria-label="AI approver tokens" tabIndex={0}>
+              <table className="virca-table">
+                <thead><tr><th>Token</th><th>On</th><th>Policy</th><th>Last 7 days</th><th>Upper approver</th><th /></tr></thead>
+                <tbody>
+                  {choices.map((t) => (
+                    <tr key={t.name} className={t.name === selected ? "bg-[var(--bg-subtle)]" : undefined}>
+                      <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">decides up to {t.decide_max ?? "nothing"}</div></td>
+                      <td><Switch label={`${t.name} AI approver`} checked={t.enabled} disabled={!d.can_edit || busy} onChange={(on) => void toggle(t, on)} /></td>
+                      <td className="text-xs">{t.policy_version ? `v${t.policy_version}` : <span className="text-[var(--warn-ink)]">none (defers all)</span>}</td>
+                      <td className="text-xs">{t.week.approved} approved · {t.week.rejected} rejected · {t.week.escalated} deferred or escalated</td>
+                      <td className="font-mono text-xs">{t.upper || <span className="font-sans text-[var(--text-muted)]">default approvers</span>}</td>
+                      <td className="text-right"><Button size="sm" variant="ghost" onClick={() => setSelected(t.name)}>{t.name === selected ? "Editing" : "Edit policy"}</Button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <FieldError message={error} />
         </CardBody>
       </Card>
 
-      {/* The editor keeps its own Ask AI column; the examples sit below it at full width. */}
-      <div className="space-y-4">
-        <OverlayEditor
-          scope={d.policy.scope}
-          title="Approval policy"
-          label="Approval policy (plain language: what may be approved, what never, what to defer)"
-          canEdit={d.can_edit}
-          onSaved={() => void q.refetch()}
-          insert={insert}
-        />
-        <PolicyExamples canEdit={d.can_edit} onInsert={(text, mode) => setInsert((p) => ({ text, mode, n: (p?.n ?? 0) + 1 }))} />
-      </div>
+      {current && (
+        <div className="space-y-4" data-testid="aa-selected">
+          <div className="flex flex-wrap items-end gap-2">
+            <div>
+              <Label htmlFor="aa-copy">Copy policy from another token</Label>
+              <Select id="aa-copy" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}>
+                <option value="">Choose a token</option>
+                {choices.filter((t) => t.name !== current.name && t.policy_version > 0).map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+              </Select>
+            </div>
+            {d.can_edit && <Button size="sm" disabled={!copyFrom} onClick={() => void copyPolicy()}>Copy into the editor</Button>}
+          </div>
+          <OverlayEditor
+            key={current.name}
+            scope={policyScope(current.name)}
+            title={`Approval policy of ${current.name}`}
+            label="Approval policy (plain language: what may be approved, what never, what to defer)"
+            canEdit={d.can_edit}
+            onSaved={() => void q.refetch()}
+            insert={insert}
+          />
+          <PolicyExamples canEdit={d.can_edit} onInsert={(text, mode) => setInsert((p) => ({ text, mode, n: (p?.n ?? 0) + 1 }))} />
+          <DecisionHistory canFlag={d.can_edit} token={current.name} />
+        </div>
+      )}
 
       <Card>
         <CardHeader><CardTitle>Status</CardTitle></CardHeader>
-        <CardBody className="space-y-2 text-xs" >
+        <CardBody className="space-y-2 text-xs">
           <p className="m-0" data-testid="aa-status">
             Queue {d.status.queue_depth}/{d.status.queue_capacity} · consumer last ran {consumer.last_run_ms ? when(consumer.last_run_ms) : "never"} ·{" "}
-            {consumer.runs} decided · {consumer.restarts} restarts · AI {d.status.ai_enabled ? "on" : "off (requests are escalated)"}
+            {consumer.runs} decided · {consumer.restarts} restarts · AI {d.status.ai_enabled ? "on" : "off (steps pass on)"}
             {consumer.last_error && <> · last error: {consumer.last_error}</>}
           </p>
-          {d.recent.length === 0 ? (
-            <p className="m-0 text-[var(--text-muted)]">No decisions yet.</p>
-          ) : (
+          {d.recent.length > 0 && (
             <div className="overflow-x-auto" role="region" aria-label="Recent AI approver decisions" tabIndex={0}>
               <table className="virca-table">
-                <thead><tr><th>When</th><th>Request</th><th>Outcome</th><th>Reason</th><th /></tr></thead>
+                <thead><tr><th>When</th><th>Token</th><th>Request</th><th>Outcome</th><th>Reason</th><th /></tr></thead>
                 <tbody>
                   {d.recent.map((r) => (
                     <tr key={r.approval_id}>
                       <td className="whitespace-nowrap">{when(r.updated_ms)}</td>
+                      <td className="font-mono">{r.token}</td>
                       <td className="font-mono"><a className="text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a></td>
                       <td><Badge tone={TONE[r.state] ?? "neutral"}>{r.state}</Badge></td>
                       <td className="[overflow-wrap:anywhere]">{r.reason}</td>
@@ -235,19 +259,20 @@ interface HistoryResponse {
 const PERIOD: Record<string, number> = { "24h": 86_400_000, "7d": 7 * 86_400_000, "30d": 30 * 86_400_000, all: 0 };
 
 /** Decision history: what the AI decided, the policy line it relied on and what followed, for people to review. */
-export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
+export function DecisionHistory({ canFlag, token, tokens, initialToken }: { canFlag: boolean; token?: string; tokens?: string[]; initialToken?: string }) {
   const toast = useToast();
-  const [f, setF] = useState({ period: "7d", decision: "", requester: "", item: "", disagreed: false, failed: false });
+  const [f, setF] = useState({ period: "7d", decision: "", requester: "", item: "", disagreed: false, failed: false, token: initialToken ?? "" });
   const [flagging, setFlagging] = useState<{ id: string; verdict: "wrong" | "right"; note: string } | null>(null);
   const params = new URLSearchParams({ limit: "100" });
   if (PERIOD[f.period]) params.set("since_ms", String(Date.now() - PERIOD[f.period]));
   if (f.decision) params.set("decision", f.decision);
+  if (token ?? f.token) params.set("token", token ?? f.token);
   if (f.requester) params.set("requester", f.requester);
   if (f.item) params.set("item", f.item);
   if (f.disagreed) params.set("disagreed", "1");
   if (f.failed) params.set("failed", "1");
   const q = useQuery({
-    queryKey: ["settings", "ai-approver", "history", f.decision, f.requester, f.item, f.disagreed, f.failed, f.period],
+    queryKey: ["settings", "ai-approver", "history", f.decision, f.requester, f.item, f.disagreed, f.failed, f.period, token ?? f.token],
     queryFn: () => api.get<HistoryResponse>(`/api/ai-approver/decisions?${params}`),
   });
   async function saveFlag() {
@@ -267,7 +292,7 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Decision history</CardTitle>
+            <CardTitle>{token ? `Decision history of ${token}` : "Decision history"}</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
               What the AI approver decided, the policy line and version it relied on, and what followed: the run's outcome,
               an incident on its hosts within a day, who decided after a defer, and operators' flags. Use it to improve the
@@ -290,6 +315,15 @@ export function DecisionHistory({ canFlag }: { canFlag: boolean }) {
                 {Object.keys(PERIOD).map((k) => <option key={k} value={k}>{k}</option>)}
               </Select>
             </div>
+            {!token && tokens && (
+              <div>
+                <Label htmlFor="dh-token">Token</Label>
+                <Select id="dh-token" value={f.token} onChange={(e) => setF({ ...f, token: e.target.value })}>
+                  <option value="">All tokens</option>
+                  {tokens.map((t) => <option key={t} value={t}>{t}</option>)}
+                </Select>
+              </div>
+            )}
             <div>
               <Label htmlFor="dh-decision">Decision</Label>
               <Select id="dh-decision" value={f.decision} onChange={(e) => setF({ ...f, decision: e.target.value })}>
