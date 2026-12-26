@@ -126,6 +126,18 @@ export function useHashRoute(): ParsedRoute {
         return;
       }
     }
+    // The combined Decisions Inbox is now two screens: Approvals and Requests.
+    if (route.originalView === "decisions") {
+      const [k, id] = route.originalSegments;
+      const to =
+        (k === "deploy" || k === "function") && id ? `requests/${k}/${encodeURIComponent(id)}`
+          : k === "requests" ? `requests${id ? `/${route.originalSegments.slice(1).map(encodeURIComponent).join("/")}` : ""}`
+          : (k === "approval" || k === "approvals") && id ? `approvals/${encodeURIComponent(id)}`
+          : k === "review" && id ? `approvals/review/${encodeURIComponent(id)}`
+          : "approvals";
+      navigate(to, true);
+      return;
+    }
     if (route.view === "runs" && route.segments[0] === "exec" && route.originalSegments[0] !== "exec") {
       navigate(`runs/exec/${encodeURIComponent(route.segments[1])}`, true);
     }

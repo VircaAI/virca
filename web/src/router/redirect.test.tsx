@@ -23,4 +23,14 @@ describe("route redirects", () => {
     }
     window.history.replaceState(null, "", "#");
   });
+
+  it("the old combined #decisions inbox opens Approvals or Requests", async () => {
+    for (const [old, to] of [["#decisions", "#approvals"], ["#decisions/deploy/d1", "#requests/deploy/d1"], ["#decisions/approval/a1", "#approvals/a1"]]) {
+      window.history.replaceState(null, "", old);
+      const { unmount } = renderHook(() => useHashRoute());
+      await waitFor(() => expect(window.location.hash).toBe(to));
+      unmount();
+    }
+    window.history.replaceState(null, "", "#");
+  });
 });
