@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { sourceHref } from "../runs/RunSource";
 import { ChevronLeft, ChevronRight, ChevronsLeft } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -171,8 +172,17 @@ export function ActionLogsPage({ me }: RoutePageProps) {
                           }
                         >
                           {hit.name}
+                          {hit.version ? ` v${hit.version}` : ""}
                         </a>
                         {hit.source !== "book" && ` ${hit.source}`}
+                        {hit.version > 0 && hit.source !== "page" && (
+                          <>
+                            {" "}
+                            <a className="text-xs text-[var(--text-muted)] hover:underline" href={sourceHref(hit.source === "flow" ? "flow" : "book", hit.name, hit.version)}>
+                              source
+                            </a>
+                          </>
+                        )}
                       </td>
                       <td>{hit.hostname}</td>
                       <td>{hit.step}</td>

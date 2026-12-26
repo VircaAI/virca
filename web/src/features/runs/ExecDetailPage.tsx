@@ -12,6 +12,7 @@ import { FieldError } from "../../components/ui/Input";
 import { when } from "../../lib/format";
 import { RunLogPage } from "./RunLogPage";
 import { isActiveRunStatus, RunSignals, type Alive } from "./RunSignals";
+import { RunSource, VersionLink } from "./RunSource";
 
 export interface ExecutionRecord {
   br_exid: string;
@@ -199,7 +200,7 @@ export function ExecDetailPage({ me, br_exid }: { me: MeResponse; br_exid: strin
           ) : (
             <>
               <div className="flex flex-wrap gap-2 items-center">
-                <CardTitle>{run.book}</CardTitle> v{run.version} on {run.hostname}
+                <CardTitle><VersionLink kind="book" name={run.book} version={run.version} className="hover:underline" /></CardTitle> on {run.hostname}
                 <StatePill state={run.status} />
                 <SeverityPill severity={run.severity} /> · by {run.requester} · {when(run.created_ms)}
                 {run.fw_exid && (
@@ -210,6 +211,7 @@ export function ExecDetailPage({ me, br_exid }: { me: MeResponse; br_exid: strin
                 {active && <Badge tone="info">Live</Badge>}
               </div>
               <RunSignals run={run} alive={data?.alive} detail />
+              <RunSource kind="book" name={run.book} version={run.version} />
               {active && me.permissions.includes("run.execute") && <CancelRun base={base} />}
               <CardTitle>Report</CardTitle>
               {reports.length ? (

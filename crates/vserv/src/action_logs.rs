@@ -317,7 +317,7 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
     partial |= total > SEARCH_MAX_RUNS;
     for e in book_runs {
         if matches(&e.book, &book_f) && matches(&e.hostname, &host_f) {
-            let src = LogHit::of_run("book", &e.br_exid, &e.book, &e.hostname, &e.status);
+            let src = LogHit::of_run("book", &e.br_exid, &e.book, e.version, &e.hostname, &e.status);
             let log = (RunKind::Book, e.br_exid.clone());
             runs.push((e.created_ms, format!("book/{}", e.br_exid), log, src));
         }
@@ -327,7 +327,7 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
         partial |= total > SEARCH_MAX_RUNS;
         for r in flows {
             if matches(&r.name, &book_f) {
-                let src = LogHit::of_run("flow", &r.fw_exid, &r.name, "", &r.status);
+                let src = LogHit::of_run("flow", &r.fw_exid, &r.name, r.version, "", &r.status);
                 let log = (RunKind::Flow, r.fw_exid.clone());
                 runs.push((r.created_ms, format!("flow/{}", r.fw_exid), log, src));
             }
@@ -336,7 +336,7 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
         partial |= total > SEARCH_MAX_RUNS;
         for (id, name, status, created_ms) in pages {
             if matches(&name, &book_f) {
-                let src = LogHit::of_run("page", &id, &name, "", &status);
+                let src = LogHit::of_run("page", &id, &name, 0, "", &status);
                 let log = (RunKind::Page, id.clone());
                 runs.push((created_ms, format!("page/{id}"), log, src));
             }
@@ -472,6 +472,8 @@ pub struct LogHit {
     /// The run id (br_exid, fw_exid or pg_exid).
     pub id: String,
     pub name: String,
+    /// The book or flow version that ran (0 for a page run).
+    pub version: i64,
     /// "" for a flow or page run.
     pub hostname: String,
     pub status: String,
@@ -484,11 +486,12 @@ pub struct LogHit {
 }
 
 impl LogHit {
-    fn of_run(source: &str, id: &str, name: &str, hostname: &str, status: &str) -> Self {
+    fn of_run(source: &str, id: &str, name: &str, version: i64, hostname: &str, status: &str) -> Self {
         LogHit {
             source: source.into(),
             id: id.into(),
             name: name.into(),
+            version,
             hostname: hostname.into(),
             status: status.into(),
             ..Default::default()
@@ -640,6 +643,7 @@ mod tests {
         let r = search(&st, &p, &SearchQuery { q: "TIMEOUT".into(), ..Default::default() }).ok().unwrap();
         assert_eq!(r["hits"].as_array().unwrap().len(), 100);
         assert_eq!(r["hits"][0]["hostname"], "web-1");
+        assert_eq!(r["hits"][0]["version"], book.version, "the version that ran, for the source link");
         assert!(search(&st, &p, &SearchQuery { q: "x".into(), ..Default::default() }).is_err(), "1 char is refused");
         let _ = std::fs::remove_dir_all(&dir);
     }

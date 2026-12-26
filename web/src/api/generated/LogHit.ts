@@ -14,6 +14,10 @@ source: string,
  */
 id: string, name: string, 
 /**
+ * The book or flow version that ran (0 for a page run).
+ */
+version: number, 
+/**
  * "" for a flow or page run.
  */
 hostname: string, status: string, time_ms: number, step: string | null, kind: string, level: string, class: string, text: string, };
