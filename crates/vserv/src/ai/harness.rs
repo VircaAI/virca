@@ -204,7 +204,11 @@ fn guard(name: &str, read_only: bool, rule: crate::mcp::PermRule) -> &'static st
         _ if read_only => "read",
         "execute" => "severity",
         "request_deploy" | "create_schedule" | "update_schedule" | "propose_change" => "own_approval",
-        _ if matches!(rule, PermRule::Decide(_)) || matches!(name, "mark_trust" | "unmark_trust") => "decision",
+        _ if matches!(rule, PermRule::Decide(_))
+            || matches!(name, "review_actionflow" | "mark_trust" | "unmark_trust") =>
+        {
+            "decision"
+        }
         _ => "role_only",
     }
 }

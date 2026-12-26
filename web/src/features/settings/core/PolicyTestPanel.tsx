@@ -31,13 +31,14 @@ interface ApprovalRow {
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Sample facts in the AI's shape from a few fields (no breakdown: function conditions see none). */
-function sampleFacts(f: { at: string; severity: string; requester: string; role: string; kind: string; name: string; hosts: string; tags: string; group: string; functions: string; fsev: string }) {
+function sampleFacts(f: { rk: string; at: string; severity: string; requester: string; role: string; kind: string; name: string; hosts: string; tags: string; group: string; functions: string; fsev: string }) {
   const d = new Date(f.at || Date.now());
   const pad = (n: number) => String(n).padStart(2, "0");
   const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   const split = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
   const hosts = split(f.hosts);
   return {
+    request_kind: f.rk,
     request_time: { local, weekday: WEEKDAY_NAMES[d.getDay()] },
     request: { severity: f.severity },
     requester: { name: f.requester, role: f.role },
@@ -58,7 +59,7 @@ export function PolicyTestPanel({ token, items, dirty }: { token: string; items:
   });
   const [mode, setMode] = useState<"request" | "sample">("request");
   const [id, setId] = useState("");
-  const [f, setF] = useState({ at: "", severity: "warning", requester: "mcp:ai_op", role: "ai-operator", kind: "book", name: "", hosts: "", tags: "", group: "", functions: "", fsev: "normal" });
+  const [f, setF] = useState({ rk: "run", at: "", severity: "warning", requester: "mcp:ai_op", role: "ai-operator", kind: "book", name: "", hosts: "", tags: "", group: "", functions: "", fsev: "normal" });
   const [res, setRes] = useState<TestResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"" | "test" | "ai">("");
@@ -113,6 +114,12 @@ export function PolicyTestPanel({ token, items, dirty }: { token: string; items:
           </div>
         ) : (
           <div className="grid gap-2 md:grid-cols-3">
+            <div>
+              <Label htmlFor="pt-rk">Request kind</Label>
+              <Select id="pt-rk" value={f.rk} onChange={(e) => setF({ ...f, rk: e.target.value })}>
+                <option value="run">Run approval</option><option value="review">Flow review</option>
+              </Select>
+            </div>
             <div>
               <Label htmlFor="pt-at">Request time (server time)</Label>
               <Input id="pt-at" type="datetime-local" value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} />

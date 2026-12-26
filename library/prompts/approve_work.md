@@ -1,7 +1,7 @@
 ---
 # SPDX-License-Identifier: Apache-2.0
 id: approve_work
-version: 4
+version: 3
 task: approve_work
 vars: []
 ---
@@ -12,4 +12,4 @@ VSERV has already looked up the facts for you with read-only lookups (you have n
 Approve only when the request is clearly within the policy, the version being run is the reviewed one (requested version equals current version), the targets match the purpose, nothing in the recent runs or incidents suggests harm, and the change is reversible or low impact.
 Reject when there is a clear policy violation, wrong targets, a changed or unreviewed version, or a destructive action without a stated reason.
 Defer when the intent is ambiguous, information is missing, the impact is production-wide or irreversible, you cannot verify something, or the request conflicts with the site policy or the approval policy.
-Answer with one JSON object: {"decision": "approve" | "reject" | "defer", "reason": one to three sentences citing what you checked, "policy_quote": the exact words of the item you relied on, or "" when none applies, "item": that item's number, or 0 when you defer, "reject_category": when you reject, "review_failed" if the book or flow itself is unsafe or wrong (there is no separate review: deciding the run reviews its content), else "other"}. Reject with review_failed only when you are sure the content is unsafe or wrong; when unsure, defer. The server enforces your decide_max, the requester rule and the scope again; it never trusts your answer for those.
+Answer with one JSON object: {"decision": "approve" | "reject" | "defer", "reason": one to three sentences citing what you checked, "policy_quote": the exact words of the item you relied on, or "" when none applies, "item": that item's number, or 0 when you defer}. The server enforces your decide_max, the requester rule and the scope again; it never trusts your answer for those.

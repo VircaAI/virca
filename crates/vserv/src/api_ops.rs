@@ -496,6 +496,7 @@ pub fn list_books(s: &State, p: &Principal, kind: &str) -> ApiResult<Value> {
     for b in s.store.books(kind)? {
         let mut v = serde_json::to_value(&b).unwrap_or_default();
         if kind == "flow" {
+            v["reviewed"] = json!(s.store.flow_review(&b.name, &b.sha256)?.is_some());
             v["durable"] = json!(s.store.book(kind, &b.name, None)?.is_some_and(|f| crate::flow::is_durable(&f)));
         }
         items.push(v);
@@ -507,6 +508,7 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
     p.need("view")?;
     check_kind(kind)?;
     let b = s.store.book(kind, name, version)?.ok_or_else(|| not_found(format!("no {kind} {name}")))?;
+    let review = if kind == "flow" { s.store.flow_review(name, &b.sha256)? } else { None };
     // The same analysis approvers see, so anyone can tell what it does before running it.
     let deps = if kind == "flow" { crate::flow::full_dependencies(s, &b) } else { json!({}) };
     let analysis = crate::review::analyze(s, kind, name, b.version, 0, &deps);
@@ -516,8 +518,10 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
         s.store.flow_runs_for_flow(name, 10)?.into_iter().map(|r| json!(r)).collect()
     };
     let durable = kind == "flow" && crate::flow::is_durable(&b);
-    Ok(json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "analysis": analysis, "runs": runs,
-               "durable": durable }))
+    Ok(
+        json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "review": review, "analysis": analysis, "runs": runs,
+               "durable": durable }),
+    )
 }
 
 pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str) -> ApiResult<Value> {
@@ -528,6 +532,9 @@ pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str
     let saved = content::save_script(s, kind, name, content, &who).map_err(bad)?;
     if saved.version != before {
         crate::notify::book_saved(s, kind, name, saved.version, &who);
+        if kind == "flow" {
+            crate::flow_reviews::open(s, name);
+        }
     }
     Ok(json!({ "name": name, "version": saved.version, "check": saved.check }))
 }
@@ -577,6 +584,28 @@ pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool
     Ok(json!({ "deleted": true }))
 }
 
+pub fn review_flow(s: &State, p: &Principal, name: &str, sha256: &str, note: &str) -> ApiResult<Value> {
+    p.need("flow.review")?;
+    let f = s.store.book("flow", name, None)?.ok_or_else(|| not_found(format!("no flow {name}")))?;
+    if f.sha256 != sha256 {
+        return Err(err(StatusCode::CONFLICT, "content_changed: the flow changed after you opened it"));
+    }
+    if !f.valid {
+        return Err(bad(format!("invalid: {}", f.last_error)));
+    }
+    let who = p.who();
+    let own = p.check_not_self(&f.created_by)?;
+    s.store.add_flow_review(name, &f.sha256, &who, note, now_ms())?;
+    s.store.audit(
+        &who,
+        "flow.review",
+        name,
+        &format!("v{}{}", f.version, if own { " self_reviewed" } else { "" }),
+        now_ms(),
+    );
+    Ok(json!({ "reviewed": true }))
+}
+
 pub fn run_flow(
     s: &Arc<State>,
     p: &Principal,
@@ -588,10 +617,11 @@ pub fn run_flow(
     let f = s.store.book("flow", name, None)?.ok_or_else(|| not_found(format!("no flow {name}")))?;
     crate::flow::normalize_hosts(s, &f, &mut params).map_err(|m| bad(format!("invalid_params: {m}")))?;
     let principal = p.who();
+    let reviewed = s.store.flow_review(&f.name, &f.sha256)?.is_some();
     // Judge by the books the flow references now, not the severity stored when it was saved.
     let sev = crate::flow::live_severity(s, &f);
     let cap_rule = p.severity_cap(&f.name, sev)?;
-    if f.valid && crate::approval::needs_approval(s, sev) {
+    if f.valid && reviewed && crate::approval::needs_approval(s, sev) {
         if let Some(rule) = cap_rule {
             crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule);
         } else {
@@ -955,6 +985,13 @@ struct Content {
 }
 
 #[derive(Deserialize)]
+struct FlowReview {
+    sha256: String,
+    #[serde(default)]
+    note: String,
+}
+
+#[derive(Deserialize)]
 struct RunBody {
     #[serde(default)]
     params: BTreeMap<String, String>,
@@ -1065,6 +1102,12 @@ pub fn routes() -> Router<Arc<State>> {
             })
             .delete(|AxState(s): S, a: Auth, Path((kind, name)): Path<(String, String)>, Query(q): Query<DeleteQ>| async move {
                 delete_book(&s, &(&a).into(), &kind, &name, q.force, q.dry_run).map(Json)
+            }),
+        )
+        .route(
+            "/api/flows/:name/review",
+            post(|AxState(s): S, a: Auth, Path(name): Path<String>, Json(b): Json<FlowReview>| async move {
+                review_flow(&s, &(&a).into(), &name, &b.sha256, &b.note).map(Json)
             }),
         )
         .route(

@@ -261,104 +261,23 @@ pub fn build(
     })
 }
 
-/// The breakdown of an approval request (the requested version, its pinned books, its targets),
-/// with what an approver needs to review the content in the same decision: the author, a diff
-/// against the last version that ran successfully or was approved, and the state of what it uses.
+/// The breakdown of an approval request (the requested version, its pinned books, its targets).
 pub fn for_approval(s: &State, a: &crate::repo::Approval) -> Value {
     let cat = crate::content::approved_catalog(s).unwrap_or_default();
     let hosts: Vec<String> =
         crate::approval::targets(s, a).into_iter().filter_map(|t| t["hostname"].as_str().map(str::to_string)).collect();
-    let mut b = build(&Env { src: s, cat: &cat }, &a.kind, &a.name, Some(a.version), &a.deps, &a.params, &hosts);
-    b["context"] = context(s, &cat, a, &b);
-    b
-}
-
-/// The last earlier version of `kind:name` that ran successfully or had a run approved.
-fn last_good_version(s: &State, kind: &str, name: &str, before: i64) -> Option<i64> {
-    let mut best: Option<i64> = None;
-    let mut take = |v: i64| {
-        if v < before && best.is_none_or(|b| v > b) {
-            best = Some(v);
-        }
-    };
-    for x in s.store.approvals(false, 2000).unwrap_or_default() {
-        if x.kind == kind
-            && x.name == name
-            && matches!(x.status.as_str(), "approved" | "failed")
-            && !x.approver.is_empty()
-        {
-            take(x.version);
-        }
-    }
-    if kind == "flow" {
-        for r in s.store.flow_runs_for_flow(name, 200).unwrap_or_default() {
-            if r.status == "completed" {
-                take(r.version);
-            }
-        }
-    } else {
-        for r in s.store.executions_for_book(name, 200).unwrap_or_default() {
-            if r.status == "completed" {
-                take(r.version);
-            }
-        }
-    }
-    best
-}
-
-fn context(s: &State, cat: &FunctionCatalog, a: &crate::repo::Approval, b: &Value) -> Value {
-    let cur = s.store.book(&a.kind, &a.name, Some(a.version)).ok().flatten();
-    let author = cur.as_ref().map(|c| c.created_by.clone()).unwrap_or_default();
-    let diff = match (last_good_version(s, &a.kind, &a.name, a.version), cur.as_ref()) {
-        (Some(v), Some(c)) => match s.store.book(&a.kind, &a.name, Some(v)).ok().flatten() {
-            Some(old) => {
-                let o: Vec<&str> = old.content.lines().collect();
-                let n: Vec<&str> = c.content.lines().collect();
-                let removed: Vec<String> =
-                    o.iter().filter(|x| !n.contains(x)).take(200).map(|x| format!("- {x}")).collect();
-                let added: Vec<String> =
-                    n.iter().filter(|x| !o.contains(x)).take(200).map(|x| format!("+ {x}")).collect();
-                json!({"base_version": v, "removed": removed, "added": added})
-            }
-            None => json!({"base_version": Value::Null}),
-        },
-        _ => json!({"base_version": Value::Null, "note": "no earlier version ran successfully or was approved"}),
-    };
-    let deployed = crate::content::deployed_names(s).unwrap_or_default();
-    let mut books = vec![];
-    if let Some(c) = cur.as_ref() {
-        for r in actionbook::parse(&c.content).map(|sc| sc.book_refs()).unwrap_or_default() {
-            let pinned = a.deps.get("books").unwrap_or(&a.deps).get(&r).and_then(Value::as_i64);
-            let bk = s.store.book("book", &r, pinned).ok().flatten();
-            let imports =
-                bk.as_ref().and_then(|x| actionbook::parse(&x.content).ok()).map(|sc| sc.imports()).unwrap_or_default();
-            books.push(json!({"name": r, "exists": bk.is_some(), "version": bk.as_ref().map(|x| x.version),
-                              "valid": bk.as_ref().map(|x| x.valid),
-                              "imports_deployed": imports.iter().all(|i| deployed.contains(i))}));
-        }
-    }
-    let imports =
-        cur.as_ref().and_then(|c| actionbook::parse(&c.content).ok()).map(|sc| sc.imports()).unwrap_or_default();
-    let functions: Vec<Value> = b["functions"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|f| {
-            let name = f["name"].as_str().unwrap_or("");
-            let import = cat.get(name).map(|d| d.import.clone()).unwrap_or_default();
-            json!({"name": name, "severity": f["severity"], "approved": cat.get(name).is_some(),
-                   "deployed": !import.is_empty() && deployed.contains(&import)})
-        })
-        .collect();
-    json!({"author": author, "diff": diff,
-           "references": {"books": books, "functions": functions,
-                          "imports_deployed": imports.iter().all(|i| deployed.contains(i))}})
+    build(&Env { src: s, cat: &cat }, &a.kind, &a.name, Some(a.version), &a.deps, &a.params, &hosts)
 }
 
 /// `GET /api/approvals/:id/breakdown` (and the MCP tool `get_approval_breakdown`).
 pub fn get(s: &State, p: &crate::api_ops::Principal, id: &str) -> crate::api::ApiResult<Value> {
     p.need("view")?;
+    // A flow review step (fr-...): the flow version under review.
+    if id.starts_with("fr-") {
+        let r = crate::flow_reviews::find(s, id)
+            .ok_or_else(|| crate::api::err(axum::http::StatusCode::NOT_FOUND, "no such review step"))?;
+        return Ok(crate::flow_reviews::breakdown(s, &r));
+    }
     let a = s
         .store
         .approval(id)?

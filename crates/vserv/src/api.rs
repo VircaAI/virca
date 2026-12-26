@@ -218,6 +218,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::api_ops::routes())
         .merge(crate::approval::routes())
         .merge(crate::ai_approver::routes())
+        .merge(crate::flow_reviews::routes())
         .merge(crate::approvers::routes())
         .merge(crate::requests::routes())
         .merge(crate::groups::routes())
@@ -1808,9 +1809,25 @@ mod tests {
         let (ok, _) =
             mcp(&state, &sup, "create_actionflow", json!({"name":"f2","content":flow.replace("f1","f2")})).await;
         assert!(!ok, "supervisor token does not write");
-        // There is no separate flow review: a flow run is approved like a book run.
-        let (ok, v) = mcp(&state, &sup, "review_actionflow", json!({"name":"f1"})).await;
-        assert!(!ok && v.to_string().contains("unknown tool"), "{v}");
+        let (_, f) = mcp(&state, &op, "get_actionflow", json!({"name":"f1"})).await;
+        let sha = f["item"]["sha256"].as_str().unwrap_or_default().to_string();
+        assert!(!sha.is_empty(), "sha256 in {f}");
+        let (ok, v) = mcp(&state, &op, "review_actionflow", json!({"name":"f1","sha256":sha,"note":"x"})).await;
+        assert!(!ok, "operator token has no flow.review: {v}");
+        // Give the operator token supervisor too: it may review, but not its own flow.
+        let id = state.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "ai_op").unwrap().id;
+        let (st, _) = admin
+            .call("PUT", &format!("/api/mcp-tokens/{id}/roles"), Some(json!({"role":"operator,supervisor"})))
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        let (ok, v) = mcp(&state, &op, "review_actionflow", json!({"name":"f1","sha256":sha,"note":"x"})).await;
+        assert!(!ok && v.to_string().contains("self_decision"), "own flow needs self.decide: {v}");
+        let (ok, v) =
+            mcp(&state, &sup, "review_actionflow", json!({"name":"f1","sha256":sha,"note":"looks fine"})).await;
+        assert!(ok, "the supervisor token reviews someone else's flow: {v}");
+        // The person (operator + supervisor) follows the same rule as the token.
+        let (st, _) = kim.call("POST", "/api/flows/f1/review", Some(json!({"sha256": sha, "note": "x"}))).await;
+        assert_ne!(st, StatusCode::FORBIDDEN, "kim may review others' flows");
         // Roles reference lists the custom role as a column.
         let (_, r) = mcp(&state, &sup, "get_reference", json!({"topic":"roles"})).await;
         assert!(r["role_names"].as_array().unwrap().iter().any(|n| n == "auditor"));
@@ -2807,6 +2824,8 @@ mod tests {
             "/**\n * @name = f_hook\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&state, "flow", "f_hook", flow_src, "boss").unwrap();
         let flow = state.store.book("flow", "f_hook", None).unwrap().unwrap();
+        let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
+        crate::api_ops::review_flow(&state, &boss_p, "f_hook", &flow.sha256, "ok").unwrap();
         let sev = crate::content::LiveSeverity::for_test(actionbook::Severity::Warning);
         let none = std::collections::BTreeMap::new();
         // Someone else's run, within the ceiling: approved, like the person could.

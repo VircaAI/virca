@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Rule actions that do work (docs/incidents.md): `flow` runs an ActionFlow with the
+//! Rule actions that do work (docs/incidents.md): `flow` runs a reviewed ActionFlow with the
 //! incident as data, `ai` hands the incident to the built-in AI agent (VSERV calling the model of
 //! the `incident_remediate` route), which continues one conversation per group key. Each acts as
 //! its own Run-as MCP token (`run_as`, required): that token's role decides what it may do, and its

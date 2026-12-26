@@ -27,7 +27,7 @@ The same things a person can do with the same role, through dozens of MCP tools:
 | Hosts and groups | `list_hosts`, `inspect_host` (read-only usage, processes, filesystems), `create_action_group` |
 | Library | `match_library`, `install_library` |
 | Functions | `validate_function`, `create_function`, `request_deploy`, `request_function` |
-| Books and flows | `validate_actionbook`, `create_actionbook`, `create_actionflow` |
+| Books and flows | `validate_actionbook`, `create_actionbook`, `create_actionflow`, `review_actionflow` |
 | Runs | `execute`, `get_execution_result`, `get_execution_report`, `search_action_logs` |
 | Schedules | `preview_schedule`, `create_schedule` |
 | Approvals | `list_approvals`, `approve_run`, `reject_run` (if the role allows) |
@@ -82,7 +82,7 @@ Unattended AI gets least privilege: state changes that no run ceiling and no app
 |---|---|---|
 | `ai-operator` | operator permissions (`host.tags`, `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage`, `notify.self`) plus `incident.view`, `incident.resolve` | `view`, `host.inspect`, `run.execute`, `incident.view`, `incident.resolve`: look, inspect, run existing ActionBooks/ActionFlows (up to its run ceiling), close incidents. Ask tools come with an Ask run. |
 | `ai-setup` | the above plus `host.accept`, `host.move`, `group.manage`, `audit.read`, `settings.propose`, `lines.manage`, `notify.*`, `event.manage`, `incident.rules` | `ai-operator` plus `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage` (new schedules need approval above the approval-free level), `group.manage` (setup creates action groups before adding library files; a new group's deploys still need approval), `settings.propose`, `audit.read`, `ai.harness.view`, `pilot.view`. Everything else it proposes for a person to confirm. |
-| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `run.approve` with a `major` ceiling: the AI approver decides run and schedule approvals for books and flows routed to it, reviewing their content as part of the decision (function deploys and function requests stay with people). |
+| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `flow.review`, `run.approve` with a `major` ceiling: the AI approver decides run and schedule approvals and flow reviews routed to it, nothing else (function deploys and function requests stay with people). |
 
 `admin` is unchanged.
 

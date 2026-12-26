@@ -191,13 +191,12 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    and familiarity): read get_reference(roles) and ask whether the defaults fit: new targets to a person, critical
    to an AI supervisor then a person, familiar work to the AI supervisor alone. Try cases with preview_approval_line,
    then save with set_approval_lines (or propose approval_lines when you cannot).
-7. ActionFlows and schedules (optional). A flow coordinates ActionBooks across hosts; like a book, a run
-   above the approval-free level needs an approval (deciding it reviews the content); a schedule repeats a run and
-   is approved for its exact content.
+7. ActionFlows and schedules (optional). A flow coordinates ActionBooks across hosts and needs a review by someone
+   other than its author; a schedule repeats a run and is approved for its exact content.
 8. Daily tokens. Setup tokens are temporary. The admin adds the people who will run VIRCA (Users, or apply an
    invite_user proposal). Each person then makes their own AI token in Account -> My AI tokens (for example
    operator); its upper approver is that person. An admin can also issue shared tokens in MCP, such as an
-   ai-supervisor token that decides book and flow run approvals as an AI approver (function deploys stay with people).
+   ai-supervisor token that decides run approvals and flow reviews as an AI approver (function deploys stay with people).
 9. AI for ActionBooks (optional). ai_ask / ai_struct need an LLM provider key (Anthropic, OpenAI or Gemini)
    set by the admin in VPILOT console -> AI settings.
 
@@ -205,7 +204,7 @@ How to lead: one step at a time, say what is done and what is next, ask before c
 person's steps to them with the exact Web UI place, and call get_setup_status again after each step."#;
 
 const ACTIONFLOW: &str = r#"ActionFlow (.flow): runs on vserv and sends ActionBooks to hosts. Only built-in functions,
-no imports. Like a book, a run above the approval-free level needs an approval; deciding it reviews the content.
+no imports. A person reviews the flow content before it can run.
 
 /**
  * @name  = uptime_all

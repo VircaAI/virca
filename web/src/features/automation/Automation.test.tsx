@@ -57,6 +57,7 @@ const ADMIN_ME: MeResponse = {
     "deploy.request",
     "book.write",
     "book.delete",
+    "flow.review",
     "run.execute",
     "self.decide",
   ],

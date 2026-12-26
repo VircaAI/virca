@@ -3029,7 +3029,7 @@ async fn act_with_principal(
             if approve {
                 crate::approval::approve(s, p, &id, "via chat").await.map_err(msg)?;
             } else {
-                crate::approval::reject(s, p, &id, &reason, "other").map_err(msg)?;
+                crate::approval::reject(s, p, &id, &reason).map_err(msg)?;
             }
         }
         SlackAction::Deploy { id } => {
@@ -4066,7 +4066,9 @@ mod tests {
                 0,
             )
             .unwrap();
-        s.store.book("flow", name, None).unwrap().unwrap()
+        let b = s.store.book("flow", name, None).unwrap().unwrap();
+        s.store.add_flow_review(name, &b.sha256, "kim", "", 0).unwrap();
+        b
     }
 
     #[test]

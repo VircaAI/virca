@@ -367,34 +367,13 @@ impl Drop for ChatOnDrop {
     }
 }
 
-/// The note prefix of a rejection whose category is `review_failed` (the content itself is unsafe
-/// or wrong); any other rejection is `other`.
-pub const REVIEW_FAILED: &str = "review failed: ";
-
-/// The reject category of a rejected request's note: `review_failed` or `other`.
-pub fn reject_category(note: &str) -> &'static str {
-    if note.starts_with(REVIEW_FAILED) {
-        "review_failed"
-    } else {
-        "other"
-    }
-}
-
-/// Rejects a request with a reason and a category: `review_failed` when the content itself is
-/// unsafe or wrong (the decision reviews the content, there is no separate review), else `other`.
-pub fn reject(s: &State, p: &Principal, id: &str, note: &str, category: &str) -> ApiResult<Value> {
+pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value> {
     let a = s.store.approval(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such approval request"))?;
     can_approve(s, p, &a)?;
-    let note = note.trim().trim_start_matches(REVIEW_FAILED).trim();
+    let note = note.trim();
     if note.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "a reason is required to reject"));
     }
-    let note = match category {
-        "review_failed" => format!("{REVIEW_FAILED}{note}"),
-        "" | "other" => note.to_string(),
-        c => return Err(err(StatusCode::BAD_REQUEST, format!("category {c} must be review_failed or other"))),
-    };
-    let note = note.as_str();
     let who = p.who();
     if !s.store.decide_approval(id, "rejected", &who, a.requester == who, note, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
@@ -437,9 +416,6 @@ pub fn list(s: &State, p: &Principal, pending_only: bool, mine: bool) -> ApiResu
             let mut v = serde_json::to_value(&a).unwrap_or_default();
             v["can_decide"] = json!(can);
             v["ai_approver"] = crate::ai_approver::label(s, &a.id);
-            if a.status == "rejected" {
-                v["reject_category"] = json!(reject_category(&a.note));
-            }
             v
         })
         .collect();
@@ -464,8 +440,7 @@ pub fn get_one(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     );
     Ok(
         json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust"),
-                "ai_approver": crate::ai_approver::label(s, id),
-                "reject_category": if a.status == "rejected" { json!(reject_category(&a.note)) } else { Value::Null } }),
+                "ai_approver": crate::ai_approver::label(s, id) }),
     )
 }
 
@@ -646,9 +621,6 @@ type S = AxState<Arc<State>>;
 struct Decide {
     #[serde(default)]
     note: String,
-    /// Reject only: `review_failed` | `other`.
-    #[serde(default)]
-    category: String,
 }
 
 #[derive(Deserialize)]
@@ -697,7 +669,7 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/approvals/:id/reject",
             post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<Decide>| async move {
-                reject(&s, &(&a).into(), &id, &b.note, &b.category).map(Json)
+                reject(&s, &(&a).into(), &id, &b.note).map(Json)
             }),
         )
         .route(
@@ -833,6 +805,7 @@ mod line_tests {
             )
             .unwrap();
         let book = st.store.book("flow", "f1", None).unwrap().unwrap();
+        st.store.add_flow_review("f1", &book.sha256, "kim", "", 0).unwrap();
         let op = Principal::for_test(&st, "ai_op", "operator", true);
         let sup = Principal::for_test(&st, "ai_sup", "ai-supervisor", true);
         let kim = Principal::for_test(&st, "kim", "operator,supervisor", false);
@@ -876,10 +849,10 @@ mod line_tests {
         let id = r["approval_id"].as_str().unwrap().to_string();
         // A rejection says why: the requester, often an AI, has nothing else to act on.
         for empty in ["", "  \n"] {
-            assert_eq!(reject(&st, &sup, &id, empty, "other").unwrap_err().0, StatusCode::BAD_REQUEST);
+            assert_eq!(reject(&st, &sup, &id, empty).unwrap_err().0, StatusCode::BAD_REQUEST);
         }
         assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "pending");
-        u(reject(&st, &sup, &id, "no", "other"));
+        u(reject(&st, &sup, &id, "no"));
         assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "rejected");
 
         // The same principal cannot approve two stages of the same multi-stage line (`already_approved`),

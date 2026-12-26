@@ -172,6 +172,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("get_page_run", PermRule::Need("view"), ToolCategory::FleetRead),
     rw("cancel_execution", PermRule::Need("run.execute"), ToolCategory::ActionExec),
     rw("cancel_flow_run", PermRule::Need("run.execute"), ToolCategory::ActionExec),
+    rw("review_actionflow", PermRule::Need("flow.review"), ToolCategory::Governance),
     rw("approve_run", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("reject_run", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("update_schedule", PermRule::Need("schedule.manage"), ToolCategory::ScheduleAdmin),
@@ -438,10 +439,10 @@ fn tools(language_rule: &str) -> Vec<Value> {
             &["content"],
         ),
         tool("list_actionflows", "ActionFlows (.flow, run on the server, send ActionBooks to hosts).", json!({}), &[]),
-        tool("get_actionflow", "ActionFlow source and versions.", json!({"name": s}), &["name"]),
+        tool("get_actionflow", "ActionFlow source, versions and review state.", json!({"name": s}), &["name"]),
         tool(
             "create_actionflow",
-            "Save an ActionFlow (.flow) as a new version. Like a book, a run above the approval-free level needs an approval. Read get_reference(topic=actionflow) for the syntax.",
+            "Save an ActionFlow (.flow) as a new version. A person must review it before it can run. Read get_reference(topic=actionflow) for the syntax.",
             json!({"name": s, "content": s}),
             &["name", "content"],
         ),
@@ -449,7 +450,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("validate_actionflow", "Check an ActionFlow source.", json!({"content": s}), &["content"]),
         tool(
             "execute",
-            "Run an ActionBook inside one action group (book + group + targets: \"all\", or vids/hostnames/conditions in that group; one approval covers them all), on one host (book + host), or an ActionFlow (flow; approved like a book run). wait_sec (book only, max 600) waits for the result. Runs above the approval-free severity return status pending_approval with an approval_id; an approver (a person, or a token whose role covers the severity via approve_run) decides it. purpose: why you want this run and what it should change, in a few plain sentences; approvers read it next to vserv's own analysis, so always give it when the run may need approval.",
+            "Run an ActionBook inside one action group (book + group + targets: \"all\", or vids/hostnames/conditions in that group; one approval covers them all), on one host (book + host), or a reviewed ActionFlow (flow). wait_sec (book only, max 600) waits for the result. Runs above the approval-free severity return status pending_approval with an approval_id; an approver (a person, or a token whose role covers the severity via approve_run) decides it. purpose: why you want this run and what it should change, in a few plain sentences; approvers read it next to vserv's own analysis, so always give it when the run may need approval.",
             json!({"book": s, "host": s, "group": s, "targets": s, "flow": s, "params": params, "wait_sec": n, "purpose": s}),
             &[],
         ),
@@ -480,8 +481,9 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("get_page_run", "One ActionPage run: status, error (line:col), the Markdown result (doc), the queries it made (sources) and its params.", json!({"pg_exid": s}), &["pg_exid"]),
         tool("cancel_execution", "Stop a running ActionBook run (book run id).", json!({"br_exid": s}), &["br_exid"]),
         tool("cancel_flow_run", "Stop a running ActionFlow run and the ActionBook runs it started.", json!({"fw_exid": s}), &["fw_exid"]),
+        tool("review_actionflow", "Review the current content of an ActionFlow so it can run (flow.review; your own flow needs self.decide). sha256 from get_actionflow guards against reviewing a changed flow.", json!({"name": s, "sha256": s, "note": s}), &["name", "sha256", "note"]),
         tool("approve_run", "Approve the current step of a pending run approval (get_approval / list_approvals show its approval line: stages and the current stage). Needs run.approve with a ceiling that covers the severity and being an assignee of the current step; your own request needs self.decide. The run starts when the last step is approved; earlier steps return approved=false with next_assignees.", json!({"approval_id": s, "note": s}), &["approval_id"]),
-        tool("reject_run", "Reject a pending run approval with a reason (same rules as approve_run; not your own request; withdraw it with cancel_approval). Deciding a run reviews its content (get_approval_breakdown): category review_failed when the book or flow itself is unsafe or wrong, else other.", json!({"approval_id": s, "note": s, "category": {"type": "string", "enum": ["review_failed", "other"]}}), &["approval_id", "note"]),
+        tool("reject_run", "Reject a pending run approval with a reason (same rules as approve_run; not your own request; withdraw it with cancel_approval).", json!({"approval_id": s, "note": s}), &["approval_id", "note"]),
         tool("update_schedule", "Change a schedule (all fields as in create_schedule; enabled optional). Changing what runs (target, group, targets, params) resets the approval.", json!({"schedule": s, "name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "enabled": {"type": "boolean"}}), &["schedule", "name", "kind", "target", "cron"]),
         tool("preview_schedule", "Check a schedule before saving: next 5 fire times, severity, whether it needs approval, host count.", json!({"kind": s, "target": s, "group": s, "targets": s, "cron": s}), &["kind", "target", "cron"]),
         tool("approve_schedule", "Approve the current step of a risky schedule's approval line for its current content (run.approve covering the severity, assignee of the current step; a schedule you set up needs self.decide). The schedule is approved when the last step is.", json!({"schedule": s}), &["schedule"]),
@@ -761,10 +763,9 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
             let ok = crate::flow::cancel(s, str_arg(a, "fw_exid"), &p.who()).await?;
             Ok(json!({"canceled": ok}))
         }
+        "review_actionflow" => ops::review_flow(s, p, str_arg(a, "name"), str_arg(a, "sha256"), str_arg(a, "note")),
         "approve_run" => crate::approval::approve(s, p, str_arg(a, "approval_id"), str_arg(a, "note")).await,
-        "reject_run" => {
-            crate::approval::reject(s, p, str_arg(a, "approval_id"), str_arg(a, "note"), str_arg(a, "category"))
-        }
+        "reject_run" => crate::approval::reject(s, p, str_arg(a, "approval_id"), str_arg(a, "note")),
         "update_schedule" => {
             let b: crate::schedules::Body =
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -1445,7 +1446,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 122);
+        assert_eq!(TOOL_META.len(), 123);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1523,6 +1524,7 @@ mod tests {
             "reject_run",
             "approve_schedule",
             "decide_deploy_request",
+            "review_actionflow",
             "undeploy_function",
             "create_action_group",
             "list_incidents",
@@ -1562,6 +1564,7 @@ mod tests {
             "reject_run",
             "approve_schedule",
             "decide_deploy_request",
+            "review_actionflow",
             "undeploy_function",
             "create_action_group",
             "mark_trust",
@@ -1579,10 +1582,10 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: book and flow run approvals within its ceiling; deploys and function requests stay with people.
+        // ai-supervisor: run approvals and flow reviews within its ceiling; deploys and function requests stay with people.
         let ai_sup = names_for("ai-supervisor");
         assert!(
-            ai_sup.contains("approve_run") && ai_sup.contains("reject_run") && !ai_sup.contains("review_actionflow"),
+            ai_sup.contains("approve_run") && ai_sup.contains("reject_run") && ai_sup.contains("review_actionflow"),
             "{ai_sup:?}"
         );
         for no in [
@@ -1618,6 +1621,7 @@ mod tests {
         for no in [
             "approve_run",
             "decide_deploy_request",
+            "review_actionflow",
             "undeploy_function",
             "delete_function_file",
             "mark_trust",
@@ -1657,7 +1661,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (47, 72, 63, 82, 47, 85, 114)
+            (47, 72, 63, 83, 48, 85, 115)
         );
     }
 

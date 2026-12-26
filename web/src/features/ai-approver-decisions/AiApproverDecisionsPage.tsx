@@ -24,8 +24,7 @@ export interface DecisionRow {
   item: string;
   severity: string;
   hosts: string;
-  kind?: "book" | "flow";
-  reject_category?: "" | "review_failed" | "other";
+  kind?: "run" | "review";
   decision: "approve" | "reject" | "defer" | "no_item";
   reason: string;
   policy_quote: string;
@@ -66,7 +65,6 @@ function fromHash() {
     requester: p.get("requester") ?? "",
     flagged: p.get("flagged") === "1",
     kind: p.get("kind") ?? "",
-    category: p.get("category") ?? "",
   };
 }
 
@@ -126,7 +124,6 @@ export function AiApproverDecisionsPage() {
   if (f.requester) params.set("requester", f.requester);
   if (f.flagged) params.set("flagged", "1");
   if (f.kind) params.set("kind", f.kind);
-  if (f.category) params.set("reject_category", f.category);
   const q = useQuery({
     queryKey: ["ai-approver-decisions", params.toString()],
     queryFn: () => api.get<DecisionsResponse>(`/api/ai-approver/decisions?${params}`),
@@ -181,13 +178,7 @@ export function AiApproverDecisionsPage() {
             <div>
               <Label htmlFor="aad-kind">Kind</Label>
               <Select id="aad-kind" value={f.kind} onChange={(e) => set({ kind: e.target.value })}>
-                <option value="">Books and flows</option><option value="book">Book</option><option value="flow">Flow</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="aad-category">Reject category</Label>
-              <Select id="aad-category" value={f.category} onChange={(e) => set({ category: e.target.value })}>
-                <option value="">Any</option><option value="review_failed">review failed</option><option value="other">other</option>
+                <option value="">Runs and reviews</option><option value="run">Run approvals</option><option value="review">Flow reviews</option>
               </Select>
             </div>
             <div>
@@ -238,17 +229,16 @@ export function AiApproverDecisionsPage() {
                         </td>
                         <td className="whitespace-nowrap text-xs">{when(r.decided_ms)}</td>
                         <td className="font-mono text-xs">{r.token}</td>
-                        <td><Badge tone={r.kind === "flow" ? "info" : "neutral"}>{r.kind === "flow" ? "Flow" : "Book"}</Badge></td>
+                        <td><Badge tone={r.kind === "review" ? "info" : "neutral"}>{r.kind === "review" ? "review" : "run"}</Badge></td>
                         <td className="text-xs">
-                          <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>
+                          {r.kind === "review"
+                            ? <a className="font-mono text-[var(--accent)] hover:underline" href={`#flows/${encodeURIComponent(r.item.replace(/^flow:/, "").split(" ")[0])}`}>{r.approval_id.slice(0, 11)}</a>
+                            : <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>}
                           <div>{r.item}</div>
                           <div className="text-[var(--text-muted)]">{r.requester}</div>
                         </td>
                         <td>{r.severity && <Badge tone={severityTone(r.severity)}>{r.severity}</Badge>}</td>
-                        <td>
-                          <Badge tone={TONE[r.decision] ?? "neutral"}>{r.decision === "no_item" ? "no item" : r.decision}</Badge>
-                          {r.reject_category === "review_failed" && <div><Badge tone="danger">review failed</Badge></div>}
-                        </td>
+                        <td><Badge tone={TONE[r.decision] ?? "neutral"}>{r.decision === "no_item" ? "no item" : r.decision}</Badge></td>
                         <td className="min-w-[18rem] text-xs [overflow-wrap:anywhere]" data-testid="aad-item">
                           {r.decision === "no_item" ? <span className="text-[var(--text-muted)]">no item applied (AI not asked) · v{r.policy_version}</span>
                             : <>{r.item_n ? <strong>[{r.item_n}] {r.item_title}</strong> : <span className="text-[var(--text-muted)]">no item</span>} · v{r.policy_version}

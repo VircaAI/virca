@@ -97,7 +97,7 @@ pub const SOURCES: &[Source] = &[
         required: &[],
         fields: &["name", "kind", "target", "cron", "enabled", "planned", "fired", "status", "ref", "detail", "fails_in_row"],
         time: "fired",
-        description: "Schedule firings (schedule_run with its schedule), newest first. status: started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | owner_inactive | role_exceeded | ai_disabled | failed. fails_in_row = firings in a row that did not start, up to this one.",
+        description: "Schedule firings (schedule_run with its schedule), newest first. status: started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed. fails_in_row = firings in a row that did not start, up to this one.",
     },
 ];
 

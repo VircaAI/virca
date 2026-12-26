@@ -15,7 +15,7 @@
 //!
 //! Actions: `notify: {to?, level?}` (Activity incident.opened, then the notification rules plus the
 //! `to` destinations, at the highest `level` of the hit rules), `record` (keep the
-//! incident, tell nobody), `flow: {name, run_as, params?}` (run an ActionFlow, as the
+//! incident, tell nobody), `flow: {name, run_as, params?}` (run a reviewed ActionFlow, as the
 //! `run_as` MCP token, with the incident as
 //! data) and `ai: {guide, run_as}` (hand the incident to the AI agent with this guide, acting as
 //! the `run_as` MCP token: that token's role decides what it may do).

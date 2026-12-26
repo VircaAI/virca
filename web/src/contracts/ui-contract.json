@@ -163,6 +163,7 @@
     "book.delete",
     "page.write",
     "page.delete",
+    "flow.review",
     "run.execute",
     "run.approve",
     "approval.trust",

@@ -29,6 +29,7 @@ export interface SchedulePreviewResponse {
   upcoming: number[];
   severity?: string;
   needs_approval?: boolean;
+  reviewed?: boolean;
   hosts?: number;
   problem?: string;
 }
@@ -427,6 +428,9 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
                         {preview.needs_approval ? "needs approval once saved" : "runs without approval"}
                       </span>
                       {preview.hosts !== undefined && <span>· {preview.hosts} host(s) now</span>}
+                      {preview.reviewed === false && (
+                        <span className="font-medium text-[var(--danger)]">· ActionFlow not reviewed</span>
+                      )}
                     </div>
                   )}
                   {preview.upcoming && preview.upcoming.length > 0 && (

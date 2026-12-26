@@ -58,52 +58,6 @@ export interface Breakdown {
   hosts: string[];
   errors: string[];
   summary: { functions: number; max_function_severity: string; writes: boolean | null; hosts: number; books: number; errors: number; text: string };
-  /** For an approval request: what deciding it reviews (there is no separate review step). */
-  context?: {
-    author: string;
-    diff: { base_version: number | null; removed?: string[]; added?: string[]; note?: string };
-    references: {
-      books: { name: string; exists: boolean; version: number | null; valid: boolean | null; imports_deployed: boolean }[];
-      functions: { name: string; severity: string; approved: boolean; deployed: boolean }[];
-      imports_deployed: boolean;
-    };
-  };
-}
-
-function Context({ c }: { c: NonNullable<Breakdown["context"]> }) {
-  const missing = c.references.books.filter((b) => !b.exists || b.valid === false || !b.imports_deployed);
-  const unapproved = c.references.functions.filter((f) => !f.approved || !f.deployed);
-  return (
-    <div className="space-y-1 rounded border border-[var(--line-subtle)] p-2" data-testid="bd-context">
-      <div><span className="font-semibold">Author</span> <span className="font-mono">{c.author || "-"}</span></div>
-      <div>
-        <span className="font-semibold">Changes</span>{" "}
-        {c.diff.base_version ? (
-          <>since v{c.diff.base_version} (last approved or successful): {c.diff.added?.length ?? 0} line(s) added, {c.diff.removed?.length ?? 0} removed</>
-        ) : (
-          <span className="text-[var(--text-muted)]">{c.diff.note ?? "no earlier version ran successfully or was approved"}</span>
-        )}
-      </div>
-      {c.diff.base_version && ((c.diff.added?.length ?? 0) > 0 || (c.diff.removed?.length ?? 0) > 0) && (
-        <pre className="m-0 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-[var(--bg-subtle)] p-2 font-mono text-[11px]" data-testid="bd-diff">
-          {[...(c.diff.removed ?? []), ...(c.diff.added ?? [])].join("\n")}
-        </pre>
-      )}
-      <div>
-        <span className="font-semibold">References</span>{" "}
-        {missing.length === 0 && unapproved.length === 0 && c.references.imports_deployed ? (
-          <Badge tone="ok">books and functions approved and deployed</Badge>
-        ) : (
-          <span className="text-[var(--warn-ink)]">
-            {missing.map((b) => `${b.name}: ${!b.exists ? "missing" : b.valid === false ? "invalid" : "imports not deployed"}`).join("; ")}
-            {missing.length && unapproved.length ? "; " : ""}
-            {unapproved.map((f) => `${f.name}: ${!f.approved ? "not approved" : "not deployed"}`).join("; ")}
-            {!c.references.imports_deployed ? (missing.length || unapproved.length ? "; " : "") + "imports not deployed" : ""}
-          </span>
-        )}
-      </div>
-    </div>
-  );
 }
 
 export function useBreakdown(approvalId: string | null | undefined) {
@@ -212,7 +166,6 @@ export function RunBreakdownView({ b }: { b: Breakdown }) {
           </ul>
         </div>
       )}
-      {b.context && <Context c={b.context} />}
       {b.hosts.length > 0 && <p className="m-0"><span className="font-semibold">Hosts</span> <span className="font-mono">{b.hosts.join(", ")}</span></p>}
     </div>
   );
