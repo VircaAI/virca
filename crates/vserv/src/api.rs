@@ -218,6 +218,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::api_ops::routes())
         .merge(crate::approval::routes())
         .merge(crate::ai_approver::routes())
+        .merge(crate::flow_reviews::routes())
         .merge(crate::approvers::routes())
         .merge(crate::requests::routes())
         .merge(crate::groups::routes())

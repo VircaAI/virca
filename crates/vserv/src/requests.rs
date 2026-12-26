@@ -1005,7 +1005,7 @@ pub fn decline(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Valu
     let f = s.store.function_request(id)?.ok_or_else(|| not_found("no such function request"))?;
     let who = p.who();
     let own_claim = p.has("function.write") && effective(s, &f) == "claimed" && f.claimed_by == who;
-    if !(p.has("request.decline") || own_claim) {
+    if !(p.has("function_request.decline") || own_claim) {
         return Err(err(StatusCode::FORBIDDEN, "only the operator who claimed it or a supervisor can decline"));
     }
     let now = now_ms();
@@ -2757,7 +2757,7 @@ mod tests {
             .execute("UPDATE function_request SET claimed_ms=?2 WHERE id=?1", rusqlite::params![id, old])
             .unwrap();
         let err = decline(&s, &op, id, "no longer needed").unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN, "expired claimer must not decline without request.decline");
+        assert_eq!(err.0, StatusCode::FORBIDDEN, "expired claimer must not decline without function_request.decline");
         // Another operator can re-claim the expired request, and a supervisor can decline it.
         let op2 = Principal::for_test(&s, "op2", "operator", false);
         claim(&s, &op2, id).unwrap();

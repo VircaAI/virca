@@ -36,6 +36,8 @@ pub const DEFAULT_KEY: &str = "approval.default.approvers";
 pub enum Decision {
     Run,
     Deploy,
+    /// An ActionFlow version's review (it cannot run before one).
+    Review,
 }
 
 /// The permission a decision needs (its ceiling comes from the holder's roles).
@@ -43,6 +45,7 @@ pub fn decision_perm(d: Decision) -> &'static str {
     match d {
         Decision::Run => "run.approve",
         Decision::Deploy => "deploy.decide",
+        Decision::Review => "flow.review",
     }
 }
 
@@ -959,7 +962,7 @@ pub fn sweep_step_timeouts(s: &State, now: i64) -> usize {
             }
         }
     }
-    n
+    n + crate::flow_reviews::sweep_timeouts(s, now)
 }
 
 /// Checks step timeouts every minute, supervised (restarted when it ends or panics).

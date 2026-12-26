@@ -196,6 +196,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::vpilots::SCHEMA)?;
     db.execute_batch(crate::vpilot_affinity::SCHEMA)?;
     db.execute_batch(crate::ai_approver::SCHEMA)?;
+    db.execute_batch(crate::flow_reviews::SCHEMA)?;
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
@@ -953,6 +954,11 @@ impl Store {
         db.execute(
             "INSERT OR REPLACE INTO flow_review (name, sha256, review_by, review_ms, note) VALUES (?1,?2,?3,?4,?5)",
             params![name, sha, by, now, note],
+        )?;
+        // A review closes the version's review step, whoever made it.
+        db.execute(
+            "UPDATE flow_review_request SET status='reviewed', decided_by=?3, decided_ms=?4 WHERE name=?1 AND sha256=?2 AND status='pending'",
+            params![name, sha, by, now],
         )?;
         Ok(())
     }

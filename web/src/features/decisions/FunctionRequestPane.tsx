@@ -332,7 +332,7 @@ export function FunctionRequestPane({ id, me, onMutated, onCreated }: FunctionRe
   const canAddNeed = canWrite && isOpenOrClaimed;
   const canDecline =
     isOpenOrClaimed &&
-    (me.permissions.includes("request.decline") || (canWrite && f.status === "claimed" && f.claimed_by === me.username));
+    (me.permissions.includes("function_request.decline") || (canWrite && f.status === "claimed" && f.claimed_by === me.username));
 
   async function refresh() {
     await qc.invalidateQueries({ queryKey: ["function-request", id] });

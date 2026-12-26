@@ -24,6 +24,7 @@ export interface DecisionRow {
   item: string;
   severity: string;
   hosts: string;
+  kind?: "run" | "review";
   decision: "approve" | "reject" | "defer" | "no_item";
   reason: string;
   policy_quote: string;
@@ -63,6 +64,7 @@ function fromHash() {
     host: p.get("host") ?? "",
     requester: p.get("requester") ?? "",
     flagged: p.get("flagged") === "1",
+    kind: p.get("kind") ?? "",
   };
 }
 
@@ -121,6 +123,7 @@ export function AiApproverDecisionsPage() {
   if (f.host) params.set("host", f.host);
   if (f.requester) params.set("requester", f.requester);
   if (f.flagged) params.set("flagged", "1");
+  if (f.kind) params.set("kind", f.kind);
   const q = useQuery({
     queryKey: ["ai-approver-decisions", params.toString()],
     queryFn: () => api.get<DecisionsResponse>(`/api/ai-approver/decisions?${params}`),
@@ -173,6 +176,12 @@ export function AiApproverDecisionsPage() {
               </Select>
             </div>
             <div>
+              <Label htmlFor="aad-kind">Kind</Label>
+              <Select id="aad-kind" value={f.kind} onChange={(e) => set({ kind: e.target.value })}>
+                <option value="">Runs and reviews</option><option value="run">Run approvals</option><option value="review">Flow reviews</option>
+              </Select>
+            </div>
+            <div>
               <Label htmlFor="aad-decision">Decision</Label>
               <Select id="aad-decision" value={f.decision} onChange={(e) => set({ decision: e.target.value })}>
                 <option value="">Any</option><option value="approve">approve</option><option value="reject">reject</option>
@@ -207,10 +216,10 @@ export function AiApproverDecisionsPage() {
             <div className="overflow-x-auto" role="region" aria-label="AI approver decisions" tabIndex={0}>
               <table className="virca-table">
                 <thead>
-                  <tr><th /><th>Time</th><th>Token</th><th>Request</th><th>Severity</th><th>Decision</th><th>Policy item</th><th>Outcome</th><th>Flag</th></tr>
+                  <tr><th /><th>Time</th><th>Token</th><th>Kind</th><th>Request</th><th>Severity</th><th>Decision</th><th>Policy item</th><th>Outcome</th><th>Flag</th></tr>
                 </thead>
                 <tbody>
-                  {q.data.rows.length === 0 && <tr><td colSpan={9} className="text-xs text-[var(--text-muted)]">No decisions match.</td></tr>}
+                  {q.data.rows.length === 0 && <tr><td colSpan={10} className="text-xs text-[var(--text-muted)]">No decisions match.</td></tr>}
                   {q.data.rows.map((r) => (
                     <Fragment key={r.approval_id}>
                       <tr>
@@ -220,8 +229,11 @@ export function AiApproverDecisionsPage() {
                         </td>
                         <td className="whitespace-nowrap text-xs">{when(r.decided_ms)}</td>
                         <td className="font-mono text-xs">{r.token}</td>
+                        <td><Badge tone={r.kind === "review" ? "info" : "neutral"}>{r.kind === "review" ? "review" : "run"}</Badge></td>
                         <td className="text-xs">
-                          <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>
+                          {r.kind === "review"
+                            ? <a className="font-mono text-[var(--accent)] hover:underline" href={`#flows/${encodeURIComponent(r.item.replace(/^flow:/, "").split(" ")[0])}`}>{r.approval_id.slice(0, 11)}</a>
+                            : <a className="font-mono text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>{r.approval_id.slice(0, 8)}</a>}
                           <div>{r.item}</div>
                           <div className="text-[var(--text-muted)]">{r.requester}</div>
                         </td>
@@ -242,7 +254,7 @@ export function AiApproverDecisionsPage() {
                           <Button size="sm" variant="ghost" onClick={() => setFlagging({ id: r.approval_id, verdict: "wrong", note: "" })}>Flag</Button>
                         </td>
                       </tr>
-                      {open === r.approval_id && <tr><td colSpan={9} className="p-0"><Details r={r} /></td></tr>}
+                      {open === r.approval_id && <tr><td colSpan={10} className="p-0"><Details r={r} /></td></tr>}
                     </Fragment>
                   ))}
                 </tbody>

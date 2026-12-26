@@ -59,7 +59,7 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 ## Users, roles and tokens
 
 - **Users** sign in to the Web UI. **MCP tokens** are AI users. Both get **roles**, and roles hold permissions from a closed catalog.
-- Built-in roles include `admin`, `supervisor`, `operator`, `viewer`, and AI-oriented ones such as `ai-setup`, `ai-operator` and `ai-supervisor`. They are ordinary roles; the names only describe the usual holder. `ai-supervisor` is for the AI approver: `view` + `run.approve` up to `major`, so it decides run and schedule approvals only; deploy requests and flow reviews stay with people.
+- Built-in roles include `admin`, `supervisor`, `operator`, `viewer`, and AI-oriented ones such as `ai-setup`, `ai-operator` and `ai-supervisor`. They are ordinary roles; the names only describe the usual holder. `ai-supervisor` is for the AI approver: `view`, `flow.review` and `run.approve` up to `major`, so it decides run and schedule approvals and flow reviews; function deploys and function requests stay with people.
 - Each AI window or bot gets its own token so its actions are attributable.
 
 ## Requests in, results out

@@ -196,7 +196,7 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
 8. Daily tokens. Setup tokens are temporary. The admin adds the people who will run VIRCA (Users, or apply an
    invite_user proposal). Each person then makes their own AI token in Account -> My AI tokens (for example
    operator); its upper approver is that person. An admin can also issue shared tokens in MCP, such as an
-   ai-supervisor token that decides run approvals as an AI approver (deploys and flow reviews stay with people).
+   ai-supervisor token that decides run approvals and flow reviews as an AI approver (function deploys stay with people).
 9. AI for ActionBooks (optional). ai_ask / ai_struct need an LLM provider key (Anthropic, OpenAI or Gemini)
    set by the admin in VPILOT console -> AI settings.
 

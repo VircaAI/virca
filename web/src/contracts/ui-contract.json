@@ -17,7 +17,7 @@
         { "view": "hosts", "label": "Hosts", "permissions": ["view"] },
         { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"] },
         { "view": "ai-approver", "label": "AI approver", "permissions": ["settings.manage"] },
-        { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "request.decline"] }
+        { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "function_request.decline"] }
       ]
     },
     {
@@ -158,7 +158,7 @@
     "deploy.decide",
     "function.undeploy",
     "function.delete",
-    "request.decline",
+    "function_request.decline",
     "book.write",
     "book.delete",
     "page.write",

@@ -272,6 +272,12 @@ pub fn for_approval(s: &State, a: &crate::repo::Approval) -> Value {
 /// `GET /api/approvals/:id/breakdown` (and the MCP tool `get_approval_breakdown`).
 pub fn get(s: &State, p: &crate::api_ops::Principal, id: &str) -> crate::api::ApiResult<Value> {
     p.need("view")?;
+    // A flow review step (fr-...): the flow version under review.
+    if id.starts_with("fr-") {
+        let r = crate::flow_reviews::find(s, id)
+            .ok_or_else(|| crate::api::err(axum::http::StatusCode::NOT_FOUND, "no such review step"))?;
+        return Ok(crate::flow_reviews::breakdown(s, &r));
+    }
     let a = s
         .store
         .approval(id)?

@@ -26,6 +26,8 @@ pub struct DateRange {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppliesWhen {
+    /// `run` | `review` (a flow review). Empty: runs only, so an item must opt in to reviews.
+    pub request_kinds: Vec<String>,
     /// `mon`..`sun`, in the server's timezone.
     pub weekdays: Vec<String>,
     /// `HH:MM-HH:MM` (end exclusive); a range may cross midnight (`18:00-09:00`).
@@ -136,6 +138,9 @@ pub fn validate(p: &Policy) -> Result<(), String> {
                 return Err(at(format!("{f} {v} is not a severity")));
             }
         }
+        if let Some(k) = w.request_kinds.iter().find(|k| !matches!(k.as_str(), "run" | "review")) {
+            return Err(at(format!("request kind {k} must be run or review")));
+        }
         if let Some(k) = w.item_kinds.iter().find(|k| !matches!(k.as_str(), "book" | "flow")) {
             return Err(at(format!("item kind {k} must be book or flow")));
         }
@@ -176,6 +181,15 @@ fn strs(v: &Value) -> Vec<String> {
 /// `targets[]`, `breakdown`). Empty = the item applies.
 pub fn failed(w: &AppliesWhen, facts: &Value) -> Vec<String> {
     let mut out = vec![];
+    let rk = facts["request_kind"].as_str().unwrap_or("run");
+    let kinds_ok = if w.request_kinds.is_empty() { rk == "run" } else { w.request_kinds.iter().any(|k| k == rk) };
+    if !kinds_ok {
+        out.push(if w.request_kinds.is_empty() {
+            format!("a {rk} (items without request kinds apply to runs only)")
+        } else {
+            format!("a {rk}, not {}", w.request_kinds.join(", "))
+        });
+    }
     let local = facts["request_time"]["local"].as_str().unwrap_or("");
     let (date, time) = local.split_once(' ').unwrap_or((local, ""));
     if !w.weekdays.is_empty() {
@@ -295,6 +309,9 @@ pub fn render_for_ai(items: &[(usize, &Item)]) -> String {
 pub fn summary(w: &AppliesWhen) -> String {
     let mut p: Vec<String> = vec![];
     let list = |v: &Vec<String>| v.join(", ");
+    if w.request_kinds.iter().any(|k| k == "review") {
+        p.push(if w.request_kinds.len() > 1 { "runs and reviews".into() } else { "reviews".into() });
+    }
     if !w.weekdays.is_empty() {
         p.push(list(&w.weekdays));
     }
@@ -353,6 +370,7 @@ pub fn as_text(p: &Policy) -> String {
 
 /// The condition fields an item may use (the policy examples are checked against this).
 pub const CONDITION_FIELDS: &[&str] = &[
+    "request_kinds",
     "weekdays",
     "times",
     "dates",
@@ -426,6 +444,21 @@ mod tests {
         assert_eq!(failed(&both, &sat_night).len(), 1);
         assert_eq!(summary(&both), "sat · tags prod");
         assert_eq!(summary(&AppliesWhen::default()), "Always");
+        // Request kinds: no kinds = runs only; a review must be opted in.
+        let mut review = mon_noon.clone();
+        review["request_kind"] = json!("review");
+        assert!(failed(&AppliesWhen::default(), &mon_noon).is_empty());
+        assert_eq!(
+            failed(&AppliesWhen::default(), &review),
+            vec!["a review (items without request kinds apply to runs only)"]
+        );
+        assert!(failed(&when(json!({"request_kinds": ["review"]})), &review).is_empty());
+        assert!(!failed(&when(json!({"request_kinds": ["review"]})), &mon_noon).is_empty());
+        assert!(failed(&when(json!({"request_kinds": ["run", "review"]})), &review).is_empty());
+        assert_eq!(
+            summary(&when(json!({"request_kinds": ["review"], "max_function_severity": "minor"}))),
+            "reviews · functions up to minor"
+        );
     }
 
     #[test]

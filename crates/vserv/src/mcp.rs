@@ -115,7 +115,11 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("request_function", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
     rw("add_need", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
     rw("claim_function_request", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
-    rw("decline_function_request", PermRule::Any(&["request.decline", "function.write"]), ToolCategory::ActionAuthor),
+    rw(
+        "decline_function_request",
+        PermRule::Any(&["function_request.decline", "function.write"]),
+        ToolCategory::ActionAuthor,
+    ),
     rw("request_deploy", PermRule::Need("deploy.request"), ToolCategory::ActionAuthor),
     ro("get_request", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_my_requests", PermRule::Need("view"), ToolCategory::FleetRead),
@@ -1578,12 +1582,14 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: run approvals within its ceiling only; deploy requests and flow reviews stay with people.
+        // ai-supervisor: run approvals and flow reviews within its ceiling; deploys and function requests stay with people.
         let ai_sup = names_for("ai-supervisor");
-        assert!(ai_sup.contains("approve_run") && ai_sup.contains("reject_run"), "{ai_sup:?}");
+        assert!(
+            ai_sup.contains("approve_run") && ai_sup.contains("reject_run") && ai_sup.contains("review_actionflow"),
+            "{ai_sup:?}"
+        );
         for no in [
             "decide_deploy_request",
-            "review_actionflow",
             "decline_function_request",
             "inspect_host",
             "mark_trust",
@@ -1655,7 +1661,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (47, 72, 63, 83, 47, 85, 115)
+            (47, 72, 63, 83, 48, 85, 115)
         );
     }
 

@@ -532,6 +532,9 @@ pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str
     let saved = content::save_script(s, kind, name, content, &who).map_err(bad)?;
     if saved.version != before {
         crate::notify::book_saved(s, kind, name, saved.version, &who);
+        if kind == "flow" {
+            crate::flow_reviews::open(s, name);
+        }
     }
     Ok(json!({ "name": name, "version": saved.version, "check": saved.check }))
 }

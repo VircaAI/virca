@@ -111,6 +111,25 @@ function Conditions({ w, onChange, suggest, idp }: { w: AppliesWhen; onChange: (
   return (
     <div className="grid gap-3 md:grid-cols-2" data-testid="item-conditions">
       <div className="space-y-1 md:col-span-2">
+        <span className="text-xs font-medium">Applies to</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {(["run", "review"] as const).map((k) => {
+            const kinds = w.request_kinds?.length ? w.request_kinds : ["run"];
+            const on = kinds.includes(k);
+            return (
+              <Button key={k} size="sm" variant={on ? "primary" : "secondary"} aria-pressed={on}
+                onClick={() => {
+                  const next = on ? kinds.filter((x) => x !== k) : [...kinds, k];
+                  set({ request_kinds: next.length === 1 && next[0] === "run" ? [] : next });
+                }}>
+                {k === "run" ? "Run approvals" : "Flow reviews"}
+              </Button>
+            );
+          })}
+          <span className="text-[var(--text-muted)]">(runs only unless Flow reviews is on)</span>
+        </div>
+      </div>
+      <div className="space-y-1 md:col-span-2">
         <span className="text-xs font-medium">Weekdays</span>
         <div className="flex flex-wrap items-center gap-1">
           {WEEKDAYS.map((x) => (

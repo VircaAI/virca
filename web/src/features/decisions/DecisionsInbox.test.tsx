@@ -23,7 +23,7 @@ const ADMIN_ME: MeResponse = {
     "run.approve",
     "deploy.decide",
     "function.write",
-    "request.decline",
+    "function_request.decline",
     "approval.trust",
     "settings.manage",
     "users.manage",
