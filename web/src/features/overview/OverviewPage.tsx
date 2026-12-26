@@ -15,6 +15,7 @@ import { ago } from "../../lib/format";
 import { isRouteAllowed, navigate, parseHash } from "../../router/hashRouter";
 import type { RoutePageProps } from "../../router/routes";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
+import { AiApproverLink, useAiApprover } from "../../components/ai/AiApproverLink";
 
 function formatCpuPct(cpuSec: number, cores: number): string {
   if (!cores) return "—";
@@ -46,6 +47,8 @@ export function OverviewPage({ me }: RoutePageProps) {
     queryFn: () => api.get<OverviewResponse>("/api/overview"),
     enabled: canView,
   });
+  // Only asked while AI is off (the banner mentions a paused AI approver).
+  const aiApprover = useAiApprover(query.data?.ai_enabled === false);
 
   const hostsQuery = useQuery({
     ...hostsQueryOptions,
@@ -97,7 +100,7 @@ export function OverviewPage({ me }: RoutePageProps) {
   const canInspect = canOpenHosts && me.permissions.includes("host.inspect");
   const canOpenRuns = allowed("#runs");
   const waitingTotal =
-    d.waiting.approvals_for_me + d.waiting.deploy_requests_for_me + d.waiting.open_function_requests;
+    d.waiting.approvals_for_me + (d.waiting.flow_reviews_for_me ?? 0) + d.waiting.deploy_requests_for_me + d.waiting.open_function_requests;
   const runs24hTotal = Object.values(d.runs_24h || {}).reduce((acc, n) => acc + n, 0) + (d.flow_runs_24h || 0);
   const runs24hFailed = d.runs_24h?.failed || 0;
 
@@ -147,6 +150,12 @@ export function OverviewPage({ me }: RoutePageProps) {
           <strong>AI (LLM) is turned off in VIRCA.</strong> Ask requests, AI schedules, incident AI actions, AI chat and ai_ask in
           ActionBooks and ActionFlows are refused until an admin turns it on (MCP clients with a token keep working)
           {me.permissions.includes("vpilot.manage") ? <> in <a className="font-medium underline" href="#settings/vpilots">Settings → VPILOT instances</a></> : ""}.
+          {(aiApprover?.tokens.filter((t) => t.enabled).length ?? 0) > 0 && (
+            <span data-testid="overview-ai-approver-paused">
+              {" "}{aiApprover!.tokens.filter((t) => t.enabled).length} AI approver(s) paused: their steps pass to the next approver (
+              <AiApproverLink className="font-medium underline">AI approver settings</AiApproverLink>).
+            </span>
+          )}
         </div>
       )}
       {/* Typographic 4-KPI Strip (Prototype A + DS1-DS5) */}
@@ -162,7 +171,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               {waitingTotal}
             </div>
             <div className="mt-2 text-xs text-[var(--ink-3)]">
-              {d.waiting.approvals_for_me} approvals · {d.waiting.deploy_requests_for_me} deploys ·{" "}
+              {d.waiting.approvals_for_me} approvals · {d.waiting.flow_reviews_for_me ?? 0} flow reviews · {d.waiting.deploy_requests_for_me} deploys ·{" "}
               {d.waiting.open_function_requests} requests
             </div>
           </CardBody>

@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Eye, History, Play, RotateCcw, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
+import { DiffView } from "../../../components/common/DiffView";
 import { api } from "../../../api/client";
 import type { MeResponse } from "../../../api/types";
 import {
@@ -49,13 +50,118 @@ export function flowActionYaml(name: string, runAs: string): string {
   return `    - flow: {${parts.join(", ")}}`;
 }
 
+/** Names of the rules in the YAML, in order (`- name: x` at column 0). */
+export function ruleNames(yaml: string): string[] {
+  return yaml
+    .split("\n")
+    .map((l) => /^- name:\s*(.+?)\s*$/.exec(l)?.[1]?.replace(/^["']|["']$/g, ""))
+    .filter((n): n is string => Boolean(n));
+}
+
+/** Where the next action of the `do:` at `doAt` goes and its indentation; null when `do` is not a list. */
+function doListEnd(lines: string[], doAt: number, end: number): { index: number; indent: number } | null {
+  let indent: number | null = null;
+  let index = doAt + 1;
+  for (let i = doAt + 1; i < end; i++) {
+    const text = lines[i].trimStart();
+    const col = lines[i].length - text.length;
+    // A comment counts only inside an action (it may be a line of a guide written as a block).
+    if (!text || (text.startsWith("#") && (indent === null || col <= indent))) continue;
+    const item = /^-(\s|$)/.test(text);
+    if (indent === null) {
+      if (!item && col > 2) return null;
+      if (!item || col < 2) break;
+      indent = col;
+    } else if (col < indent || (col === indent && !item)) {
+      break;
+    }
+    index = i + 1;
+  }
+  return { index, indent: indent ?? 4 };
+}
+
+/**
+ * Inserts one action line (`    - ai: {...}`) as valid YAML: under the `do:` list of rule `target`,
+ * or, for "" (or a rule whose `do` is not a block list), as a new rule `when: {}` at the end.
+ * The line goes after the last action, before any key that follows `do:` (such as `continue: true`).
+ */
+export function insertAction(yaml: string, target: string, line: string): string {
+  const lines = yaml.replace(/\s*$/, "").split("\n");
+  const start = target ? lines.findIndex((l) => /^- name:\s*(.+?)\s*$/.exec(l)?.[1]?.replace(/^["']|["']$/g, "") === target) : -1;
+  if (start >= 0) {
+    let end = lines.findIndex((l, i) => i > start && /^-\s/.test(l));
+    if (end < 0) end = lines.length;
+    const doAt = lines.findIndex((l, i) => i > start && i < end && /^ {2}do:\s*$/.test(l));
+    if (doAt >= 0) {
+      const at = doListEnd(lines, doAt, end);
+      if (at) {
+        lines.splice(at.index, 0, " ".repeat(at.indent) + line.trimStart());
+        return `${lines.join("\n")}\n`;
+      }
+    }
+  }
+  const taken = new Set(ruleNames(yaml));
+  let n = 1;
+  while (taken.has(`rule-${n}`)) n++;
+  const rule = [`- name: rule-${n}`, "  when: {}", "  do:", line];
+  const base = lines.join("\n").trim();
+  return `${base ? `${base}\n` : ""}${rule.join("\n")}\n`;
+}
+
 /** Builds an AI or flow action; both act as a Run-as token, the same choice as an AI schedule. */
-function ActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: string) => void }) {
+/** POST /api/incident-rules/validate: the save parser's verdict and the rules in the fixed format. */
+export interface RulesCheck {
+  ok: boolean;
+  errors: { line: number; msg: string }[];
+  warnings: { line: number; msg: string }[];
+  fixed_yaml?: string;
+  /** What the fix changed: the line in the text before and a short reason. */
+  fixes: { line: number; msg: string }[];
+}
+
+type Checked = RulesCheck & { before: string };
+
+/** What Validate changed (with Undo and the diff), then errors and warnings by line. */
+function RulesCheckView({ check, canEdit, onUndo }: { check: Checked; canEdit: boolean; onUndo: () => void }) {
+  const list = (items: { line: number; msg: string }[], tone: string, label: string) =>
+    items.length > 0 && (
+      <ul className={`m-0 list-none space-y-0.5 p-0 text-xs ${tone}`} aria-label={label}>
+        {items.map((e, i) => (
+          <li key={i}>
+            {e.line > 0 && <span className="font-mono">line {e.line}: </span>}
+            {e.msg}
+          </li>
+        ))}
+      </ul>
+    );
+  return (
+    <div className="space-y-2" data-testid="rules-check">
+      {check.fixed_yaml && (
+        <div className="space-y-2 rounded-lg border border-[var(--line-subtle)] bg-[var(--bg-subtle)] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">Validate fixed the format (not saved yet):</div>
+            {canEdit && <Button size="sm" variant="secondary" onClick={onUndo}>Undo</Button>}
+          </div>
+          {list(check.fixes, "text-[var(--text-secondary)]", "Changes")}
+          <details className="text-xs">
+            <summary className="cursor-pointer text-[var(--text-muted)]">Show the difference</summary>
+            <div className="mt-2"><DiffView oldText={check.before} newText={check.fixed_yaml} title="Before → after" /></div>
+          </details>
+        </div>
+      )}
+      {list(check.errors, "text-[var(--major-ink)]", "Errors")}
+      {list(check.warnings, "text-[var(--warn-ink)]", "Warnings")}
+    </div>
+  );
+}
+
+function ActionBuilder({ me, rules, onInsert }: { me: MeResponse; rules: string[]; onInsert: (line: string, target: string) => void }) {
   const { tokens, canManageTokens } = useRunAsTokens(me);
   const [kind, setKind] = useState<"ai" | "flow">("ai");
   const [guide, setGuide] = useState("");
   const [flow, setFlow] = useState("");
   const [runAs, setRunAs] = useState("");
+  const [target, setTarget] = useState("");
   useEffect(() => {
     if (!runAs && tokens.length > 0) setRunAs(tokens[0].name);
   }, [runAs, tokens]);
@@ -95,7 +201,12 @@ function ActionBuilder({ me, onInsert }: { me: MeResponse; onInsert: (line: stri
         <RunAsField id="ai-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="rule action" />
         <div className="md:col-span-3 flex flex-wrap items-center gap-2">
           <code className="font-mono text-xs [overflow-wrap:anywhere]" data-testid="ai-action-yaml">{line}</code>
-          <Button size="sm" onClick={() => onInsert(line)}>Add to the end of the rules</Button>
+          <Label htmlFor="act-target" className="sr-only">Add to</Label>
+          <Select id="act-target" aria-label="Add to" value={target} onChange={(e) => setTarget(e.target.value)} className="w-56">
+            <option value="">a new rule (when: {"{}"})</option>
+            {rules.map((n) => <option key={n} value={n}>rule {n}</option>)}
+          </Select>
+          <Button size="sm" onClick={() => onInsert(line, target)}>Add</Button>
         </div>
       </CardBody>
     </Card>
@@ -234,6 +345,7 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
   const [preview, setPreview] = useState<IncidentPreviewResponse | null>(null);
+  const [check, setCheck] = useState<Checked | null>(null);
 
   const [revertTarget, setRevertTarget] = useState<IncidentRulesHistoryEntry | null>(null);
   const [revertBusy, setRevertBusy] = useState(false);
@@ -283,14 +395,23 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
     }
   }
 
-  async function handleValidate() {
+  async function handleValidate(text = yaml) {
     setValidateBusy(true);
     setRulesErr(null);
     setValidationOk(null);
     setDiagnostics([]);
+    setCheck(null);
     try {
-      await api.post("/api/incident-rules/validate", { yaml });
-      setValidationOk("Valid.");
+      const res = await api.post<RulesCheck>("/api/incident-rules/validate", { yaml: text });
+      // Validate fixes the format at once: the editor gets the fixed text (Undo brings the old back).
+      if (res.fixed_yaml && canEdit) setYaml(res.fixed_yaml);
+      setCheck({ ...res, before: text });
+      if (res.errors.length === 0) setValidationOk(res.warnings.length ? "Valid, with warnings." : "Valid.");
+      // Errors and warnings refer to the fixed text when there is one, which is now the editor's.
+      setDiagnostics([
+        ...res.errors.map((e) => ({ line: Math.max(1, e.line), col: 1, severity: "error" as const, message: e.msg })),
+        ...res.warnings.map((w) => ({ line: Math.max(1, w.line), col: 1, severity: "warning" as const, message: w.msg })),
+      ]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Validation failed";
       setRulesErr(msg);
@@ -437,7 +558,17 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
       </Card>
 
       <AiApprovals me={me} />
-      {canEdit && <ActionBuilder me={me} onInsert={(line) => setYaml((y) => `${y.replace(/\s*$/, "")}\n${line}\n`)} />}
+      {canEdit && (
+        <ActionBuilder
+          me={me}
+          rules={ruleNames(yaml)}
+          onInsert={(line, target) => {
+            const next = insertAction(yaml, target, line);
+            setYaml(next);
+            void handleValidate(next);
+          }}
+        />
+      )}
 
       <Card>
         <CardHeader>
@@ -464,8 +595,11 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
             }
             value={yaml}
             onChange={(val) => {
+              // The editor echoes text the page set itself (the fixed format); only a person's edit clears the check.
+              if (val === yaml) return;
               setYaml(val);
               setValidationOk(null);
+              setCheck(null);
             }}
             language="yaml"
             readOnly={!canEdit}
@@ -498,6 +632,12 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
             </div>
           )}
           <FieldError message={rulesErr} />
+          {check && <RulesCheckView check={check} canEdit={canEdit} onUndo={() => {
+            setYaml(check.before);
+            setCheck(null);
+            setDiagnostics([]);
+            setValidationOk(null);
+          }} />}
 
           {preview && (
             <div

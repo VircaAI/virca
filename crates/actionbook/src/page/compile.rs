@@ -76,7 +76,8 @@ fn fail(line: u32, col: usize, msg: impl Into<String>) -> PageIssue {
     PageIssue::new(line, if line == 0 { 0 } else { col as u32 + 1 }, msg)
 }
 
-/// Compiles a template. `file_name` goes into `@generated_from` (default `<name>.page`).
+/// Compiles a template. `file_name` (`<name>.page`) names the page (there is no `@name` header) and
+/// goes into `@generated_from`.
 pub fn compile(src: &str, file_name: Option<&str>) -> Result<CompiledPage, PageIssue> {
     if src.len() > MAX_SOURCE_BYTES {
         return Err(PageIssue::new(0, 0, "template is larger than 4 MB"));
@@ -244,7 +245,9 @@ pub fn compile(src: &str, file_name: Option<&str>) -> Result<CompiledPage, PageI
         // An unclosed fence runs to the end, so any {% %} after it silently stays text.
         warnings.push(PageIssue::new(fence_line, 0, "code fence ``` is not closed; {% %} after it is printed as text"));
     }
-    let meta = read_meta(&header, &header_lines, header_open, &mut warnings)?;
+    let mut meta = read_meta(&header, &header_lines, header_open, &mut warnings)?;
+    // The page's name: the one it is saved under, from the caller (`<name>.page`).
+    meta.name = file_name.map(|f| f.trim_end_matches(".page").to_string()).unwrap_or_default();
 
     let mut p = Printer::default();
     if seen_header {
@@ -257,14 +260,15 @@ pub fn compile(src: &str, file_name: Option<&str>) -> Result<CompiledPage, PageI
         p.raw("/**".into(), header_open);
         for (idx, (k, v)) in header.iter().enumerate() {
             match k.as_deref() {
-                Some("@title") => continue,
+                Some("@title") | Some("@name") => continue,
                 None => p.raw(format!(" * {v}"), header_lines[idx]),
                 Some(k) => p.raw(format!(" * {} = {}", pad(k, w), v), header_lines[idx]),
             }
         }
         let from = match file_name {
             Some(f) if !f.is_empty() => f.to_string(),
-            _ => format!("{}.page", meta.name),
+            _ if !meta.name.is_empty() => format!("{}.page", meta.name),
+            _ => "template.page".to_string(),
         };
         p.raw(format!(" * {} = {}", pad("@generated_from", w), from), 0);
         p.raw(" */".into(), header_close);
@@ -306,18 +310,12 @@ fn read_meta(
         params: Vec::new(),
         tags: Vec::new(),
     };
-    let mut named = false;
     for (idx, (key, val)) in header.iter().enumerate() {
         let at = lines[idx];
         let Some(key) = key else { continue };
         match key.as_str() {
-            "@name" => {
-                if !super::valid_name(val) {
-                    return Err(PageIssue::new(at, 0, "@name must be 1-64 of a-z, 0-9, _ and not new or run"));
-                }
-                meta.name = val.clone();
-                named = true;
-            }
+            // The name is the one the page is saved under (from `file_name`), not a header tag.
+            "@name" => warnings.push(PageIssue::new(at, 0, "@name is not used: the name is set when saving")),
             "@title" => meta.title = Some(val.clone()),
             "@description" => meta.description = val.clone(),
             "@timeout" => {
@@ -343,10 +341,7 @@ fn read_meta(
             other => warnings.push(PageIssue::new(at, 0, format!("unknown header key {other}"))),
         }
     }
-    if !named {
-        let msg = if open == 0 { "missing {%@ @name = … %} header" } else { "header needs @name" };
-        return Err(PageIssue::new(open, 0, msg));
-    }
+    let _ = open;
     Ok(meta)
 }
 
@@ -684,7 +679,7 @@ pub(crate) fn str_lit(s: &str) -> String {
 mod tests {
     use super::*;
 
-    const HEAD: &str = "{%@\n  @name  = disk_review\n  @title = Disk \"Review\"\n  @param = oid: host, required, \"Target host\"\n  @param = warn: number = 80, min 50, max 99\n%}\n";
+    const HEAD: &str = "{%@\n  @description = Disk use per mount\n  @title = Disk \"Review\"\n  @param = oid: host, required, \"Target host\"\n  @param = warn: number = 80, min 50, max 99\n%}\n";
 
     fn act(src: &str) -> String {
         compile(src, None).unwrap().act
@@ -697,7 +692,7 @@ mod tests {
         assert_eq!(p.meta.action_title(), "Disk \"Review\"");
         assert_eq!(p.meta.params.len(), 2);
         assert!(
-            p.act.starts_with("/**\n * @name           = disk_review\n * @param          = oid: host"),
+            p.act.starts_with("/**\n * @description    = Disk use per mount\n * @param          = oid: host"),
             "{}",
             p.act
         );
@@ -707,17 +702,22 @@ mod tests {
             p.act
         );
         assert!(!p.act.contains("@title"));
+        // No @name: the page is named by what it is saved as; a leftover one only warns.
         let script = crate::parse(&p.act).unwrap();
-        assert_eq!(script.header().tag("name"), Some("disk_review"));
+        assert_eq!(script.header().tag("name"), None);
+        let w = compile("{%@\n @name = old\n @title = T\n%}\nhi\n", Some("new_name.page")).unwrap();
+        assert_eq!(w.meta.name, "new_name");
+        assert_eq!(w.warnings[0].message, "@name is not used: the name is set when saving");
+        assert!(!w.act.contains("@name"));
     }
 
     #[test]
     fn tags_are_read_from_the_header() {
-        let p = compile("{%@\n  @name = t\n  @tags = Host, ai\n  @tags = ai, cpu\n%}\n# hi\n", None).unwrap();
+        let p = compile("{%@\n  @tags = Host, ai\n  @tags = ai, cpu\n%}\n# hi\n", None).unwrap();
         assert_eq!(p.meta.tags, vec!["host", "ai", "cpu"]);
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
         assert!(compile(&format!("{HEAD}# hi\n"), None).unwrap().meta.tags.is_empty());
-        let e = compile("{%@\n  @name = t\n  @tags = no spaces\n%}\n", None).unwrap_err();
+        let e = compile("{%@\n  @tags = no spaces\n%}\n", None).unwrap_err();
         assert!(e.message.contains("@tags"), "{}", e.message);
     }
 
@@ -780,10 +780,9 @@ mod tests {
         assert_eq!((e.line, e.col), (9, 3));
         let e = compile(&format!("# t\n{HEAD}"), None).unwrap_err();
         assert!(e.message.contains("must come first"));
-        let e = compile("{%@\n @title = x\n%}\n", None).unwrap_err();
-        assert!(e.message.contains("@name"));
-        let e = compile("{%@\n @name = a\n @param = w: number = 5, min 10\n%}\n", None).unwrap_err();
-        assert_eq!(e.line, 3);
+        assert!(compile("{%@\n @title = x\n%}\n", None).is_ok(), "no @name needed");
+        let e = compile("{%@\n @param = w: number = 5, min 10\n%}\n", None).unwrap_err();
+        assert_eq!(e.line, 2);
     }
 
     #[test]

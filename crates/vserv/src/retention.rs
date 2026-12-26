@@ -26,6 +26,8 @@ const EVERY_MS: u64 = DAY_MS as u64;
 
 pub const RUN_KEEP_KEY: &str = "run.keep.days";
 pub const AUDIT_KEEP_KEY: &str = "audit.keep.days";
+/// Days a revoked MCP token row is kept; unset = the audit keep days (read at sweep time).
+pub const TOKEN_KEEP_KEY: &str = "token.revoked.keep.days";
 const LAST_SWEEP_KEY: &str = "retention.last_sweep";
 const RUN_KEEP_DEFAULT: i64 = 90;
 const AUDIT_KEEP_DEFAULT: i64 = 365;
@@ -43,6 +45,66 @@ pub fn run_keep_days(s: &State) -> i64 {
 /// Days audit_log rows are kept (0 = keep all).
 pub fn audit_keep_days(s: &State) -> i64 {
     keep_days(s, AUDIT_KEEP_KEY, AUDIT_KEEP_DEFAULT)
+}
+
+/// Days revoked MCP tokens are kept (0 = keep all); unset follows `audit.keep.days`.
+pub fn token_keep_days(s: &State) -> i64 {
+    s.store
+        .setting(TOKEN_KEEP_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or_else(|| audit_keep_days(s))
+}
+
+/// Whether `token.revoked.keep.days` is set (else it follows the audit keep days).
+pub fn token_keep_set(s: &State) -> bool {
+    s.store.setting(TOKEN_KEEP_KEY).ok().flatten().is_some_and(|v| v.parse::<i64>().is_ok())
+}
+
+/// Sets `token.revoked.keep.days`, or with None follows the audit keep days again (audited).
+pub fn set_token_keep_days(s: &State, p: &Principal, d: Option<i64>) -> ApiResult<Value> {
+    p.need("settings.manage")?;
+    if let Some(d) = d {
+        check_keep_days(d)?;
+    }
+    s.store.set_setting(
+        TOKEN_KEEP_KEY,
+        &d.map(|d| d.to_string()).unwrap_or_default(),
+        &p.who(),
+        virca_proto::now_ms(),
+    )?;
+    Ok(json!(d))
+}
+
+/// Deletes revoked MCP tokens revoked more than `token.revoked.keep.days` ago, skipping (and
+/// logging) the ones something still refers to. Each deletion is audited `mcp.token.purge`.
+pub fn purge_revoked_tokens(s: &State, now: i64) -> (usize, Vec<String>) {
+    let days = token_keep_days(s);
+    if days <= 0 {
+        return (0, vec![]);
+    }
+    let cut = now - days * DAY_MS;
+    let (mut n, mut skipped) = (0, vec![]);
+    for t in s
+        .store
+        .mcp_tokens()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| t.is_revoked() && t.revoked_ms > 0 && t.revoked_ms < cut)
+    {
+        let refs = crate::mcp::token_refs(s, &t.name);
+        if !refs.is_empty() {
+            tracing::info!(target: "retention", token = %t.name, refs = %refs.join("; "), "revoked token kept: still referred to");
+            skipped.push(t.name);
+            continue;
+        }
+        if s.store.delete_revoked_mcp_token(t.id).unwrap_or(false) {
+            s.store.audit("system", "mcp.token.purge", &t.name, &format!("revoked more than {days} days ago"), now);
+            n += 1;
+        }
+    }
+    (n, skipped)
 }
 
 pub fn check_keep_days(d: i64) -> ApiResult<()> {
@@ -79,11 +141,14 @@ pub struct Swept {
     pub audit: usize,
     pub files: usize,
     pub bytes: u64,
+    /// Revoked MCP tokens deleted, and the names kept because something still refers to them.
+    pub tokens: usize,
+    pub tokens_kept: Vec<String>,
 }
 
 impl Swept {
     fn any(&self) -> bool {
-        self.book_runs + self.flow_runs + self.page_runs + self.approvals + self.audit > 0
+        self.book_runs + self.flow_runs + self.page_runs + self.approvals + self.audit + self.tokens > 0
     }
 }
 
@@ -175,6 +240,9 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             &mut out.bytes,
         );
     }
+    let (tokens, kept) = purge_revoked_tokens(s, now);
+    out.tokens = tokens;
+    out.tokens_kept = kept;
     let audit_days = audit_keep_days(s);
     let audit_cut = now - audit_days * DAY_MS;
     let audit_due = audit_days > 0 && {
@@ -232,6 +300,7 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
         "ms": now, "run_keep_days": run_days, "audit_keep_days": audit_days,
         "book_runs": out.book_runs, "flow_runs": out.flow_runs, "page_runs": out.page_runs,
         "approvals": out.approvals, "audit": out.audit, "files": out.files, "bytes": out.bytes,
+        "tokens": out.tokens, "tokens_kept": out.tokens_kept,
     });
     let _ = s.store.set_setting(LAST_SWEEP_KEY, &last.to_string(), "system", now);
     out
@@ -508,5 +577,66 @@ mod tests {
             (Some(now), Some(10), Some(1))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn revoked_tokens_are_purged_after_the_keep_days_unless_something_refers_to_them() {
+        let s = State::for_test();
+        let now = virca_proto::now_ms();
+        for n in ["old_free", "old_chained", "new_rev", "active"] {
+            s.store.add_mcp_token(n, &format!("h-{n}"), "operator", "boss", 1).unwrap();
+        }
+        let id = |n: &str| s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == n).unwrap().id;
+        for n in ["old_free", "old_chained", "new_rev"] {
+            s.store.revoke_mcp_token(id(n)).unwrap();
+        }
+        // Revoked 400 days ago (the default follows audit.keep.days = 365) except new_rev.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE mcp_token SET revoked_ms=?1 WHERE name IN ('old_free','old_chained')",
+                [now - 400 * DAY_MS],
+            )
+            .unwrap();
+        s.store.set_approvers("mcp:old_chained", &["boss".to_string()], "boss", 1).unwrap();
+        assert_eq!(token_keep_days(&s), 365, "unset follows the audit keep days");
+        let (n, kept) = purge_revoked_tokens(&s, now);
+        assert_eq!((n, kept), (1, vec!["old_chained".to_string()]));
+        let names: Vec<String> = s.store.mcp_tokens().unwrap().into_iter().map(|t| t.name).collect();
+        assert!(
+            !names.contains(&"old_free".into())
+                && names.contains(&"old_chained".into())
+                && names.contains(&"new_rev".into())
+        );
+        assert!(s
+            .store
+            .audit_recent(10)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == "mcp.token.purge" && e.target == "old_free" && e.actor == "system"));
+        // 0 keeps all.
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        set_token_keep_days(&s, &admin, Some(0)).unwrap();
+        s.store.set_approvers("mcp:old_chained", &[], "boss", 1).unwrap();
+        assert_eq!(purge_revoked_tokens(&s, now).0, 0);
+        // A manual delete: refused for an active or a referenced token, audited when done.
+        let p = s.store.perms_of("admin");
+        assert_eq!(crate::mcp::delete_token(&s, "boss", &p, id("active")).unwrap_err().0, StatusCode::CONFLICT);
+        s.store.set_approvers("kim", &["mcp:new_rev".to_string()], "boss", 1).unwrap();
+        let e = crate::mcp::delete_token(&s, "boss", &p, id("new_rev")).unwrap_err();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("upper approver of kim"), "{}", e.1);
+        assert!(crate::mcp::delete_token(&s, "boss", &s.store.perms_of("viewer"), id("old_chained")).is_err());
+        crate::mcp::delete_token(&s, "boss", &p, id("old_chained")).unwrap();
+        assert!(s
+            .store
+            .audit_recent(10)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == "mcp.token.delete" && e.target == "old_chained"));
+        // None follows the audit keep days again.
+        set_token_keep_days(&s, &admin, None).unwrap();
+        assert_eq!(token_keep_days(&s), 365);
     }
 }

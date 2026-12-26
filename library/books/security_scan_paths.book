@@ -1,5 +1,4 @@
 /**
- * @name        = security_scan_paths
  * @description = Vulnerabilities in the application packages under the paths you name (JARs, node_modules,
  *   Python and Go binaries): warning, because it walks those directories. Each path must be local, not
  *   the whole disk, and at most max_size_mb (security_preflight shows the sizes); larger ones need

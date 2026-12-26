@@ -56,6 +56,12 @@ pub fn call_for(
         }
     };
     let profile = pick("profile")?;
+    // A caller may name its own route (VSERV's AI approver uses "approval"); otherwise book_ai.
+    let task = match pick("task")? {
+        Some(t) if crate::ai::profiles::KNOWN_TASKS.contains(&t.as_str()) => t,
+        Some(t) => return Err(format!("opts.task: unknown route {t}")),
+        None => "book_ai".to_string(),
+    };
     let tier = pick("tier")?;
     if let Some(t) = tier.as_deref().filter(|t| !matches!(*t, "fast" | "strong")) {
         return Err(format!("opts.tier must be \"fast\" or \"strong\", got \"{t}\""));
@@ -70,7 +76,7 @@ pub fn call_for(
         consumer: consumer.to_string(),
         ref_id: ref_id.to_string(),
         requester: requester.to_string(),
-        task: Some("book_ai".into()),
+        task: Some(task),
         profile,
         tier,
     };

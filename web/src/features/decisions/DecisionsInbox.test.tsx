@@ -9,7 +9,7 @@ import { ToastProvider } from "../../components/ui/Toast";
 import { BUTTON_LABELS } from "../../contracts";
 import { parseHash } from "../../router/hashRouter";
 import { ApprovalDetailPane, type ApprovalDetailResponse, type ApprovalRecord } from "./ApprovalDetailPane";
-import { DecisionsInboxPage, filterDecisionItems, normalizeDecisionItems } from "./DecisionsInboxPage";
+import { DecisionsInboxPage, filterDecisionItems, normalizeDecisionItems, resolveDecisionDeepLink } from "./DecisionsInboxPage";
 import { DeployDetailPane, type DeployRequestDetail, type DeployRequestSummary } from "./DeployDetailPane";
 import type { FunctionRequestSummary } from "./FunctionRequestPane";
 import { ProposalDetailPane, type ProposalRecord } from "./ProposalDetailPane";
@@ -23,7 +23,7 @@ const ADMIN_ME: MeResponse = {
     "run.approve",
     "deploy.decide",
     "function.write",
-    "request.decline",
+    "function_request.decline",
     "approval.trust",
     "settings.manage",
     "users.manage",
@@ -235,35 +235,26 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     });
     expect(screen.getByTestId("decision-item-deploy:dep-1")).toHaveAttribute("aria-current", "true");
 
-    // Verify all 4 normalized queues appear in All
-    expect(screen.getByTestId("decision-item-approval:apr-1")).toBeInTheDocument();
+    // Requests shows deploys and function requests only.
+    expect(screen.getByRole("heading", { name: "Requests" })).toBeInTheDocument();
     expect(screen.getByTestId("decision-item-function_request:fr-1")).toBeInTheDocument();
-    expect(screen.getByTestId("decision-item-proposal:7")).toBeInTheDocument();
+    expect(screen.queryByTestId("decision-item-approval:apr-1")).toBeNull();
+    expect(screen.queryByTestId("filter-tab-approval")).toBeNull();
+    expect(screen.getByTestId("filter-tab-function_request")).toBeInTheDocument();
 
-    // Filter switching
-    fireEvent.click(screen.getByTestId("filter-tab-proposal"));
-    await waitFor(() => {
-      expect(screen.getByTestId("proposal-detail-pane")).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("decision-item-approval:apr-1")).not.toBeInTheDocument();
-
-    // Switch back to All and navigate with j/k keys
+    // Filter switching, then j/k navigation in All.
+    fireEvent.click(screen.getByTestId("filter-tab-function_request"));
+    await waitFor(() => expect(screen.queryByTestId("decision-item-deploy:dep-1")).not.toBeInTheDocument());
     fireEvent.click(screen.getByTestId("filter-tab-all"));
-    await waitFor(() => {
-      expect(screen.getByTestId("decision-item-approval:apr-1")).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByTestId("decision-item-approval:apr-1"));
-    expect(screen.getByTestId("decision-item-approval:apr-1")).toHaveAttribute("aria-current", "true");
-
+    await waitFor(() => expect(screen.getByTestId("decision-item-deploy:dep-1")).toBeInTheDocument());
+    const order = () => Array.from(document.querySelectorAll("[data-testid^='decision-item-']")).map((e) => e.getAttribute("data-testid")!);
+    const [first, second] = order();
+    fireEvent.click(screen.getByTestId(first));
+    expect(screen.getByTestId(first)).toHaveAttribute("aria-current", "true");
     fireEvent.keyDown(window, { key: "j" });
-    await waitFor(() => {
-      expect(screen.getByTestId("decision-item-deploy:dep-1")).toHaveAttribute("aria-current", "true");
-    });
-
+    await waitFor(() => expect(screen.getByTestId(second)).toHaveAttribute("aria-current", "true"));
     fireEvent.keyDown(window, { key: "k" });
-    await waitFor(() => {
-      expect(screen.getByTestId("decision-item-approval:apr-1")).toHaveAttribute("aria-current", "true");
-    });
+    await waitFor(() => expect(screen.getByTestId(first)).toHaveAttribute("aria-current", "true"));
 
     unmount();
 
@@ -273,6 +264,28 @@ describe("DecisionsInboxPage & Detail Panes", () => {
       expect(screen.getByTestId("approval-detail-pane")).toBeInTheDocument();
     });
     expect(screen.getByTestId("decision-item-approval:apr-1")).toHaveAttribute("aria-current", "true");
+    // Approvals shows runs and proposals, not deploys or function requests.
+    expect(screen.getByRole("heading", { name: "Approvals" })).toBeInTheDocument();
+    expect(screen.getByTestId("decision-item-proposal:7")).toBeInTheDocument();
+    expect(screen.queryByTestId("decision-item-deploy:dep-1")).toBeNull();
+    expect(screen.queryByTestId("filter-tab-deploy")).toBeNull();
+    fireEvent.click(screen.getByTestId("filter-tab-proposal"));
+    await waitFor(() => expect(screen.getByTestId("proposal-detail-pane")).toBeInTheDocument());
+  });
+
+  it("switching between Approvals and Requests resets the screen, and old #decisions links redirect", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ approvals: [], requests: [], proposals: [], reviews: [] })));
+    const { rerender } = renderWithProviders(<DecisionsInboxPage me={ADMIN_ME} route={parseHash("#approvals")} />);
+    expect(await screen.findByRole("heading", { name: "Approvals" })).toBeInTheDocument();
+    expect(screen.getByTestId("filter-tab-flow_review")).toBeInTheDocument();
+    rerender(
+      <QueryClientProvider client={new QueryClient()}><ToastProvider><DecisionsInboxPage me={ADMIN_ME} route={parseHash("#requests")} /></ToastProvider></QueryClientProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Requests" })).toBeInTheDocument();
+    expect(screen.queryByTestId("filter-tab-flow_review")).toBeNull();
+    expect(screen.getByTestId("filter-tab-deploy")).toBeInTheDocument();
+    expect(resolveDecisionDeepLink(parseHash("#approvals/review/fr-1"))).toEqual({ kind: "flow_review", id: "fr-1" });
+    expect(resolveDecisionDeepLink(parseHash("#requests/function/f1"))).toEqual({ kind: "function_request", id: "f1" });
   });
 
   it.each([

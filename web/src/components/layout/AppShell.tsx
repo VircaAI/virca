@@ -51,7 +51,7 @@ export function AppShell({
     refetchInterval: 30_000,
   });
 
-  const pendingApprovals = overview.data?.waiting?.approvals_for_me ?? 0;
+  const pendingApprovals = (overview.data?.waiting?.approvals_for_me ?? 0) + (overview.data?.waiting?.flow_reviews_for_me ?? 0);
   const pendingRequests =
     (overview.data?.waiting?.deploy_requests_for_me ?? 0) +
     (overview.data?.waiting?.open_function_requests ?? 0);

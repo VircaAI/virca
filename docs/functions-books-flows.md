@@ -55,7 +55,7 @@ Writing a function and needing one are separate jobs, possibly done by different
 
 No half-finished book or queued run is left waiting in between. Approving a function never approves a run that uses it.
 
-![Requests (Decisions Inbox) with a pending deploy request and its diff](images/requests.png)
+![Requests screen (`#requests`) with a pending deploy request and its diff](images/requests.png)
 
 ## ActionBooks
 
@@ -65,7 +65,6 @@ An ActionBook is a procedure for **one host**. It imports function files and add
 
 ```js
 /**
- * @name        = kong_check
  * @description = Kong gateway through its Admin API. Read-only.
  * @param       = admin_url: string, optional, "Admin API URL"
  * @timeout     = 120
@@ -96,7 +95,6 @@ An ActionFlow runs ActionBooks across hosts. VSERV executes the flow; each host 
 
 ```js
 /**
- * @name        = uptime_all
  * @description = Runs os_check on each host
  * @param       = hosts: hosts, required, "Hosts"
  */

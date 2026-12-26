@@ -29,6 +29,7 @@ import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { ValidationBanner, type ValidationCheck } from "./FunctionDetailPage";
 import { DurableBadge } from "./DurableBadge";
+import { ReviewStateCell, type ReviewState } from "./ReviewState";
 import { RunScriptDialog } from "./RunScriptDialog";
 
 export type ScriptKind = "book" | "flow";
@@ -47,6 +48,8 @@ export interface ScriptRecord {
   created_by: string;
   created_ms: number;
   reviewed?: boolean;
+  /** Flows: the current version's review state. */
+  review_state?: ReviewState | null;
   durable?: boolean;
 }
 
@@ -73,6 +76,9 @@ interface ScriptDetailResponse {
   item: ScriptRecord;
   versions: ScriptRecord[];
   review?: FlowReviewRecord | null;
+  review_state?: ReviewState | null;
+  review_history?: { id: string; version: number; status: string; assignees: string[]; assign_reason: string; created_ms: number;
+    decided_by: string; decided_ms: number; note: string }[] | null;
   runs?: RecentRunRecord[];
 }
 
@@ -741,8 +747,7 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
               <SeverityPill severity={item!.severity} />
               {detailQuery.data?.durable && <DurableBadge />}
               {!item!.valid && <Badge tone="danger">invalid</Badge>}
-              {kind === "flow" &&
-                (review ? <Badge tone="ok">reviewed</Badge> : <Badge tone="warn">needs review</Badge>)}
+              {kind === "flow" && <ReviewStateCell r={detailQuery.data?.review_state ?? (review ? { state: "reviewed", by: review.review_by, ms: review.review_ms } : null)} />}
             </div>
             <p className="text-xs text-[var(--text-muted)] m-0 mt-0.5">
               {meta.label} · by {item!.created_by} {ago(item!.created_ms)}
@@ -763,6 +768,11 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
               <Play className="h-3.5 w-3.5" />
               Run…
             </Button>
+          )}
+          {kind === "flow" && detailQuery.data?.review_state?.step && detailQuery.data.review_state.state !== "reviewed" && (
+            <a className="text-xs text-[var(--accent)] hover:underline" href={`#approvals/review/${encodeURIComponent(detailQuery.data.review_state.step)}`}>
+              Open the review in Approvals
+            </a>
           )}
           {canReview && (
             <Button
@@ -803,6 +813,23 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
         <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-2.5 font-mono text-xs text-[var(--danger)]">
           {item!.last_error}
         </div>
+      )}
+
+      {kind === "flow" && (detailQuery.data?.review_history?.length ?? 0) > 0 && (
+        <details className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs" data-testid="review-history">
+          <summary className="cursor-pointer font-medium">Review history ({detailQuery.data!.review_history!.length})</summary>
+          <ul className="m-0 mt-2 space-y-1 pl-4">
+            {detailQuery.data!.review_history!.map((h) => (
+              <li key={h.id}>
+                <a className="font-mono hover:underline" href={`#approvals/review/${encodeURIComponent(h.id)}`}>v{h.version}</a> · {h.status}
+                {h.status === "pending" ? ` · waiting for ${h.assignees.join(", ")} since ${ago(h.created_ms)}` : ""}
+                {h.decided_by ? ` · by ${h.decided_by} ${ago(h.decided_ms)}` : ""}
+                {h.note ? ` · ${h.note}` : ""}
+                {h.assign_reason.startsWith("passed on:") ? ` · ${h.assign_reason}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {kind === "flow" && !review && mine && !canSelfDecide && (

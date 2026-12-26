@@ -115,7 +115,11 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("request_function", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
     rw("add_need", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
     rw("claim_function_request", PermRule::Need("function.write"), ToolCategory::ActionAuthor),
-    rw("decline_function_request", PermRule::Any(&["request.decline", "function.write"]), ToolCategory::ActionAuthor),
+    rw(
+        "decline_function_request",
+        PermRule::Any(&["function_request.decline", "function.write"]),
+        ToolCategory::ActionAuthor,
+    ),
     rw("request_deploy", PermRule::Need("deploy.request"), ToolCategory::ActionAuthor),
     ro("get_request", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_my_requests", PermRule::Need("view"), ToolCategory::FleetRead),
@@ -181,6 +185,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("set_host_config", PermRule::Need("host.tags"), ToolCategory::SystemAdmin),
     ro("list_executions", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("get_approval", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("get_approval_breakdown", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_approvals", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("get_setup_status", PermRule::Need("view"), ToolCategory::SystemAdmin),
     rw("propose_change", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
@@ -225,6 +230,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("get_incident_rules", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("put_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("preview_incident_rules", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    ro("validate_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("incident_rules_history", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("revert_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("get_incident_status", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
@@ -469,7 +475,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("get_flow_run", "Status, reports (the flow's report() data, in order), the ActionBook runs and the log of an ActionFlow run (newest 2000 lines; full_log=true for all).", json!({"fw_exid": s, "full_log": {"type": "boolean"}}), &["fw_exid"]),
         tool("list_pages", "ActionPage report templates (.page): name, title, description, params, official (shipped with VIRCA, saved as a copy to change).", json!({}), &[]),
         tool("get_page", "One ActionPage template with its content.", json!({"name": s}), &["name"]),
-        tool("save_page", "Save an ActionPage template as a new version (needs page.write). The header @name must equal name; an invalid page is not saved and the errors (line:col) come back. Read get_reference(topic=page) for the syntax and the query sources first; check with validate_page.", json!({"name": s, "content": s}), &["name", "content"]),
+        tool("save_page", "Save an ActionPage template as a new version (needs page.write). The page is saved as name (there is no @name header); an invalid page is not saved and the errors (line:col) come back. Read get_reference(topic=page) for the syntax and the query sources first; check with validate_page.", json!({"name": s, "content": s}), &["name", "content"]),
         tool("validate_page", "Check an ActionPage template without saving: errors and warnings with template line:col, and its params.", json!({"content": s}), &["content"]),
         tool("run_page", "Run an ActionPage template (read-only, no approval) with params (string values, by its @param types). Returns pg_exid; with wait_sec (up to 300) waits and returns the finished run with its Markdown (doc). The result is visible to everyone with view.", json!({"name": s, "params": params, "wait_sec": n}), &["name"]),
         tool("get_page_run", "One ActionPage run: status, error (line:col), the Markdown result (doc), the queries it made (sources) and its params.", json!({"pg_exid": s}), &["pg_exid"]),
@@ -490,6 +496,12 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool(
             "get_approval",
             "State of a run approval request: pending, approved (target = book run id (br_exid) or flow run id (fw_exid)), rejected, canceled or failed.",
+            json!({"approval_id": s}),
+            &["approval_id"],
+        ),
+        tool(
+            "get_approval_breakdown",
+            "What a run approval request will actually do, from the parser and the function catalog: the steps, every function it calls (severity, description, type, count), the books a flow starts (expanded), params and where they are used, the hosts, parse errors, and a summary (max_function_severity, writes: any function above normal). Judge a request by this, not by its name or purpose text.",
             json!({"approval_id": s}),
             &["approval_id"],
         ),
@@ -898,6 +910,7 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
             },
         ),
         "get_approval" => crate::approval::get_one(s, p, str_arg(a, "approval_id")),
+        "get_approval_breakdown" => crate::breakdown::get(s, p, str_arg(a, "approval_id")),
         "list_approvals" => {
             let mut v = crate::approval::list(s, p, true, false)?;
             v["approval_free_max"] = json!(crate::approval::free_max(s).as_str());
@@ -1139,14 +1152,14 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
 
 // ---- token management (Web UI, admin) --------------------------------------------
 
-#[derive(Deserialize)]
-struct NewToken {
+#[derive(Deserialize, Default)]
+pub struct NewToken {
     #[serde(default)]
-    name: String,
-    role: String,
+    pub name: String,
+    pub role: String,
     /// Temporary token: hours until it stops working; 0 or absent = no end.
     #[serde(default)]
-    expires_hours: Option<i64>,
+    pub expires_hours: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -1166,8 +1179,13 @@ async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json
         .into_iter()
         .map(|t| {
             let stopped = t.live(now) && !s.store.token_live(&t, now);
+            let revoked = t.is_revoked();
             let mut v = json!(t);
             v["owner_inactive"] = json!(stopped);
+            if revoked {
+                // What still blocks deleting it (shown on the row's Delete).
+                v["refs"] = json!(token_refs(&s, &t.name));
+            }
             v
         })
         .collect();
@@ -1175,15 +1193,21 @@ async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json
 }
 
 async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<NewToken>) -> ApiResult<Json<Value>> {
-    a.need("tokens.manage")?;
+    issue_token(&s, &(&a).into(), &b).map(Json)
+}
+
+/// Issues an MCP token; the value is returned once (only its hash is stored).
+pub fn issue_token(s: &State, p: &crate::api_ops::Principal, b: &NewToken) -> ApiResult<Value> {
+    p.need("tokens.manage")?;
+    let who = p.who();
     let roles = s.store.normalize_roles(&b.role).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
-    roles_within(&s, &a.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+    roles_within(s, &p.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
     if !crate::content::valid_name(&b.name) {
         return Err(err(StatusCode::BAD_REQUEST, "name must be 1-64 chars of a-z 0-9 _"));
     }
     let expires = expiry_from(b.expires_hours)?;
     let token = format!("vmcp_{}", crate::auth::token(24));
-    if !s.store.add_mcp_token(&b.name, &crate::auth::token_hash(&token), &roles, &a.user.username, now_ms())? {
+    if !s.store.add_mcp_token(&b.name, &crate::auth::token_hash(&token), &roles, &who, now_ms())? {
         return Err(err(StatusCode::CONFLICT, "a token with that name exists"));
     }
     if expires != 0 {
@@ -1193,19 +1217,84 @@ async fn create_token(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<Ne
     }
     // An ai-setup token asks the person who made it: its deploy requests and runs go to them.
     if roles.split(',').any(|r| r.trim() == "ai-setup") {
-        s.store.set_approvers(
-            &format!("mcp:{}", b.name),
-            std::slice::from_ref(&a.user.username),
-            &a.user.username,
-            now_ms(),
-        )?;
+        s.store.set_approvers(&format!("mcp:{}", b.name), std::slice::from_ref(&who), &who, now_ms())?;
     }
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
     let new = format!("issued · roles={roles} · expires={}", crate::store::fmt_end(expires));
-    s.store.audit_change(&a.user.username, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
-    // Shown once; only the hash is stored.
-    Ok(Json(json!({"name": b.name, "token": token})))
+    s.store.audit_change(&who, "mcp.token.create", &b.name, &what, None, &new, false, now_ms());
+    Ok(json!({"name": b.name, "token": token}))
+}
+
+/// What still refers to MCP token `name` (a delete or retention must not leave these dangling):
+/// the approver chain, default approvers, schedules and incident rules running as it, the AI
+/// approver switch or policy, and pending approval or review steps assigned to it. History
+/// (audit, decisions, runs) keeps the name and is no blocker.
+pub fn token_refs(s: &State, name: &str) -> Vec<String> {
+    let me = format!("mcp:{name}");
+    let mut out = vec![];
+    for (principal, approver) in s.store.approver_pairs().unwrap_or_default() {
+        if principal == me {
+            out.push(format!("approver chain: its upper approver is {approver}"));
+        } else if approver == me {
+            out.push(format!("approver chain: upper approver of {principal}"));
+        }
+    }
+    if crate::approvers::default_approvers(s).contains(&me) {
+        out.push("default approvers".into());
+    }
+    for sch in s.store.schedules().unwrap_or_default() {
+        if sch.run_as.trim_start_matches("mcp:") == name {
+            out.push(format!("schedule {} runs as it", sch.name));
+        }
+    }
+    for r in crate::incidents::rules_running_as(name) {
+        out.push(format!("incident rule {r} runs as it"));
+    }
+    if crate::ai_approver::is_on(s, name) {
+        out.push("AI approver switch is on".into());
+    }
+    if crate::ai::prompt_store::latest_overlay(s, &crate::ai_approver::policy_scope(name))
+        .is_some_and(|o| !o.content.trim().is_empty())
+    {
+        out.push("AI approver policy".into());
+    }
+    for a in s.store.approvals(true, 5000).unwrap_or_default() {
+        if a.status == "pending" && a.assignees.contains(&me) {
+            out.push(format!("pending approval {} is assigned to it", &a.id[..a.id.len().min(8)]));
+        }
+    }
+    for r in crate::flow_reviews::pending(s) {
+        if r.assignees.contains(&me) {
+            out.push(format!("pending review of {} v{} is assigned to it", r.name, r.version));
+        }
+    }
+    out
+}
+
+/// `DELETE /api/mcp-tokens/:id`: deletes a revoked token that nothing refers to any more.
+pub fn delete_token(s: &State, who: &str, perms: &crate::perms::Perms, id: i64) -> ApiResult<Value> {
+    if !perms.has("tokens.manage") {
+        return Err(err(StatusCode::FORBIDDEN, "missing permission tokens.manage"));
+    }
+    let t = s
+        .store
+        .mcp_tokens()?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such token"))?;
+    if !t.is_revoked() {
+        return Err(err(StatusCode::CONFLICT, "revoke the token first; only revoked tokens can be deleted"));
+    }
+    let refs = token_refs(s, &t.name);
+    if !refs.is_empty() {
+        return Err(err(StatusCode::CONFLICT, format!("{} is still referred to: {}", t.name, refs.join("; "))));
+    }
+    if !s.store.delete_revoked_mcp_token(id)? {
+        return Err(err(StatusCode::CONFLICT, "revoke the token first; only revoked tokens can be deleted"));
+    }
+    s.store.audit_change(who, "mcp.token.delete", &t.name, "", Some("revoked"), "deleted", false, now_ms());
+    Ok(json!({"deleted": true}))
 }
 
 async fn revoke_token(
@@ -1326,6 +1415,14 @@ pub fn routes() -> Router<Arc<State>> {
         .route("/mcp", post(handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/api/mcp-tokens", get(list_tokens).post(create_token))
         .route("/api/mcp-tokens/:id/revoke", post(revoke_token))
+        .route(
+            "/api/mcp-tokens/:id",
+            axum::routing::delete(
+                |AxState(s): AxState<Arc<State>>, a: Auth, axum::extract::Path(id): axum::extract::Path<i64>| async move {
+                    delete_token(&s, &a.user.username, &a.perms, id).map(Json)
+                },
+            ),
+        )
         .route("/api/me/tokens", get(my_tokens).post(create_my_token))
         .route("/api/me/tokens/:id/revoke", post(revoke_my_token))
         .route(
@@ -1433,7 +1530,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 121);
+        assert_eq!(TOOL_META.len(), 123);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1569,14 +1666,16 @@ mod tests {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
-        // ai-supervisor: decisions within its ceiling, nothing else that changes anything.
+        // ai-supervisor: run approvals and flow reviews within its ceiling; deploys and function requests stay with people.
         let ai_sup = names_for("ai-supervisor");
         assert!(
-            ai_sup.contains("approve_run")
-                && ai_sup.contains("decide_deploy_request")
-                && ai_sup.contains("review_actionflow")
+            ai_sup.contains("approve_run") && ai_sup.contains("reject_run") && ai_sup.contains("review_actionflow"),
+            "{ai_sup:?}"
         );
         for no in [
+            "decide_deploy_request",
+            "decline_function_request",
+            "inspect_host",
             "mark_trust",
             "unmark_trust",
             "list_incidents",
@@ -1636,7 +1735,7 @@ mod tests {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools (121 - 5 - 3 = 113).
+        // admin sees all non-AskOnly / non-IncidentOnly tools (122 - 5 - 3 = 114).
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
@@ -1646,7 +1745,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (46, 71, 62, 82, 51, 84, 113)
+            (47, 72, 63, 83, 48, 85, 115)
         );
     }
 

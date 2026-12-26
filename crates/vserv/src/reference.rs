@@ -96,11 +96,10 @@ disk_usage_list:
 "#;
 
 const ACTIONBOOK: &str = r#"ActionBook (.book): runs on one host. One ACTION per file; STEP blocks inside it (a book without STEP
-also works). Header tags: @name, @description, @param, @timeout, @children (not @title: the title is the
-ACTION string).
+also works). Header tags: @description, @param, @timeout, @children (no @name: the name is the one given when
+saving; no @title: the title is the ACTION string).
 
 /**
- * @name        = disk_report              (English, a-z 0-9 _ ; same as the saved name)
  * @description = First line is the summary.
  *   More lines continue the description until the next @tag.
  * @param       = threshold: number, optional, "Usage % to report"
@@ -196,7 +195,7 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
 8. Daily tokens. Setup tokens are temporary. The admin adds the people who will run VIRCA (Users, or apply an
    invite_user proposal). Each person then makes their own AI token in Account -> My AI tokens (for example
    operator); its upper approver is that person. An admin can also issue shared tokens in MCP, such as an
-   ai-supervisor token that reviews others' work.
+   ai-supervisor token that decides run approvals and flow reviews as an AI approver (function deploys stay with people).
 9. AI for ActionBooks (optional). ai_ask / ai_struct need an LLM provider key (Anthropic, OpenAI or Gemini)
    set by the admin in VPILOT console -> AI settings.
 
@@ -207,7 +206,6 @@ const ACTIONFLOW: &str = r#"ActionFlow (.flow): runs on vserv and sends ActionBo
 no imports. A person reviews the flow content before it can run.
 
 /**
- * @name  = uptime_all
  * @description = Runs os_check on each host and summarises.
  * @param = hosts: hosts, required, "Hosts"      // vids, hostnames or conditions (group:web&active:true)
  */
@@ -246,7 +244,7 @@ ACTION "Uptime on hosts" {
 const PAGE: &str = r#"ActionPage (.page): a report template. Markdown with ActionBook code, run by VSERV (never on a host). It only reads: no shell or YAML functions, no STEP control (ok, done, report, handoff), no sleep, inspect or AI. A run needs only view and its result is visible to everyone with view. Save with save_page (page.write), check with validate_page, run with run_page, read with get_page_run.
 
 Syntax
-- {%@ ... %} header, first in the file, on its own lines: @name = a-z0-9_ (the page name), @title, @description, @timeout (seconds, 1-300, default 120), @tags = a, b, @param (one per input), // comments.
+- {%@ ... %} header, first in the file, on its own lines (no @name: the page is named when saving): @title, @description, @timeout (seconds, 1-300, default 120), @tags = a, b, @param (one per input), // comments.
 - @param = <name>: <type>[ = <default>][, required][, min N][, max N][, "<label>"]; type string | number | bool | duration (24h, 7d) | host | enum(a|b|c). Read them as params.<name>; params.ws.name and params.ws.tz are set too.
 - {% code %}: ActionBook statements (let, if, for, functions). A line with only a {% %} prints no newline.
 - {%= expr %}: prints the value, Markdown-escaped (fragments from table/chart/value/callout pass through).
@@ -273,7 +271,6 @@ Limits: 50 queries and 100000 rows per page. Every query is listed with the resu
 Example:
 
 {%@
-  @name  = runs_today
   @title = Runs today
   @param = book: string, "ActionBook (empty = all)"
 %}
@@ -286,7 +283,7 @@ Example:
 {%= table(query("book/reports", {book: params.book, window: "today", sort: "-time", limit: 20})) %}
 {% } %}
 
-- Library pages (official, saved by VIRCA at start; save a copy under another @name to change one): daily_summary, book_report_digest (book, range, fields), flow_run_report (fw_exid), failures (range)."#;
+- Library pages (official, saved by VIRCA at start; save a copy under another name to change one): daily_summary, book_report_digest (book, range, fields), flow_run_report (fw_exid), failures (range)."#;
 
 const VGENT: &str = r#"VGENT (vgent) is the program on each host. It connects out to VSERV (gRPC, port 7800), runs the ActionBooks VSERV sends, answers inspections (inspect_host) and keeps the function files of its action group. It never opens a port; VSERV never connects in.
 

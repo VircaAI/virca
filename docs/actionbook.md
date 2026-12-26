@@ -74,7 +74,6 @@ This split is the core safety property:
 
 ```js
 /**
- * @name        = disk_report
  * @description = Mounted filesystems above a usage threshold. Read-only.
  * @param       = threshold: number, optional, "Usage % to report"
  * @timeout     = 120
@@ -107,8 +106,9 @@ A book starts with one or more `/** ... */` blocks of `@key = value` tags.
 
 | Tag | Meaning |
 |---|---|
-| `@name` | Identifier (`a-z 0-9 _`), the same as the saved name. Schedules, flows and incident rules refer to it. |
 | `@description` | Summary on the first line; following lines continue it until the next tag. |
+
+There is no `@name`: a book, flow or ActionPage is called by the name it is saved under (schedules, flows, handoff, incident rules and reports use that name). A leftover `@name` only gives the warning "@name is not used: the name is set when saving". To change an official page, save a copy under another name.
 | `@param` | One parameter per line: `name: type[ = default][, required][, min N][, max N][, "label"]`. Types: `string`, `number`, `bool`, `duration`, `host`, `hosts`, `enum(a\|b\|c)`. |
 | `@timeout` | Time limit for a run, in seconds. |
 | `@durable` | ActionFlow only: `true` makes a flow run survive a VSERV restart (see [Durable flows](how-it-works.md#durable-flows)). |
@@ -276,7 +276,6 @@ Parameters come from the run request: the Web UI, `execute(..., params)` over MC
 
 ```js
 /**
- * @name  = service_check
  * @param = service: string, required, "Service name"
  * @param = verbose: bool = false
  */
@@ -388,7 +387,6 @@ STEP "classify" {
 
 ```js
 /**
- * @name        = cpu_triage
  * @description = Find the process behind high CPU, then hand off to the fix.
  * @children    = restart_worker: "the worker is stuck", rotate_logs: "logging is spinning"
  */
@@ -476,7 +474,6 @@ An ActionFlow (`.flow`) uses the same language but runs **on VSERV**, sending Ac
 
 ```js
 /**
- * @name        = uptime_all
  * @description = Runs os_check on each host and summarises.
  * @param       = hosts: hosts, required, "Hosts"
  */
@@ -550,7 +547,6 @@ Keep reading and changing in separate books. A read-only `normal` book runs at o
 
 ```js
 /**
- * @name        = cpu_investigation
  * @description = Why is CPU high? Read-only.
  */
 ACTION "CPU investigation" {

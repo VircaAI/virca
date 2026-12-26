@@ -4,7 +4,7 @@ VIRCA is built to be operated *through* AI tools. It ships no model weights; you
 
 ## Connecting an AI tool
 
-VIRCA Action Server (VSERV) serves MCP (Streamable HTTP) at `http://<vserv>:7801/mcp`. Each AI window or bot gets its own **MCP token** with a role:
+VIRCA Action Server (VSERV) serves MCP (Streamable HTTP) at `http://<vserv>:7801/mcp`. Each AI window or bot gets its own **MCP token** with a role. An admin creates one in Admin → MCP → New token (`tokens.manage`): the dialog has no role chosen by default, so pick one or more roles (the line "Selected: …" shows them) before Create is enabled; the API refuses a token with no role. Revoked tokens are hidden behind "Show revoked (N)" and deleted after Settings → General → "Revoked MCP tokens (days)" (empty = the audit log days, 0 = keep); one that nothing refers to any more can be deleted by hand.
 
 ```sh
 claude mcp add --transport http virca http://127.0.0.1:7801/mcp \
@@ -82,7 +82,7 @@ Unattended AI gets least privilege: state changes that no run ceiling and no app
 |---|---|---|
 | `ai-operator` | operator permissions (`host.tags`, `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage`, `notify.self`) plus `incident.view`, `incident.resolve` | `view`, `host.inspect`, `run.execute`, `incident.view`, `incident.resolve`: look, inspect, run existing ActionBooks/ActionFlows (up to its run ceiling), close incidents. Ask tools come with an Ask run. |
 | `ai-setup` | the above plus `host.accept`, `host.move`, `group.manage`, `audit.read`, `settings.propose`, `lines.manage`, `notify.*`, `event.manage`, `incident.rules` | `ai-operator` plus `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage` (new schedules need approval above the approval-free level), `group.manage` (setup creates action groups before adding library files; a new group's deploys still need approval), `settings.propose`, `audit.read`, `ai.harness.view`, `pilot.view`. Everything else it proposes for a person to confirm. |
-| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `host.inspect`, `run.approve`, `deploy.decide`, `flow.review`, `request.decline` with a `major` ceiling: an AI approval step, nothing else. |
+| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `flow.review`, `run.approve` with a `major` ceiling: as the AI approver it decides run approvals routed to it (people decide schedule approvals on the Schedules screen); it reviews flows only when a person uses it over MCP; function deploys and function requests stay with people. |
 
 `admin` is unchanged.
 
@@ -137,6 +137,10 @@ VPILOT (VIRCA Pilot) serves its own screens, headed "VIRCA PILOT" (browser tab t
 - **Its own tab.** The Web UI opens the console in a new tab (sidebar link, AI hints, an Ask's "View trace"); the console's Close shuts that tab, or goes to VIRCA when the browser keeps it open.
 - **Audit.** Every change is one `pilot_audit` row with the VSERV person or principal, old -> new and keys only as changed (see Change records in [security-model.md](security-model.md)), and VSERV's audit log gets a `pilot.setting` line with the names of the changed keys only (never values), linked to that console's Audit Log.
 - **TLS between VSERV and VPILOT.** Port 7802 always speaks TLS, for the pilot API (gRPC) and the console alike. By default VPILOT makes a self-signed certificate (`keys/pilot-grpc.*`) and VSERV pins its fingerprint on first contact (shown per runner under Settings → VPILOT instances). To use your own certificate, set `tls.cert` and `tls.key` in vpilot.conf and give the runner a CA file (a PEM CA, absolute path on the VSERV host) under Settings → VPILOT instances; its address may then be written `https://host:7802` and must match the certificate's name. For the way back (VPILOT to VSERV's MCP), `vserv.mcp.url` may be an `https://` address of a proxy in front of VSERV; `vserv.tls.ca` in vpilot.conf names a private CA to trust for it.
+
+### The AI approver
+
+Each MCP token with the `ai-supervisor` role, once its switch is on, can decide the run approvals the approval line routes to it (as a requester's upper approver, e.g. `mcp:ai_op` -> `mcp:ai_sup`), in place of a person, under the same rules (its role's `run.approve` up to `decide_max`, never its own request): the AI approver page (sidebar, below Approvals). It decides by its own Approval policy people write in plain language (the `task:approve_work:<token>` overlay, with history, diff and revert), quotes the policy line it relied on, and defers when the policy does not clearly cover a request; anything it does not decide passes to its own upper approver. VSERV keeps the queue, gathers the facts with read-only lookups and asks a VPILOT for one decision (route `approval`); the AI has no tools. The AI never changes its policy; Logs → AI Approver Decisions records what it decided and what followed so people can improve the policy. See [approvals.md](approvals.md#the-ai-approver).
 
 ### AI schedules
 

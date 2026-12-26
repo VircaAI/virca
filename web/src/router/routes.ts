@@ -69,6 +69,9 @@ const ServerLogPage = lazy(() =>
 const VgentLogPage = lazy(() =>
   import("../features/vgent-log/VgentLogPage").then((m) => ({ default: m.VgentLogPage })),
 );
+const AiApproverDecisionsView = lazy(() =>
+  import("../features/ai-approver-decisions/AiApproverDecisionsPage").then((m) => ({ default: m.AiApproverDecisionsView })),
+);
 const AccountPage = lazy(() =>
   import("../features/account/AccountPage").then((m) => ({ default: m.AccountPage })),
 );
@@ -78,6 +81,11 @@ const HelpPage = lazy(() =>
 const AboutPage = lazy(() =>
   import("../features/about/AboutPage").then((m) => ({ default: m.AboutPage })),
 );
+const AiApproverView = lazy(() =>
+  import("../features/settings/core/AiApproverPage").then((m) => ({ default: m.AiApproverView })),
+);
+const RolesView = lazy(() => import("../features/settings/core/RolesPage").then((m) => ({ default: m.RolesView })));
+const ChainView = lazy(() => import("../features/settings/core/ChainPage").then((m) => ({ default: m.ChainView })));
 const SettingsLayout = lazy(() =>
   import("../features/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
 );
@@ -85,6 +93,7 @@ const SettingsLayout = lazy(() =>
 export const ROUTE_COMPONENTS = {
   overview: OverviewPage,
   approvals: DecisionsInboxPage,
+  "ai-approver": AiApproverView,
   requests: DecisionsInboxPage,
   decisions: DecisionsInboxPage,
   hosts: HostsPage,
@@ -101,10 +110,13 @@ export const ROUTE_COMPONENTS = {
   incidents: IncidentsPage,
   "incident-pipeline": IncidentPipelinePage,
   users: UsersPage,
+  roles: RolesView,
+  chain: ChainView,
   mcp: McpPage,
   audit: AuditPage,
   "server-log": ServerLogPage,
   "vgent-log": VgentLogPage,
+  "ai-approver-decisions": AiApproverDecisionsView,
   account: AccountPage,
   help: HelpPage,
   about: AboutPage,
@@ -121,6 +133,7 @@ export function isRouteView(view: string): view is RouteView {
 export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   overview: "dashboard",
   approvals: "workspace",
+  "ai-approver": "fluid",
   requests: "workspace",
   decisions: "workspace",
   hosts: "fluid",
@@ -136,10 +149,13 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   incidents: "fluid",
   "incident-pipeline": "fluid",
   users: "fluid",
+  roles: "fluid",
+  chain: "fluid",
   mcp: "fluid",
   audit: "fluid",
   "server-log": "fluid",
   "vgent-log": "fluid",
+  "ai-approver-decisions": "fluid",
   database: "fluid",
   account: "settings",
   help: "docs",
@@ -150,6 +166,7 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
 export const VIEW_TITLES: Record<string, string> = {
   overview: "Overview",
   approvals: "Approvals",
+  "ai-approver": "AI approver",
   requests: "Requests",
   decisions: "Decisions Inbox",
   incidents: "Incidents",
@@ -166,9 +183,12 @@ export const VIEW_TITLES: Record<string, string> = {
   pages: "Reports",
   mcp: "MCP Tokens",
   users: "Users",
+  roles: "Roles and permissions",
+  chain: "Approver chain",
   audit: "Audit Log",
   "server-log": "Server Log",
   "vgent-log": "VGENT Log",
+  "ai-approver-decisions": "AI Approver Decisions",
   database: "DB Explorer",
   settings: "Settings",
   account: "Account",

@@ -117,7 +117,6 @@ fn runs_read_only_books_on_darwin() {
     let cat = load_library_os(&lib, "darwin");
     let src = r#"
 /**
- * @name = rs_smoke
  */
 import system;
 

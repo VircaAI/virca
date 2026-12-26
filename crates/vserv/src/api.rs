@@ -217,6 +217,8 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/audit/actions", get(audit_actions))
         .merge(crate::api_ops::routes())
         .merge(crate::approval::routes())
+        .merge(crate::ai_approver::routes())
+        .merge(crate::flow_reviews::routes())
         .merge(crate::approvers::routes())
         .merge(crate::requests::routes())
         .merge(crate::groups::routes())
@@ -238,6 +240,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::incidents::routes())
         .merge(crate::notify::routes())
         .merge(crate::mcp::routes())
+        .merge(crate::starter::routes())
         .merge(crate::pages::routes())
         .merge(crate::dbadmin::routes())
         .layer(axum::middleware::from_fn(json_api_errors))
@@ -1798,10 +1801,12 @@ mod tests {
         assert_eq!(state.store.perms_of("runner").run_max, None, "'' = cannot run");
 
         // AI tools: separate operator and supervisor tokens.
+        let (st, _) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"no_role","role":""}))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "a token needs at least one role");
         let (_, op) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_op","role":"operator"}))).await;
         let (_, sup) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ai_sup","role":"supervisor"}))).await;
         let (op, sup) = (op["token"].as_str().unwrap().to_string(), sup["token"].as_str().unwrap().to_string());
-        let flow = "/**\n * @name = f1\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+        let flow = "/**\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
         let (ok, v) = mcp(&state, &op, "create_actionflow", json!({"name":"f1","content":flow})).await;
         assert!(ok, "operator token writes flows: {v}");
         let (ok, _) =
@@ -1919,7 +1924,7 @@ mod tests {
                 .await;
             assert!(st.is_success(), "decide {n}: {v}");
         }
-        let book = "/**\n * @name = b1\n * @description = test\n */\nimport sys;\nACTION \"B1\" {\n  STEP \"s\" {\n    report({up: sys_up()});\n    ok();\n  }\n}\n";
+        let book = "/**\n * @description = test\n */\nimport sys;\nACTION \"B1\" {\n  STEP \"s\" {\n    report({up: sys_up()});\n    ok();\n  }\n}\n";
         let (st, v) = c.call("POST", "/api/scripts/book", Some(json!({"name":"b1","content":book}))).await;
         assert!(st.is_success(), "book: {v}");
 
@@ -1966,11 +1971,11 @@ mod tests {
         let mut c = Client::new(state.clone(), "127.0.0.1:5000");
         c.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
         c.login("admin", "password").await;
-        let book = "/**\n * @name = b1\n * @description = test\n */\nACTION \"B1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+        let book = "/**\n * @description = test\n */\nACTION \"B1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
         assert!(c.call("POST", "/api/scripts/book", Some(json!({"name":"b1","content":book}))).await.0.is_success());
         let book2 = book.replace("b1", "b2").replace("B1", "B2");
         assert!(c.call("POST", "/api/scripts/book", Some(json!({"name":"b2","content":book2}))).await.0.is_success());
-        let flow = "/**\n * @name = f1\n * @description = test\n * @param = hosts: hosts, required, \"Hosts\"\n */\nACTION \"F\" {\n  STEP \"run\" {\n    for h in params.hosts {\n      book_run(h, \"b1\");\n    }\n    ok();\n  }\n}\n";
+        let flow = "/**\n * @description = test\n * @param = hosts: hosts, required, \"Hosts\"\n */\nACTION \"F\" {\n  STEP \"run\" {\n    for h in params.hosts {\n      book_run(h, \"b1\");\n    }\n    ok();\n  }\n}\n";
         let (st, v) = c.call("POST", "/api/scripts/flow", Some(json!({"name":"f1","content":flow}))).await;
         assert!(st.is_success(), "flow: {v}");
 
@@ -1988,7 +1993,7 @@ mod tests {
         let mut c = Client::new(state.clone(), "127.0.0.1:5000");
         c.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
         c.login("admin", "password").await;
-        let book = "/**\n * @name = b1\n * @description = test\n */\nACTION \"B1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+        let book = "/**\n * @description = test\n */\nACTION \"B1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
         let (st, v) = c.call("POST", "/api/scripts/book", Some(json!({"name":"b1","content":book}))).await;
         assert!(st.is_success(), "save: {v}");
         let (_, b) = c.call("GET", "/api/scripts/book/b1", None).await;
@@ -2596,7 +2601,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 14, "ui-contract.json must declare all 14 settings pages");
+        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -2818,8 +2823,7 @@ mod tests {
         let principal = crate::run_token::principal(&state, &claimed.token).unwrap();
         assert!(principal.has("run.approve") && principal.perms.decide_max == Some(actionbook::Severity::Major));
 
-        let flow_src =
-            "/**\n * @name = f_hook\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        let flow_src = "/**\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&state, "flow", "f_hook", flow_src, "boss").unwrap();
         let flow = state.store.book("flow", "f_hook", None).unwrap().unwrap();
         let boss_p = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
@@ -2922,7 +2926,7 @@ mod tests {
         state.store.set_function_state("svc", "linux", f.version, &["draft"], "approved", "boss", "", 1).unwrap();
         state.store.deploy("g-web", "svc", "linux", f.version, "boss", 1).unwrap();
 
-        let book_src = "/**\n * @name = svc_act\n * @description = Restart service\n * @param = mode: enum(fast|safe), required, \"Mode\"\n * @param = dry: bool=false, \"Dry run\"\n */\nimport svc;\nACTION \"Restart\" { STEP \"go\" { restart_it(); ok(\"done\"); } }\n";
+        let book_src = "/**\n * @description = Restart service\n * @param = mode: enum(fast|safe), required, \"Mode\"\n * @param = dry: bool=false, \"Dry run\"\n */\nimport svc;\nACTION \"Restart\" { STEP \"go\" { restart_it(); ok(\"done\"); } }\n";
         crate::content::save_script(&state, "book", "svc_act", book_src, "boss").unwrap();
 
         // 1. Invalid enum or missing required param on execute_book fails before creating any approval row.

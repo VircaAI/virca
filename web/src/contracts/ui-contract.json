@@ -16,7 +16,8 @@
         { "view": "overview", "label": "Overview", "permissions": [] },
         { "view": "hosts", "label": "Hosts", "permissions": ["view"] },
         { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"] },
-        { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "request.decline"] }
+        { "view": "ai-approver", "label": "AI approver", "permissions": ["settings.manage"] },
+        { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "function_request.decline"] }
       ]
     },
     {
@@ -48,23 +49,19 @@
       "items": [
         { "view": "mcp", "label": "MCP", "permissions": ["tokens.manage"] },
         { "view": "users", "label": "Users", "permissions": ["users.manage"] },
+        { "view": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
+        { "view": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] },
         { "view": "settings", "label": "Settings", "derivedFromSettings": true, "permissions": [] },
         { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
         { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
         { "view": "vgent-log", "label": "VGENT Log", "group": "Logs", "permissions": ["log.read"] },
+        { "view": "ai-approver-decisions", "label": "AI Approver Decisions", "group": "Logs", "permissions": ["settings.manage"] },
         { "view": "database", "label": "DB Explorer", "permissions": ["db.manage"] }
       ]
     }
   ],
   "utilityViews": ["account", "help", "about"],
   "settingsPages": [
-    {
-      "group": "Access",
-      "items": [
-        { "key": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
-        { "key": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] }
-      ]
-    },
     {
       "group": "Approval",
       "items": [
@@ -122,7 +119,8 @@
     }
   ],
   "routeAliases": {
-    "settings/alert": "settings/event"
+    "settings/alert": "settings/event",
+    "settings/aiapprover": "ai-approver"
   },
   "serverDeepLinks": [
     { "link": "approvals", "view": "approvals" },
@@ -155,7 +153,7 @@
     "deploy.decide",
     "function.undeploy",
     "function.delete",
-    "request.decline",
+    "function_request.decline",
     "book.write",
     "book.delete",
     "page.write",

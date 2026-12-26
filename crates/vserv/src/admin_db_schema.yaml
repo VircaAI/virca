@@ -12,7 +12,7 @@ main:
   role_def:
     description: "Roles: named permission sets and decision ceilings"
     group: "Access"
-    screens: ["#settings/roles"]
+    screens: ["#roles"]
     protected: "roles and permissions: use Settings > Roles"
     columns:
       name: {"kind": "text", "label": "Name"}
@@ -526,6 +526,7 @@ main:
       last_used_ms: {"kind": "timestamp_ms", "label": "Last used ms"}
       revoked: {"kind": "bool", "label": "Revoked"}
       owner: {"kind": "text", "label": "Owner", "description": "the person who made it for themselves; '' = issued by an admin"}
+      revoked_ms: {"kind": "timestamp_ms", "label": "Revoked at", "description": "retention deletes it after token.revoked.keep.days"}
       expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
   setting:
     description: "Settings and one-time migration markers"
@@ -537,6 +538,62 @@ main:
       value: {"kind": "multiline", "label": "Value"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  flow_review_request:
+    description: "Flow review steps: a flow version waiting for its review, and who is assigned (people or an AI approver token)"
+    group: "Approvals"
+    screens: ["#flows", "#ai-approver-decisions"]
+    protected: "opened when a flow is saved, closed by its review"
+    columns:
+      id: {"kind": "id", "label": "Review step"}
+      name: {"kind": "text", "label": "Flow"}
+      version: {"kind": "integer", "label": "Version"}
+      sha256: {"kind": "readonly", "label": "SHA-256"}
+      author: {"kind": "text", "label": "Author"}
+      severity: {"kind": "text", "label": "Severity"}
+      status: {"kind": "enum", "label": "Status", "values": ["pending", "reviewed", "rejected", "superseded"]}
+      assignees: {"kind": "json", "label": "Assignees"}
+      assign_reason: {"kind": "text", "label": "Why assigned"}
+      created_ms: {"kind": "timestamp_ms", "label": "Opened"}
+      assigned_ms: {"kind": "timestamp_ms", "label": "Assigned"}
+      decided_by: {"kind": "text", "label": "Reviewed by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Closed"}
+      note: {"kind": "text", "label": "Reject reason"}
+  ai_approval:
+    description: "The AI approver's part in a run request: queued, deciding, approved, rejected or escalated (and why)"
+    group: "Approvals"
+    screens: ["#ai-approver", "#ai-approver-decisions"]
+    protected: "written by the AI approver"
+    columns:
+      approval_id: {"kind": "id", "label": "Approval"}
+      token: {"kind": "text", "label": "Token"}
+      state: {"kind": "enum", "label": "State", "values": ["queued", "running", "approved", "rejected", "escalated"]}
+      reason: {"kind": "multiline", "label": "Reason"}
+      people: {"kind": "json", "label": "People to escalate to"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+      requester: {"kind": "text", "label": "Requester"}
+      item: {"kind": "text", "label": "Item"}
+      decision: {"kind": "text", "label": "AI decision", "description": "approve | reject | defer ('' when not asked)"}
+      policy_quote: {"kind": "multiline", "label": "Policy line quoted"}
+      policy_version: {"kind": "integer", "label": "Policy version"}
+      prompt_sha: {"kind": "text", "label": "Prompt hash"}
+      trace_ref: {"kind": "text", "label": "Trace"}
+      checks: {"kind": "json", "label": "Checks"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
+      run_id: {"kind": "text", "label": "Run"}
+      run_status: {"kind": "text", "label": "Run outcome"}
+      incident_after: {"kind": "integer", "label": "Incident after"}
+      human_decision: {"kind": "text", "label": "Human decision"}
+      human_by: {"kind": "text", "label": "Human"}
+      flag: {"kind": "text", "label": "Flag"}
+      flag_note: {"kind": "multiline", "label": "Flag note"}
+      flag_by: {"kind": "text", "label": "Flagged by"}
+      flag_ms: {"kind": "timestamp_ms", "label": "Flagged"}
+      matched: {"kind": "json", "label": "Policy items: applied or why not"}
+      item_n: {"kind": "integer", "label": "Policy item cited"}
+      item_title: {"kind": "text", "label": "Policy item title"}
+      hosts: {"kind": "text", "label": "Target hosts"}
+      kind: {"kind": "enum", "label": "Request kind", "values": ["run", "review"]}
   approval:
     description: "Run approvals"
     group: "Approvals"
@@ -567,7 +624,7 @@ main:
   principal_approver:
     description: "Who approves for whom"
     group: "Approvals"
-    screens: ["#settings/lines", "#approvals"]
+    screens: ["#chain", "#settings/lines", "#approvals"]
     columns:
       principal: {"kind": "text", "label": "Principal", "description": "username, or mcp:<token name>"}
       approver: {"kind": "text", "label": "Approver", "description": "username"}
@@ -576,7 +633,7 @@ main:
   approver_delegate:
     description: "Approver delegations for a period"
     group: "Approvals"
-    screens: ["#settings/lines", "#approvals"]
+    screens: ["#chain", "#settings/lines", "#approvals"]
     columns:
       approver: {"kind": "text", "label": "Approver"}
       delegate: {"kind": "text", "label": "Delegate"}
@@ -949,8 +1006,8 @@ incidents:
   incident_action_approval:
     description: "Approvals of incident rule actions (ai, flow) whose Run-as role run ceiling is above the no-approval level"
     group: "Incidents"
-    screens: ["#settings/incidentrules", "#decisions"]
-    protected: "approvals: decide them in the Decisions Inbox or on the Incident rules page"
+    screens: ["#settings/incidentrules", "#approvals"]
+    protected: "approvals: decide them on the Approvals screen or on the Incident rules page"
     columns:
       id: {"kind": "id", "label": "Id"}
       rule: {"kind": "text", "label": "Rule"}

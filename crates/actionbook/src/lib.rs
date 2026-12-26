@@ -28,6 +28,8 @@ mod catalog;
 mod codec;
 pub mod docs;
 mod exec;
+mod fanout;
+pub use fanout::{BookCall, Loop as FanLoop, Source as FanSource, Target as FanTarget};
 mod header;
 mod interp;
 mod natives;
@@ -87,16 +89,30 @@ pub enum Mode {
 pub struct Script {
     program: parser::Program,
     header: Header,
+    /// The book or flow name it was saved as (set by the caller with [`Script::named`]; there is
+    /// no `@name` header).
+    name: Option<String>,
 }
 
 /// Parse a script. On failure returns the (first) syntax error.
 pub fn parse(src: &str) -> Result<Script, Vec<Diag>> {
     let program = parser::parse_program(src).map_err(|d| vec![d])?;
     let header = header::build_header(src, &program.action.title);
-    Ok(Script { program, header })
+    Ok(Script { program, header, name: None })
 }
 
 impl Script {
+    /// Sets the name the book or flow is stored under (used by the handoff self-target check).
+    pub fn named(mut self, name: &str) -> Self {
+        self.name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+        self
+    }
+
+    /// The stored name, when the caller set one.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     pub fn header(&self) -> &Header {
         &self.header
     }
@@ -172,6 +188,12 @@ impl Script {
         let mut o = Outline { title: self.program.action.title.clone(), calls: Vec::new(), steps: Vec::new() };
         collect(&self.program.action.body, Ctx::default(), &mut o.calls, &mut o.steps);
         o
+    }
+
+    /// Every `book_run` / `book_start` with where it sends the book, the loops around it and whether
+    /// it runs in parallel (for a flow's fan-out).
+    pub fn book_calls(&self) -> Vec<BookCall> {
+        fanout::book_calls(&self.program.action.body)
     }
 
     /// Step names in source order (including nested ones).

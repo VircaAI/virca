@@ -159,7 +159,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     });
     expect(detailCalls).toBe(1);
     expect(logCalls).toBe(1);
-    expect(screen.getByText("disk_check")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^disk_check v\d+$/ })).toHaveAttribute("href", expect.stringMatching(/^#books\/disk_check\/\d+$/));
     expect(screen.getByText("Live")).toBeInTheDocument();
     expect(screen.getByText(/"used_pct": 72/)).toBeInTheDocument();
     expect(screen.queryByText("hidden report")).toBeNull();
@@ -814,7 +814,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
           { kind: "runtime", text: "broken" },
           { kind: "log", level: "warn", text: "check disk" },
           { kind: "outcome", level: "completed", text: "finished" },
-        ].map((line) => ({ ...line, id: "9988776655443322", source: "flow", name: "release", time_ms: 1000 })),
+        ].map((line) => ({ ...line, id: "9988776655443322", source: "flow", name: "release", version: 3, time_ms: 1000 })),
         runs_scanned: 9,
         days: 7,
         limit: 200,
@@ -830,7 +830,9 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect((await screen.findByText("broken")).closest("tr")).toHaveAttribute("data-line", "problem");
     expect(screen.getByText("check disk").closest("tr")).toHaveAttribute("data-line", "alert");
     expect(screen.getByText("finished").closest("tr")).toHaveAttribute("data-line", "ok");
-    expect(screen.getAllByRole("link", { name: "release" })[0]).toHaveAttribute("href", "#runs/flow/9988776655443322");
+    expect(screen.getAllByRole("link", { name: "release v3" })[0]).toHaveAttribute("href", "#runs/flow/9988776655443322");
+    // A small source link opens exactly the version that ran.
+    expect(screen.getAllByRole("link", { name: "source" })[0]).toHaveAttribute("href", "#flows/release/3");
     expect(screen.queryByLabelText("Order")).toBeNull();
     expect(calls[0]).not.toContain("cursor=");
     // The pager sits above and below the table.

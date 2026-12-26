@@ -374,6 +374,39 @@ pub(crate) fn init_for_test() {
     let _ = open_at(&dir.join("incidents.db"), Conf { tick_sec: 10, window_min: 1, ..Default::default() });
 }
 
+/// Opened incidents since `since_ms` with an alert on one of `hosts` (newest first, at most 20):
+/// `(id, title, max_severity, created_ms, state)`. Used by the AI approver as facts about the targets.
+pub fn recent_on_hosts(hosts: &[String], since_ms: i64) -> Vec<(i64, String, String, i64, String)> {
+    let Some(st) = STORE.get() else { return vec![] };
+    let db = st.db.lock().unwrap();
+    let Ok(mut q) = db.prepare(
+        "SELECT id, title, max_severity, created_ms, members, state FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id DESC LIMIT 500",
+    ) else {
+        return vec![];
+    };
+    let rows = q.query_map([since_ms], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, String>(5)?,
+        ))
+    });
+    let Ok(rows) = rows else { return vec![] };
+    rows.flatten()
+        .filter(|(_, _, _, _, members, _)| {
+            serde_json::from_str::<Vec<Value>>(members)
+                .unwrap_or_default()
+                .iter()
+                .any(|m| m["alert"]["host"].as_str().is_some_and(|h| hosts.iter().any(|x| x.eq_ignore_ascii_case(h))))
+        })
+        .take(20)
+        .map(|(id, t, sev, ms, _, state)| (id, t, sev, ms, state))
+        .collect()
+}
+
 fn store() -> ApiResult<&'static Store> {
     STORE.get().ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "alerts are not initialized"))
 }
@@ -765,6 +798,24 @@ pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
     (n, used, pr.enabled, version)
 }
 
+/// Names of the current incident rules whose flow or AI action runs as MCP token `token`.
+pub fn rules_running_as(token: &str) -> Vec<String> {
+    let Ok(st) = store() else { return vec![] };
+    let (_, yaml) = current_rules(&st.db.lock().unwrap());
+    let is = |r: &str| r.trim_start_matches("mcp:") == token;
+    rules::parse_stored(&yaml)
+        .map(|(r, _)| r)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| {
+            r.actions
+                .iter()
+                .any(|a| a.flow_action().is_some_and(|f| is(&f.run_as)) || a.ai_action().is_some_and(|x| is(&x.run_as)))
+        })
+        .map(|r| r.name)
+        .collect()
+}
+
 /// Names of the current incident rules that start this ActionFlow.
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };
@@ -783,6 +834,14 @@ fn get_rules(s: &State, p: &Principal) -> ApiResult<Value> {
     let st = store()?;
     let (version, yaml) = current_rules(&st.db.lock().unwrap());
     Ok(json!({"version": version, "yaml": yaml, "processor": processor(s)}))
+}
+
+/// `POST /api/incident-rules/validate` (and MCP `validate_incident_rules`): checks with the save
+/// parser and returns the rules in the fixed format with what changed; never saves. Needs the edit
+/// permission.
+fn validate_rules(p: &Principal, yaml: &str) -> ApiResult<Value> {
+    p.need("incident.rules")?;
+    Ok(json!(virca_incident::rules_fix::check(yaml)))
 }
 
 fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Value> {
@@ -1328,6 +1387,11 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             let id = save_incident(st, c, &b, win, opens, &hit, now)?;
             made_for.insert(b.group_key.clone(), id);
             if opens {
+                let hosts: Vec<String> =
+                    b.members.iter().map(|m| m.alert.host.clone()).filter(|h| !h.is_empty()).collect();
+                crate::ai_approver::note_incident(s, &hosts, id, now);
+            }
+            if opens {
                 made += 1;
                 let db = st.db.lock().unwrap();
                 for r in &hit {
@@ -1608,6 +1672,7 @@ fn purge(st: &Store, c: &Conf, now: i64) {
 pub const MCP_TOOLS: &[&str] = &[
     "list_event_sources",
     "preview_incident_rules",
+    "validate_incident_rules",
     "create_event_source",
     "revoke_event_source",
     "set_incident_processor",
@@ -1640,6 +1705,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
         t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
         t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
+        t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. fixed_yaml is the rules in the fixed format (2-space indentation, actions listed under do:, keys in the order name, when, do, continue) with mechanical mistakes fixed (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows), and fixes lists what changed by line; errors and warnings then refer to fixed_yaml. Save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
         t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
@@ -1680,6 +1746,7 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
         "get_incident_rules" => get_rules(s, p),
         "put_incident_rules" => put_rules(s, p, &st("yaml"), &st("note")),
         "incident_rules_history" => rules_history(p),
+        "validate_incident_rules" => validate_rules(p, &st("yaml")),
         "preview_incident_rules" => {
             p.need("incident.view")?;
             actions::preview(&st("yaml"))
@@ -1765,12 +1832,7 @@ pub fn routes() -> Router<Arc<State>> {
         )
         .route(
             "/api/incident-rules/validate",
-            post(|a: Auth, Json(b): Json<YamlBody>| async move {
-                let p: Principal = (&a).into();
-                p.need("incident.view")?;
-                rules::parse(&b.yaml).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-                Ok::<_, ApiError>(Json(json!({"valid": true})))
-            }),
+            post(|a: Auth, Json(b): Json<YamlBody>| async move { validate_rules(&(&a).into(), &b.yaml).map(Json) }),
         )
         .route(
             "/api/incident-rules/preview",
@@ -1850,6 +1912,21 @@ mod tests {
         let c = Conf { tick_sec: 10, window_min: 1, ..Default::default() };
         let _ = open_at(&dir.join("incidents.db"), c);
         Arc::new(State::for_test())
+    }
+
+    #[test]
+    fn validate_returns_the_fixed_format_never_saves_and_needs_the_edit_permission() {
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        let viewer = Principal::for_test(&s, "v", "viewer", false);
+        let yaml = "- name: a\n  when: {}\n  do:\n    - notify: {}\n- ai: {guide: look, run_as: ops}\n";
+        let v = validate_rules(&admin, yaml).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(rules::parse(v["fixed_yaml"].as_str().unwrap()).is_ok(), "{v}");
+        assert_eq!(v["fixes"][0]["line"], 5, "{v}");
+        assert!(v["fixes"][0]["msg"].as_str().unwrap().contains("moved into the do of rule a"), "{v}");
+        assert_eq!(validate_rules(&viewer, yaml).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(MCP_TOOLS.contains(&"validate_incident_rules"));
     }
 
     #[test]
@@ -2528,8 +2605,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = Arc::new(setup());
         let (admin, t0) = fresh(&s, "[]\n");
         st_clear_ai_approvals();
-        let src =
-            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        let src = "/**\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
         let f = s.store.book("flow", "triage", None).unwrap().unwrap();
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
@@ -2586,8 +2662,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = Arc::new(setup());
         let (admin, _) = fresh(&s, "[]\n");
         st_clear_ai_approvals();
-        let src =
-            "/**\n * @name = triage\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        let src = "/**\n * @description = Triage\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
         let f = s.store.book("flow", "triage", None).unwrap().unwrap();
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();

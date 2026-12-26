@@ -149,7 +149,7 @@ fn params_json(p: &[page::PageParam]) -> J {
 }
 
 fn page_json(b: &crate::repo::Book, with_content: bool) -> J {
-    let compiled = page::compile(&b.content, None).ok();
+    let compiled = page::compile(&b.content, Some(&format!("{}.page", b.name))).ok();
     let meta = compiled.as_ref().map(|c| &c.meta);
     let mut v = json!({
         "name": b.name, "version": b.version,
@@ -225,7 +225,7 @@ impl IntoResponse for SaveError {
     }
 }
 
-/// Saves a new version. The header's `@name` must be `name`; official pages are kept as shipped.
+/// Saves a new version under `name` (there is no `@name` header); official pages are kept as shipped.
 pub fn save(s: &State, p: &Principal, name: &str, content: &str) -> Result<J, SaveError> {
     p.need("page.write")?;
     if !page::valid_name(name) {
@@ -233,23 +233,11 @@ pub fn save(s: &State, p: &Principal, name: &str, content: &str) -> Result<J, Sa
     }
     if let Some(b) = s.store.book(KIND, name, None)? {
         if b.created_by == LIBRARY_AUTHOR {
-            return Err(
-                err(StatusCode::CONFLICT, "official page: save a copy under another name (change @name)").into()
-            );
+            return Err(err(StatusCode::CONFLICT, "official page: save a copy under another name").into());
         }
     }
     let c = check(content, Some(&format!("{name}.page")));
-    let mut errors = c.errors;
-    if let Some(pg) = &c.page {
-        if pg.meta.name != name {
-            let line =
-                content.lines().position(|l| l.trim_start().starts_with("@name")).map(|i| i as u32 + 1).unwrap_or(1);
-            errors.insert(
-                0,
-                PageIssue::new(line, 0, format!("@name is {} but the page is saved as {name}", pg.meta.name)),
-            );
-        }
-    }
+    let errors = c.errors;
     if !errors.is_empty() {
         return Err(SaveError::Invalid(errors));
     }
@@ -786,16 +774,16 @@ mod tests {
         st.data_dir = dir.clone();
         let st = Arc::new(st);
         let p = admin(&st);
-        let bad = "{%@\n @name = mine\n%}\n{% let r = query(\"nope\"); %}\n";
+        let bad = "{%@\n @title = t\n%}\n{% let r = query(\"nope\"); %}\n";
         let Err(SaveError::Invalid(errs)) = save(&st, &p, "mine", bad) else { panic!("saved an invalid page") };
         assert_eq!((errs[0].line, errs[0].col), (4, 12), "{errs:?}");
         assert!(errs[0].message.contains("unknown source"));
         assert!(matches!(save(&st, &p, "other", bad), Err(SaveError::Invalid(_))));
-        let v = validate("{%@\n @name = x\n @param = n: number = 3\n%}\nhi\n");
+        let v = validate("{%@\n @title = t\n @param = n: number = 3\n%}\nhi\n");
         assert_eq!(v["ok"], true);
         assert_eq!(v["params"][0]["name"], "n");
 
-        let good = "{%@\n @name = mine\n @param = who: string = you\n%}\n# Hi {%= params.who %}\n{% let r = query(\"book/runs\", {range: \"1h\"}); %}\nruns: {%= len(r) %}\n";
+        let good = "{%@\n @title = t\n @param = who: string = you\n%}\n# Hi {%= params.who %}\n{% let r = query(\"book/runs\", {range: \"1h\"}); %}\nruns: {%= len(r) %}\n";
         assert_eq!(save(&st, &p, "mine", good).ok().unwrap()["version"], 1);
         let id = start(&st, &p, "mine", json!({"who": "*x*"}).as_object().unwrap(), "web").unwrap();
         let v = finish(&st, &p, &id).await;
@@ -809,7 +797,7 @@ mod tests {
         assert!(cd.starts_with("attachment; filename=\"mine_") && cd.ends_with(".md\""), "{cd}");
 
         // A runtime error keeps its template position.
-        let failing = "{%@\n @name = boom\n%}\nbefore\n{% fail(\"stop\"); %}\n";
+        let failing = "{%@\n @title = t\n%}\nbefore\n{% fail(\"stop\"); %}\n";
         save(&st, &p, "boom", failing).ok().unwrap();
         let id = start(&st, &p, "boom", &Map::new(), "mcp").unwrap();
         let v = finish(&st, &p, &id).await;

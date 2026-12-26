@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { AssistColumn, AssistPanel as SharedAssistPanel } from "../../components/assist/AssistPanel";
 import { DiffView } from "../../components/common/DiffView";
@@ -14,6 +14,7 @@ import { TabContent, Tabs } from "../../components/ui/Tabs";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import type { SettingsSubPageProps } from "../settings/SettingsLayout";
+import { AiApproverLink } from "../../components/ai/AiApproverLink";
 
 /** Where a built-in prompt is used (VSERV's one map, `PROMPT_USES`). */
 export interface PromptUses {
@@ -83,7 +84,13 @@ function UsedBy({ u, overlays }: { u?: PromptUses | null; overlays: Harness["ove
         {u.entries.map((x, i) => (
           <span key={x.label}>
             {i > 0 && " · "}
-            {x.href ? <a className="text-[var(--accent)] hover:underline" href={x.href}>{x.label}</a> : x.label}
+            {x.href === "#ai-approver" ? (
+              <AiApproverLink>{x.label}</AiApproverLink>
+            ) : x.href ? (
+              <a className="text-[var(--accent)] hover:underline" href={x.href}>{x.label}</a>
+            ) : (
+              x.label
+            )}
           </span>
         ))}
       </div>
@@ -261,11 +268,11 @@ function PromptsTab({ h }: { h: Harness }) {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Editor assistants</CardTitle>
+              <CardTitle>Built-in-only prompts</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                The prompts behind Ask AI in the editors: built-in only. They have no overlay and the site policy is never
-                added to them, so a bad overlay cannot steer the tools used to write and fix things. One completion with no
-                tools each; not runs.
+                The prompts behind Ask AI in the editors and the AI approver: built-in only. They have no overlay and the
+                site policy is never added to them, so a bad overlay cannot steer the tools used to write and fix things or
+                the approvals (the AI approver adds only its own page's guide). One completion with no tools each; not runs.
               </p>
             </div>
           </CardHeader>
@@ -313,7 +320,17 @@ export function AssistPanel({ scope, text, onApply }: { scope: string; text: str
   );
 }
 
-function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: boolean; onSaved: () => void }) {
+/** One overlay: its text, Save as a new version, history with diff and revert, and Ask AI beside it. */
+export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay text", insert }: {
+  scope: string;
+  canEdit: boolean;
+  onSaved: () => void;
+  /** Shown instead of the scope name (the AI approver page calls it "Approval policy"). */
+  title?: string;
+  label?: string;
+  /** Text to put in the editor (unsaved until Save): at the cursor, or appended. `n` changes per request. */
+  insert?: { text: string; mode: "cursor" | "append" | "replace"; n: number } | null;
+}) {
   const qc = useQueryClient();
   const toast = useToast();
   const hist = useQuery({
@@ -332,6 +349,22 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
     setCompare(null);
   }, [scope]);
   const text = draft ?? active?.content ?? "";
+  const area = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (!insert || !canEdit) return;
+    const cur = draft ?? active?.content ?? "";
+    const el = area.current;
+    if (insert.mode === "replace") {
+      setDraft(insert.text);
+    } else if (insert.mode === "cursor" && el && el.selectionStart !== null && document.activeElement === el) {
+      const at = el.selectionStart;
+      setDraft(cur.slice(0, at) + insert.text + cur.slice(el.selectionEnd ?? at));
+    } else {
+      setDraft(cur.trim() ? `${cur.replace(/\s*$/, "")}\n${insert.text}` : insert.text);
+    }
+    // Only a new request inserts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [insert?.n]);
   const other = versions.find((v) => v.version === compare);
 
   async function run(fn: () => Promise<unknown>, done: string) {
@@ -355,17 +388,24 @@ function OverlayEditor({ scope, canEdit, onSaved }: { scope: string; canEdit: bo
     <Card className="min-w-0">
       <CardHeader>
         <div>
-          <CardTitle className="font-mono">{scope}</CardTitle>
+          <CardTitle className={title ? undefined : "font-mono"}>{title ?? scope}</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             {scope === "site_policy" ? "Added to every run's system prompt." : `Added to the ${scope.slice(5)} prompt only.`}{" "}
+            {scope.startsWith("task:approve_work:") && (
+              <>
+                This is an AI approver token's Approval policy (scope <span className="font-mono">{scope}</span>; the{" "}
+                <a className="text-[var(--accent)] hover:underline" href="#settings/aiharness">AI harness</a> shows the
+                approve_work prompt it adds to).{" "}
+              </>
+            )}
             {active ? `Active: v${active.version} by ${active.by}, ${when(active.ms)}.` : "No overlay yet."}
           </p>
         </div>
       </CardHeader>
       <CardBody className="space-y-3">
         <div>
-          <Label htmlFor="ov-text">Overlay text</Label>
-          <Textarea id="ov-text" rows={12} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
+          <Label htmlFor="ov-text">{label}</Label>
+          <Textarea id="ov-text" ref={area} rows={12} value={text} readOnly={!canEdit} onChange={(e) => setDraft(e.target.value)} className="font-mono text-xs" />
         </div>
         {canEdit && (
           <div className="flex flex-wrap items-end gap-2">

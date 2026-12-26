@@ -130,6 +130,8 @@ pub fn request(
     s.store.set_assignees(&id, &assignees, &why)?;
     s.store.set_stages(&id, &plan.stages, 0, &assignees)?;
     announce(s, &id, None);
+    // The AI approver takes the step up when the approval line names its token for it.
+    crate::ai_approver::notice(s, &id);
     let what = if host.is_empty() { book.name.clone() } else { format!("{} on {host}", book.name) };
     s.store.audit(&requester, "approval.request", &id, &format!("{kind} {what} ({sev_str})"), now_ms());
     let message = format!(
@@ -211,6 +213,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
         if !s.store.advance_stage(id, a.stage, &stages)? {
             return Err(err(StatusCode::CONFLICT, "this step was already decided"));
         }
+        crate::ai_approver::notice(s, id);
         let next = &stages[a.stage + 1];
         announce(
             s,
@@ -245,6 +248,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
+    crate::ai_approver::note_human(s, id, "approved", &who);
     let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
     let params: BTreeMap<String, String> = serde_json::from_value(a.params.clone()).unwrap_or_default();
     if a.kind == "flow" {
@@ -374,7 +378,9 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
     if !s.store.decide_approval(id, "rejected", &who, a.requester == who, note, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
     }
-    s.store.audit(&who, "approval.reject", id, note, now_ms());
+    let detail = if a.requester == who { format!("self_rejected: {note}") } else { note.to_string() };
+    s.store.audit(&who, "approval.reject", id, &detail, now_ms());
+    crate::ai_approver::note_human(s, id, "rejected", &who);
     announce(s, id, Some(&format!("Rejected by {who}: {note}")));
     crate::ask::wake();
     Ok(json!({ "rejected": true }))
@@ -410,6 +416,7 @@ pub fn list(s: &State, p: &Principal, pending_only: bool, mine: bool) -> ApiResu
         .map(|(a, can)| {
             let mut v = serde_json::to_value(&a).unwrap_or_default();
             v["can_decide"] = json!(can);
+            v["ai_approver"] = crate::ai_approver::label(s, &a.id);
             v
         })
         .collect();
@@ -433,7 +440,8 @@ pub fn get_one(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
         },
     );
     Ok(
-        json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust") }),
+        json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust"),
+                "ai_approver": crate::ai_approver::label(s, id) }),
     )
 }
 
@@ -528,10 +536,25 @@ pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
         "host_auto_remove_hours": s.store.setting(crate::registry::AUTO_REMOVE_KEY).ok().flatten().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
         "run_keep_days": crate::retention::run_keep_days(s),
         "audit_keep_days": crate::retention::audit_keep_days(s),
+        // Unset (null) follows the audit keep days.
+        "token_revoked_keep_days": if crate::retention::token_keep_set(s) { json!(crate::retention::token_keep_days(s)) } else { Value::Null },
+        "approval_step_timeout_min": crate::approvers::step_timeout_min(s),
         "retention_last_sweep": crate::retention::last_sweep(s),
         "languages": LANGUAGES.iter().map(|(c, n)| json!({"code": c, "name": n})).collect::<Vec<_>>(),
         "can_edit": p.has("settings.manage"),
     }))
+}
+
+/// The step timeout for every approver, person or token (`lines.manage` or `settings.manage`).
+pub fn set_step_timeout(s: &State, p: &Principal, m: i64) -> ApiResult<Value> {
+    if !(p.has("lines.manage") || p.has("settings.manage")) {
+        return Err(err(StatusCode::FORBIDDEN, "missing permission: lines.manage"));
+    }
+    if !(0..=10_080).contains(&m) {
+        return Err(err(StatusCode::BAD_REQUEST, "step timeout: 0 (off) to 10080 minutes"));
+    }
+    s.store.set_setting(crate::approvers::STEP_TIMEOUT_KEY, &m.to_string(), &p.who(), now_ms())?;
+    Ok(json!(m))
 }
 
 pub fn set_free_max(s: &State, p: &Principal, value: &str) -> ApiResult<Value> {
@@ -581,7 +604,7 @@ pub fn language_rule(s: &State) -> String {
     let name = LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n).unwrap_or("English");
     format!(
         "Write human-readable text in {name} ({code}): @description, comments, STEP names, log() and report() text, \
-         function description fields and execute purpose. Always write @name and the ACTION \"...\" title in English so they stay \
+         function description fields and execute purpose. Always write the book or flow name and the ACTION \"...\" title in English so they stay \
          identifiable, and keep identifiers, function and file names, parameter keys and commands in English."
     )
 }
@@ -623,6 +646,11 @@ struct SettingsBody {
     run_keep_days: Option<i64>,
     #[serde(default)]
     audit_keep_days: Option<i64>,
+    /// Days revoked MCP tokens are kept; -1 = follow the audit keep days.
+    #[serde(default)]
+    token_revoked_keep_days: Option<i64>,
+    #[serde(default)]
+    approval_step_timeout_min: Option<i64>,
 }
 
 pub fn routes() -> Router<Arc<State>> {
@@ -630,6 +658,12 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/approvals",
             get(|AxState(s): S, a: Auth, Query(q): Query<ListQ>| async move { list(&s, &(&a).into(), q.pending, q.mine).map(Json) }),
+        )
+        .route(
+            "/api/approvals/:id/breakdown",
+            get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
+                crate::breakdown::get(&s, &(&a).into(), &id).map(Json)
+            }),
         )
         .route("/api/approvals/:id", get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { get_one(&s, &(&a).into(), &id).map(Json) }))
         .route(
@@ -669,11 +703,18 @@ pub fn routes() -> Router<Arc<State>> {
                     if let Some(d) = b.run_keep_days {
                         out["run_keep_days"] = crate::retention::set_keep_days(&s, &p, crate::retention::RUN_KEEP_KEY, d)?;
                     }
+                    if let Some(d) = b.token_revoked_keep_days {
+                        out["token_revoked_keep_days"] =
+                            crate::retention::set_token_keep_days(&s, &p, if d < 0 { None } else { Some(d) })?;
+                    }
                     if let Some(d) = b.audit_keep_days {
                         out["audit_keep_days"] = crate::retention::set_keep_days(&s, &p, crate::retention::AUDIT_KEEP_KEY, d)?;
                     }
                     if let Some(v) = &b.language {
                         out["language"] = set_language(&s, &p, v)?["language"].clone();
+                    }
+                    if let Some(m) = b.approval_step_timeout_min {
+                        out["approval_step_timeout_min"] = set_step_timeout(&s, &p, m)?;
                     }
                     Ok::<_, crate::api::ApiError>(Json(out))
                 },
@@ -729,6 +770,9 @@ mod role_decision_tests {
         assert!(can_approve(&st, &tok, &approval("mcp:ai_sup", &["mcp:ai_sup"])).is_err());
         // admin holds self.decide.
         assert!(can_approve(&st, &root, &approval("root", &["root"])).is_ok());
+        // ...and the inbox offers it the decision (can_decide), so its own request never hangs.
+        assert!(may_decide(&st, &root, &approval("root", &["root"])));
+        assert!(!may_decide(&st, &kim, &approval("kim", &["kim"])));
         // Not assigned: refused.
         assert!(can_approve(&st, &tok, &approval("kim", &["root"])).is_err());
     }
@@ -742,7 +786,7 @@ mod line_tests {
         r.unwrap_or_else(|e| panic!("{} {}", e.0, e.1))
     }
 
-    const FLOW: &str = "/**\n * @name = f1\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
+    const FLOW: &str = "/**\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
 
     /// AI operator -> AI supervisor -> person supervisor, then the run starts.
     #[tokio::test]

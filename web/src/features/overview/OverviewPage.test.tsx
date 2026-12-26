@@ -76,7 +76,7 @@ describe("Overview", () => {
       expect(counters[i].closest("a")).toHaveAttribute("href", href);
       expect(counters[i].closest("a")).toContainElement(page.getByText(label));
     });
-    expect(page.getByText("4 approvals · 11 deploys · 1 requests")).toBeVisible();
+    expect(page.getByText("4 approvals · 0 flow reviews · 11 deploys · 1 requests")).toBeVisible();
     expect(page.getByText(/5 failed/)).toBeVisible();
     expect(page.getByText("18 books · 6 workflows · 34 files")).toBeVisible();
   });

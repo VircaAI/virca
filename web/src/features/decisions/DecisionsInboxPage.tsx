@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { aiApproverText } from "./AiApproverLabel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QueueItem, SplitInboxLayout } from "@virca/ui/components";
 import { Layers, Plus, RefreshCw, Search } from "lucide-react";
@@ -19,8 +20,9 @@ import { DeployDetailPane, type DeployRequestSummary } from "./DeployDetailPane"
 import { FunctionRequestPane, type FunctionRequestSummary, NewFunctionRequestDialog } from "./FunctionRequestPane";
 import { ProposalDetailPane, type ProposalRecord } from "./ProposalDetailPane";
 import { AiActionPane, type AiActionApproval } from "./AiActionPane";
+import { FlowReviewPane, type FlowReviewStep } from "./FlowReviewPane";
 
-export type DecisionKind = "approval" | "deploy" | "function_request" | "proposal" | "ai_action";
+export type DecisionKind = "approval" | "flow_review" | "deploy" | "function_request" | "proposal" | "ai_action";
 export type DecisionFilter = "all" | DecisionKind;
 export type StatusScope = "pending" | "all" | "mine";
 
@@ -37,7 +39,7 @@ export interface DecisionItem {
   isPending: boolean;
   canDecide: boolean;
   bundle?: string;
-  raw: ApprovalRecord | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
+  raw: ApprovalRecord | FlowReviewStep | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
 }
 
 export interface DeepLinkTarget {
@@ -52,7 +54,8 @@ export function resolveDecisionDeepLink(route: ParsedRoute): DeepLinkTarget | nu
   const segs = route.segments;
 
   if (ov === "approvals") {
-    return os[0] ? { kind: "approval", id: os[0] } : { filter: "approval" };
+    if (os[0] === "review") return os[1] ? { kind: "flow_review", id: os[1] } : { filter: "flow_review" };
+    return os[0] ? { kind: "approval", id: os[0] } : null;
   }
   if (ov === "requests") {
     if (os[0] === "deploy" && os[1]) return { kind: "deploy", id: os[1] };
@@ -96,8 +99,26 @@ export function normalizeDecisionItems(input: {
   functionRequests?: FunctionRequestSummary[];
   proposals?: ProposalRecord[];
   aiActions?: AiActionApproval[];
+  flowReviews?: FlowReviewStep[];
 }): DecisionItem[] {
   const items: DecisionItem[] = [];
+
+  for (const r of input.flowReviews ?? []) {
+    items.push({
+      key: `flow_review:${r.id}`,
+      kind: "flow_review",
+      id: r.id,
+      title: `Review ${r.name} v${r.version}`,
+      subtitle: `ActionFlow review · waiting for ${r.assignees.join(", ") || "-"}${r.assignees.some((x) => x.startsWith("mcp:")) ? " · a token reviews only when used over MCP" : ""}`,
+      status: r.status,
+      severity: r.max_function_severity,
+      requester: r.author,
+      created_ms: r.created_ms,
+      isPending: r.status === "pending",
+      canDecide: Boolean(r.can_decide),
+      raw: r,
+    });
+  }
 
   for (const a of input.aiActions ?? []) {
     items.push({
@@ -123,7 +144,7 @@ export function normalizeDecisionItems(input: {
       kind: "approval",
       id: a.id,
       title: `${a.name} v${a.version}`,
-      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}`,
+      subtitle: `${a.kind === "flow" ? "ActionFlow" : "ActionBook"}${a.host ? ` · ${a.host}` : ""}${aiApproverText(a.ai_approver) ? ` · ${aiApproverText(a.ai_approver)}` : ""}`,
       status: a.status,
       severity: a.severity,
       requester: a.requester,
@@ -217,13 +238,34 @@ export function filterDecisionItems(
 
 const KIND_LABELS: Record<DecisionKind, string> = {
   approval: "Run",
+  flow_review: "Flow review",
   deploy: "Deploy",
   function_request: "Function",
   proposal: "Proposal",
   ai_action: "Rule action",
 };
 
-export function DecisionsInboxPage({ me, route }: RoutePageProps) {
+/** Which screen: Approvals (decisions on running or changing things) or Requests (deploys and new functions). */
+export type InboxScreen = "approvals" | "requests";
+
+export const SCREEN_KINDS: Record<InboxScreen, DecisionKind[]> = {
+  approvals: ["approval", "flow_review", "ai_action", "proposal"],
+  requests: ["deploy", "function_request"],
+};
+
+export function screenOf(route: ParsedRoute): InboxScreen {
+  return route.originalView === "requests" ? "requests" : "approvals";
+}
+
+/** #approvals and #requests are two screens sharing the inbox parts; each starts fresh from its route. */
+export function DecisionsInboxPage(props: RoutePageProps) {
+  const screen = screenOf(props.route);
+  return <InboxScreenPage key={screen} screen={screen} {...props} />;
+}
+
+function InboxScreenPage({ me, route, screen }: RoutePageProps & { screen: InboxScreen }) {
+  const kinds = SCREEN_KINDS[screen];
+  const has = (k: DecisionKind) => kinds.includes(k);
   const qc = useQueryClient();
   const canView = me.permissions.includes("view");
   const canCreateFnReq = me.permissions.includes("function.write");
@@ -247,7 +289,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       api.get<{ deploy_requests: DeployRequestSummary[]; function_requests: FunctionRequestSummary[] }>(
         "/api/me/requests",
       ),
-    enabled: canView && mine,
+    enabled: canView && mine && screen === "requests",
   });
   const [search, setSearch] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(() =>
@@ -259,7 +301,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
   const approvalsQ = useQuery({
     queryKey: ["decisions", "approvals"],
     queryFn: () => api.get<{ approvals: ApprovalRecord[] }>("/api/approvals"),
-    enabled: canView,
+    enabled: canView && has("approval"),
   });
 
   const deploysQ = useQuery({
@@ -268,25 +310,31 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       api.get<{ requests: DeployRequestSummary[] }>(
         forMe ? "/api/deploy-requests?scope=pending" : "/api/deploy-requests",
       ),
-    enabled: canView && !mine,
+    enabled: canView && !mine && has("deploy"),
   });
 
   const fnReqsQ = useQuery({
     queryKey: ["decisions", "function-requests"],
     queryFn: () => api.get<{ requests: FunctionRequestSummary[] }>("/api/function-requests"),
-    enabled: canView,
+    enabled: canView && has("function_request"),
   });
 
   const proposalsQ = useQuery({
     queryKey: ["decisions", "proposals"],
     queryFn: () => api.get<{ proposals: ProposalRecord[] }>("/api/proposals"),
-    enabled: canView,
+    enabled: canView && has("proposal"),
+  });
+
+  const flowReviewsQ = useQuery({
+    queryKey: ["decisions", "flow-reviews"],
+    queryFn: () => api.get<{ reviews: FlowReviewStep[] }>("/api/flow-reviews"),
+    enabled: canView && has("flow_review"),
   });
 
   const aiActionsQ = useQuery({
     queryKey: ["decisions", "incident-action-approvals"],
     queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-action-approvals"),
-    enabled: canView && me.permissions.includes("incident.view"),
+    enabled: canView && has("ai_action") && me.permissions.includes("incident.view"),
   });
 
   const allItems = useMemo(
@@ -297,8 +345,9 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
         deploys: mine ? mineQ.data?.deploy_requests : deploysQ.data?.requests,
         functionRequests: mine ? mineQ.data?.function_requests : fnReqsQ.data?.requests,
         proposals: mine ? [] : proposalsQ.data?.proposals,
-      }),
-    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, mine, mineQ.data],
+        flowReviews: mine ? [] : flowReviewsQ.data?.reviews,
+      }).filter((i) => kinds.includes(i.kind)),
+    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, flowReviewsQ.data, mine, mineQ.data, kinds],
   );
 
   // Sync selection & filters once per route deep link.
@@ -340,6 +389,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     const c: Record<DecisionFilter, number> = {
       all: 0,
       approval: 0,
+      flow_review: 0,
       deploy: 0,
       function_request: 0,
       proposal: 0,
@@ -428,7 +478,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     return (
       <PageLayout archetype="workspace" className="p-6">
         <EmptyState
-          title="No access to Decisions Inbox"
+          title={`No access to ${screen === "requests" ? "Requests" : "Approvals"}`}
           description="Your account does not include the view permission."
         />
       </PageLayout>
@@ -441,14 +491,16 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       ? deploysQ.isLoading
       : approvalsQ.isLoading && deploysQ.isLoading && fnReqsQ.isLoading && proposalsQ.isLoading;
 
-  const filterTabs: Array<{ id: DecisionFilter; label: string }> = [
+  const allTabs: Array<{ id: DecisionFilter; label: string }> = [
     { id: "all", label: "All" },
     { id: "approval", label: "Approvals" },
+    { id: "flow_review", label: "Flow reviews" },
     { id: "deploy", label: "Deploys" },
     { id: "function_request", label: "Functions" },
     { id: "proposal", label: "Proposals" },
     ...(me.permissions.includes("incident.view") ? [{ id: "ai_action" as const, label: "Rule actions" }] : []),
   ];
+  const filterTabs = allTabs.filter((t) => t.id === "all" || kinds.includes(t.id as DecisionKind));
 
   const directTarget =
     !activeItem && deepLink?.kind && deepLink?.id && selectedKey === `${deepLink.kind}:${deepLink.id}`
@@ -459,7 +511,7 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
     <>
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-[length:var(--fs-head)] tracking-[-0.015em] font-semibold text-[var(--ink-1)]">
-          Decisions Inbox
+          {screen === "requests" ? "Requests" : "Approvals"}
         </h2>
         <div className="flex items-center gap-1 shrink-0">
           {canCreateFnReq && (
@@ -553,16 +605,18 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
           >
             All
           </button>
-          <button
-            className={cn("rounded px-2 py-0.5 cursor-pointer", mine && "bg-[var(--bg-surface)] text-[var(--ink-1)]")}
-            onClick={() => {
-              setStatusScope("mine");
-              setFilter("all");
-              setSelectedKey(null);
-            }}
-          >
-            Mine
-          </button>
+          {screen === "requests" && (
+            <button
+              className={cn("rounded px-2 py-0.5 cursor-pointer", mine && "bg-[var(--bg-surface)] text-[var(--ink-1)]")}
+              onClick={() => {
+                setStatusScope("mine");
+                setFilter("all");
+                setSelectedKey(null);
+              }}
+            >
+              Mine
+            </button>
+          )}
         </div>
       </div>
     </>
@@ -660,6 +714,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       {activeItem ? (
         activeItem.kind === "approval" ? (
           <ApprovalDetailPane id={activeItem.id} me={me} onMutated={refreshAll} />
+        ) : activeItem.kind === "flow_review" ? (
+          <FlowReviewPane key={activeItem.key} id={activeItem.id} onMutated={refreshAll} />
         ) : activeItem.kind === "deploy" ? (
           <DeployDetailPane
             key={activeItem.key}
@@ -692,6 +748,8 @@ export function DecisionsInboxPage({ me, route }: RoutePageProps) {
       ) : directTarget ? (
         directTarget.kind === "approval" ? (
           <ApprovalDetailPane id={directTarget.id} me={me} onMutated={refreshAll} />
+        ) : directTarget.kind === "flow_review" ? (
+          <FlowReviewPane id={directTarget.id} onMutated={refreshAll} />
         ) : directTarget.kind === "deploy" ? (
           <DeployDetailPane
             id={directTarget.id}

@@ -1,5 +1,4 @@
 /**
- * @name        = zookeeper_check
  * @description = ZooKeeper on this host: reachable, version, mode, connections, outstanding requests. Read-only.
  * @param       = port: number, optional, "Client port (default 2181)"
  * @timeout     = 120

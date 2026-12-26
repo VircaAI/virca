@@ -1214,10 +1214,9 @@ impl<'a> Interp<'a> {
                 return self.fail_step(format!("handoff: {}", e));
             }
         }
-        if let Some(own) = self.script.header.tag("name") {
-            if !own.is_empty() && spec.book == own {
-                return self
-                    .fail_step(format!("handoff: an actionbook cannot hand off to itself (@name = \"{}\")", own));
+        if let Some(own) = self.script.name.as_deref() {
+            if spec.book == own {
+                return self.fail_step(format!("handoff: an actionbook cannot hand off to itself ({own})"));
             }
         }
         self.step_ending = true;

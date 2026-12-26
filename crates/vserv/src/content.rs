@@ -165,10 +165,11 @@ pub fn deployed_names(s: &State) -> anyhow::Result<std::collections::BTreeSet<St
     Ok(s.store.deployments(None, None)?.into_iter().map(|d| d.name).collect())
 }
 
-/// Checks a `.book` (kind "book") or `.flow` (kind "flow") source.
-pub fn check_script(s: &State, kind: &str, content: &str) -> anyhow::Result<Check> {
+/// Checks a `.book` (kind "book") or `.flow` (kind "flow") source saved (or to be saved) as
+/// `name` ("" when not known yet).
+pub fn check_script(s: &State, kind: &str, name: &str, content: &str) -> anyhow::Result<Check> {
     let script = match actionbook::parse(content) {
-        Ok(sc) => sc,
+        Ok(sc) => sc.named(name),
         Err(d) => {
             return Ok(Check {
                 valid: false,
@@ -278,7 +279,7 @@ pub fn save_script(s: &State, kind: &str, name: &str, content: &str, by: &str) -
     if !valid_name(name) {
         return Err("name must be 1-64 chars of a-z 0-9 _".into());
     }
-    let check = check_script(s, kind, content).map_err(|e| e.to_string())?;
+    let check = check_script(s, kind, name, content).map_err(|e| e.to_string())?;
     // A book that imports undeployed functions is not kept as a draft: the task ends and is retried
     // from the start once the functions are deployed.
     if let Some(e) = check.errors.iter().find(|e| e.contains("not deployed to any action group")) {
@@ -353,7 +354,7 @@ mod tests {
 
         // Flow check_script and live_flow_severity also see critical rather than stale book.severity.
         let flow_src = "ACTION \"Run ping\" {\n  STEP \"s\" { book_run(\"h1\", \"ping_book\"); ok(); }\n}\n";
-        let chk = check_script(&st, "flow", flow_src).unwrap();
+        let chk = check_script(&st, "flow", "f", flow_src).unwrap();
         assert_eq!(chk.severity, "critical");
     }
 }

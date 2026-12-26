@@ -497,6 +497,7 @@ pub fn list_books(s: &State, p: &Principal, kind: &str) -> ApiResult<Value> {
         let mut v = serde_json::to_value(&b).unwrap_or_default();
         if kind == "flow" {
             v["reviewed"] = json!(s.store.flow_review(&b.name, &b.sha256)?.is_some());
+            v["review_state"] = crate::flow_reviews::state_of(s, &b);
             v["durable"] = json!(s.store.book(kind, &b.name, None)?.is_some_and(|f| crate::flow::is_durable(&f)));
         }
         items.push(v);
@@ -518,10 +519,11 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
         s.store.flow_runs_for_flow(name, 10)?.into_iter().map(|r| json!(r)).collect()
     };
     let durable = kind == "flow" && crate::flow::is_durable(&b);
-    Ok(
-        json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "review": review, "analysis": analysis, "runs": runs,
-               "durable": durable }),
-    )
+    Ok(json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "review": review,
+               "review_state": if kind == "flow" { crate::flow_reviews::state_of(s, &b) } else { Value::Null },
+               "review_history": if kind == "flow" { json!(crate::flow_reviews::history(s, name)) } else { Value::Null },
+               "analysis": analysis, "runs": runs,
+               "durable": durable }))
 }
 
 pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str) -> ApiResult<Value> {
@@ -532,6 +534,9 @@ pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str
     let saved = content::save_script(s, kind, name, content, &who).map_err(bad)?;
     if saved.version != before {
         crate::notify::book_saved(s, kind, name, saved.version, &who);
+        if kind == "flow" {
+            crate::flow_reviews::open(s, name);
+        }
     }
     Ok(json!({ "name": name, "version": saved.version, "check": saved.check }))
 }
@@ -539,7 +544,7 @@ pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str
 pub fn validate_book(s: &State, p: &Principal, kind: &str, content: &str) -> ApiResult<Value> {
     p.need("view")?;
     check_kind(kind)?;
-    Ok(serde_json::to_value(content::check_script(s, kind, content)?).unwrap_or_default())
+    Ok(serde_json::to_value(content::check_script(s, kind, "", content)?).unwrap_or_default())
 }
 
 /// Deletes an ActionBook or ActionFlow with all versions. Refused while schedules, workflows,

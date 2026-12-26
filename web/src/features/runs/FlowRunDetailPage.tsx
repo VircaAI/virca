@@ -15,6 +15,37 @@ import { CancelRun, RunError, StructuredReportView, type ExecutionRecord } from 
 import { FlowVariables } from "./FlowVariables";
 import { RunLogPage } from "./RunLogPage";
 import { RunsTable } from "./RunSignals";
+import { RunSource, sourceHref, VersionLink } from "./RunSource";
+
+/** The books a flow run ran or may run: pinned versions (approved runs), else the versions that ran. */
+function FlowBooks({ pins, books }: { pins: unknown; books: ExecutionRecord[] }) {
+  const pinned: Record<string, number> =
+    pins && typeof pins === "object" ? Object.fromEntries(Object.entries(pins as Record<string, unknown>).filter(([, v]) => typeof v === "number")) as Record<string, number> : {};
+  const seen = new Map<string, { version: number; runs: ExecutionRecord[] }>();
+  for (const [n, v] of Object.entries(pinned)) seen.set(n, { version: v, runs: [] });
+  for (const b of books) {
+    const e = seen.get(b.book) ?? { version: b.version, runs: [] };
+    e.runs.push(b);
+    seen.set(b.book, e);
+  }
+  if (seen.size === 0) return null;
+  return (
+    <div className="text-xs" data-testid="flow-books">
+      <div className="font-semibold">Books it ran</div>
+      <ul className="m-0 pl-4">
+        {[...seen.entries()].map(([n, e]) => (
+          <li key={n}>
+            <VersionLink kind="book" name={n} version={e.version} />
+            {pinned[n] ? " (pinned)" : ""} · <a className="text-[var(--accent)] hover:underline" href={sourceHref("book", n, e.version)}>source</a>
+            {e.runs.map((r) => (
+              <span key={r.br_exid}> · <a className="text-[var(--accent)] hover:underline" href={`#runs/exec/${encodeURIComponent(r.br_exid)}`}>run on {r.hostname || r.br_exid.slice(0, 8)}</a></span>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export interface FlowRunRecord {
   fw_exid: string;
@@ -67,7 +98,7 @@ export function FlowRunDetailPage({ me, fw_exid }: { me: MeResponse; fw_exid: st
           ) : (
             <>
               <div className="flex items-center gap-2 flex-wrap">
-                <CardTitle>{run.name}</CardTitle> v{run.version} <StatePill state={run.status} />
+                <CardTitle><VersionLink kind="flow" name={run.name} version={run.version} className="hover:underline" /></CardTitle> <StatePill state={run.status} />
                 {run.durable && <DurableBadge />} · by {run.requester} · {when(run.created_ms)}
               </div>
               {!!run.resumed_ms && (
@@ -76,6 +107,8 @@ export function FlowRunDetailPage({ me, fw_exid }: { me: MeResponse; fw_exid: st
                 </div>
               )}
               <FieldError message={run.error} />
+              <RunSource kind="flow" name={run.name} version={run.version} />
+              <FlowBooks pins={run.pins} books={books} />
               {active && me.permissions.includes("run.execute") && <CancelRun flow base={base} />}
               <div className="border-t divide-y border-[var(--line-default)] divide-[var(--line-default)]">
                 {!!data?.reports?.length && (

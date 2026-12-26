@@ -315,10 +315,7 @@ impl V<'_> {
                     .map(|f| f.iter().any(|(k, v)| k == "prescription" && matches!(v.kind, ExprKind::Bool(true))))
                     .unwrap_or(false);
                 if !target.is_empty() && !prescription && self.self_name.as_deref() == Some(target.as_str()) {
-                    self.error(
-                        pos,
-                        format!("handoff() must not target the actionbook itself (@name = \"{}\")", target),
-                    );
+                    self.error(pos, format!("handoff() must not target the actionbook itself ({target})"));
                 } else if !target.is_empty() && !prescription && !self.children.contains(target) {
                     self.warning(
                         pos,
@@ -467,7 +464,7 @@ pub(crate) fn validate_with(
         extra,
         imports: prog.imports.iter().map(|i| i.name.clone()).collect(),
         diags: vec![],
-        self_name: script.header.tag("name").filter(|n| !n.is_empty()).map(str::to_string),
+        self_name: script.name.clone(),
         children: crate::header::children(script.header.tag("children").unwrap_or("")),
         in_rollback: false,
         loop_depth: 0,
@@ -492,6 +489,9 @@ pub(crate) fn validate_with(
                 }
             }
         }
+    }
+    if script.header.tag("name").is_some() {
+        v.warning(Pos { line: 1, col: 1 }, "@name is not used: the name is set when saving".into());
     }
     if script.header.durable && mode != Mode::Flow {
         let pos = prog.action.body.first().map(|st| st.pos).unwrap_or_default();

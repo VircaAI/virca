@@ -63,8 +63,16 @@ const DEFAULT_DAILY_MAX_COST_USD: f64 = 10.0;
 const DEFAULT_DAILY_SCHEDULE_SHARE_PCT: u64 = 50;
 const DEFAULT_ASK_WAIT_TIMEOUT_HOURS: u64 = 72;
 
-pub const KNOWN_TASKS: &[&str] =
-    &["book_ai", "compaction", "schedule", "incident_triage", "ask_interactive", "ask_ticket", "incident_remediate"];
+pub const KNOWN_TASKS: &[&str] = &[
+    "book_ai",
+    "compaction",
+    "schedule",
+    "incident_triage",
+    "ask_interactive",
+    "ask_ticket",
+    "incident_remediate",
+    "approval",
+];
 
 pub fn default_tier_for_task(task: &str) -> &'static str {
     match task {

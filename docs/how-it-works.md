@@ -13,11 +13,12 @@ flowchart LR
   subgraph VSERV["VSERV (one server)"]
     API["REST · /mcp · Slack endpoints"]
     CORE["Review · Approval · Deploy · Runs<br/>Schedules · Flows · Incidents · Notifications"]
+    POOL["VPILOT pool<br/>round-robin · sticky conversations<br/>AI on/off switch"]
     DB[("SQLite (main, incidents, runlog)<br/>+ Parquet run logs")]
   end
-  subgraph PILOT["VPILOT (same package)"]
+  subgraph PILOT["VPILOT instances (same package, one or more)"]
     RUN["Asks · AI schedules · incident AI<br/>Web AI chat · ai_ask"]
-    PDB[("pilot.db: AI settings, keys,<br/>usage, traces, conversations")]
+    PDB[("pilot.db per instance: AI settings, keys,<br/>usage, traces, conversations, audit")]
   end
   LLM["Model provider"]
   subgraph Hosts
@@ -31,7 +32,8 @@ flowchart LR
   API --> CORE --> DB
   CORE -- "gRPC :7800 (TLS, signed)" --> G1
   CORE -- "gRPC :7800" --> G2
-  CORE -- "pilot API :7802 (TLS, secret)" --> RUN
+  CORE --> POOL
+  POOL -- "pilot API :7802 (TLS, secret)" --> RUN
   RUN -- "MCP (run token)" --> API
   RUN --> PDB
   RUN --> LLM
@@ -40,6 +42,8 @@ flowchart LR
 VIRCA Action Agent (VGENT) connects out to VIRCA Action Server (VSERV). Hosts need no inbound port.
 
 VPILOT runs every AI task and holds the model settings and API keys; VSERV holds none. VSERV starts each AI run over the pilot API with a run token it issued for that run, and VPILOT acts only through VSERV's MCP endpoint with that token, the same tools, permissions, approval lines and audit as any MCP client. It ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts it with vserv.
+
+VSERV can use more than one VPILOT. Admins register them in Settings → VPILOT instances (address, pinned certificate, secret, on/off). A new conversation goes to the next enabled VPILOT in turn, skipping one that is down or busy. After that the conversation stays on its VPILOT (an Ask until a week after it closes, a Web chat thread or run for 30 days, an incident group for `action.ai.session.hours`); when that VPILOT is turned off, removed or unreachable, the next message moves it to another one with its context handed over, audited as `vpilot.affinity.moved`. Turning a VPILOT off has the same effect as removing it, but keeps its settings. The AI on/off switch is VSERV's (`ai.enabled`): off refuses every LLM call VIRCA makes without contacting a VPILOT; MCP clients with a token are not affected. Each VPILOT has its own console at `/pilot/<n>/`, with a picker to switch between them.
 
 ![Hosts page: three hosts, their groups and library sync state](images/hosts.png)
 
@@ -84,6 +88,8 @@ sequenceDiagram
   G-->>S: stream events, log, result
   R->>S: get_execution_result / report
 ```
+
+**What ran.** A book or flow run records the exact version (and its sha256; a flow run also the book versions it pinned). The run page links "name vN" to that version on the book or flow screen (`#books/<name>/<N>`, `#flows/<name>/<N>`) and shows a collapsible read-only "Source (vN · sha256:…)" with the content that ran, a "newer version exists (vM)" note with the changes, or a notice when that version was deleted. A flow run lists the books it ran with their pinned or run versions, each linking to its source and book runs. Action Logs show "name vN" for each line with a small "source" link to that version.
 
 The host refuses a run if the signature is wrong or its library does not match what the server expects (`lib_mismatch`). Results, logs and reports are stored on VSERV and searchable from the Web UI and MCP.
 

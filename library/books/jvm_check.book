@@ -1,5 +1,4 @@
 /**
- * @name        = jvm_check
  * @description = Java runtime version and the running JVMs (pid, memory, main class or jar). Read-only.
  * @timeout     = 60
  */

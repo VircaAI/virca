@@ -27,8 +27,9 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { ChevronDown, ChevronRight, Workflow } from "lucide-react";
-import { useState, type ComponentType, type ReactNode } from "react";
+import { Bot, ChevronDown, ChevronRight, Workflow } from "lucide-react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { api } from "../../api/client";
 import type { NavItemContract } from "../../contracts";
 import type { MeResponse } from "../../api/types";
 import { getVisiblePillars } from "../../contracts";
@@ -39,6 +40,7 @@ import { navigate } from "../../router/hashRouter";
 const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   overview: LayoutDashboard,
   approvals: CheckSquare,
+  "ai-approver": Bot,
   requests: Send,
   incidents: AlertTriangle,
   "incident-pipeline": Workflow,
@@ -54,9 +56,12 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   pages: FileText,
   mcp: KeyRound,
   users: Users,
+  roles: ShieldCheck,
+  chain: GitBranch,
   audit: ShieldCheck,
   "server-log": FileText,
   "vgent-log": Server,
+  "ai-approver-decisions": Bot,
   database: Database,
   settings: Settings,
 };
@@ -102,6 +107,20 @@ export function Sidebar({
   runs24h?: number;
   onOpenCommand?: () => void;
 }) {
+  // The real server version (GET /api/about), never a hardcoded one.
+  const [serverVersion, setServerVersion] = useState("");
+  useEffect(() => {
+    let live = true;
+    api
+      .get<{ vserv?: { version?: string } }>("/api/about")
+      .then((v) => {
+        if (live) setServerVersion(v.vserv?.version ?? "");
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
   const pillars = getVisiblePillars(me.permissions);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     try {
@@ -196,7 +215,7 @@ export function Sidebar({
           onClick={() => navigate("#overview")}
           className="w-full text-left cursor-pointer px-1 rounded-[var(--r-md)] hover:bg-[var(--shell-chrome-hover)] active:bg-[var(--shell-chrome-active)]"
         >
-          <VircaBrand wordmark="VIRCA" version="v0.1" size="md" className="w-full" />
+          <VircaBrand wordmark="VIRCA" version={serverVersion ? `v${serverVersion}` : ""} size="md" className="w-full" />
         </button>
 
         {onOpenCommand && (

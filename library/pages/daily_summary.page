@@ -1,6 +1,5 @@
 {%@
   // SPDX-License-Identifier: Apache-2.0
-  @name        = daily_summary
   @title       = Daily operations summary
   @description = What VIRCA did in one day: ActionBook and ActionFlow runs, failures, incidents and approvals.
   @tags        = ops, daily

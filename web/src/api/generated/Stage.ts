@@ -4,4 +4,8 @@
 /**
  * One step of a request's approval line, fixed when the request is made.
  */
-export type Stage = { step: string, assignees: Array<string>, why: string, approver: string, decided_ms: number, };
+export type Stage = { step: string, assignees: Array<string>, why: string, approver: string, decided_ms: number, 
+/**
+ * When the step was last given to its assignees by a pass-on (0: when the step began).
+ */
+assigned_ms?: number, };

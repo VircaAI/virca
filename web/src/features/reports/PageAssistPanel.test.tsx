@@ -11,7 +11,7 @@ afterEach(() => {
 
 const answer = (ok: boolean) => ({
   mode: "draft",
-  proposed: "{%@\n@name = failed\n%}\n# Failed runs\n",
+  proposed: "{%@\n@title = Failed runs\n%}\n# Failed runs\n",
   notes: ["Uses book/runs grouped by host."],
   validation: { ok, errors: ok ? [] : [{ line: 4, col: 1, message: "unknown function" }], warnings: [] },
 });
@@ -37,7 +37,7 @@ describe("Ask AI in the ActionPage editor", () => {
   it("fixes with the last error, shows what is still invalid, and Discard drops it", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ...answer(false), mode: "fix" }));
     const apply = vi.fn();
-    render(<PageAssistPanel source="{%@\n@name = x\n%}" lastError="line 4:1: bad" onApply={apply} />);
+    render(<PageAssistPanel source="{%@\n@title = x\n%}" lastError="line 4:1: bad" onApply={apply} />);
     fireEvent.click(screen.getByRole("button", { name: "Fix" }));
     expect(await screen.findByText("not valid")).toBeInTheDocument();
     expect(screen.getByText("line 4: unknown function")).toBeInTheDocument();

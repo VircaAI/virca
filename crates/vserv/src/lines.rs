@@ -222,6 +222,13 @@ pub struct Stage {
     pub approver: String,
     #[serde(default)]
     pub decided_ms: i64,
+    /// When the step was last given to its assignees by a pass-on (0: when the step began).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assigned_ms: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 /// What a request is about, for picking its line.
@@ -1269,7 +1276,7 @@ mod tests {
         user(&s, "viewer1", "viewer");
         let kim = Principal::for_test(&s, "kim", "operator,supervisor", false);
         let aisup = Principal::for_test(&s, "ai_sup", "ai-supervisor", true);
-        let flow = "/**\n * @name = f\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
+        let flow = "/**\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
         s.store
             .add_book(
                 &crate::repo::NewBook {

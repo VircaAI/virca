@@ -55,6 +55,7 @@ const tasks: Record<string, [label: string, description: string, reserved?: bool
   ask_ticket: ["Ask requests (Web / Slack / Webhook)", "Handle incoming requests with the built-in runner."],
   ask_interactive: ["Interactive AI threads", "Respond in ongoing conversations."],
   incident_remediate: ["Incident remediation", "Plan corrective actions for incidents."],
+  approval: ["AI approver", "Decide run approvals in place of a person (VIRCA's AI approver)."],
   incident_triage: ["Incident triage", "Assess new incidents.", true],
   compaction: ["Context compaction", "Condense long conversations.", true],
 };

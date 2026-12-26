@@ -183,7 +183,7 @@ export function ApprovalHelp({ username }: { username: string }) {
       </p>
       <h3>3. Who decides each step?</h3>
       <p>
-        {mine ? "Your chain" : "Example chain"} · <a href="#settings/chain">Settings → Approver chain</a>
+        {mine ? "Your chain" : "Example chain"} · <a href="#chain">Admin → Approver chain</a>
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {chain.map((name, i) => (

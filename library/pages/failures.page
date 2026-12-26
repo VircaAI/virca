@@ -1,6 +1,5 @@
 {%@
   // SPDX-License-Identifier: Apache-2.0
-  @name        = failures
   @title       = Failed and timed-out runs
   @description = ActionBook and ActionFlow runs that failed or timed out, by error code, ActionBook and host.
   @tags        = runs, failures

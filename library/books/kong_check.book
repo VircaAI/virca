@@ -1,5 +1,4 @@
 /**
- * @name        = kong_check
  * @description = Kong gateway through its Admin API: reachable, version, database, services and routes count. Read-only.
  * @param       = admin_url: string, optional, "Admin API URL (default http://localhost:8001)"
  * @timeout     = 120

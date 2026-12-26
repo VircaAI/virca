@@ -781,9 +781,9 @@ export function FunctionDetailPage({ me, mode, os, name, version }: FunctionDeta
           <button
             type="button"
             className="font-semibold text-[var(--accent)] underline cursor-pointer"
-            onClick={() => navigate("#decisions")}
+            onClick={() => navigate("#requests")}
           >
-            Open Decisions Inbox
+            Open Requests
           </button>
         </div>
       )}

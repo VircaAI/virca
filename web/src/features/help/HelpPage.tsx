@@ -457,6 +457,12 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               of the Audit Log, and each change links to its Audit Log entry.
             </li>
             <li>
+              Revoked MCP tokens are hidden on the MCP page (Show revoked) and deleted automatically after the days set in
+              Settings → General → Data retention (empty = the audit log days, 0 = keep all). A revoked token can also be
+              deleted by hand once nothing refers to it any more; the dialog lists what does (approver chain, schedules, incident
+              rules, the AI approver, pending steps).
+            </li>
+            <li>
               Review runs in{" "}
               <button
                 type="button"
@@ -479,10 +485,10 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
               Check approver chains in{" "}
               <button
                 type="button"
-                onClick={() => navigate("settings/chain")}
+                onClick={() => navigate("chain")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Settings → Approver chain
+                Admin → Approver chain
               </button>{" "}
               and{" "}
               <button
@@ -601,7 +607,9 @@ function HowItWorksView() {
         </div>
         <p className="m-0">
           An <strong>ActionFlow</strong> runs on vserv and coordinates ActionBooks across hosts. Someone other than its
-          author reviews a flow before it can run.
+          author reviews a flow before it can run. Books, flows and reports (ActionPages) are named by the name they are
+          saved under; there is no @name header (a leftover one only warns). To change an official one, save a copy under
+          another name.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Where to go</h3>
         <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
@@ -618,7 +626,7 @@ function HowItWorksView() {
                 ["functions", "Host Functions", "YAML function definitions and deploy requests"],
                 ["books", "Host Books", "Single-host ActionBook runbooks"],
                 ["flows", "Workflows", "Multi-host ActionFlow orchestrations"],
-                ["approvals", "Approvals", "Review run approvals and proposals"],
+                ["approvals", "Approvals", "Run approvals, flow reviews, rule actions and proposals"],
                 ["requests", "Requests", "Review deploy and function requests"],
               ].map(([target, name, desc]) => (
                 <tr key={target}>
@@ -738,6 +746,40 @@ function AskHelpView() {
           incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}
           <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
           again when it recovers.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Validating incident rules</h3>
+        <p className="m-0">
+          In Settings → Incident rules, the AI or flow action builder adds its action into the rule you pick (under its{" "}
+          <code className="font-mono">do:</code>) or as a new rule, then validates at once. Validate checks the YAML with the
+          same parser as saving and fixes the format right away in the editor: each rule as{" "}
+          <code className="font-mono">- name:</code> / <code className="font-mono">when:</code> /{" "}
+          <code className="font-mono">do:</code> with its actions listed under <code className="font-mono">do:</code>, 2-space
+          indentation, and mechanical mistakes corrected (tabs, a bare action line, a <code className="font-mono">do</code>{" "}
+          written as a map, a missing <code className="font-mono">when</code> or name, a misspelled key such as{" "}
+          <code className="font-mono">run-as</code>). It lists what it changed by line; Undo brings back the text from
+          before (also any comment after a value, which the fix cannot keep), and nothing is saved until you save. Other
+          problems are listed with their line, and a rule that can never match (after a catch-all{" "}
+          <code className="font-mono">when: {"{}"}</code> rule without <code className="font-mono">continue: true</code>) is a
+          warning.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Step timeout</h3>
+        <p className="m-0">
+          In Settings → Approval lines, "Pass a step on after" (default 60 minutes, 0 = never) applies to every approval
+          step, for people and AI tokens alike: a step that waits longer passes to its approvers' upper approver, or the
+          default approvers, and the request records why. With nobody to pass it to, it stays and approval.stuck is sent.
+        </p>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
+        <p className="m-0">
+          The AI approver page (sidebar, below Approvals) lets MCP tokens decide the run approvals the approval line routes to them (for example
+          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
+          under the same rules; it never decides its own request. It decides run approvals only: flow reviews are done by people, or by an ai-supervisor token that someone uses over MCP (a review step assigned to a token waits for that, or for the step timeout). Function deploys and function requests stay with people. Every flow version is reviewed whatever its severity, because even a read-only flow can load many hosts at once: the review shows its fan-out (how many hosts as of now, parallel or not, loops, estimated calls, and flags for anything unbounded), and policy items can limit it (max target hosts, parallel to all, unbounded). People review flows on the Approvals screen (Flow reviews): approve, or reject with a reason that goes to the author; the Workflows list shows each version's review state. Every token with the ai-supervisor role (create one in
+          Admin → MCP) is listed with its own switch (off by default) and its own policy; several can be on at once. A token
+          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy: an ordered list of numbered items, each with optional conditions (weekdays, times, dates, host tags, groups and name patterns, requesters and roles, item names, severity, and the functions the run uses) and a plain-language body. The server picks the items whose conditions hold, records why the others did not, passes the request on when none applies, and gives the AI only the matching items: the first that covers the request decides. The AI names the item and quotes it; when no matching item covers the request, it defers. Above its decide_max,
+          when it defers or fails, when no item applies, when the request cannot be parsed, or when AI is off,
+          the step passes on to its upper approver, as the approval line does (a step that waits too long is passed on by the
+          step timeout, like anyone's). The editor shows the items as numbered cards (drag or Move up/down), conditions as chips, Save/Discard for the whole list, history with a per-item diff and revert, 35 concrete item templates grouped by situation, Copy items from another token, Ask AI on the whole list (build, merge, tighten, reorder or explain; a proposal is checked like a save and shown as a per-item diff with Apply, which only fills the editor), three starter sets for an empty policy, Read as text, and a test panel that shows which items apply to a recent request (Try with AI runs a dry run). Every approval request also shows "What this run does": the flow, books and functions it will call (with each function's severity), its params, hosts and a summary. Admin → Logs → AI Approver Decisions shows what it
+          decided, the item ([n] title), its words and the policy version, the run's outcome and people's follow-up, and lets you flag a decision; only
+          people change the policy.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">
@@ -985,7 +1027,7 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
           {me.permissions.includes("roles.manage") && (
             <button
               type="button"
-              onClick={() => navigate("settings/roles")}
+              onClick={() => navigate("roles")}
               className="text-[var(--accent)] hover:underline cursor-pointer"
             >
               Manage roles

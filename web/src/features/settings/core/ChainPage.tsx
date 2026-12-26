@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { PageLayout } from "../../../components/layout/PageLayout";
+import type { RoutePageProps } from "../../../router/routes";
+import { AiApproverLink, aiApproverOn, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -23,6 +26,7 @@ import {
 } from "../../users/ApproverDialog";
 
 export function ChainPage({ me }: { me: MeResponse }) {
+  const aiApprover = useAiApprover();
   const qc = useQueryClient();
   const toast = useToast();
   const canEdit = me.permissions.includes("approvers.manage");
@@ -135,6 +139,8 @@ export function ChainPage({ me }: { me: MeResponse }) {
               </button>{" "}
               walk up. Requests with no upper approver go to the default approvers (
               {(ov?.default_approvers ?? ["role:admin"]).join(", ")}).
+            {" "}A step that waits too long passes to the next upper approver: the step timeout is set in{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
             </p>
           </div>
         </CardHeader>
@@ -191,6 +197,18 @@ export function ChainPage({ me }: { me: MeResponse }) {
                         </td>
                         <td>
                           <ApproverCell principal={p} />
+                          {p.upper?.startsWith("mcp:") && aiApproverOn(aiApprover, p.upper) !== undefined && (
+                            <p className="m-0 mt-1 text-xs text-[var(--text-muted)]" data-testid="chain-ai-approver-note">
+                              Decides as an AI approver ({aiApproverOn(aiApprover, p.upper) ? "on" : "off"}) →{" "}
+                              <AiApproverLink token={p.upper.slice(4)}>{p.upper.slice(4)}</AiApproverLink>
+                            </p>
+                          )}
+                          {p.upper?.startsWith("mcp:") && aiApprover && aiApproverOn(aiApprover, p.upper) === undefined && (
+                            <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
+                              An AI token decides only when it has the ai-supervisor role and its{" "}
+                              <AiApproverLink>AI approver</AiApproverLink> is on.
+                            </p>
+                          )}
                         </td>
                         <td className="text-xs text-[var(--text-muted)]">
                           {p.chain.length > 0
@@ -323,5 +341,14 @@ export function ChainPage({ me }: { me: MeResponse }) {
         onSaved={refresh}
       />
     </div>
+  );
+}
+
+/** The page on its own screen (sidebar Admin). */
+export function ChainView({ me }: RoutePageProps) {
+  return (
+    <PageLayout archetype="fluid">
+      <ChainPage me={me} />
+    </PageLayout>
   );
 }

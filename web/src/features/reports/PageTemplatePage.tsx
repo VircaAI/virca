@@ -22,7 +22,6 @@ import { RunPageDialog } from "./RunPageDialog";
 const NAME = /^[a-z0-9_][a-z0-9_/-]*$/;
 
 const STARTER = `{%@
- @name = my_report
  @title = My report
  @param = days: number = 1, min 1, max 31, "Days"
 %}

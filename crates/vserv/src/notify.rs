@@ -127,6 +127,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
     ),
     ("approval.requested", "info", "view", false, "A run or schedule waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
+    (
+        "approval.stuck",
+        "warning",
+        "lines.manage",
+        false,
+        "An approval step timed out and there is nobody to pass it to",
+    ),
     ("deploy.requested", "info", "view", false, "A function deploy waits for a decision"),
     ("deploy.done", "info", "view", true, "A function was deployed"),
     ("deploy.rejected", "info", "view", true, "A deploy request was rejected"),
@@ -1900,6 +1907,7 @@ fn bump(level: &str, severity: &str) -> String {
 
 /// A book run (br_exid) or flow run (fw_exid) ended.
 pub fn run_ended(s: &State, id: &str, status: &str, summary: &str) {
+    crate::ai_approver::on_run_done(s, id, status);
     let (kind, name, version, requester, host, in_flow, book_kind, link) = if let Ok(Some(x)) = s.store.execution(id) {
         let in_flow = !x.fw_exid.is_empty();
         if in_flow {
@@ -2878,9 +2886,8 @@ mod tests {
         let st = State::for_test();
         st.store.create_user("kim", "x", "operator", 0).unwrap();
         let add = |name: &str, labels: &str| {
-            let content = format!(
-                "/**\n * @name = {name}\n * @labels = {labels}\n */\nACTION \"A\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n"
-            );
+            let content =
+                format!("/**\n * @labels = {labels}\n */\nACTION \"A\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n");
             st.store
                 .add_book(
                     &crate::repo::NewBook {

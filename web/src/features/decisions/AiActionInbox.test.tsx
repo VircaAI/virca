@@ -16,7 +16,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("incident AI actions in the Decisions Inbox", () => {
+describe("incident AI actions on the Approvals screen", () => {
   it("are decision items next to runs and deploys", () => {
     const items = normalizeDecisionItems({ aiActions: [pending, { ...pending, id: 5, status: "approved", can_decide: false }] });
     expect(items[0]).toMatchObject({ key: "ai_action:4", kind: "ai_action", isPending: true, canDecide: true, severity: "major" });

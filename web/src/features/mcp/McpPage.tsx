@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { AiApproverLink, aiApproverOn, useAiApprover } from "../../components/ai/AiApproverLink";
+import { sessionHas } from "../../lib/session";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Clock, Copy, KeyRound, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -32,9 +34,11 @@ interface CreatedTokenBanner {
 }
 
 export function McpPage({ me }: RoutePageProps) {
+  const aiApprover = useAiApprover();
   const qc = useQueryClient();
   const toast = useToast();
   const canApprovers = me.permissions.includes("approvers.manage");
+  const canManage = me.permissions.includes("tokens.manage");
 
   const [createdBanner, setCreatedBanner] = useState<CreatedTokenBanner | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -43,7 +47,7 @@ export function McpPage({ me }: RoutePageProps) {
   // Create token dialog
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newRoles, setNewRoles] = useState<string[]>(["operator"]);
+  const [newRoles, setNewRoles] = useState<string[]>([]);
   const [newExpiry, setNewExpiry] = useState("0");
   const [createBusy, setCreateBusy] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
@@ -63,6 +67,11 @@ export function McpPage({ me }: RoutePageProps) {
   // Revoke confirm dialog
   const [revokeTarget, setRevokeTarget] = useState<McpTokenRecord | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  // Revoked tokens are hidden unless asked for; a revoked one can be deleted when nothing refers to it.
+  const [showRevoked, setShowRevoked] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<McpTokenRecord | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
   // Upper approver dialog
   const [approverTarget, setApproverTarget] = useState<string | null>(null);
@@ -133,7 +142,7 @@ export function McpPage({ me }: RoutePageProps) {
 
   function openCreateDialog() {
     setNewName("");
-    setNewRoles(["operator"]);
+    setNewRoles([]);
     setNewExpiry("0");
     setCreateErr(null);
     setCreateOpen(true);
@@ -216,6 +225,22 @@ export function McpPage({ me }: RoutePageProps) {
     }
   }
 
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    setDeleteErr(null);
+    try {
+      await api.del(`/api/mcp-tokens/${deleteTarget.id}`);
+      toast.push(`Token ${deleteTarget.name} deleted.`, "ok");
+      setDeleteTarget(null);
+      refreshAll();
+    } catch (e) {
+      setDeleteErr(e instanceof Error ? e.message : "Failed to delete token");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   async function handleConfirmRevoke() {
     if (!revokeTarget) return;
     setRevokeBusy(true);
@@ -289,7 +314,9 @@ export function McpPage({ me }: RoutePageProps) {
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               AI tools connect here with a token. An operator token writes functions, ActionBooks,
               and ActionFlows and requests runs; a supervisor or ai-supervisor token decides others'
-              requests when on their approval line.
+              requests when on their approval line.{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#users">Starter tokens</a> (ai_superman, ai_operman, ai_setman) are created
+              with the starter accounts on the Users page.
             </p>
           </div>
           <Button variant="primary" size="sm" onClick={openCreateDialog}>
@@ -332,7 +359,15 @@ export function McpPage({ me }: RoutePageProps) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Tokens</CardTitle>
+            <div className="flex flex-wrap items-center gap-3">
+              <CardTitle>Tokens</CardTitle>
+              {tokens.some((t) => t.revoked) && (
+                <label className="inline-flex items-center gap-1.5 text-xs font-normal">
+                  <input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
+                  Show revoked ({tokens.filter((t) => t.revoked).length})
+                </label>
+              )}
+            </div>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               A token starts with <code className="font-mono">vmcp_</code> and is shown only once.
               vserv keeps only its hash. Lost or leaked? Revoke it and create a new one.
@@ -380,7 +415,7 @@ export function McpPage({ me }: RoutePageProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {tokens.map((t) => {
+                  {tokens.filter((t) => showRevoked || !t.revoked).map((t) => {
                     const tokenRoles = splitRoles(t.role);
                     const isSetup = tokenRoles.includes("ai-setup");
                     const isExpired = Boolean(t.expires_ms && t.expires_ms <= now);
@@ -388,6 +423,11 @@ export function McpPage({ me }: RoutePageProps) {
                       <tr key={t.id}>
                         <td className="font-semibold font-mono text-[var(--text-primary)]">
                           {t.name}
+                          {!t.revoked && splitRoles(t.role).includes("ai-supervisor") && (
+                            <AiApproverLink token={t.name} className="ml-2 text-xs font-normal text-[var(--accent)] hover:underline">
+                              AI approver: {aiApproverOn(aiApprover, t.name) ? "on" : "off"}{sessionHas("settings.manage") ? " →" : ""}
+                            </AiApproverLink>
+                          )}
                         </td>
                         <td>
                           <div className="flex flex-wrap gap-1">
@@ -429,6 +469,13 @@ export function McpPage({ me }: RoutePageProps) {
                           </div>
                         </td>
                         <td>
+                          {t.revoked && canManage && (
+                            <Button size="sm" variant="ghost" onClick={() => { setDeleteErr(null); setDeleteTarget(t); }}
+                              title={t.refs?.length ? `Still referred to: ${t.refs.join("; ")}` : undefined}>
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </Button>
+                          )}
                           {!t.revoked && (
                             <div className="flex justify-end flex-wrap gap-1">
                               <Button
@@ -496,7 +543,8 @@ export function McpPage({ me }: RoutePageProps) {
             <Button variant="secondary" onClick={() => setCreateOpen(false)} disabled={createBusy}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => void handleCreateToken()} disabled={createBusy}>
+            {newRoles.length === 0 && <span className="text-xs text-[var(--text-muted)]" data-testid="mcp-token-no-role">Select at least one role</span>}
+            <Button variant="primary" onClick={() => void handleCreateToken()} disabled={createBusy || newRoles.length === 0}>
               {createBusy ? "Creating..." : "Create"}
             </Button>
           </>
@@ -515,6 +563,9 @@ export function McpPage({ me }: RoutePageProps) {
           </div>
           <div>
             <Label>Roles</Label>
+            <p className="m-0 mb-1 text-xs" data-testid="mcp-token-selected">
+              Selected: {newRoles.length ? <span className="font-mono">{newRoles.join(", ")}</span> : <span className="text-[var(--text-muted)]">none</span>}
+            </p>
             <div className="max-h-44 overflow-y-auto rounded-lg border border-[var(--border-default)] p-2 space-y-1.5">
               {roles.map((r) => (
                 <label key={r.name} className="flex items-start gap-2 text-xs cursor-pointer">
@@ -652,6 +703,33 @@ export function McpPage({ me }: RoutePageProps) {
           </div>
           <FieldError message={editExpiryErr} />
         </div>
+      </Dialog>
+
+      {/* Delete (revoked token) Dialog */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(v) => {
+          if (!v && !deleteBusy) {
+            setDeleteTarget(null);
+            setDeleteErr(null);
+          }
+        }}
+        title={deleteTarget ? `Delete revoked token ${deleteTarget.name}?` : "Delete token?"}
+        description={
+          deleteTarget?.refs?.length
+            ? `It cannot be deleted while something refers to it: ${deleteTarget.refs.join("; ")}.`
+            : "The row is removed; the audit log, decisions and runs keep its name. Revoked tokens are also deleted automatically after the retention days (Settings → General)."
+        }
+        footer={
+          <>
+            <Button variant="secondary" disabled={deleteBusy} onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="danger" disabled={deleteBusy || Boolean(deleteTarget?.refs?.length)} onClick={() => void handleConfirmDelete()}>
+              {deleteBusy ? "Deleting..." : "Delete token"}
+            </Button>
+          </>
+        }
+      >
+        <FieldError message={deleteErr} />
       </Dialog>
 
       {/* Revoke Confirm Dialog */}

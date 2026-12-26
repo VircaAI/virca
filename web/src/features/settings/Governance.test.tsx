@@ -107,39 +107,39 @@ describe("Governance & Settings (PR7)", () => {
     });
 
     // 1) Admin sees all 5 groups and all 12 settings pages
-    const adminRender = renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/roles")} />);
+    const adminRender = renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/lines")} />);
     expect(screen.queryByRole("button", { name: "AI" })).not.toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Settings navigation" });
     expect(screen.getByText("Connections")).toBeInTheDocument();
-    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(6);
-    expect(screen.getByRole("button", { name: "Roles and permissions" })).toBeInTheDocument();
+    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(5);
+    // Roles and permissions and Approver chain live in the sidebar (Admin) now.
+    expect(screen.queryByRole("button", { name: "Roles and permissions" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approval lines" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Action log limits" })).toBeInTheDocument();
     adminRender.unmount();
 
-    // 2) User with only roles.manage sees only the Access group (empty groups hidden)
-    // and unauthorized #settings/general auto-redirects to #settings/roles
+    // 2) User with only lines.manage sees only the Approval group (empty groups hidden)
+    // and unauthorized #settings/general auto-redirects to #settings/lines
     const limitedMe: MeResponse = {
       ...ADMIN_ME,
       username: "role-admin",
       role: "role-editor",
       roles: ["role-editor"],
-      permissions: ["view", "roles.manage"],
+      permissions: ["view", "lines.manage"],
     };
     window.location.hash = "#settings/general";
     renderWithProviders(<SettingsLayout me={limitedMe} route={parseHash("#settings/general")} />);
 
     const limitedNav = screen.getByRole("navigation", { name: "Settings navigation" });
     const visibleGroups = limitedNav.querySelectorAll("[data-settings-group]");
-    expect(visibleGroups).toHaveLength(1);
-    expect(visibleGroups[0].getAttribute("data-settings-group")).toBe("Access");
-    expect(screen.getByRole("button", { name: "Roles and permissions" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approver chain" })).not.toBeInTheDocument();
+    expect([...visibleGroups].map((g) => g.getAttribute("data-settings-group"))).toEqual(["Approval", "Changes"]);
+    expect(screen.getByRole("button", { name: "Approval lines" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "General" })).not.toBeInTheDocument();
     expect(screen.queryByText("Connections")).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(window.location.hash).toBe("#settings/roles");
+      expect(window.location.hash).toBe("#settings/lines");
     });
   });
 
@@ -239,6 +239,8 @@ describe("Governance & Settings (PR7)", () => {
     // Create a new token
     fireEvent.click(screen.getByRole("button", { name: /New token/i }));
     fireEvent.change(screen.getByLabelText("Token name"), { target: { value: "ci_runner" } });
+    // No role is checked by default: pick one before Create.
+    fireEvent.click(await screen.findByRole("checkbox", { name: /operator/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => {
@@ -843,7 +845,7 @@ describe("Approval lines, limits and live guides", () => {
     expect(screen.getByText(/fallback line/)).toBeInTheDocument();
     expect(screen.getByText("lead")).toBeInTheDocument();
     expect(writes).toEqual([
-      { approval_free_max: "warning" },
+      { approval_free_max: "warning", approval_step_timeout_min: 60 },
       { requester: "admin", kind: "book", name: "check", hosts: ["vid-1", "db"] },
     ]);
   });

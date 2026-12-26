@@ -41,7 +41,7 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     ("function.undeploy", "Functions", "Undeploy a function file from a group", false, false),
     ("function.delete", "Functions", "Delete a function file that no group has, with all its versions", false, false),
     (
-        "request.decline",
+        "function_request.decline",
         "Functions",
         "Decline any function request (writers decline the ones they claimed)",
         false,
@@ -211,7 +211,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "deploy.decide",
             "function.undeploy",
             "function.delete",
-            "request.decline",
+            "function_request.decline",
             "flow.review",
             "run.approve",
             "approval.trust",
@@ -228,8 +228,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-supervisor",
-        "For an AI approval step: decides run and schedule approvals, deploy requests and flow reviews within its ceiling (never its own request), so approval lines can tell the steps apart. Administers nothing.",
-        &["view", "host.inspect", "deploy.decide", "request.decline", "flow.review", "run.approve"],
+        "For the AI approver: decides run approvals routed to it as the AI approver, within its ceiling and never its own; can review flows when a person uses it over MCP. Function deploys and function requests stay with people. Administers nothing.",
+        &["view", "flow.review", "run.approve"],
         Some(Severity::Major),
     ),
     (

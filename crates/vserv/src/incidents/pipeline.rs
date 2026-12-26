@@ -177,7 +177,7 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
                 let rf: String = r.get(5)?;
                 // Where to look further: the flow run, the approval, or the AI trace in the VPILOT console.
                 let link = match kind.as_str() {
-                    "flow" if rf.starts_with("approval:") => "#decisions".to_string(),
+                    "flow" if rf.starts_with("approval:") => "#approvals".to_string(),
                     "flow" if !rf.is_empty() => format!("#runs/flow/{rf}"),
                     "ai" => format!("pilot:#traces/inc_{iid}_{aid}"),
                     _ => String::new(),

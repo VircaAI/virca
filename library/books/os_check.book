@@ -1,5 +1,4 @@
 /**
- * @name        = os_check
  * @description = Basic health of the host: OS, uptime, load, memory, disks over a threshold,
  *   top processes and listening ports. Read-only.
  * @param       = disk_threshold: number, optional, "Report filesystems at or above this use %"

@@ -392,7 +392,8 @@ pub async fn start(runs: &Runs, lib: &Arc<Mutex<Lib>>, server_key: &str, req: Ex
         }
     };
     let script = match actionbook::parse(&req.source) {
-        Ok(s) => s,
+        // The stored book name (handoff may not target the book itself); there is no @name header.
+        Ok(s) => s.named(&req.book),
         Err(d) => {
             let msg = d.first().map(ToString::to_string).unwrap_or_else(|| "parse error".into());
             send_done(&ob, done(&req.br_exid, "failed", "invalid", &msg, serde_json::Value::Null, started));

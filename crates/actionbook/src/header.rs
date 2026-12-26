@@ -20,8 +20,6 @@ pub struct ParamSpec {
 /// Script header metadata.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Header {
-    /// `@name`.
-    pub name: Option<String>,
     /// `@description`.
     pub description: Option<String>,
     /// The `ACTION "..."` string.
@@ -196,7 +194,6 @@ pub(crate) fn build_header(source: &str, title: &str) -> Header {
     let mut h = Header { title: title.to_string(), ..Default::default() };
     for (k, v) in &tags {
         match k.as_str() {
-            "name" => h.name = Some(v.clone()),
             "description" => h.description = Some(v.clone()),
             "timeout" => h.timeout_sec = v.parse().ok(),
             "durable" => h.durable = v.trim().eq_ignore_ascii_case("true"),
@@ -217,25 +214,25 @@ mod tests {
         assert!(build_header("/**\n * @durable = true\n */", "x").durable);
         assert!(build_header("/**\n * @durable = TRUE\n */", "x").durable);
         assert!(!build_header("/**\n * @durable = false\n */", "x").durable);
-        assert!(!build_header("/**\n * @name = a\n */", "x").durable);
+        assert!(!build_header("/**\n * @owner = a\n */", "x").durable);
     }
 
     #[test]
     fn extracts_tags_from_leading_blocks() {
-        let src = "/**\n * @name = a\n * @description = d = e\n */\n/** @name = b */\nimport x;";
+        let src = "/**\n * @owner = a\n * @description = d = e\n */\n/** @owner = b */\nimport x;";
         let t = extract_tags(src);
         assert_eq!(t[1], ("description".into(), "d = e".into()));
         let h = build_header(src, "T");
-        assert_eq!(h.tag("name"), Some("b"));
+        assert_eq!(h.tag("owner"), Some("b"));
         assert_eq!(h.title, "T");
         assert!(extract_tags("/**/ ACTION \"x\" {}").is_empty());
-        let spdx_first = "// SPDX-License-Identifier: Apache-2.0\n/**\n * @name = c\n */\nACTION \"C\" {}";
-        assert_eq!(build_header(spdx_first, "C").tag("name"), Some("c"));
+        let spdx_first = "// SPDX-License-Identifier: Apache-2.0\n/**\n * @owner = c\n */\nACTION \"C\" {}";
+        assert_eq!(build_header(spdx_first, "C").tag("owner"), Some("c"));
     }
 
     #[test]
     fn description_spans_lines_until_next_tag() {
-        let src = "/**\n * @name = a\n * @description = Short summary.\n *   More detail here.\n *\n *   Second paragraph.\n * @timeout = 5\n */\nACTION \"A\" {}";
+        let src = "/**\n * @owner = a\n * @description = Short summary.\n *   More detail here.\n *\n *   Second paragraph.\n * @timeout = 5\n */\nACTION \"A\" {}";
         let h = build_header(src, "A");
         assert_eq!(h.description.as_deref(), Some("Short summary.\nMore detail here.\n\nSecond paragraph."));
         assert_eq!(h.timeout_sec, Some(5));

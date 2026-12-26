@@ -63,6 +63,12 @@ fn run_book(src: &str, h: &H) -> Outcome {
     run(&s, &FunctionCatalog::new(), Mode::Book, h, RunOptions::default())
 }
 
+/// Runs a book saved as `name` (the stored name; there is no @name header).
+fn run_named(src: &str, name: &str, h: &H) -> Outcome {
+    let s = parse(src).unwrap_or_else(|d| panic!("{}", d[0])).named(name);
+    run(&s, &FunctionCatalog::new(), Mode::Book, h, RunOptions::default())
+}
+
 fn result_of(body: &str) -> Value {
     let h = H::default();
     let out = run_book(&format!("ACTION \"t\" {{ STEP \"s\" {{ {} }} }}", body), &h);
@@ -162,7 +168,7 @@ fn done_and_handoff_end_the_action() {
     assert_eq!(out.steps.len(), 1);
 
     let out = run_book(
-        "/** @name = me */\nACTION \"t\" { STEP \"a\" { handoff(\"next_book\", {pid = 42, f = 1.5}, {timeout = 30}); } STEP \"b\" { fail(); } }",
+        "ACTION \"t\" { STEP \"a\" { handoff(\"next_book\", {pid = 42, f = 1.5}, {timeout = 30}); } STEP \"b\" { fail(); } }",
         &h,
     );
     assert_eq!(out.status, OutcomeStatus::Ok);
@@ -172,8 +178,13 @@ fn done_and_handoff_end_the_action() {
     assert_eq!(ho.timeout_sec, 30);
     assert_eq!(out.message, "handoff -> next_book");
 
-    let out = run_book("/** @name = me */\nACTION \"t\" { STEP \"a\" { let n = \"me\"; handoff(n); } }", &h);
+    // Handing off to itself is refused by the stored name, whatever a header says (or none).
+    let out = run_named("ACTION \"t\" { STEP \"a\" { let n = \"me\"; handoff(n); } }", "me", &h);
     assert_eq!(out.status, OutcomeStatus::Failed);
+    let out = run_named("/** @name = other */\nACTION \"t\" { STEP \"a\" { handoff(\"me\"); } }", "me", &h);
+    assert_eq!(out.status, OutcomeStatus::Failed);
+    let out = run_named("/** @name = me */\nACTION \"t\" { STEP \"a\" { handoff(\"me\"); } }", "other", &h);
+    assert_eq!(out.status, OutcomeStatus::Ok, "a header no longer names the book");
     let out = run_book("ACTION \"t\" { STEP \"a\" { handoff(\"x\", {}, {bogus = 1}); } }", &h);
     assert!(out.error.unwrap().contains("unknown option"));
 }
@@ -198,7 +209,7 @@ fn unknown_function_and_collection_errors_fail_the_step() {
 fn params_report_print_meta_and_logs() {
     let h = H { params: vec![("port".into(), "9090".into())], ..Default::default() };
     let out = run_book(
-        "/**\n * @name = b\n * @owner = ops\n */\nACTION \"t\" { STEP \"s\" { report({a: 1}); report({}); report(null); \
+        "/**\n * @owner = ops\n */\nACTION \"t\" { STEP \"s\" { report({a: 1}); report({}); report(null); \
          info(\"i\"); warn(\"w\"); fatal(\"f\"); \
          report([param(\"port\", 1), param(\"x\", \"d\"), has_param(\"port\"), meta(\"owner\"), meta(\"zz\")]); } }",
         &h,
@@ -306,7 +317,6 @@ fn flow_mode_runs_host_functions_and_params() {
     let h = H::default();
     let s = parse(
         r#"/**
- * @name = f
  * @param = hosts: hosts, required
  */
 ACTION "Flow" {
@@ -382,14 +392,25 @@ fn validator_book_rules() {
     assert!(e[0].contains("must be the last statement"));
     let e = errors("ACTION \"x\" { STEP \"a\" { fail(); } ROLLBACK { done(); } }", Mode::Book, &none);
     assert!(e[0].contains("not allowed inside a rollback"));
-    let e = errors("/** @name = me */\nACTION \"x\" { STEP \"a\" { handoff(\"me\"); } }", Mode::Book, &none);
+    let named_errors = |src: &str, name: &str| -> Vec<String> {
+        validate(&parse(src).unwrap().named(name), &none, Mode::Book)
+            .into_iter()
+            .filter(|d| d.severity == DiagLevel::Error)
+            .map(|d| d.message)
+            .collect()
+    };
+    let e = named_errors("ACTION \"x\" { STEP \"a\" { handoff(\"me\"); } }", "me");
     assert!(e[0].contains("must not target the actionbook itself"));
-    assert!(errors(
-        "/** @name = me */\nACTION \"x\" { STEP \"a\" { handoff(\"me\", {}, {prescription = true}); } }",
-        Mode::Book,
-        &none
-    )
-    .is_empty());
+    let e = named_errors("/** @name = other */\nACTION \"x\" { STEP \"a\" { handoff(\"me\"); } }", "me");
+    assert!(e[0].contains("must not target the actionbook itself"), "the stored name decides");
+    assert!(named_errors("/** @name = me */\nACTION \"x\" { STEP \"a\" { handoff(\"me\"); } }", "other").is_empty());
+    assert!(
+        named_errors("ACTION \"x\" { STEP \"a\" { handoff(\"me\", {}, {prescription = true}); } }", "me").is_empty()
+    );
+    // @name is not used: a warning, not an error, so old content still saves.
+    let w = warnings("/** @name = me */\nACTION \"x\" { STEP \"a\" { ok(); } }", Mode::Book);
+    assert!(w.iter().any(|m| m == "@name is not used: the name is set when saving"), "{w:?}");
+    assert!(errors("/** @name = me */\nACTION \"x\" { STEP \"a\" { ok(); } }", Mode::Book, &none).is_empty());
     let e = errors(
         "import ops; ACTION \"x\" { STEP \"a\" { let p = ai_ask(\"pid?\"); let q = p + 1; kill_it(q); } }",
         Mode::Book,
@@ -456,8 +477,9 @@ fn script_queries_and_severity() {
         ),
         ("critical_x".into(), "c:\n  type: shell\n  command: x\n".into()),
     ]);
-    let s = parse("/**\n * @name = n\n * @description = d\n */\nimport ops;\nACTION \"Title\" { STEP \"a\" { l(); log(w()); } STEP \"b\" { l(); } }").unwrap();
-    assert_eq!(s.header().name.as_deref(), Some("n"));
+    let s = parse("/**\n * @description = d\n */\nimport ops;\nACTION \"Title\" { STEP \"a\" { l(); log(w()); } STEP \"b\" { l(); } }").unwrap().named("n");
+    assert_eq!(s.name(), Some("n"));
+    assert_eq!(s.header().description.as_deref(), Some("d"));
     assert_eq!(s.header().title, "Title");
     assert_eq!(s.imports(), vec!["ops"]);
     assert_eq!(s.called_functions(), vec!["l", "log", "w"]);

@@ -35,6 +35,8 @@ pub(crate) const MAX_OVERLAY_BYTES: usize = 8_000;
 pub const ASSIST: &str = "harness_assist";
 /// The ActionPage editor assistant's prompt.
 pub const PAGE_ASSIST: &str = "page_assist";
+/// The AI approver's prompt; each AI approver token's policy is its `task:approve_work:<token>` overlay.
+pub const APPROVE_WORK: &str = "approve_work";
 /// Editor assistants: built-in harnesses of their own. Layer 0 only: no overlay scope, and the site
 /// policy is never added (a bad site policy must not steer the tools used to write and fix things).
 pub const ASSISTANTS: &[&str] = &[ASSIST, PAGE_ASSIST];
@@ -104,13 +106,23 @@ pub fn validate_scope(scope: &str) -> ApiResult<()> {
         return Ok(());
     }
     if let Some(task_id) = s.strip_prefix("task:") {
-        if task_id != "base" && !ASSISTANTS.contains(&task_id) && catalog().contains(task_id) {
+        // The AI approver's policies are per token: task:approve_work:<token>.
+        if let Some(tok) = task_id.strip_prefix("approve_work:") {
+            if !tok.is_empty() && tok.len() <= 64 && tok.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+            {
+                return Ok(());
+            }
+        } else if task_id != "base"
+            && task_id != APPROVE_WORK
+            && !ASSISTANTS.contains(&task_id)
+            && catalog().contains(task_id)
+        {
             return Ok(());
         }
     }
     Err(err(
         StatusCode::BAD_REQUEST,
-        "scope must be 'site_policy' or 'task:<prompt_id>' (Layer 0 base prompt cannot be overwritten)",
+        "scope must be 'site_policy', 'task:<prompt_id>' or 'task:approve_work:<token>' (Layer 0 base prompt cannot be overwritten)",
     ))
 }
 
@@ -151,6 +163,12 @@ pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
 }
 
 pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
+    compose_with_task_scope(s, prompt_id, Some(&format!("task:{prompt_id}")))
+}
+
+/// Like [`compose_for_task`], with the task overlay read from `task_scope`, or none (the AI
+/// approver adds its token's applying policy items itself).
+pub fn compose_with_task_scope(s: &State, prompt_id: &str, task_scope: Option<&str>) -> RenderedPrompt {
     let cat = catalog();
     let base = cat.get("base").expect("embedded base prompt");
     let task = cat.get(prompt_id);
@@ -158,7 +176,7 @@ pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
     let builtin_ver = task.map(|d| d.version).unwrap_or(base.version);
     let lang = crate::approval::language_rule(s);
     let sp = latest_overlay(s, "site_policy");
-    let ta = latest_overlay(s, &format!("task:{prompt_id}"));
+    let ta = task_scope.and_then(|t| latest_overlay(s, t));
     let overlay_ver = sp.as_ref().map(|o| o.version).unwrap_or(0) + ta.as_ref().map(|o| o.version).unwrap_or(0);
     let system = compose_system_prompt(
         &base.body,
@@ -212,7 +230,8 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
 
     let mut scopes = vec!["site_policy".to_string()];
     for d in cat.list() {
-        if d.id != "base" && !ASSISTANTS.contains(&d.id.as_str()) {
+        // approve_work's overlays are per AI approver token (on the AI approver page).
+        if d.id != "base" && d.id != APPROVE_WORK && !ASSISTANTS.contains(&d.id.as_str()) {
             scopes.push(format!("task:{}", d.id));
         }
     }
@@ -266,8 +285,17 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
     p.need("settings.manage")?;
     validate_scope(scope)?;
     let content = content.trim();
-    if content.len() > MAX_OVERLAY_BYTES {
-        return Err(err(StatusCode::BAD_REQUEST, format!("overlay content exceeds {MAX_OVERLAY_BYTES} bytes")));
+    // An AI approver token's policy is a JSON list of items (checked here so revert and every
+    // writer store only valid ones).
+    let policy = scope.trim().starts_with("task:approve_work:");
+    let max = if policy { 64_000 } else { MAX_OVERLAY_BYTES };
+    if content.len() > max {
+        return Err(err(StatusCode::BAD_REQUEST, format!("overlay content exceeds {max} bytes")));
+    }
+    if policy && !content.is_empty() {
+        let p: crate::ai_policy::Policy = serde_json::from_str(content)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, format!("the policy must be a JSON list of items: {e}")))?;
+        crate::ai_policy::validate(&p).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
     let note = note.trim();
     let sha = sha256_hex(content);
@@ -288,7 +316,28 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         next
     };
-    s.store.audit(&by, "ai.prompt_overlay.put", scope, &format!("v{version} ({note})"), now);
+    // One audit row per change, old -> new (overlays are text people write, never secrets).
+    let old = {
+        let db = s.store.db.lock().unwrap();
+        db.query_row(
+            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
+            params![scope, version - 1],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    };
+    s.store.audit_change(
+        &by,
+        "ai.prompt_overlay.put",
+        scope,
+        &format!("v{version} ({note})"),
+        old.as_deref(),
+        content,
+        false,
+        now,
+    );
     // Record every task's new composed hash now, so a trace's hash resolves even before a run.
     for d in catalog().list() {
         if d.id != "base" {
@@ -328,15 +377,8 @@ pub fn revert_overlay(
     };
     let effective_note =
         if note.trim().is_empty() { format!("revert to v{target_version}") } else { note.trim().to_string() };
-    let saved = put_overlay(s, p, scope, &prev_content, &effective_note)?;
-    s.store.audit(
-        &p.who(),
-        "ai.prompt_overlay.revert",
-        scope,
-        &format!("to v{target_version} -> v{}", saved.version),
-        saved.ms,
-    );
-    Ok(saved)
+    // put_overlay audits the change (old -> new) with the note "revert to vN".
+    put_overlay(s, p, scope, &prev_content, &effective_note)
 }
 
 #[cfg(test)]
@@ -357,6 +399,7 @@ mod tests {
     #[test]
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
+            ("approve_work", "approve_work"),
             ("base", "base"),
             ("harness_assist", "harness_assist"),
             ("page_assist", "page_assist"),

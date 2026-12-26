@@ -108,6 +108,41 @@ export function useHashRoute(): ParsedRoute {
   }, []);
 
   useEffect(() => {
+    // The AI approver moved out of Settings, and its Decision history to its own log screen:
+    // keep old links working, with their query.
+    const old = route.originalView === "settings" && route.originalSegments[0] === "aiapprover";
+    if (old || route.view === "ai-approver") {
+      const hash = window.location.hash;
+      const p = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "");
+      if (p.get("tab") === "history") {
+        p.delete("tab");
+        const qs = p.toString();
+        navigate(`ai-approver-decisions${qs ? `?${qs}` : ""}`, true);
+        return;
+      }
+      if (old) {
+        const qs = p.toString();
+        navigate(`ai-approver${qs ? `?${qs}` : ""}`, true);
+        return;
+      }
+    }
+    // Roles and permissions and Approver chain moved from Settings → Access to the sidebar.
+    if (route.originalView === "settings" && (route.originalSegments[0] === "roles" || route.originalSegments[0] === "chain")) {
+      navigate(route.originalSegments[0], true);
+      return;
+    }
+    // The combined Decisions Inbox is now two screens: Approvals and Requests.
+    if (route.originalView === "decisions") {
+      const [k, id] = route.originalSegments;
+      const to =
+        (k === "deploy" || k === "function") && id ? `requests/${k}/${encodeURIComponent(id)}`
+          : k === "requests" ? `requests${id ? `/${route.originalSegments.slice(1).map(encodeURIComponent).join("/")}` : ""}`
+          : (k === "approval" || k === "approvals") && id ? `approvals/${encodeURIComponent(id)}`
+          : k === "review" && id ? `approvals/review/${encodeURIComponent(id)}`
+          : "approvals";
+      navigate(to, true);
+      return;
+    }
     if (route.view === "runs" && route.segments[0] === "exec" && route.originalSegments[0] !== "exec") {
       navigate(`runs/exec/${encodeURIComponent(route.segments[1])}`, true);
     }
