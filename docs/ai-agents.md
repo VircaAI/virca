@@ -4,7 +4,7 @@ VIRCA is built to be operated *through* AI tools. It ships no model weights; you
 
 ## Connecting an AI tool
 
-VIRCA Action Server (VSERV) serves MCP (Streamable HTTP) at `http://<vserv>:7801/mcp`. Each AI window or bot gets its own **MCP token** with a role:
+VIRCA Action Server (VSERV) serves MCP (Streamable HTTP) at `http://<vserv>:7801/mcp`. Each AI window or bot gets its own **MCP token** with a role. An admin creates one in Admin → MCP → New token (`tokens.manage`): the dialog has no role chosen by default, so pick one or more roles (the line "Selected: …" shows them) before Create is enabled; the API refuses a token with no role. Revoked tokens are hidden behind "Show revoked (N)" and deleted after Settings → General → "Revoked MCP tokens (days)" (empty = the audit log days, 0 = keep); one that nothing refers to any more can be deleted by hand.
 
 ```sh
 claude mcp add --transport http virca http://127.0.0.1:7801/mcp \
@@ -82,7 +82,7 @@ Unattended AI gets least privilege: state changes that no run ceiling and no app
 |---|---|---|
 | `ai-operator` | operator permissions (`host.tags`, `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage`, `notify.self`) plus `incident.view`, `incident.resolve` | `view`, `host.inspect`, `run.execute`, `incident.view`, `incident.resolve`: look, inspect, run existing ActionBooks/ActionFlows (up to its run ceiling), close incidents. Ask tools come with an Ask run. |
 | `ai-setup` | the above plus `host.accept`, `host.move`, `group.manage`, `audit.read`, `settings.propose`, `lines.manage`, `notify.*`, `event.manage`, `incident.rules` | `ai-operator` plus `function.write`, `book.write`, `page.write`, `deploy.request`, `schedule.manage` (new schedules need approval above the approval-free level), `group.manage` (setup creates action groups before adding library files; a new group's deploys still need approval), `settings.propose`, `audit.read`, `ai.harness.view`, `pilot.view`. Everything else it proposes for a person to confirm. |
-| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `flow.review`, `run.approve` with a `major` ceiling: as the AI approver it decides run and schedule approvals routed to it; it reviews flows only when a person uses it over MCP; function deploys and function requests stay with people. |
+| `ai-supervisor` | supervisor's decisions plus `host.tags`, `host.move`, `group.manage`, `function.undeploy`, `function.delete`, `notify.*` | `view`, `flow.review`, `run.approve` with a `major` ceiling: as the AI approver it decides run approvals routed to it (people decide schedule approvals on the Schedules screen); it reviews flows only when a person uses it over MCP; function deploys and function requests stay with people. |
 
 `admin` is unchanged.
 

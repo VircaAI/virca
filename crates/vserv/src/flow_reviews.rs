@@ -6,7 +6,7 @@
 //! that holds `flow.review` over the flow's severity, else the default approvers). The AI approver
 //! does not take review steps (it decides run approvals only): a step assigned to a token waits for
 //! someone to use that token over MCP, or for the step timeout to pass it on. A review by anyone
-//! closes it. People see their steps in the Decisions Inbox
+//! closes it. People see their steps on the Approvals screen
 //! (approve = the same review as the flow screen; reject = close the step with a reason, the version
 //! stays unreviewed, and the author is told).
 

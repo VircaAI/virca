@@ -929,7 +929,7 @@ pub fn history(s: &State, p: &Principal, q: &HistoryQuery) -> ApiResult<Value> {
 
 // ---- views and settings ---------------------------------------------------------------------------------
 
-/// The AI approver's part in one request, for the Decisions Inbox (null when none).
+/// The AI approver's part in one request, for the Approvals screen (null when none).
 pub fn label(s: &State, id: &str) -> Value {
     let db = s.store.db.lock().unwrap();
     db.query_row("SELECT state, reason, token FROM ai_approval WHERE approval_id=?1", [id], |r| {
@@ -1960,6 +1960,13 @@ mod tests {
         );
         // Starter sets: full, valid item lists ending with a catch-all that defers.
         let sets = v["starter_sets"].as_array().unwrap();
+        // The docs and Help state the template count; keep them in step with the file.
+        let n = v["templates"].as_array().unwrap().len();
+        for doc in
+            [include_str!("../../../docs/approvals.md"), include_str!("../../../web/src/features/help/HelpPage.tsx")]
+        {
+            assert!(doc.contains(&format!("{n} concrete item templates")), "docs must say {n} templates");
+        }
         assert!(sets.len() >= 3);
         for set in sets {
             let p: crate::ai_policy::Policy = serde_json::from_value(json!({"items": set["items"]}))

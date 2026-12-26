@@ -90,12 +90,12 @@ pub(crate) fn missing(s: &State, db: &Connection, rule: &str, a: &Act) -> Option
     match approved_max(db, rule, &action_sha256(rule, a)) {
         Some(m) if m >= max => None,
         Some(m) => Some(format!(
-            "approval_expired: the run ceiling of the Run-as role rose to {} (approved up to {}); a person approves it again in the Decisions Inbox",
+            "approval_expired: the run ceiling of the Run-as role rose to {} (approved up to {}); a person approves it again on the Approvals screen",
             max.as_str(),
             m.as_str()
         )),
         None => Some(format!(
-            "waiting for approval: the {what} of rule {rule} may run up to {} (its Run-as role's run ceiling), above the no-approval level; a person approves it in the Decisions Inbox",
+            "waiting for approval: the {what} of rule {rule} may run up to {} (its Run-as role's run ceiling), above the no-approval level; a person approves it on the Approvals screen",
             max.as_str()
         )),
     }

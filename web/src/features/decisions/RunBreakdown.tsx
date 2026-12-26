@@ -266,7 +266,7 @@ export function RunBreakdownView({ b }: { b: Breakdown }) {
   );
 }
 
-/** The section on an approval request (Decisions Inbox and AI approver decisions). */
+/** The section on an approval request (Approvals and AI approver decisions). */
 export function RunBreakdownCard({ approvalId }: { approvalId: string }) {
   const q = useBreakdown(approvalId);
   return (

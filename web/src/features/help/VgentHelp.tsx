@@ -141,7 +141,9 @@ export function VgentHelp() {
       <p>
         In <a href="#action-logs">Action Logs</a>, red marks interpreter errors, failed steps and incomplete outcomes. Green marks
         success. Amber marks <code>info</code>, <code>warn</code> and <code>fatal</code> alerts. The first of each level
-        per run raises an event with the hostname in <a href="#incidents">Incidents</a>. Execution continues.
+        per run raises an event with the hostname in <a href="#incidents">Incidents</a>. Execution continues. Each line shows the
+        book or flow as "name vN" with a small source link to exactly that version; a run page shows the source that ran
+        (Source, with its sha256), says when a newer version exists and shows the changes.
       </p>
       <h3>Settings in vgent.conf</h3>
       <p>Edit this file in the VGENT home and restart VGENT to apply changes.</p>

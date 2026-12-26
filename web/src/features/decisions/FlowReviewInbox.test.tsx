@@ -55,7 +55,7 @@ function mount(posts: { url: string; body: unknown }[]) {
   render(<QueryClientProvider client={qc}><ToastProvider><DecisionsInboxPage me={ME} route={parseHash("#approvals/review/fr-1")} /></ToastProvider></QueryClientProvider>);
 }
 
-describe("flow reviews in the Decisions Inbox", () => {
+describe("flow reviews on the Approvals screen", () => {
   it("lists review steps with the flow, author, severity and who it waits for", () => {
     const [item] = normalizeDecisionItems({ flowReviews: [{ ...STEP, assignees: ["mcp:boss_ai"] }] });
     expect(item.kind).toBe("flow_review");

@@ -55,11 +55,10 @@ Otherwise the permission and approval rules are the same for people and AI token
 
 ## ActionBook at a glance
 
-Instead of giving an AI an interactive SSH shell, functions are reviewed and deployed per action group. AI tools and operators write `.book` scripts that call only those deployed functions. There is no `exec` or `shell` built-in. The illustrative example below assumes a deployed `disk` function file with `disk_usage_list` (see [Function files](docs/actionbook.md#function-files)).
+Instead of giving an AI an interactive SSH shell, functions are reviewed and deployed per action group. AI tools and operators write `.book` scripts that call only those deployed functions. There is no `exec` or `shell` built-in. The illustrative example below assumes a deployed `disk` function file with `disk_usage_list` (see [Function files](docs/actionbook.md#function-files)). It is saved as `disk_report`: a book has no `@name` header, its name is the one it is saved under.
 
 ```js
 /**
- * @name        = disk_report
  * @description = Mounted filesystems above a usage threshold. Read-only.
  * @param       = threshold: number, optional, "Usage % to report"
  * @timeout     = 120
@@ -125,7 +124,7 @@ Read the language guide in [ActionBook](docs/actionbook.md). The built-in [libra
 |---|---|---|---|
 | VIRCA Action Server (VSERV) | `vserv` | One server or VM | Registers, reviews, approves, deploys, and runs; serves Web UI, REST, MCP, and Slack |
 | VIRCA Action Agent (VGENT) | `vgent` | Every managed host | Runs approved functions and ActionBooks; performs read-only inspection |
-| VIRCA PILOT (VPILOT) | `vpilot` | Ships in the vserv package, next to VSERV; one or more instances | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Registered in VSERV under Settings → AI → VPILOT instances; its own console (AI settings, traces, usage, audit log) opens through VSERV at `/pilot/` |
+| VIRCA PILOT (VPILOT) | `vpilot` | Ships in the vserv package, next to VSERV; one or more instances | Holds the AI settings and API keys and runs every built-in AI task (Asks, AI schedules, incident AI, Web chat); reaches VSERV only over MCP. Registered in VSERV under Settings → VPILOT instances; its own console (AI settings, traces, usage, audit log) opens through VSERV at `/pilot/` |
 
 ```mermaid
 flowchart LR

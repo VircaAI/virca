@@ -771,7 +771,7 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
           )}
           {kind === "flow" && detailQuery.data?.review_state?.step && detailQuery.data.review_state.state !== "reviewed" && (
             <a className="text-xs text-[var(--accent)] hover:underline" href={`#approvals/review/${encodeURIComponent(detailQuery.data.review_state.step)}`}>
-              Open the review in the Decisions Inbox
+              Open the review in Approvals
             </a>
           )}
           {canReview && (
