@@ -568,6 +568,9 @@ main:
       flag_note: {"kind": "multiline", "label": "Flag note"}
       flag_by: {"kind": "text", "label": "Flagged by"}
       flag_ms: {"kind": "timestamp_ms", "label": "Flagged"}
+      matched: {"kind": "json", "label": "Policy items: applied or why not"}
+      item_n: {"kind": "integer", "label": "Policy item cited"}
+      item_title: {"kind": "text", "label": "Policy item title"}
   approval:
     description: "Run approvals"
     group: "Approvals"

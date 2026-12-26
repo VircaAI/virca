@@ -163,12 +163,12 @@ pub fn composed_task(s: &State, prompt_id: &str) -> Option<RenderedPrompt> {
 }
 
 pub fn compose_for_task(s: &State, prompt_id: &str) -> RenderedPrompt {
-    compose_with_task_scope(s, prompt_id, &format!("task:{prompt_id}"))
+    compose_with_task_scope(s, prompt_id, Some(&format!("task:{prompt_id}")))
 }
 
-/// Like [`compose_for_task`], with the task overlay read from `task_scope` (the AI approver's
-/// per-token policy, `task:approve_work:<token>`).
-pub fn compose_with_task_scope(s: &State, prompt_id: &str, task_scope: &str) -> RenderedPrompt {
+/// Like [`compose_for_task`], with the task overlay read from `task_scope`, or none (the AI
+/// approver adds its token's applying policy items itself).
+pub fn compose_with_task_scope(s: &State, prompt_id: &str, task_scope: Option<&str>) -> RenderedPrompt {
     let cat = catalog();
     let base = cat.get("base").expect("embedded base prompt");
     let task = cat.get(prompt_id);
@@ -176,7 +176,7 @@ pub fn compose_with_task_scope(s: &State, prompt_id: &str, task_scope: &str) -> 
     let builtin_ver = task.map(|d| d.version).unwrap_or(base.version);
     let lang = crate::approval::language_rule(s);
     let sp = latest_overlay(s, "site_policy");
-    let ta = latest_overlay(s, task_scope);
+    let ta = task_scope.and_then(|t| latest_overlay(s, t));
     let overlay_ver = sp.as_ref().map(|o| o.version).unwrap_or(0) + ta.as_ref().map(|o| o.version).unwrap_or(0);
     let system = compose_system_prompt(
         &base.body,
@@ -285,8 +285,17 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
     p.need("settings.manage")?;
     validate_scope(scope)?;
     let content = content.trim();
-    if content.len() > MAX_OVERLAY_BYTES {
-        return Err(err(StatusCode::BAD_REQUEST, format!("overlay content exceeds {MAX_OVERLAY_BYTES} bytes")));
+    // An AI approver token's policy is a JSON list of items (checked here so revert and every
+    // writer store only valid ones).
+    let policy = scope.trim().starts_with("task:approve_work:");
+    let max = if policy { 64_000 } else { MAX_OVERLAY_BYTES };
+    if content.len() > max {
+        return Err(err(StatusCode::BAD_REQUEST, format!("overlay content exceeds {max} bytes")));
+    }
+    if policy && !content.is_empty() {
+        let p: crate::ai_policy::Policy = serde_json::from_str(content)
+            .map_err(|e| err(StatusCode::BAD_REQUEST, format!("the policy must be a JSON list of items: {e}")))?;
+        crate::ai_policy::validate(&p).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     }
     let note = note.trim();
     let sha = sha256_hex(content);

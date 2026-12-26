@@ -653,6 +653,12 @@ pub fn routes() -> Router<Arc<State>> {
             "/api/approvals",
             get(|AxState(s): S, a: Auth, Query(q): Query<ListQ>| async move { list(&s, &(&a).into(), q.pending, q.mine).map(Json) }),
         )
+        .route(
+            "/api/approvals/:id/breakdown",
+            get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move {
+                crate::breakdown::get(&s, &(&a).into(), &id).map(Json)
+            }),
+        )
         .route("/api/approvals/:id", get(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { get_one(&s, &(&a).into(), &id).map(Json) }))
         .route(
             "/api/approvals/:id/approve",

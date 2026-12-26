@@ -29,22 +29,23 @@ afterEach(() => {
 });
 
 describe("AI approver page", () => {
-  it("lists only ai-supervisor tokens, switches each on by itself and edits each token's own policy", async () => {
+  it("lists only ai-supervisor tokens, switches each on by itself and opens each token's own policy", async () => {
     const puts: { url: string; body: unknown }[] = [];
     const urls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       urls.push(url);
-      if (url.includes("/api/ai/prompts/overlays/")) {
-        const web = url.includes("web_ai");
-        const content = web ? "Approve web cache purges." : "Approve log cleanup on web hosts.";
-        return Response.json({ versions: [{ scope: "x", version: 1, content, sha256: "x", by: "ada", ms: 1, note: "" }] });
+      if (url.includes("/policy")) {
+        return Response.json({ token: "boss_ai", scope: "task:approve_work:boss_ai", version: 1, by: "ada", ms: 1,
+          items: [{ id: "a", title: "Log cleanup", enabled: true, applies_when: { host_tags: ["web"] }, body: "Approve log cleanup on web hosts." }] });
       }
+      if (url.includes("/api/ai/prompts/overlays/")) return Response.json({ versions: [] });
       if (init?.method === "PUT") {
         puts.push({ url, body: JSON.parse(String(init.body)) });
         return Response.json(data(true));
       }
       if (url.includes("/decisions")) return Response.json({ rows: [], total: 0, summary: {} });
+      if (url.endsWith("/api/approvals")) return Response.json({ approvals: [] });
       return Response.json(data());
     });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -54,12 +55,9 @@ describe("AI approver page", () => {
     expect(table).toHaveTextContent("web_ai");
     expect(table).not.toHaveTextContent("ops_ai");
     expect(table).toHaveTextContent("2 approved · 1 rejected · 1 deferred or escalated");
-    expect(await screen.findByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve log cleanup on web hosts.");
-    expect(urls.some((u) => u.includes(encodeURIComponent("task:approve_work:boss_ai")))).toBe(true);
-    // Copy web_ai's policy into boss_ai's editor (unsaved).
-    fireEvent.change(screen.getByLabelText("Copy policy from another token"), { target: { value: "web_ai" } });
-    fireEvent.click(screen.getByRole("button", { name: "Copy into the editor" }));
-    await waitFor(() => expect(screen.getByLabelText(/Approval policy \(plain language/)).toHaveValue("Approve web cache purges."));
+    expect(await screen.findByText("Approval policy of boss_ai")).toBeInTheDocument();
+    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("tags web");
+    expect(urls.some((u) => u.includes("/api/ai-approver/tokens/boss_ai/policy"))).toBe(true);
     fireEvent.click(screen.getByRole("switch", { name: "boss_ai AI approver" }));
     await waitFor(() => expect(puts).toHaveLength(1));
     expect(puts[0]).toEqual({ url: "/api/ai-approver/tokens/boss_ai", body: { enabled: true } });
@@ -116,6 +114,9 @@ describe("AI approver page", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (init?.method === "PUT") puts.push(init.body);
       if (String(input).includes("/api/ai/prompts/overlays/")) return Response.json({ versions: [] });
+      if (String(input).includes("/policy")) return Response.json({ token: "sup2", scope: "task:approve_work:sup2", version: 0, by: "", ms: 0, items: [] });
+      if (String(input).endsWith("/api/approvals")) return Response.json({ approvals: [] });
+      if (String(input).includes("/decisions")) return Response.json({ rows: [], total: 0, summary: {} });
       return Response.json({ ...data(), tokens: [...data().tokens, { ...row("sup2", false, 0), role: "ai-operator,ai-supervisor" }] });
     });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });

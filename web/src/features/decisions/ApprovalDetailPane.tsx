@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { AiApproverLabel, type AiApproverState } from "./AiApproverLabel";
+import { RunBreakdownCard } from "./RunBreakdown";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DetailPaneFrame, KvGrid, StickyActionBar } from "@virca/ui/components";
 import { ExternalLink, Terminal } from "lucide-react";
@@ -536,6 +537,8 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
           </CardBody>
         </Card>
       )}
+
+      <RunBreakdownCard approvalId={a.id} />
 
       {/* AST Steps & Functions */}
       {review && !review.error && (

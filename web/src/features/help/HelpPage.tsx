@@ -766,13 +766,11 @@ function AskHelpView() {
           as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
           under the same rules; it never decides its own request. Every token with the ai-supervisor role (create one in
           Settings → MCP) is listed with its own switch (off by default) and its own policy; several can be on at once. A token
-          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy you write in plain language (for example
-          "Approve log cleanup on web-* hosts. Never approve restarts on prod-* during office hours. Defer anything on
-          databases."), kept with history, diff and revert, and quotes the line it relied on; without a policy, or when the
-          policy does not cover a request, it defers. Above its decide_max, when it defers or fails, when AI is off and after
+          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy: an ordered list of numbered items, each with optional conditions (weekdays, times, dates, host tags, groups and name patterns, requesters and roles, item names, severity, and the functions the run uses) and a plain-language body. The server picks the items whose conditions hold, records why the others did not, passes the request on when none applies, and gives the AI only the matching items: the first that covers the request decides. The AI names the item and quotes it; when no matching item covers the request, it defers. Above its decide_max,
+          when it defers or fails, when no item applies, when the request cannot be parsed, or when AI is off,
           the step passes on to its upper approver, as the approval line does (a step that waits too long is passed on by the
-          step timeout, like anyone's). The policy editor has a gallery of examples to copy or insert, and can copy another token's policy. The Decision history tab shows what it
-          decided, the policy line and version, the run's outcome and people's follow-up, and lets you flag a decision; only
+          step timeout, like anyone's). The editor shows the items as numbered cards (drag or Move up/down), conditions as chips, Save/Discard for the whole list, history with a per-item diff and revert, item templates, Copy items from another token, Read as text, and a test panel that shows which items apply to a recent request (Try with AI runs a dry run). Every approval request also shows "What this run does": the flow, books and functions it will call (with each function's severity), its params, hosts and a summary. The Decision history tab shows what it
+          decided, the item ([n] title), its words and the policy version, the run's outcome and people's follow-up, and lets you flag a decision; only
           people change the policy.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>

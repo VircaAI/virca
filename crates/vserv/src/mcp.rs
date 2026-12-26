@@ -181,6 +181,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("set_host_config", PermRule::Need("host.tags"), ToolCategory::SystemAdmin),
     ro("list_executions", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("get_approval", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("get_approval_breakdown", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("list_approvals", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("get_setup_status", PermRule::Need("view"), ToolCategory::SystemAdmin),
     rw("propose_change", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
@@ -491,6 +492,12 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool(
             "get_approval",
             "State of a run approval request: pending, approved (target = book run id (br_exid) or flow run id (fw_exid)), rejected, canceled or failed.",
+            json!({"approval_id": s}),
+            &["approval_id"],
+        ),
+        tool(
+            "get_approval_breakdown",
+            "What a run approval request will actually do, from the parser and the function catalog: the steps, every function it calls (severity, description, type, count), the books a flow starts (expanded), params and where they are used, the hosts, parse errors, and a summary (max_function_severity, writes: any function above normal). Judge a request by this, not by its name or purpose text.",
             json!({"approval_id": s}),
             &["approval_id"],
         ),
@@ -899,6 +906,7 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
             },
         ),
         "get_approval" => crate::approval::get_one(s, p, str_arg(a, "approval_id")),
+        "get_approval_breakdown" => crate::breakdown::get(s, p, str_arg(a, "approval_id")),
         "list_approvals" => {
             let mut v = crate::approval::list(s, p, true, false)?;
             v["approval_free_max"] = json!(crate::approval::free_max(s).as_str());
@@ -1434,7 +1442,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 122);
+        assert_eq!(TOOL_META.len(), 123);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1647,7 +1655,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (46, 71, 62, 82, 51, 84, 114)
+            (47, 72, 63, 83, 52, 85, 115)
         );
     }
 

@@ -12,8 +12,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../../components/
 import { Switch } from "../../../components/ui/Switch";
 import { TabContent, Tabs } from "../../../components/ui/Tabs";
 import { useToast } from "../../../components/ui/Toast";
-import { OverlayEditor } from "../../ai-harness/AiHarnessPage";
-import { PolicyExamples } from "./PolicyExamples";
+import { PolicyItemsEditor, type Suggest } from "./PolicyItemsEditor";
 import { when } from "../../../lib/format";
 import type { SettingsSubPageProps } from "../SettingsLayout";
 import { PageLayout } from "../../../components/layout/PageLayout";
@@ -25,6 +24,7 @@ export interface TokenRow {
   enabled: boolean;
   decide_max: string | null;
   policy_version: number;
+  policy_items?: number;
   upper: string;
   week: { approved: number; rejected: number; escalated: number };
 }
@@ -40,6 +40,7 @@ export interface AiApproverResponse {
     consumer: { last_run_ms: number; runs: number; restarts: number; last_error: string };
   };
   recent: { approval_id: string; state: string; reason: string; updated_ms: number; trace: string; token?: string }[];
+  suggest?: Suggest;
   can_edit: boolean;
 }
 
@@ -50,8 +51,6 @@ export function hasSupervisorRole(roles: string): boolean {
   return roles.split(",").map((r) => r.trim()).includes("ai-supervisor");
 }
 
-/** Each AI approver token's policy overlay. */
-export const policyScope = (token: string) => `task:approve_work:${token}`;
 
 const TONE: Record<string, "ok" | "danger" | "warn" | "neutral"> = { approved: "ok", rejected: "danger", escalated: "warn" };
 
@@ -67,10 +66,9 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
   // `?token=<name>` selects a token (from the MCP page); `?tab=history` opens the Decision history.
   const [selected, setSelected] = useState(asked);
   const [tab, setTab] = useState(() => (window.location.hash.includes("tab=history") ? "history" : "settings"));
-  const [insert, setInsert] = useState<{ text: string; mode: "cursor" | "append" | "replace"; n: number } | null>(null);
+  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [copyFrom, setCopyFrom] = useState("");
 
   const d = q.data;
   const choices = (d?.tokens ?? []).filter((t) => hasSupervisorRole(t.role));
@@ -92,20 +90,11 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
     }
   }
 
-  async function copyPolicy() {
-    if (!copyFrom) return;
-    try {
-      const h = await api.get<{ versions: { content: string }[] }>(`/api/ai/prompts/overlays/${encodeURIComponent(policyScope(copyFrom))}/history`);
-      const text = h.versions[0]?.content ?? "";
-      if (!text.trim()) {
-        toast.push(`${copyFrom} has no policy to copy.`, "error");
-        return;
-      }
-      setInsert((p) => ({ text, mode: "replace", n: (p?.n ?? 0) + 1 }));
-      toast.push(`Copied the policy of ${copyFrom} into the editor (not saved).`, "ok");
-    } catch (e) {
-      toast.push(e instanceof Error ? e.message : String(e), "error");
-    }
+  // Switching tokens with unsaved policy changes asks first.
+  function choose(name: string) {
+    if (name !== selected && dirty && !window.confirm("Discard the unsaved policy changes?")) return;
+    setDirty(false);
+    setSelected(name);
   }
 
   if (q.error) return <ErrorNotice onRetry={() => void q.refetch()}>{q.error.message}</ErrorNotice>;
@@ -156,10 +145,10 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
                     <tr key={t.name} className={t.name === selected ? "bg-[var(--bg-subtle)]" : undefined}>
                       <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">decides up to {t.decide_max ?? "nothing"}</div></td>
                       <td><Switch label={`${t.name} AI approver`} checked={t.enabled} disabled={!d.can_edit || busy} onChange={(on) => void toggle(t, on)} /></td>
-                      <td className="text-xs">{t.policy_version ? `v${t.policy_version}` : <span className="text-[var(--warn-ink)]">none (defers all)</span>}</td>
+                      <td className="text-xs">{t.policy_version ? `v${t.policy_version} · ${t.policy_items ?? 0} item(s)` : <span className="text-[var(--warn-ink)]">none (passes all on)</span>}</td>
                       <td className="text-xs">{t.week.approved} approved · {t.week.rejected} rejected · {t.week.escalated} deferred or escalated</td>
                       <td className="font-mono text-xs">{t.upper || <span className="font-sans text-[var(--text-muted)]">default approvers</span>}</td>
-                      <td className="text-right"><Button size="sm" variant="ghost" onClick={() => setSelected(t.name)}>{t.name === selected ? "Editing" : "Edit policy"}</Button></td>
+                      <td className="text-right"><Button size="sm" variant="ghost" onClick={() => choose(t.name)}>{t.name === selected ? "Editing" : "Edit policy"}</Button></td>
                     </tr>
                   ))}
                 </tbody>
@@ -172,26 +161,15 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
 
       {current && (
         <div className="space-y-4" data-testid="aa-selected">
-          <div className="flex flex-wrap items-end gap-2">
-            <div>
-              <Label htmlFor="aa-copy">Copy policy from another token</Label>
-              <Select id="aa-copy" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}>
-                <option value="">Choose a token</option>
-                {choices.filter((t) => t.name !== current.name && t.policy_version > 0).map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
-              </Select>
-            </div>
-            {d.can_edit && <Button size="sm" disabled={!copyFrom} onClick={() => void copyPolicy()}>Copy into the editor</Button>}
-          </div>
-          <OverlayEditor
+          <PolicyItemsEditor
             key={current.name}
-            scope={policyScope(current.name)}
-            title={`Approval policy of ${current.name}`}
-            label="Approval policy (plain language: what may be approved, what never, what to defer)"
+            token={current.name}
             canEdit={d.can_edit}
+            others={choices.filter((t) => t.name !== current.name).map((t) => t.name)}
+            suggest={d.suggest ?? { hosts: [], tags: [], groups: [], requesters: [], roles: [], functions: [] }}
             onSaved={() => void q.refetch()}
-            insert={insert}
+            onDirty={setDirty}
           />
-          <PolicyExamples canEdit={d.can_edit} onInsert={(text, mode) => setInsert((p) => ({ text, mode, n: (p?.n ?? 0) + 1 }))} />
           <DecisionHistory canFlag={d.can_edit} token={current.name} />
         </div>
       )}
@@ -235,7 +213,9 @@ interface HistoryRow {
   approval_id: string;
   requester: string;
   item: string;
-  decision: "approve" | "reject" | "defer";
+  decision: "approve" | "reject" | "defer" | "no_item";
+  item_n?: number;
+  item_title?: string;
   reason: string;
   policy_quote: string;
   policy_version: number;
@@ -327,7 +307,7 @@ export function DecisionHistory({ canFlag, token, tokens, initialToken }: { canF
             <div>
               <Label htmlFor="dh-decision">Decision</Label>
               <Select id="dh-decision" value={f.decision} onChange={(e) => setF({ ...f, decision: e.target.value })}>
-                <option value="">Any</option><option value="approve">approve</option><option value="reject">reject</option><option value="defer">defer</option>
+                <option value="">Any</option><option value="approve">approve</option><option value="reject">reject</option><option value="defer">defer</option><option value="no_item">no item applied</option>
               </Select>
             </div>
             <div>
@@ -360,8 +340,13 @@ export function DecisionHistory({ canFlag, token, tokens, initialToken }: { canF
                       <td><Badge tone={r.decision === "approve" ? "ok" : r.decision === "reject" ? "danger" : "warn"}>{r.decision}</Badge></td>
                       <td className="min-w-[22rem] text-xs [overflow-wrap:anywhere]">
                         {r.reason}
-                        {r.policy_quote && <div className="mt-1 text-[var(--text-muted)]">Policy v{r.policy_version}: "{r.policy_quote}"</div>}
-                        {!r.policy_quote && <div className="mt-1 text-[var(--text-muted)]">Policy v{r.policy_version}: no line quoted</div>}
+                        <div className="mt-1 text-[var(--text-muted)]" data-testid="dh-item">
+                          Policy v{r.policy_version}:{" "}
+                          {r.decision === "no_item" ? "no item applied (the AI was not asked)"
+                            : r.item_n ? <>[{r.item_n}] {r.item_title}{r.policy_quote && <> — "{r.policy_quote}"</>}</>
+                            : r.policy_quote ? `"${r.policy_quote}"` : "no item cited"}
+                        </div>
+                        <a className="text-[var(--accent)] hover:underline" href={`#approvals/${r.approval_id}`}>What this run does</a>
                       </td>
                       <td className="text-xs">
                         {r.run_id ? <a className="text-[var(--accent)] hover:underline" href={`#runs/${r.run_id}`}>run {r.run_status || "running"}</a> : r.decision === "approve" ? "no run yet" : "-"}

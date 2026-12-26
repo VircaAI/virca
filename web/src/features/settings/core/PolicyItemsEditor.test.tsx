@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../../components/ui/Toast";
+import { RunBreakdownView, type Breakdown } from "../../decisions/RunBreakdown";
+import { PolicyItemsEditor } from "./PolicyItemsEditor";
+import { asText, diffItems, summary, type PolicyItem } from "./policyItems";
+
+const SUGGEST = { hosts: ["web-1"], tags: ["dev", "prod"], groups: ["web"], requesters: ["mcp:ai_op"], roles: ["ai-operator"], functions: ["service_restart"] };
+
+const saved: PolicyItem[] = [
+  { id: "a", title: "Weekend cleanups", enabled: true, applies_when: { weekdays: ["sat", "sun"], max_severity: "warning" }, body: "Approve log cleanup." },
+  { id: "b", title: "Dev hosts", enabled: true, applies_when: { host_tags: ["dev"] }, body: "Approve on dev." },
+];
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function mount(calls: { url: string; method: string; body?: unknown }[]) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+    if (url.endsWith("/policy") && method === "PUT") return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 2, by: "ada", ms: 2, items: body.items });
+    if (url.endsWith("/policy")) return Response.json({ token: "sup", scope: "task:approve_work:sup", version: 1, by: "ada", ms: 1, items: saved });
+    if (url.endsWith("/test")) {
+      return Response.json({
+        outcome: "the AI would decide with the items that apply",
+        items: [{ n: 1, id: "b", title: "Dev hosts", applies: true, failed: [] }, { n: 2, id: "a", title: "Weekend cleanups", applies: false, failed: ["weekday mon not in sat, sun"] }],
+        ...(body.ai ? { ai: { decision: "approve", reason: "a dev host", policy_quote: "Approve on dev.", item: 1, valid_item: true } } : {}),
+      });
+    }
+    if (url.endsWith("/api/approvals")) return Response.json({ approvals: [{ id: "req12345678", kind: "book", name: "fix_disk", version: 1, severity: "warning", requester: "mcp:ai_op", status: "pending", created_ms: 1 }] });
+    if (url.includes("/history")) {
+      return Response.json({ versions: [
+        { version: 2, content: JSON.stringify({ items: [saved[1], saved[0]] }), by: "ada", ms: 2, note: "" },
+        { version: 1, content: JSON.stringify({ items: saved }), by: "ada", ms: 1, note: "" },
+      ] });
+    }
+    return Response.json({});
+  });
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  render(
+    <QueryClientProvider client={qc}><ToastProvider>
+      <PolicyItemsEditor token="sup" canEdit others={["other"]} suggest={SUGGEST} onSaved={() => {}} />
+    </ToastProvider></QueryClientProvider>,
+  );
+}
+
+describe("policy items editor", () => {
+  it("summarises conditions in plain English, reads as text and diffs per item", () => {
+    expect(summary({ weekdays: ["sat", "sun"], host_tags: ["dev"], max_severity: "warning" })).toBe("Weekends · tags dev · up to warning");
+    expect(summary({})).toBe("Always");
+    expect(summary({ weekdays: ["mon", "tue", "wed", "thu", "fri"], times: ["18:00-09:00"] })).toBe("Weekdays · 18:00-09:00");
+    expect(asText(saved)).toContain("1. Weekend cleanups\n   When: Weekends · up to warning\n   Approve log cleanup.");
+    const after = [{ ...saved[1], body: "Approve on dev and test." }, saved[0], { id: "c", title: "New", enabled: true, applies_when: {}, body: "x" }];
+    const kinds = diffItems(saved, after).map((c) => `${c.kind}:${c.title}`);
+    expect(kinds).toEqual(expect.arrayContaining(["added:New", "changed:Dev hosts", "moved:Dev hosts", "moved:Weekend cleanups"]));
+    expect(diffItems(after, saved).some((c) => c.kind === "removed" && c.title === "New")).toBe(true);
+  });
+
+  it("adds, reorders with buttons, edits conditions, saves and discards the whole list", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    mount(calls);
+    expect(await screen.findByTestId("item-1-summary")).toHaveTextContent("Weekends · up to warning");
+    // Reorder with the buttons.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 1 down" }));
+    expect(within(screen.getByTestId("item-1")).getByText("Dev hosts")).toBeInTheDocument();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    // Discard restores the saved list.
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(within(screen.getByTestId("item-1")).getByText("Weekend cleanups")).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    // Add an item, give it conditions with the chips and presets.
+    fireEvent.click(screen.getByRole("button", { name: "Add item" }));
+    const card = screen.getByTestId("item-3");
+    fireEvent.change(within(card).getByLabelText("Title"), { target: { value: "Nights on prod" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Weekend" }));
+    fireEvent.click(within(card).getByRole("button", { name: "After hours" }));
+    const tags = within(card).getByLabelText("Host tags (every host has one of)");
+    fireEvent.change(tags, { target: { value: "prod" } });
+    fireEvent.keyDown(tags, { key: "Enter" });
+    fireEvent.change(within(card).getByLabelText("Max function severity"), { target: { value: "minor" } });
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · tags prod · functions up to minor");
+    // × clears one condition.
+    fireEvent.click(within(card).getByRole("button", { name: "Remove prod" }));
+    expect(screen.getByTestId("item-3-summary")).toHaveTextContent("Weekends · 18:00-09:00 · functions up to minor");
+    fireEvent.change(within(card).getByLabelText("Body"), { target: { value: "Defer changes at night." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    const put = calls.find((c) => c.method === "PUT")!;
+    expect(put.url).toBe("/api/ai-approver/tokens/sup/policy");
+    const items = (put.body as { items: PolicyItem[] }).items;
+    expect(items).toHaveLength(3);
+    expect(items[2]).toMatchObject({ title: "Nights on prod", body: "Defer changes at night.", applies_when: { weekdays: ["sat", "sun"], times: ["18:00-09:00"], max_function_severity: "minor" } });
+    expect(items[2].applies_when).not.toHaveProperty("host_tags");
+  });
+
+  it("reads the whole policy as text, shows history with a per-item diff, and tests items with and without AI", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    mount(calls);
+    await screen.findByTestId("item-1");
+    fireEvent.click(screen.getByRole("button", { name: "Read as text" }));
+    expect(screen.getByTestId("policy-text")).toHaveTextContent("2. Dev hosts When: tags dev Approve on dev.");
+    fireEvent.click(screen.getByRole("button", { name: "Edit as cards" }));
+    expect(await screen.findByTestId("policy-diff")).toHaveTextContent("moved");
+    // The test panel: which items apply and why the others do not, then a dry run with AI.
+    await screen.findByRole("option", { name: /fix_disk v1/ });
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(await screen.findByTestId("policy-test-result")).toHaveTextContent("[2] Weekend cleanups");
+    expect(screen.getByTestId("policy-test-result")).toHaveTextContent("weekday mon not in sat, sun");
+    const test = calls.find((c) => c.url.endsWith("/test"))!;
+    expect(test.body).toMatchObject({ approval_id: "req12345678", ai: false });
+    expect((test.body as { items: PolicyItem[] }).items).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Try with AI" }));
+    expect(await screen.findByTestId("policy-test-ai")).toHaveTextContent("approve [1] Approve on dev.");
+  });
+
+  it("shows what a run does: the tree, function chips, params, hosts and the summary", () => {
+    const b: Breakdown = {
+      kind: "flow", name: "fix_web",
+      tree: { kind: "flow", name: "fix_web", version: 2, steps: [{ name: "go", calls: [{ name: "book_run", line: 2, kind: "book", book: "restart_svc", args: [], in_loop: false, in_branch: true }], rollback: [], steps: [] }],
+        children: [{ kind: "book", name: "restart_svc", version: 1, conditional: true, steps: [{ name: "restart", calls: [{ name: "service_restart", line: 3, kind: "function", severity: "major", args: [], in_loop: false, in_branch: false }], rollback: [], steps: [] }] }] },
+      functions: [{ name: "service_restart", severity: "major", count: 2, description: "Restart a service" }],
+      params: [{ name: "svc", value: "nginx", used_in: [{ in: "book restart_svc", step: "restart", line: 3 }] }],
+      hosts: ["web-1"],
+      errors: [],
+      summary: { functions: 1, max_function_severity: "major", writes: true, hosts: 1, books: 1, errors: 0, text: "" },
+    };
+    render(<RunBreakdownView b={b} />);
+    expect(screen.getByTestId("bd-summary")).toHaveTextContent("1 function(s), highest major, changes something, 1 host(s), 1 book(s)");
+    expect(screen.getByTestId("bd-functions")).toHaveTextContent("service_restart · major ×2");
+    expect(screen.getByTestId("bd-node-book-restart_svc")).toHaveTextContent("only inside a condition");
+    expect(screen.getByText(/svc = "nginx"/)).toBeInTheDocument();
+    expect(screen.getByText("web-1")).toBeInTheDocument();
+    cleanup();
+    render(<RunBreakdownView b={{ ...b, errors: ["book:x v1: unexpected end"], summary: { ...b.summary, errors: 1 } }} />);
+    expect(screen.getByTestId("bd-errors")).toHaveTextContent("unexpected end");
+  });
+});
