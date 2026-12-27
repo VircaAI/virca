@@ -381,50 +381,85 @@ const MAX_CONSOLE_BODY: usize = 2 << 20;
 /// The console secret of a VPILOT in this process (tests): never leaves the process.
 const LOCAL_SECRET: &str = "in-process-console-secret";
 
-/// The path after `/pilot`: which VPILOT (`/pilot/<n>/…`, else the first) and the path to ask it.
-/// None: the address needs a trailing slash first (`/pilot` and `/pilot/<n>`).
-/// None also for a path VPILOT could read as leaving `/pilot/` (see [`unsafe_console_path`]).
-fn console_target(rest: &str) -> Option<(usize, String)> {
+/// Where a path after `/pilot` leads.
+#[derive(Debug, PartialEq)]
+enum ConsoleTarget {
+    /// Which VPILOT (`/pilot/<n>/…`, else the first) and the path to ask it.
+    To(usize, String),
+    /// The address needs a trailing slash first (`/pilot` and `/pilot/<n>`).
+    NeedsSlash,
+    /// A path VPILOT could read as leaving `/pilot/` (see [`unsafe_console_path`]).
+    Refused,
+}
+
+fn console_target(rest: &str) -> ConsoleTarget {
     if unsafe_console_path(rest) {
-        return None;
+        return ConsoleTarget::Refused;
     }
-    let rest = rest.strip_prefix('/')?;
+    let Some(rest) = rest.strip_prefix('/') else { return ConsoleTarget::NeedsSlash };
     let (first, tail) = rest.split_once('/').map(|(a, b)| (a, Some(b))).unwrap_or((rest, None));
     if !first.is_empty() && first.len() <= 3 && first.bytes().all(|b| b.is_ascii_digit()) {
-        let tail = tail?;
-        return Some((first.parse().ok()?, format!("/pilot/{tail}")));
+        return match (first.parse(), tail) {
+            (Ok(index), Some(tail)) => ConsoleTarget::To(index, format!("/pilot/{tail}")),
+            _ => ConsoleTarget::NeedsSlash,
+        };
     }
-    Some((0, format!("/pilot/{rest}")))
+    ConsoleTarget::To(0, format!("/pilot/{rest}"))
 }
 
 /// A segment that is `.` or `..` once percent-decoded (`%2e`, `%2E`, mixed), or that holds an
 /// encoded slash or a backslash: the path is forwarded as it is, and VPILOT or a proxy in between
 /// might resolve it outside `/pilot/`. Dots inside a name (`app.js`, `a..b`) are fine.
+///
+/// A proxy may decode more than once, so every decoding of a segment is checked (`%252e%252e`
+/// is `%2e%2e` after one round and `..` after two). A segment still changing after
+/// [`MAX_DECODE_ROUNDS`] is refused: nothing legitimate is encoded that deep.
 fn unsafe_console_path(rest: &str) -> bool {
+    let unsafe_segment = |seg: &[u8]| seg == b"." || seg == b".." || seg.contains(&b'/') || seg.contains(&b'\\');
     rest.split('/').any(|seg| {
-        let b = seg.as_bytes();
-        let mut out = Vec::with_capacity(b.len());
-        let mut i = 0;
-        while i < b.len() {
-            let hex = |c: u8| (c as char).to_digit(16);
-            match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
-                (b'%', Some(h), Some(l)) => {
-                    out.push((h * 16 + l) as u8);
-                    i += 3;
-                }
-                (c, _, _) => {
-                    out.push(c);
-                    i += 1;
-                }
+        let mut cur = seg.as_bytes().to_vec();
+        for _ in 0..MAX_DECODE_ROUNDS {
+            if unsafe_segment(&cur) {
+                return true;
+            }
+            let next = percent_decode_once(&cur);
+            if next == cur {
+                return false;
+            }
+            cur = next;
+        }
+        true
+    })
+}
+
+const MAX_DECODE_ROUNDS: usize = 4;
+
+/// One round of percent-decoding; a `%` not followed by two hex digits stays as it is.
+fn percent_decode_once(b: &[u8]) -> Vec<u8> {
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
             }
         }
-        out == b"." || out == b".." || out.contains(&b'/') || out.contains(&b'\\')
-    })
+    }
+    out
 }
 
 #[cfg(test)]
 pub(crate) fn console_index_for_test(rest: &str) -> Option<usize> {
-    console_target(rest).map(|(i, _)| i)
+    match console_target(rest) {
+        ConsoleTarget::To(i, _) => Some(i),
+        _ => None,
+    }
 }
 
 fn console_error(code: axum::http::StatusCode, msg: impl Into<String>) -> axum::response::Response {
@@ -466,12 +501,13 @@ async fn console(
     if !read && !auth.has("pilot.manage") {
         return console_error(StatusCode::FORBIDDEN, "missing permission pilot.manage");
     }
-    let Some((index, target)) = console_target(rest) else {
-        if unsafe_console_path(rest) {
-            return console_error(StatusCode::NOT_FOUND, "not found");
+    let (index, target) = match console_target(rest) {
+        ConsoleTarget::To(index, target) => (index, target),
+        ConsoleTarget::Refused => return console_error(StatusCode::NOT_FOUND, "not found"),
+        ConsoleTarget::NeedsSlash => {
+            let last = path.rsplit('/').next().unwrap_or("pilot");
+            return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, format!("{last}/"))]).into_response();
         }
-        let last = path.rsplit('/').next().unwrap_or("pilot");
-        return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, format!("{last}/"))]).into_response();
     };
     let Ok(pool) = pool(&s) else {
         return console_error(StatusCode::SERVICE_UNAVAILABLE, "no VPILOT is configured");
@@ -675,12 +711,12 @@ mod tests {
 
     #[test]
     fn console_paths_pick_the_vpilot_by_index() {
-        assert_eq!(console_target("/"), Some((0, "/pilot/".into())));
-        assert_eq!(console_target("/api/settings"), Some((0, "/pilot/api/settings".into())));
-        assert_eq!(console_target("/1/"), Some((1, "/pilot/".into())));
-        assert_eq!(console_target("/2/api/traces"), Some((2, "/pilot/api/traces".into())));
-        assert_eq!(console_target("/1"), None, "needs a trailing slash");
-        assert_eq!(console_target(""), None);
+        assert_eq!(console_target("/"), ConsoleTarget::To(0, "/pilot/".into()));
+        assert_eq!(console_target("/api/settings"), ConsoleTarget::To(0, "/pilot/api/settings".into()));
+        assert_eq!(console_target("/1/"), ConsoleTarget::To(1, "/pilot/".into()));
+        assert_eq!(console_target("/2/api/traces"), ConsoleTarget::To(2, "/pilot/api/traces".into()));
+        assert_eq!(console_target("/1"), ConsoleTarget::NeedsSlash);
+        assert_eq!(console_target(""), ConsoleTarget::NeedsSlash);
     }
 
     #[test]
@@ -700,14 +736,25 @@ mod tests {
             "/api/..%2Fx",
             "/api/..%5cx",
             "/api/a\\..",
+            // Encoded more than once: a proxy that decodes again would see the forms above.
+            "/%252e%252e/x",
+            "/%252E%252e/x",
+            "/%25252e%25252e/x",
+            "/.%252e/x",
+            "/%252e/x",
+            "/api/..%252fx",
+            "/api/x%255cy",
+            // Deeper than anything decodes to in MAX_DECODE_ROUNDS.
+            "/%25252525252e/x",
         ] {
-            assert_eq!(console_target(p), None, "{p}");
-            assert!(unsafe_console_path(p), "{p}");
+            assert_eq!(console_target(p), ConsoleTarget::Refused, "{p}");
         }
-        assert_eq!(console_target("/assets/app.js"), Some((0, "/pilot/assets/app.js".into())));
-        assert_eq!(console_target("/a..b/c.d.e"), Some((0, "/pilot/a..b/c.d.e".into())));
-        assert_eq!(console_target("/1/x%20y"), Some((1, "/pilot/x%20y".into())));
-        assert!(!unsafe_console_path("/1"), "only needs a trailing slash");
+        assert_eq!(console_target("/assets/app.js"), ConsoleTarget::To(0, "/pilot/assets/app.js".into()));
+        assert_eq!(console_target("/a..b/c.d.e"), ConsoleTarget::To(0, "/pilot/a..b/c.d.e".into()));
+        assert_eq!(console_target("/1/x%20y"), ConsoleTarget::To(1, "/pilot/x%20y".into()));
+        // A literal percent sign that decodes to nothing dangerous stays allowed.
+        assert_eq!(console_target("/assets/100%25.png"), ConsoleTarget::To(0, "/pilot/assets/100%25.png".into()));
+        assert_eq!(console_target("/a%252eb/x"), ConsoleTarget::To(0, "/pilot/a%252eb/x".into()));
     }
 
     /// VSERV with a pool of a dead VPILOT and a live one over the network, and its router.
