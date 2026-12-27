@@ -44,11 +44,9 @@ export interface RoleDef {
   group_limits?: GroupLevel[];
   builtin: boolean;
   holders: string[];
-  /** Turned off: grants nothing to its holders (until `disabled_until`, or until turned on). */
+  /** Turned off: grants nothing to its holders until turned on again. */
   enabled?: boolean;
-  /** While off: ms when it is on again; 0 = until someone turns it on. */
-  disabled_until?: number;
-  /** Off right now (enabled is false and disabled_until has not passed). */
+  /** Off right now (the same as !enabled). */
   off?: boolean;
 }
 

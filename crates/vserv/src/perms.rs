@@ -262,7 +262,6 @@ CREATE TABLE IF NOT EXISTS role_def (
   run_max     TEXT NOT NULL DEFAULT '',     -- '' = cannot run ActionBooks/ActionFlows
   builtin     INTEGER NOT NULL DEFAULT 0,
   enabled     INTEGER NOT NULL DEFAULT 1,   -- 0 = turned off: grants nothing to its holders
-  disabled_until INTEGER NOT NULL DEFAULT 0, -- while off: ms when it is on again (0 = until turned on)
   updated_by  TEXT NOT NULL DEFAULT '',
   updated_ms  INTEGER NOT NULL DEFAULT 0
 );
@@ -294,11 +293,6 @@ pub struct Perms {
     /// Held roles that are turned off: they grant nothing and are left out of `roles`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
-}
-
-/// Whether a role with these columns is off at `now` (a `disabled_until` in the past means on again).
-pub fn role_off(enabled: bool, disabled_until: i64, now: i64) -> bool {
-    !enabled && (disabled_until == 0 || disabled_until > now)
 }
 
 fn ser_sev<S: serde::Serializer>(v: &Option<Severity>, s: S) -> Result<S::Ok, S::Error> {
@@ -546,24 +540,23 @@ impl Store {
 /// `Store::perms_of` on a connection the caller holds (inside its transaction).
 pub(crate) fn perms_of_in(db: &rusqlite::Connection, roles: &str) -> Perms {
     let names = split_roles(roles);
-    let now = virca_proto::now_ms();
     let mut p = Perms::default();
     for n in &names {
-        let row: Option<(String, String, bool, i64)> = db
-            .query_row("SELECT permissions, run_max, enabled, disabled_until FROM role_def WHERE name=?1", [n], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
+        let row: Option<(String, String, bool)> = db
+            .query_row("SELECT permissions, run_max, enabled FROM role_def WHERE name=?1", [n], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0))
             })
             .optional()
             .ok()
             .flatten();
-        if let Some((_, _, enabled, until)) = &row {
-            if role_off(*enabled, *until, now) {
+        if let Some((_, _, enabled)) = &row {
+            if !enabled {
                 p.off.push(n.clone());
                 continue;
             }
         }
         p.roles.push(n.clone());
-        if let Some((list, run, _, _)) = row {
+        if let Some((list, run, _)) = row {
             p.set.extend(serde_json::from_str::<Vec<String>>(&list).unwrap_or_default());
             // One level: what a holder runs without approval is what it decides as an approver.
             if let Some(m) = Severity::parse(&run) {
@@ -615,10 +608,9 @@ fn roles_view(s: &State) -> ApiResult<Value> {
         .map(|r| {
             let holders = s.store.role_holders(&r.name).unwrap_or_default();
             let mut v = json!(r);
-            let (enabled, until) = role_state(&s.store.db.lock().unwrap(), &r.name);
+            let enabled = role_enabled(&s.store.db.lock().unwrap(), &r.name);
             v["enabled"] = json!(enabled);
-            v["disabled_until"] = json!(until);
-            v["off"] = json!(role_off(enabled, until, virca_proto::now_ms()));
+            v["off"] = json!(!enabled);
             v["holders"] = json!(holders);
             v["group_limits"] =
                 json!(crate::limits::overrides_in(&s.store.db.lock().unwrap(), &r.name).unwrap_or_default());
@@ -659,36 +651,26 @@ fn role_diff(before: Option<&Role>, after: &Role) -> (String, String) {
     (old, new)
 }
 
-/// A role's `enabled` and `disabled_until` columns.
-pub(crate) fn role_state(db: &rusqlite::Connection, name: &str) -> (bool, i64) {
-    db.query_row("SELECT enabled, disabled_until FROM role_def WHERE name=?1", [name], |r| {
-        Ok((r.get::<_, i64>(0)? != 0, r.get(1)?))
-    })
-    .unwrap_or((true, 0))
+/// Whether a role is on (`enabled`); a role that is off grants nothing to its holders.
+pub(crate) fn role_enabled(db: &rusqlite::Connection, name: &str) -> bool {
+    !matches!(db.query_row("SELECT enabled FROM role_def WHERE name=?1", [name], |r| r.get::<_, i64>(0)), Ok(0))
 }
 
 #[derive(serde::Deserialize)]
 pub struct EnabledBody {
     pub enabled: bool,
-    /// While off: when it is on again (ms); 0 = until someone turns it on.
-    #[serde(default)]
-    pub until_ms: i64,
 }
 
-/// `PUT /api/roles/:name/enabled`: turns a role off (for everyone holding it, until a time or until
-/// turned on) or on. Needs roles.manage; admin cannot be turned off, nor a role whose loss would
-/// take away the caller's own roles.manage. Pending run approvals that its holders can no longer
-/// decide are passed on as by the step timeout.
+/// `PUT /api/roles/:name/enabled`: turns a role off for everyone holding it, or on again. Needs
+/// roles.manage; admin cannot be turned off, nor a role whose loss would take away the caller's own
+/// roles.manage. Pending run approvals that its holders can no longer decide are passed on as by
+/// the step timeout.
 pub fn set_enabled(s: &State, p: &crate::api_ops::Principal, name: &str, b: &EnabledBody) -> ApiResult<Value> {
     p.need("roles.manage")?;
     if name == "admin" {
         return Err(err(StatusCode::BAD_REQUEST, "the admin role cannot be turned off"));
     }
     s.store.role(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no role {name}")))?;
-    let now = virca_proto::now_ms();
-    if !b.enabled && b.until_ms != 0 && b.until_ms <= now {
-        return Err(err(StatusCode::BAD_REQUEST, "the time it is on again must be in the future"));
-    }
     if !b.enabled && p.perms.roles.iter().any(|r| r == name) {
         let rest: Vec<&str> = p.perms.roles.iter().filter(|r| *r != name).map(String::as_str).collect();
         if !s.store.perms_of(&rest.join(",")).has("roles.manage") {
@@ -698,25 +680,20 @@ pub fn set_enabled(s: &State, p: &crate::api_ops::Principal, name: &str, b: &Ena
             ));
         }
     }
-    let until = if b.enabled { 0 } else { b.until_ms };
-    let before = role_state(&s.store.db.lock().unwrap(), name);
+    let now = virca_proto::now_ms();
+    let before = role_enabled(&s.store.db.lock().unwrap(), name);
     s.store.db.lock().unwrap().execute(
-        "UPDATE role_def SET enabled=?2, disabled_until=?3, updated_by=?4, updated_ms=?5 WHERE name=?1",
-        params![name, b.enabled as i64, until, p.who(), now],
+        "UPDATE role_def SET enabled=?2, updated_by=?3, updated_ms=?4 WHERE name=?1",
+        params![name, b.enabled as i64, p.who(), now],
     )?;
-    let when = |u: i64| match chrono::DateTime::from_timestamp_millis(u).filter(|_| u > 0) {
-        Some(t) => format!("until {}", t.format("%Y-%m-%d %H:%M UTC")),
-        None => "until turned on".to_string(),
-    };
-    let old = if role_off(before.0, before.1, now) { format!("off {}", when(before.1)) } else { "on".into() };
-    let new = if b.enabled { "on".to_string() } else { format!("off {}", when(until)) };
+    let word = |on: bool| if on { "on" } else { "off" };
     s.store.audit_change(
         &p.who(),
         if b.enabled { "role.enable" } else { "role.disable" },
         name,
-        &new,
-        Some(&old),
-        &new,
+        word(b.enabled),
+        Some(word(before)),
+        word(b.enabled),
         false,
         now,
     );
@@ -872,7 +849,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_turned_off_role_grants_nothing_until_turned_on_or_its_time_passes() {
+    fn a_turned_off_role_grants_nothing_until_turned_on() {
         use crate::api_ops::Principal;
         let s = State::for_test();
         s.store.create_user("boss", "x", "admin", 0).unwrap();
@@ -882,10 +859,9 @@ mod tests {
         s.store.set_approvers("op", &["lead".into()], "boss", 0).unwrap();
         s.store.add_mcp_token("sup_ai", "hash-sup_ai", "ai-supervisor", "boss", 1).unwrap();
         let boss = Principal::for_test(&s, "boss", "admin", false);
-        let off =
-            |name: &str, until: i64| set_enabled(&s, &boss, name, &EnabledBody { enabled: false, until_ms: until });
+        let off = |name: &str| set_enabled(&s, &boss, name, &EnabledBody { enabled: false });
         // admin cannot be turned off; nor a role whose loss takes away the caller's roles.manage.
-        assert_eq!(off("admin", 0).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(off("admin").unwrap_err().0, StatusCode::BAD_REQUEST);
         let mgr = Role {
             name: "mgr".into(),
             description: String::new(),
@@ -896,7 +872,7 @@ mod tests {
         };
         s.store.put_role(&mgr, "t", 0).unwrap();
         let m = Principal::for_test(&s, "m", "mgr", false);
-        let e = set_enabled(&s, &m, "mgr", &EnabledBody { enabled: false, until_ms: 0 }).unwrap_err();
+        let e = set_enabled(&s, &m, "mgr", &EnabledBody { enabled: false }).unwrap_err();
         assert!(e.1.contains("your own roles.manage"), "{}", e.1);
         // A pending request assigned to lead passes on when supervisor is turned off.
         let id = s
@@ -920,8 +896,8 @@ mod tests {
         let st = crate::routing::Stage { step: "next".into(), assignees: vec!["lead".into()], ..Default::default() };
         s.store.set_stages(&id, &[st], 0, &["lead".to_string()]).unwrap();
         assert!(crate::ai_approver::usable_for_test(&s, "sup_ai"));
-        off("supervisor", 0).unwrap();
-        off("ai-supervisor", 0).unwrap();
+        off("supervisor").unwrap();
+        off("ai-supervisor").unwrap();
         assert_eq!(s.store.approval(&id).unwrap().unwrap().assignees, vec!["boss".to_string()]);
         assert!(s
             .store
@@ -937,14 +913,9 @@ mod tests {
         let both = Principal::load(&s, "both").unwrap();
         assert!(!both.has("run.approve") && both.has("book.write"));
         assert_eq!(both.perms.run_max, Some(Severity::Minor));
-        // Turned on again; or on again by itself once its time has passed.
-        set_enabled(&s, &boss, "supervisor", &EnabledBody { enabled: true, until_ms: 0 }).unwrap();
+        // Turned on again.
+        set_enabled(&s, &boss, "supervisor", &EnabledBody { enabled: true }).unwrap();
         assert!(Principal::load(&s, "lead").unwrap().has("run.approve"));
-        assert_eq!(off("supervisor", 1).unwrap_err().0, StatusCode::BAD_REQUEST, "until must be in the future");
-        off("supervisor", virca_proto::now_ms() + 60_000).unwrap();
-        assert!(Principal::load(&s, "lead").is_err());
-        s.store.db.lock().unwrap().execute("UPDATE role_def SET disabled_until=1 WHERE name='supervisor'", []).unwrap();
-        assert!(Principal::load(&s, "lead").unwrap().has("run.approve"), "back on once its time passed");
     }
 
     #[test]

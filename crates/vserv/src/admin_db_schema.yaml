@@ -22,7 +22,6 @@ main:
       run_max: {"kind": "text", "label": "Level", "description": "runs without approval and decides up to it; '' = none"}
       builtin: {"kind": "bool", "label": "Builtin"}
       enabled: {"kind": "bool", "label": "Enabled", "description": "0 = turned off: grants nothing to its holders"}
-      disabled_until: {"kind": "timestamp_ms", "label": "Disabled until", "description": "while off: when it is on again; 0 = until turned on"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
   notify_event:
