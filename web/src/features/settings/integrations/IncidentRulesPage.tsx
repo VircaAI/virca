@@ -21,20 +21,6 @@ import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
 import { RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
 
-interface AiApproval {
-  id: number;
-  rule: string;
-  kind: "ai" | "flow";
-  /** The AI guide or the ActionFlow name. */
-  subject: string;
-  run_as: string;
-  /** The Run-as role's run ceiling this approval covers. */
-  run_max: string;
-  status: "pending" | "approved" | "rejected";
-  requested_by: string;
-  requested_ms: number;
-  decided_by: string;
-}
 
 /** The YAML of one AI action, ready to paste under a rule's `do:`. */
 export function aiActionYaml(guide: string, runAs: string): string {
@@ -213,75 +199,6 @@ function ActionBuilder({ me, rules, onInsert }: { me: MeResponse; rules: string[
   );
 }
 
-/** AI and flow actions waiting for approval (Run-as run ceiling above the approval-free level), and the last decided. */
-export function AiApprovals({ me }: { me: MeResponse }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const q = useQuery({
-    queryKey: ["settings", "incident-action-approvals"],
-    queryFn: () => api.get<{ approvals: AiApproval[] }>("/api/incident-action-approvals"),
-  });
-  const [busy, setBusy] = useState<number | null>(null);
-  const [error, setError] = useState("");
-  const canDecide = me.permissions.includes("run.approve");
-  const rows = q.data?.approvals ?? [];
-  if (rows.length === 0) return null;
-  async function decide(id: number, approve: boolean) {
-    setBusy(id);
-    setError("");
-    try {
-      await api.post(`/api/incident-action-approvals/${id}/decide`, { approve, note: "" });
-      toast.push(approve ? "Rule action approved." : "Rule action rejected.", "ok");
-      void qc.invalidateQueries({ queryKey: ["settings", "incident-action-approvals"] });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <CardTitle>Rule action approvals</CardTitle>
-          <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            An AI or flow action whose Run-as role runs above the approval-free level runs only once a person approves it;
-            changing its guide, flow or Run as, or raising that role's run ceiling, asks again.
-          </p>
-        </div>
-      </CardHeader>
-      <CardBody className="p-0">
-        <FieldError message={error} />
-        <div className="overflow-x-auto" role="region" aria-label="Rule action approvals" tabIndex={0}>
-          <table className="virca-table">
-            <thead><tr><th>Rule</th><th>Run as</th><th>Runs up to</th><th>Action</th><th>Asked by</th><th>Status</th><th /></tr></thead>
-            <tbody>
-              {rows.map((a) => (
-                <tr key={a.id}>
-                  <td className="font-mono text-xs">{a.rule}</td>
-                  <td>{a.run_as}</td>
-                  <td>{a.run_max}</td>
-                  <td className="[overflow-wrap:anywhere]">{a.kind === "flow" ? `flow ${a.subject}` : `ai: ${a.subject}`}</td>
-                  <td>{a.requested_by} · {ago(a.requested_ms)}</td>
-                  <td><Badge tone={a.status === "approved" ? "ok" : a.status === "rejected" ? "danger" : "warn"}>{a.status}</Badge></td>
-                  <td className="whitespace-nowrap text-right">
-                    {a.status === "pending" && canDecide && (
-                      <>
-                        <Button size="sm" variant="primary" disabled={busy === a.id} onClick={() => void decide(a.id, true)}>Approve</Button>{" "}
-                        <Button size="sm" variant="danger" disabled={busy === a.id} onClick={() => void decide(a.id, false)}>Reject</Button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </CardBody>
-    </Card>
-  );
-}
-
 interface IncidentRulesResponse {
   version: number;
   yaml: string;
@@ -444,17 +361,12 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
     setValidationOk(null);
     setDiagnostics([]);
     try {
-      const res = await api.put<{ version: number; approvals_requested?: { rule: string }[] }>("/api/incident-rules", {
+      const res = await api.put<{ version: number }>("/api/incident-rules", {
         yaml,
         note: note.trim(),
       });
       setNote("");
-      const asked = res.approvals_requested ?? [];
-      toast.push(
-        `Saved incident rules v${res.version}.${asked.length ? ` Approval asked for the AI action of ${asked.map((a) => a.rule).join(", ")}.` : ""}`,
-        "ok",
-      );
-      void qc.invalidateQueries({ queryKey: ["settings", "incident-action-approvals"] });
+      toast.push(`Saved incident rules v${res.version}.`, "ok");
       refreshAll();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save incident rules";
@@ -557,7 +469,6 @@ export function IncidentRulesPage({ me }: { me: MeResponse }) {
         </CardBody>
       </Card>
 
-      <AiApprovals me={me} />
       {canEdit && (
         <ActionBuilder
           me={me}

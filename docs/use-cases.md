@@ -35,7 +35,7 @@ The operator could not approve their own request without `self.decide`. Slack on
 
 ## 3. Nightly checks without a cron zoo
 
-Create a schedule for a `disk_report` ActionBook on the `prod-web` group at `0 2 * * *`. A read-only book needs no approval; a riskier one is approved **once** at registration and bound to that exact content. If someone edits the book later, the schedule stops with `approval_expired` until it is approved again. Failures and skipped runs become notifications.
+Create a schedule for a `disk_report` ActionBook on the `prod-web` group at `0 2 * * *`. It runs as you (its Run as): runs within your level on `prod-web` start, anything above it is refused and stops, never sent for approval. To let it do more, a higher-level person sets a higher-level Run as. Failures and skipped runs become notifications.
 
 ![Schedules page](images/schedules.png)
 

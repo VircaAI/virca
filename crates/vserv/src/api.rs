@@ -3037,7 +3037,7 @@ mod tests {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly approved up to warning%'",
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly within its Run-as level warning%'",
                 [],
                 |r| r.get(0),
             )

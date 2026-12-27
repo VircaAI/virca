@@ -97,11 +97,11 @@ describe("role level", () => {
     expect(JSON.parse(String((enabledCall("viewer")![1] as RequestInit).body))).toEqual({ enabled: true });
   });
 
-  it("summarizes a Run-as token: its level, and that a person approves it once", () => {
+  it("summarizes a Run-as token by its level; nothing is approved", () => {
     expect(capabilities("ai-operator", roles)).toMatchObject({
       text: "ai-operator · level minor · authoring ✗ · approvals ✗ · incident close ✓",
       canRun: true,
-      needsApproval: true,
+      needsApproval: false,
     });
     expect(capabilities("viewer", roles)).toMatchObject({ canRun: false, needsApproval: false });
     expect(capabilities("viewer", roles).text).toContain("runs ✗");

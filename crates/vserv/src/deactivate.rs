@@ -83,9 +83,9 @@ pub fn user_blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
             if approver == name { format!("delegates to {delegate}") } else { format!("delegate of {approver}") };
         out.push(item("delegation", &format!("{approver}>{delegate}"), what, "#chain"));
     }
-    // Book and flow schedules run as their owner; AI schedules run as their token, not as who made them.
+    // Schedules that run in their name (Run as); who made a schedule does not matter.
     for sch in s.store.schedules()? {
-        if sch.enabled && sch.created_by == name && sch.kind != "ask" {
+        if sch.enabled && sch.run_as == name {
             let what = format!("enabled {} schedule {} runs as them", sch.kind, sch.name);
             out.push(item("schedule", &sch.name, what, "#schedules"));
         }
@@ -100,7 +100,12 @@ pub fn token_blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
     let mut out = vec![];
     for sch in s.store.schedules()? {
         if sch.enabled && sch.run_as == me {
-            out.push(item("schedule", &sch.name, format!("enabled AI schedule {} runs as it", sch.name), "#schedules"));
+            out.push(item(
+                "schedule",
+                &sch.name,
+                format!("enabled {} schedule {} runs as it", sch.kind, sch.name),
+                "#schedules",
+            ));
         }
     }
     for r in crate::incidents::rules_running_as(name) {
@@ -133,10 +138,8 @@ pub struct Transfer {
     /// New upper approver for every account whose upper approver this one is.
     #[serde(default)]
     pub upper_approver: String,
-    /// New owner for the listed book and flow schedules (user transfer).
-    #[serde(default)]
-    pub schedule_owner: String,
-    /// New Run-as token for the listed AI schedules and incident rules (token transfer).
+    /// New Run as (a user or `mcp:<token>`; an AI schedule or incident rule needs a token) for the
+    /// listed schedules and rules, checked like any Run-as change (no escalation).
     #[serde(default)]
     pub run_as: String,
     /// Schedules to stop instead of moving.
@@ -180,24 +183,34 @@ fn move_common(s: &State, p: &Principal, who: &str, b: &Transfer, out: &mut Vec<
     Ok(())
 }
 
+/// Schedules running as `who`: stopped, or moved to the new Run as (the same check as any Run-as
+/// change: no escalation).
+fn move_schedules(s: &State, p: &Principal, who: &str, b: &Transfer, done: &mut Vec<Value>) -> ApiResult<()> {
+    for sch in s.store.schedules()? {
+        if !(sch.enabled && sch.run_as == who) {
+            continue;
+        }
+        if b.stop_schedules.contains(&sch.name) {
+            crate::schedules::set_enabled(s, p, &sch.id, false)?;
+            done.push(json!({"schedule": sch.name, "state": "stopped"}));
+        } else if !b.run_as.is_empty() {
+            let body =
+                crate::schedules::RunAsBody { run_as: b.run_as.clone(), reason: format!("{who} is being deactivated") };
+            let v = crate::schedules::change_run_as(s, p, &sch.id, &body)?;
+            let within = v["schedule"]["within_run_as"].as_bool().unwrap_or(true);
+            done.push(json!({"schedule": sch.name, "run_as": v["schedule"]["run_as"], "within": within}));
+        }
+    }
+    Ok(())
+}
+
 /// `POST /api/users/:name/transfer`: moves what depends on user `name`, then lists what is left.
 pub fn transfer_user(s: &State, p: &Principal, name: &str, b: &Transfer) -> ApiResult<Value> {
     p.need("users.manage")?;
     s.store.user(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no user {name}")))?;
     let mut done = vec![];
     move_common(s, p, name, b, &mut done)?;
-    for sch in s.store.schedules()? {
-        if !(sch.enabled && sch.created_by == name && sch.kind != "ask") {
-            continue;
-        }
-        if b.stop_schedules.contains(&sch.name) {
-            crate::schedules::set_enabled(s, p, &sch.id, false)?;
-            done.push(json!({"schedule": sch.name, "state": "stopped"}));
-        } else if !b.schedule_owner.is_empty() {
-            let state = crate::schedules::transfer_owner(s, p, &sch.id, &b.schedule_owner)?;
-            done.push(json!({"schedule": sch.name, "owner": b.schedule_owner, "state": state}));
-        }
-    }
+    move_schedules(s, p, name, b, &mut done)?;
     if b.end_delegations {
         let n = s.store.clear_delegations(Some(name), now_ms())?;
         if n > 0 {
@@ -225,18 +238,7 @@ pub fn transfer_token(s: &State, p: &Principal, id: i64, b: &Transfer) -> ApiRes
     let me = format!("mcp:{}", t.name);
     let mut done = vec![];
     move_common(s, p, &me, b, &mut done)?;
-    for sch in s.store.schedules()? {
-        if !(sch.enabled && sch.run_as == me) {
-            continue;
-        }
-        if b.stop_schedules.contains(&sch.name) {
-            crate::schedules::set_enabled(s, p, &sch.id, false)?;
-            done.push(json!({"schedule": sch.name, "state": "stopped"}));
-        } else if !b.run_as.is_empty() {
-            let state = crate::schedules::transfer_run_as(s, p, &sch.id, &b.run_as)?;
-            done.push(json!({"schedule": sch.name, "run_as": b.run_as, "state": state}));
-        }
-    }
+    move_schedules(s, p, &me, b, &mut done)?;
     if !b.run_as.is_empty() && !crate::incidents::rules_running_as(&t.name).is_empty() {
         let v = crate::incidents::move_run_as(s, p, &t.name, &b.run_as)?;
         done.push(json!({"rules_run_as": b.run_as, "approvals_requested": v["approvals_requested"]}));
@@ -255,7 +257,7 @@ pub fn role_off_impact(s: &State, p: &Principal, role: &str) -> ApiResult<Value>
     let holders = s.store.role_holders(role)?;
     let mut schedules = vec![];
     for sch in s.store.schedules()?.into_iter().filter(|x| x.enabled) {
-        let runs_as = if sch.kind == "ask" { sch.run_as.clone() } else { sch.created_by.clone() };
+        let runs_as = sch.run_as.clone();
         if holders.contains(&runs_as) {
             schedules.push(json!({"name": sch.name, "runs_as": runs_as}));
         }
@@ -361,7 +363,8 @@ mod tests {
         ask(&s, &boss, "nightly", "watch");
         ask(&s, &boss, "ai_only", "watch");
         let db = s.store.db.lock().unwrap();
-        db.execute("UPDATE schedule SET kind='book', run_as='', created_by='lead' WHERE name='nightly'", []).unwrap();
+        db.execute("UPDATE schedule SET kind='book', run_as='lead', created_by='lead' WHERE name='nightly'", [])
+            .unwrap();
         db.execute("UPDATE schedule SET created_by='lead' WHERE name='ai_only'", []).unwrap();
         drop(db);
         let id = pending_for_lead(&s);

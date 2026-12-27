@@ -948,52 +948,6 @@ pub fn render_proposal_card(spec: &ProposalCardSpec) -> Value {
     json!({"blocks": cap_blocks(blocks), "text": text})
 }
 
-#[derive(Debug, Clone)]
-pub struct ScheduleCardSpec {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub cron: String,
-    pub severity: String,
-    pub created_by: String,
-    pub purpose: String,
-    pub stage: usize,
-    pub state: CardState,
-    pub web_url: Option<String>,
-}
-
-pub fn render_schedule_card(spec: &ScheduleCardSpec) -> Value {
-    let mut lines = vec![
-        format!(
-            "*Schedule approval* · `{}` runs {} `{}` · `{}` · *{}*",
-            md(&spec.name),
-            md(&spec.kind),
-            md(&spec.target),
-            md(&spec.cron),
-            md(&spec.severity),
-        ),
-        format!("Set up by {}", md(&spec.created_by)),
-    ];
-    if !spec.purpose.trim().is_empty() {
-        lines.push(format!("> {}", md(&clip(spec.purpose.trim(), 400)).replace('\n', "\n> ")));
-    }
-    let mut blocks = vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": clip(&lines.join("\n"), MAX_SECTION_CHARS)}}),
-        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": clip(&spec.state.badge_mrkdwn(), MAX_SECTION_CHARS)}]}),
-    ];
-    let mut els = Vec::new();
-    if spec.state.is_open() {
-        let v = format!("schedule:{}:{}", spec.id, spec.stage);
-        els.push(btn("Approve", "approve", &v, Some("primary")));
-    }
-    if let Some(act_block) = maybe_actions(els, spec.web_url.as_deref(), &format!("schedules/{}", spec.id)) {
-        blocks.push(act_block);
-    }
-    let text = format!("Schedule approval: {}", spec.name);
-    json!({"blocks": cap_blocks(blocks), "text": text})
-}
-
 // ---- Slack App Home personal operations cockpit (PR7) ----------------------------
 
 const MAX_HOME_BLOCKS: usize = 100;

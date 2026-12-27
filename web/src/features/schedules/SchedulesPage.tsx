@@ -17,7 +17,7 @@ import {
   AskReference,
   RunnerWarning,
   useRunnerWarning,
-  ScheduleApprovalPill,
+  ScheduleRunAsPill,
   ScheduleDetailPage,
   ScheduleStatusPill,
   ScheduleWhat,
@@ -153,7 +153,7 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
                   <th>When</th>
                   <th>Next</th>
                   <th>Severity</th>
-                  <th>Approval</th>
+                  <th>Run as</th>
                   <th>Last</th>
                   <th>On</th>
                 </tr>
@@ -181,7 +181,7 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
                     </td>
                     <td>{x.severity ? <SeverityPill severity={x.severity} /> : "—"}</td>
                     <td>
-                      <ScheduleApprovalPill schedule={x} />
+                      <ScheduleRunAsPill schedule={x} />
                     </td>
                     <td>
                       <ScheduleStatusPill isAsk={x.kind === "ask"} status={x.last_status} />

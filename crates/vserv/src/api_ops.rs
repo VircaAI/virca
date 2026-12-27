@@ -78,6 +78,18 @@ impl Principal {
     /// The principal behind a stored actor string (`user` or `mcp:<token>`) as it stands now: an
     /// expired token or inactive user cannot act any more.
     pub fn load(s: &State, who: &str) -> Result<Principal, String> {
+        // An unattended run's tag (`schedule:<name>`, `rule:<name>`): its Run as, still marked
+        // unattended, so a book it hands off to is refused above the level instead of queued.
+        if let Some(name) = who.strip_prefix("schedule:") {
+            let sch = s.store.schedule(name).ok().flatten().ok_or_else(|| format!("no schedule {name}"))?;
+            return crate::schedules::run_principal(s, &sch);
+        }
+        if let Some(rule) = who.strip_prefix("rule:") {
+            let run_as =
+                crate::incidents::rule_run_as(rule).ok_or_else(|| format!("incident rule {rule} names no run_as"))?;
+            let p = Principal::load(s, &format!("mcp:{}", run_as.trim_start_matches("mcp:")))?;
+            return Ok(p.with_ai_run(Some(AiRun { owner: "incident rule", name: rule.to_string() })));
+        }
         let now = now_ms();
         match who.strip_prefix("mcp:") {
             Some(name) => {
@@ -169,6 +181,16 @@ impl Principal {
     }
 
     /// The same principal, acting for an AI schedule or incident AI action.
+    /// Who a run it starts is requested by: an unattended run's tag (`schedule:<name>` or
+    /// `rule:<name>`, see [`Principal::load`]) so its handoffs stay unattended; otherwise [`Self::who`].
+    pub fn run_requester(&self) -> String {
+        match &self.ai_run {
+            Some(r) if r.owner.contains("schedule") => format!("schedule:{}", r.name),
+            Some(r) if r.owner == "incident rule" => format!("rule:{}", r.name),
+            _ => self.who(),
+        }
+    }
+
     pub fn with_ai_run(mut self, run: Option<AiRun>) -> Self {
         self.ai_run = run;
         self
@@ -203,7 +225,7 @@ impl Principal {
             ));
         }
         Ok(RunGate::Start(Some(format!(
-            "{} {} approved up to {}",
+            "{} {} within its Run-as level {}",
             c.owner,
             c.name,
             crate::approval::limit_text(limit)
@@ -714,7 +736,7 @@ pub fn run_flow(
     p.need("run.execute")?;
     let f = s.store.book("flow", name, None)?.ok_or_else(|| not_found(format!("no flow {name}")))?;
     crate::flow::normalize_hosts(s, &f, &mut params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-    let principal = p.who();
+    let principal = p.run_requester();
     let reviewed = s.store.flow_review(&f.name, &f.sha256)?.is_some();
     // Judge by the books the flow references now, not the severity stored when it was saved.
     let sev = crate::flow::live_severity(s, &f);
@@ -798,7 +820,7 @@ pub async fn execute_book(
     purpose: &str,
 ) -> ApiResult<Value> {
     p.need("run.execute")?;
-    let principal = p.who();
+    let principal = p.run_requester();
     if let Some(b) = s.store.book("book", book, None)? {
         let resolved_host = exec::resolve_host(s, host)?;
         let grp_os = resolved_host.as_ref().map(|h| (h.action_group.as_str(), content::fn_os(&h.os_type)));
@@ -921,7 +943,7 @@ pub async fn execute_in_group(
     p.need("run.execute")?;
     let (g, vids, b, sev) = group_targets(s, group, targets, book)?;
     crate::flow::check_params(&b, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-    let principal = p.who();
+    let principal = p.run_requester();
     match p.run_gate(s, &b.name, sev, std::slice::from_ref(&g.name))? {
         RunGate::Approval => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
         RunGate::Start(Some(rule)) => crate::approval::record_no_approval(

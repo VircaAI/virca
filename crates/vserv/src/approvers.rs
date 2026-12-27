@@ -266,31 +266,6 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
         crate::notify::deploy_event(s, &d.id);
     }
 
-    for mut sch in s.store.schedules()?.into_iter().filter(|x| x.approval_state == "pending") {
-        if !sch.assignees.iter().any(|x| x == who) {
-            continue;
-        }
-        let sev = crate::schedules::live_severity(s, &sch).unwrap_or_default();
-        let groups = crate::schedules::groups_of(s, &sch);
-        let rest: Vec<String> = sch.assignees.iter().filter(|x| *x != who).cloned().collect();
-        let left =
-            usable(s, &rest, sev, Decision::Run, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
-        let (to, why) = if left.is_empty() {
-            let (v, r) = assign_for(s, who, sev, Decision::Run, &groups);
-            (v, format!("reassigned:{reason_tag} ({r})"))
-        } else {
-            (left, format!("reassigned:{reason_tag}"))
-        };
-        if let Some(st) = sch.stages.get_mut(sch.stage) {
-            st.assignees = to.clone();
-            st.why = why;
-        }
-        sch.assignees = to.clone();
-        s.store.put_schedule(&sch, false)?;
-        s.store.audit(by, "schedule.reassign", &sch.name, &format!("{who} -> {}", to.join(", ")), now);
-        crate::chat::schedule_changed(s, &sch.id, None);
-        crate::notify::schedule_event(s, &sch.id);
-    }
     Ok(())
 }
 

@@ -41,8 +41,8 @@ export function capabilities(
     )} · incident close ${mark(has("incident.resolve"))}`,
     canRun,
     runMax,
-    // A person approves an unattended Run-as once, up to its level (runs above it are refused).
-    needsApproval: canRun,
+    // Nothing is approved: the Run-as level is the only authority (runs above it are refused).
+    needsApproval: false,
   };
 }
 
@@ -77,7 +77,7 @@ export function useRunAsTokens(me: MeResponse) {
   return { tokens, canManageTokens };
 }
 
-export function RunAsField({ id, value, onChange, tokens, canManageTokens, what }: {
+export function RunAsField({ id, value, onChange, tokens, canManageTokens }: {
   id: string;
   value: string;
   onChange: (v: string) => void;
@@ -118,10 +118,7 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens, what 
       {caps && caps.canRun && (
         <p className="mt-1 text-xs text-[var(--text-muted)] m-0" role="status">
           Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's level) without asking each time;
-          anything above is refused.{" "}
-          {caps.needsApproval
-            ? `Approved once up to this role's level (${caps.runMax}): by saving it if that is within your own level, otherwise by a person whose level covers it; runs above it are refused.`
-            : `This role runs nothing without approval, so the ${what} cannot start runs.`}
+          anything above is refused, never sent for approval. You may choose only a Run as whose level you cover.
         </p>
       )}
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">

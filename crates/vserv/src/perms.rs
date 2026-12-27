@@ -192,7 +192,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "supervisor",
-        "Decides: deploy requests, run and schedule approvals, flow reviews, action groups; runs ActionBooks and ActionFlows.",
+        "Decides: deploy requests, run approvals, flow reviews, action groups; runs ActionBooks and ActionFlows.",
         &[
             "view",
             "run.execute",
@@ -225,7 +225,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-setup",
-        "Sets up the environment with an admin: everything ai-operator does, plus writing functions, ActionBooks, ActionFlows and reports, creating action groups (setup needs them first), asking for deploys, creating schedules (which need approval above its level) and proposing every other change for a person to confirm. Decides and administers nothing.",
+        "Sets up the environment with an admin: everything ai-operator does, plus writing functions, ActionBooks, ActionFlows and reports, creating action groups (setup needs them first), asking for deploys, creating schedules (running in a name whose level it covers) and proposing every other change for a person to confirm. Decides and administers nothing.",
         &[
             "view",
             "host.inspect",

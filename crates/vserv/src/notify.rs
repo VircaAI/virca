@@ -125,7 +125,7 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         true,
         "An AI schedule saw something new, worse or recovered, or finished without reporting what it saw",
     ),
-    ("approval.requested", "info", "view", false, "A run or schedule waits for approval"),
+    ("approval.requested", "info", "view", false, "A run waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
     (
         "approval.stuck",
@@ -2060,39 +2060,6 @@ pub fn approval_event(s: &State, id: &str) {
             attrs,
             people,
             key: format!("{kind}:{}:{}:{}", a.id, a.stage, a.status),
-            chat_card_posted,
-            ..Default::default()
-        },
-    );
-}
-
-/// A schedule that waits for approval asks the people on its current step.
-pub fn schedule_event(s: &State, id: &str) {
-    let Ok(Some(sch)) = s.store.schedule(id) else { return };
-    if sch.approval_state != "pending" || sch.assignees.is_empty() {
-        return;
-    }
-    let book_kind = if sch.kind == "flow" { "flow" } else { "book" };
-    let (labels, trial, _) = book_info(s, book_kind, &sch.target, 0);
-    let chat_card_posted = crate::chat::posted_to_any_channel(s, "schedule", &sch.id);
-    emit(
-        s,
-        Event {
-            kind: "approval.requested".into(),
-            title: format!("Approval needed: schedule {} ({} {})", sch.name, sch.kind, sch.target),
-            text: sch.purpose.clone(),
-            link: format!("schedules/{}", sch.id),
-            attrs: Attrs {
-                groups: Some(sch.group.clone()).filter(|g| !g.is_empty()).into_iter().collect(),
-                book: sch.target.clone(),
-                labels,
-                requester: sch.updated_by.clone(),
-                origin: "schedule".into(),
-                trial,
-                ..Default::default()
-            },
-            people: sch.assignees.clone(),
-            key: format!("approval.requested:schedule:{}:{}", sch.id, sch.assignees.join(",")),
             chat_card_posted,
             ..Default::default()
         },

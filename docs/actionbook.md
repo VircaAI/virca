@@ -402,7 +402,7 @@ ACTION "CPU triage" {
 ```
 
 - **Declare targets** in the header: `@children = name: "why", other: "why"`. VSERV runs only declared targets, and the validator warns when a `handoff()` names a book that is not declared.
-- The next book runs for **the same requester under the same rules**: at or below the requester's level for the host's action group it starts at once; above it, an approval request is created ("handoff from cpu_triage (run …)") and the book waits for its approver like any other run.
+- The next book runs for **the same requester under the same rules**: at or below the requester's level for the host's action group it starts at once; above it, an approval request is created ("handoff from cpu_triage (run …)") and the book waits for its approver like any other run. A book started by a schedule or an incident action (and the AI those start) hands off **unattended**: above the Run-as level the next book is refused and the chain stops, never sent for approval.
 - `params` become the next book's parameters (values are passed as text).
 - `handoff()` must be the last statement of its block, cannot be used inside `rollback`, and cannot target the book itself. Remaining steps are skipped and no rollback runs.
 - A chain may hand off at most 5 times. Handoffs inside an ActionFlow are not followed: the flow calls the next book itself.

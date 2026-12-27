@@ -343,9 +343,8 @@ export function RolesPage({ me }: { me: MeResponse }) {
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               For people and AI alike: a holder&apos;s own run at or below this starts without approval; above it, it
               goes to the first approver up their chain whose level covers it. As an approver (run.approve), a holder
-              decides requests at or below it. An AI schedule or incident AI action acting as a token of this role is
-              approved once up to it (registering it is the approval when that is within the registrar&apos;s own
-              level), and its runs above it are refused.
+              decides requests at or below it. A schedule or incident action running as a holder of this role runs up to
+              it; above it, its runs are refused (never sent for approval).
             </p>
           </div>
           <div className="space-y-1.5" data-testid="role-group-levels">

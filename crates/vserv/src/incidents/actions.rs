@@ -4,7 +4,7 @@
 //! incident as data, `ai` hands the incident to the built-in AI agent (VSERV calling the model of
 //! the `incident_remediate` route), which continues one conversation per group key. Each acts as
 //! its own Run-as MCP token (`run_as`, required): that token's role decides what it may do, and its
-//! run ceiling (`run_max`) caps what it may start (see [`super::action_approval`]). Results go to the
+//! run ceiling (`run_max`) caps what it may start (see [`super::run_as`]). Results go to the
 //! incident's timeline and, as notification `incident.handled`, to the incident's Slack thread.
 //!
 //! The AI agent acts as its Run-as token bound to that incident while it handles it: the incident
@@ -315,12 +315,6 @@ fn start_flows(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<u64> {
                 continue;
             }
         };
-        let gate =
-            super::action_approval::missing(s, &st.db.lock().unwrap(), &rule, &super::action_approval::Act::flow(&f));
-        if let Some(why) = gate {
-            fail(s, st, aid, &inc, &why, now);
-            continue;
-        }
         let mut params = f.params.clone();
         params.insert("incident".into(), incident_value(&inc).to_string());
         params.insert("incident_id".into(), inc.id.to_string());
@@ -569,12 +563,6 @@ fn ai_setup(st: &Store, aid: i64) -> Option<(String, rules::AiAction, String)> {
     (!who.is_empty()).then_some((rule, a, who))
 }
 
-/// Why the AI action may not run yet: a Run-as run ceiling above the no-approval level not
-/// approved (or approved for a lower ceiling).
-fn approval_missing(s: &State, st: &Store, rule: &str, a: &rules::AiAction) -> Option<String> {
-    super::action_approval::missing(s, &st.db.lock().unwrap(), rule, &super::action_approval::Act::ai(a))
-}
-
 pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     let st = STORE.get()?;
     let (aid, iid, gk): (i64, i64, String) = st
@@ -588,16 +576,12 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
         .ok()
         .flatten()?;
     let inc = load(&st.db.lock().unwrap(), iid)?;
-    let Some((rule, a, who)) = ai_setup(st, aid) else {
+    let Some((_rule, a, who)) = ai_setup(st, aid) else {
         fail(s, st, aid, &inc, "the AI action names no run_as token", now);
         return None;
     };
     let who = who.as_str();
     if let Err(why) = acting(s, who) {
-        fail(s, st, aid, &inc, &why, now);
-        return None;
-    }
-    if let Some(why) = approval_missing(s, st, &rule, &a) {
         fail(s, st, aid, &inc, &why, now);
         return None;
     }
@@ -611,7 +595,7 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
     };
     // Within action.ai.session.hours the same group key continues its conversation.
     let continuing = last > 0 && now - last < c.ai_session_hours * 3_600_000;
-    let runs_up_to = super::action_approval::run_max(s, &super::action_approval::Act::ai(&a))
+    let runs_up_to = super::run_as::run_max(s, &super::run_as::Act::ai(&a))
         .map(|m| m.as_str())
         .unwrap_or("nothing: its role cannot run");
     let db = st.db.lock().unwrap();
@@ -650,12 +634,9 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
     if !proc_cfg.enabled {
         return Err("the incident processor is off".into());
     }
-    let (rule, a, expected) = ai_setup(st, aid).ok_or("the AI action names no run_as token")?;
+    let (rule, _a, expected) = ai_setup(st, aid).ok_or("the AI action names no run_as token")?;
     if expected != who {
         return Err(format!("the principal changed: this AI action now acts as {expected}, not {who}"));
-    }
-    if let Some(why) = approval_missing(s, st, &rule, &a) {
-        return Err(why);
     }
     Ok(capped_principal(acting(s, who)?, &rule).for_incident(incident_id))
 }

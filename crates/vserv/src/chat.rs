@@ -2332,7 +2332,7 @@ pub fn posted_to_any_channel(s: &State, kind: &str, r#ref: &str) -> bool {
         return false;
     }
     let event = match kind {
-        "approval" | "schedule" => "approvals",
+        "approval" => "approvals",
         "deploy" | "deploy_bundle" => "deploys",
         "proposal" => "proposals",
         _ => "",
@@ -2424,59 +2424,6 @@ pub fn approval_changed(s: &State, id: &str, note: Option<&str>) {
         web_url: web_url(s),
     });
     publish(s, "approval", &a.id, "approvals", &sub, payload, note);
-}
-
-/// Posts or refreshes a schedule's approval message (only while it waits, or once it was posted).
-pub fn schedule_changed(s: &State, id: &str, note: Option<&str>) {
-    if !configured(s) {
-        return;
-    }
-    let Ok(Some(sch)) = s.store.schedule(id) else { return };
-    if sch.approval_state != "pending" && posted_channels(s, "schedule", id).is_empty() {
-        return;
-    }
-    let sev = crate::schedules::live_severity(s, &sch);
-    let sub = Subject {
-        groups: if sch.group.is_empty() { BTreeSet::new() } else { BTreeSet::from([sch.group.clone()]) },
-        severity: sev,
-        ..Default::default()
-    };
-    let total_stages = sch.stages.len().max(1);
-    let stage_assignees = sch.stages.get(sch.stage).map(|x| x.assignees.as_slice()).unwrap_or(&sch.assignees);
-    let assignees_mrkdwn = mention_assignees(s, stage_assignees);
-    let state = match sch.approval_state.as_str() {
-        "pending" if sch.stage > 0 => {
-            let last_approver = sch.stages.get(sch.stage - 1).map(|x| x.approver.clone()).unwrap_or_default();
-            chat_cards::CardState::StageAdvanced {
-                completed_stage: sch.stage,
-                stage: sch.stage,
-                total_stages,
-                last_approver,
-                assignees_mrkdwn,
-            }
-        }
-        "pending" => chat_cards::CardState::Pending { stage: sch.stage, total_stages, assignees_mrkdwn },
-        "approved" => chat_cards::CardState::Approved {
-            actor: sch.approved_by.clone(),
-            detail: "approved for this content".into(),
-        },
-        "expired" => chat_cards::CardState::Expired { note: String::new() },
-        other => chat_cards::CardState::Failed { note: other.to_string() },
-    };
-    let payload = chat_cards::render_schedule_card(&chat_cards::ScheduleCardSpec {
-        id: sch.id.clone(),
-        name: sch.name.clone(),
-        kind: sch.kind.clone(),
-        target: sch.target.clone(),
-        cron: sch.cron.clone(),
-        severity: sev.map(|x| x.as_str()).unwrap_or("?").into(),
-        created_by: sch.created_by.clone(),
-        purpose: sch.purpose.clone(),
-        stage: sch.stage,
-        state,
-        web_url: web_url(s),
-    });
-    publish(s, "schedule", &sch.id, "approvals", &sub, payload, note);
 }
 
 /// Summarizes a finished book run (`br_exid`) or flow run (`fw_exid`) for its Slack thread.
@@ -2876,19 +2823,11 @@ fn deploy_subject(d: &crate::requests::DeployRequest) -> Subject {
     }
 }
 
-fn schedule_subject(sch: &crate::schedules::Schedule, sev: Option<Severity>) -> Subject {
-    Subject {
-        groups: if sch.group.is_empty() { BTreeSet::new() } else { BTreeSet::from([sch.group.clone()]) },
-        severity: sev,
-        ..Default::default()
-    }
-}
-
 fn precheck_action(
     s: &State,
     p: &Principal,
     surface: &DecisionSurface,
-    action: &str,
+    _action: &str,
     parsed: &SlackAction,
 ) -> Result<(), String> {
     let msg = |e: crate::api::ApiError| e.1;
@@ -2943,34 +2882,6 @@ fn precheck_action(
             }
             surface_allows(s, surface, "proposals", &Subject::default(), None, p)?;
             crate::proposals::may_confirm(p, &pr).map_err(msg)
-        }
-        SlackAction::Schedule { id, stage } => {
-            if action != "approve" {
-                return Err("Schedules cannot be rejected here; edit or disable the schedule in VIRCA.".into());
-            }
-            let sch = s.store.schedule(id).map_err(|e| e.to_string())?.ok_or("That schedule no longer exists.")?;
-            if sch.approval_state != "pending" {
-                return Err(format!("This schedule is {}.", sch.approval_state));
-            }
-            if *stage != sch.stage {
-                return Err("That step was already decided; see the updated message.".into());
-            }
-            let sev = crate::schedules::live_severity(s, &sch);
-            surface_allows(s, surface, "approvals", &schedule_subject(&sch, sev), sev, p)?;
-            p.check_not_self(&sch.created_by).map_err(msg)?;
-            let allowed = crate::approvers::may_decide_on(
-                s,
-                &p.who(),
-                sev.unwrap_or_default(),
-                &sch.assignees,
-                crate::approvers::Decision::Run,
-                &crate::schedules::groups_of(s, &sch),
-            );
-            if !allowed {
-                let who = if sch.assignees.is_empty() { "admins".to_string() } else { sch.assignees.join(", ") };
-                return Err(format!("not_assigned: this schedule is for {who}"));
-            }
-            Ok(())
         }
     }
 }
@@ -3050,21 +2961,6 @@ async fn act_with_principal(
             } else {
                 crate::proposals::reject(s, p, id, &reason).map_err(msg)?;
             }
-        }
-        SlackAction::Schedule { id, stage } => {
-            if !approve {
-                return Err("Schedules cannot be rejected here; edit or disable the schedule in VIRCA.".into());
-            }
-            let sch = s.store.schedule(&id).map_err(|e| e.to_string())?.ok_or("That schedule no longer exists.")?;
-            if sch.approval_state != "pending" {
-                return Err(format!("This schedule is {}.", sch.approval_state));
-            }
-            if stage != sch.stage {
-                return Err("That step was already decided; see the updated message.".into());
-            }
-            let sev = crate::schedules::live_severity(s, &sch);
-            surface_allows(s, surface, "approvals", &schedule_subject(&sch, sev), sev, p)?;
-            crate::schedules::approve(s, p, &id).map_err(msg)?;
         }
     }
     s.store.audit(&p.who(), "chat.action", value, &format!("{action} in {}", surface.label()), now_ms());
@@ -4275,7 +4171,7 @@ mod tests {
 
     /// Reject asks for a reason in a modal; schedules are approved in the channel.
     #[tokio::test(flavor = "multi_thread")]
-    async fn reject_with_reason_and_schedules() {
+    async fn reject_with_reason() {
         crate::secrets::init_for_test();
         let (base, calls) = mock_slack().await;
         let st = Arc::new(State::for_test());
@@ -4334,31 +4230,6 @@ mod tests {
         let a = st.store.approval(&id).unwrap().unwrap();
         assert_eq!((a.status.as_str(), a.note.as_str()), ("rejected", "wrong host group"));
         drained(&st).await;
-
-        // A schedule above what its owner runs without approval gets a message and is approved in the channel.
-        let sb = crate::schedules::Body {
-            name: "nightly".into(),
-            kind: "flow".into(),
-            target: "f4".into(),
-            group: String::new(),
-            targets: String::new(),
-            params: BTreeMap::new(),
-            cron: "0 3 * * *".into(),
-            purpose: "nightly check".into(),
-            enabled: None,
-            prompt: String::new(),
-            run_as: String::new(),
-            ai_limits: Value::Null,
-            removed_severity: None,
-        };
-        let v = crate::schedules::create(&st, &op, &sb).unwrap_or_else(|e| panic!("{}", e.1));
-        let sid = v["schedule"]["id"].as_str().unwrap().to_string();
-        assert!(outbox(&st).iter().any(|x| x.0 == "upsert" && x.2.contains("Schedule approval")), "{:?}", outbox(&st));
-        drained(&st).await;
-        let stage = st.store.schedule(&sid).unwrap().unwrap().stage;
-        press(&st, "UKIM", "COPS", "approve", &format!("schedule:{sid}:{stage}")).await;
-        let sch = st.store.schedule(&sid).unwrap().unwrap();
-        assert_eq!(sch.approval_state, "approved", "{:?}", outbox(&st));
     }
 
     #[test]
@@ -4378,7 +4249,6 @@ mod tests {
             SlackAction::parse("approval:req:with:colon:2"),
             Ok(SlackAction::Approval { id: "req:with:colon".into(), stage: 2 })
         );
-        assert_eq!(SlackAction::parse("schedule:sch-1:0"), Ok(SlackAction::Schedule { id: "sch-1".into(), stage: 0 }));
         assert_eq!(SlackAction::parse("deploy:d1"), Ok(SlackAction::Deploy { id: "d1".into() }));
         assert_eq!(SlackAction::parse("proposal:42"), Ok(SlackAction::Proposal { id: 42 }));
         assert!(SlackAction::parse("trust:a1").is_err(), "familiarity is gone");
@@ -5116,7 +4986,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn deploy_bundle_rejects_non_approver_and_schedule_refuses_reject() {
+    async fn deploy_bundle_rejects_non_approver() {
         crate::secrets::init_for_test();
         let (base, _calls) = mock_slack().await;
         let st = Arc::new(State::for_test());
@@ -5141,7 +5011,7 @@ mod tests {
             .unwrap();
         let boss = Principal::for_test(&st, "boss", "admin", false);
         let kim = Principal::for_test(&st, "kim", "operator,supervisor", false);
-        let op = Principal::for_test(&st, "ai_op", "operator", true);
+        let _op = Principal::for_test(&st, "ai_op", "operator", true);
         update(
             &st,
             &boss,
@@ -5183,28 +5053,6 @@ mod tests {
         let res = act(&st, "UKIM", "COPS", "approve", &bundle_value_now(&st, "library:pingfn:linux-prod:1"), "").await;
         assert!(res.as_ref().is_err_and(|e| e.contains("not an approver")), "{res:?}");
         assert_eq!(st.store.deploy_request(&did).unwrap().unwrap().status, "pending");
-
-        let _f = add_flow(&st, "f_sch_rej", "major");
-        let sb = crate::schedules::Body {
-            name: "nightly_rej".into(),
-            kind: "flow".into(),
-            target: "f_sch_rej".into(),
-            group: String::new(),
-            targets: String::new(),
-            params: BTreeMap::new(),
-            cron: "0 3 * * *".into(),
-            purpose: "nightly".into(),
-            enabled: None,
-            prompt: String::new(),
-            run_as: String::new(),
-            ai_limits: Value::Null,
-            removed_severity: None,
-        };
-        let v = crate::schedules::create(&st, &op, &sb).unwrap();
-        let sid = v["schedule"]["id"].as_str().unwrap().to_string();
-        let stage = st.store.schedule(&sid).unwrap().unwrap().stage;
-        assert!(act(&st, "UKIM", "COPS", "reject", &format!("schedule:{sid}:{stage}"), "no").await.is_err());
-        assert_eq!(st.store.schedule(&sid).unwrap().unwrap().approval_state, "pending");
     }
 
     #[tokio::test(flavor = "multi_thread")]

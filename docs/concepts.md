@@ -54,12 +54,12 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 - **Level**: each role has one level, with optional levels per action group. A holder's own run at or below it (for the target hosts' groups, the strictest one) goes straight through; above it, it waits for approval. As an approver, a holder decides requests at or below it.
 - **Approver chain**: each user's and token's **upper approver**, followed upward. A request goes to the first one whose level covers it (or their delegate); one decision ends it. When the chain runs out, the default approvers decide.
 - **Self-decision**: deciding your own request needs the `self.decide` permission and is recorded as such.
-- Approvals are bound to the content hash. If the book, flow or schedule changes, the approval expires.
+- Run approvals are bound to the content hash: what was approved is what runs. Schedules and incident actions are not approved at all; they run in their **Run as**'s name, within its level, and are refused above it.
 
 ## Users, roles and tokens
 
 - **Users** sign in to the Web UI. **MCP tokens** are AI users. Both get **roles**, and roles hold permissions from a closed catalog.
-- Built-in roles include `admin`, `supervisor`, `operator`, `viewer`, and AI-oriented ones such as `ai-setup`, `ai-operator` and `ai-supervisor`. They are ordinary roles; the names only describe the usual holder. `ai-supervisor` is for the AI approver: `view`, `flow.review` and `run.approve` up to `major`, so as the AI approver it decides run approvals (people decide schedule approvals on the Schedules screen) and it reviews flows only when a person uses the token over MCP; function deploys and function requests stay with people.
+- Built-in roles include `admin`, `supervisor`, `operator`, `viewer`, and AI-oriented ones such as `ai-setup`, `ai-operator` and `ai-supervisor`. They are ordinary roles; the names only describe the usual holder. `ai-supervisor` is for the AI approver: `view`, `flow.review` and `run.approve` up to `major`, so as the AI approver it decides run approvals and it reviews flows only when a person uses the token over MCP; function deploys and function requests stay with people.
 - Each AI window or bot gets its own token so its actions are attributable.
 
 ## Requests in, results out

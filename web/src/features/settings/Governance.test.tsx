@@ -629,7 +629,7 @@ describe("Governance & Settings (PR7)", () => {
         return jsonResponse({
           done: [
             { moved: "mcp:ai_op", to: "bob" },
-            { schedule: "nightly", owner: "bob", state: "pending" },
+            { schedule: "nightly", run_as: "bob", within: false },
           ],
           blockers: [],
         });
@@ -663,11 +663,11 @@ describe("Governance & Settings (PR7)", () => {
     expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/users/alice"))).toBe(false);
 
     fireEvent.change(screen.getByLabelText("New upper approver for the listed accounts"), { target: { value: "bob" } });
-    fireEvent.change(screen.getByLabelText("New owner for the listed schedules"), { target: { value: "bob" } });
+    fireEvent.change(screen.getByLabelText("New Run as for the listed schedules"), { target: { value: "bob" } });
     fireEvent.click(screen.getByTestId("deactivate-move"));
-    expect(await screen.findByText(/schedule nightly → owner bob · waits for approval: above the new level/)).toBeInTheDocument();
+    expect(await screen.findByText(/schedule nightly → runs as bob · above its level: runs will be refused/)).toBeInTheDocument();
     const moved = calls.find((c) => c.method === "POST" && c.url.endsWith("/api/users/alice/transfer"));
-    expect(moved?.body).toMatchObject({ upper_approver: "bob", schedule_owner: "bob" });
+    expect(moved?.body).toMatchObject({ upper_approver: "bob", run_as: "bob" });
 
     await waitFor(() => expect(screen.getByTestId("deactivate-confirm")).toBeEnabled());
     fireEvent.click(screen.getByTestId("deactivate-confirm"));

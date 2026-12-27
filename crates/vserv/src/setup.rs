@@ -350,7 +350,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
 6) Schedule {SECURITY_BOOK} per group at the quiet time preflight showed, for example weekly at night (create_schedule kind book, target {SECURITY_BOOK}, group, cron such as 0 3 * * 0); the schedule waits for an approver once. Agree whether critical findings fail the run (param fail_on_critical: true) so the failed-run notification reaches the security owner (put_notify_rule). Schedule {INSTALL_BOOK} with update_db only for hosts that cannot update the database during a scan."
                 ),
                 tools: &["list_action_groups", "inspect_host", "list_library", "install_library", "list_deploy_requests", "execute", "get_execution_report", "create_schedule", "preview_schedule", "put_notify_rule"],
-                person: "Decide the deploy requests (Requests -> Deploy); approve installing scanners (or install them yourself with your package tools) and the first scan; approve the schedule once.",
+                person: "Decide the deploy requests (Requests -> Deploy); approve installing scanners (or install them yourself with your package tools) and the first scan; set the schedule to run as someone whose level covers it.",
                 perms: &["function.write", "deploy.request", "schedule.manage"],
             }
         },

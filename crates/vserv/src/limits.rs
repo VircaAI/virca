@@ -125,14 +125,9 @@ pub fn groups_of_hosts(s: &State, hosts: &[String]) -> Vec<String> {
 }
 
 /// Whether a run of `sev` by `p` on `groups` needs approval: above the run limit.
+#[cfg(test)]
 pub fn needs_approval(s: &State, p: &crate::perms::Perms, sev: Severity, groups: &[String]) -> bool {
     effective(s, &p.roles, groups).run.is_none_or(|m| sev > m)
-}
-
-/// Whether `p` holds `perm` (run.approve, deploy.decide, flow.review) with a decide limit on
-/// `groups` that covers `sev`.
-pub fn decides(s: &State, p: &crate::perms::Perms, perm: &str, sev: Severity, groups: &[String]) -> bool {
-    p.has(perm) && effective(s, &p.roles, groups).decide.is_some_and(|m| m >= sev)
 }
 
 /// Role-to-groups summary for an action group: which roles override it, and how.

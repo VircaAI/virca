@@ -84,7 +84,7 @@ export function DeactivateDialog({
     try {
       const body =
         kind === "user"
-          ? { upper_approver: upper, schedule_owner: owner, stop_schedules: stop, pass_on_pending: passOn, end_delegations: endDelegations }
+          ? { upper_approver: upper, run_as: owner, stop_schedules: stop, pass_on_pending: passOn, end_delegations: endDelegations }
           : { upper_approver: upper, run_as: owner, stop_schedules: stop, pass_on_pending: passOn, ai_approver_off: aiOff };
       const v = await api.post<TransferResult>(transferUrl, body);
       setDone(v.done);
@@ -110,19 +110,9 @@ export function DeactivateDialog({
 
   const describe = (d: Record<string, unknown>): string => {
     if (d.schedule) {
-      const state = String(d.state ?? "");
-      const where = d.owner ? ` → owner ${String(d.owner)}` : d.run_as ? ` → runs as ${String(d.run_as)}` : "";
-      const note =
-        state === "pending"
-          ? " · waits for approval: above the new level"
-          : state === "approved"
-            ? " · approved within the new level"
-            : state === "stopped"
-              ? ""
-              : state
-                ? ` · ${state}`
-                : "";
-      return `schedule ${String(d.schedule)}${where}${state === "stopped" ? " stopped" : ""}${note}`;
+      if (d.state === "stopped") return `schedule ${String(d.schedule)} stopped`;
+      const note = d.within === false ? " · above its level: runs will be refused" : "";
+      return `schedule ${String(d.schedule)} → runs as ${String(d.run_as)}${note}`;
     }
     if (d.moved) return `${String(d.moved)} → upper approver ${String(d.to)}`;
     if (d.passed_on) return `pending ${String(d.passed_on)} passed on`;
@@ -196,7 +186,7 @@ export function DeactivateDialog({
             {(has("schedule") || has("rule")) && (
               <div>
                 <Label htmlFor="deactivate-owner">
-                  {kind === "user" ? "New owner for the listed schedules" : "New Run-as token for the listed schedules and rules"}
+                  {kind === "user" ? "New Run as for the listed schedules" : "New Run-as token for the listed schedules and rules"}
                 </Label>
                 <Select id="deactivate-owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
                   <option value="">Keep</option>
@@ -207,8 +197,7 @@ export function DeactivateDialog({
                   ))}
                 </Select>
                 <p className="m-0 mt-1 text-[var(--text-muted)]">
-                  Each is checked again against {kind === "user" ? "the new owner's" : "the new token's"} level: above it,
-                  it waits for approval.
+                  Your level must cover the new Run as. A schedule above its level is shown; its runs will be refused.
                 </p>
               </div>
             )}
@@ -256,7 +245,7 @@ export function DeactivateDialog({
             <div className="font-medium">Moved</div>
             {done.map((d, i) => (
               <div key={i}>
-                <Badge tone={String(d.state ?? "") === "pending" ? "warn" : "neutral"}>{describe(d)}</Badge>
+                <Badge tone={d.within === false ? "warn" : "neutral"}>{describe(d)}</Badge>
               </div>
             ))}
           </div>

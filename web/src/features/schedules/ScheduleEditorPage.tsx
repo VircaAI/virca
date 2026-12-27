@@ -28,7 +28,10 @@ export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [
 export interface SchedulePreviewResponse {
   upcoming: number[];
   severity?: string;
-  needs_approval?: boolean;
+  /** What Run as runs on the targets ("" = nothing). */
+  run_max?: string;
+  /** Whether what it runs is within that level (above it, runs are refused). */
+  within_run_as?: boolean;
   reviewed?: boolean;
   hosts?: number;
   problem?: string;
@@ -130,7 +133,9 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
   const [name, setName] = useState(existing?.name ?? "");
   const [kind, setKind] = useState<"book" | "flow" | "ask">(existing?.kind ?? "book");
   const [prompt, setPrompt] = useState(existing?.kind === "ask" ? existing.prompt : "");
-  const [runAs, setRunAs] = useState(existing?.kind === "ask" ? existing.run_as.replace(/^mcp:/, "") : "");
+  const [runAs, setRunAs] = useState(
+    existing ? (existing.kind === "ask" ? existing.run_as.replace(/^mcp:/, "") : existing.run_as) : "",
+  );
   const [bookTarget, setBookTarget] = useState(existing?.kind === "book" ? existing.target : "");
   const [flowTarget, setFlowTarget] = useState(existing?.kind === "flow" ? existing.target : "");
   const [group, setGroup] = useState(existing?.group ?? "");
@@ -160,8 +165,8 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
   }, [group, groups]);
 
   useEffect(() => {
-    if (!runAs && runAsTokens.length > 0) setRunAs(runAsTokens[0].name);
-  }, [runAs, runAsTokens]);
+    if (kind === "ask" && !runAs && runAsTokens.length > 0) setRunAs(runAsTokens[0].name);
+  }, [kind, runAs, runAsTokens]);
 
   const requestBody = useMemo(
     () => kind === "ask"
@@ -185,6 +190,7 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
       params: parseParamsText(paramsText),
       cron: cron.trim(),
       purpose: purpose.trim(),
+      run_as: runAs.trim(),
     },
     [name, kind, bookTarget, flowTarget, group, targets, paramsText, cron, purpose, prompt, runAs, existing],
   );
@@ -350,6 +356,23 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
               />
             </div>}
 
+            {kind !== "ask" && (
+              <div>
+                <Label htmlFor="sched-run-as-who">Run as</Label>
+                <Input
+                  id="sched-run-as-who"
+                  value={runAs}
+                  onChange={(e) => setRunAs(e.target.value)}
+                  placeholder={existing ? "" : `${me.username} (you)`}
+                />
+                <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+                  Whose name every run is in: a user or mcp:&lt;token&gt; (empty: you). Runs within its level on the
+                  targets start; above it they are refused, never sent for approval. You may set only a Run as whose
+                  level you cover.
+                </p>
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label htmlFor="sched-cron">When (cron: minute hour day month weekday, server local time)</Label>
               <div className="flex flex-wrap items-center gap-2">
@@ -425,7 +448,11 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
                     <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
                       {preview.severity && <SeverityPill severity={preview.severity} />}
                       <span>
-                        {preview.needs_approval ? "needs approval once saved" : "runs without approval"}
+                        {kind === "ask"
+                          ? `the AI runs books up to ${preview.run_max || "nothing"}`
+                          : preview.within_run_as
+                            ? `within Run as level (${preview.run_max})`
+                            : `above Run as level (${preview.run_max || "nothing"}): runs will be refused`}
                       </span>
                       {preview.hosts !== undefined && <span>· {preview.hosts} host(s) now</span>}
                       {preview.reviewed === false && (
@@ -445,12 +472,6 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
               )}
             </div>
 
-            {existing?.approval_state === "approved" && (
-              <p className="text-xs text-[var(--text-muted)] m-0">
-                Changing what runs (ActionBook/ActionFlow, group, hosts or params; for an AI prompt the prompt, run as or mode) needs a new approval. Name, time and
-                purpose do not.
-              </p>
-            )}
 
             <FieldError message={saveErr} />
 

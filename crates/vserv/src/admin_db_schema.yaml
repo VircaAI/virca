@@ -282,23 +282,14 @@ main:
       last_status: {"kind": "text", "label": "Last status"}
       last_ref: {"kind": "text", "label": "Last ref", "description": "br_exid list (comma), a fw_exid, or ask:<id>"}
       last_detail: {"kind": "multiline", "label": "Last detail"}
-      approval_state: {"kind": "enum", "label": "Approval state", "description": "not_needed | pending | approved | expired", "values": ["not_needed", "pending", "approved", "expired"]}
-      assignees: {"kind": "json", "label": "Assignees"}
-      approved_by: {"kind": "text", "label": "Approved by"}
-      approved_ms: {"kind": "timestamp_ms", "label": "Approved ms"}
-      approved_sha256: {"kind": "text", "label": "Approved sha256"}
-      approved_severity: {"kind": "text", "label": "Approved severity"}
-      approved_deps: {"kind": "json", "label": "Approved deps"}
-      created_by: {"kind": "text", "label": "Created by"}
+      created_by: {"kind": "text", "label": "Created by", "description": "history only"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
       prompt: {"kind": "multiline", "label": "Prompt"}
-      run_as: {"kind": "text", "label": "Run as"}
+      run_as: {"kind": "text", "label": "Run as", "description": "whose name every run is in: a user or mcp:<token>; its level is the only authority"}
       ai_limits: {"kind": "json", "label": "Ai limits"}
-      delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last chose run_as (create/update), never a toggle"}
-      stages: {"kind": "json", "label": "Stages"}
-      stage: {"kind": "integer", "label": "Stage"}
+      delegated_by: {"kind": "text", "label": "Delegated by", "description": "who last set run_as"}
   schedule_run:
     description: "Each firing of a schedule"
     group: "Automation"
@@ -1000,25 +991,6 @@ incidents:
       builtin: {"kind": "bool", "label": "Builtin"}
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
-  incident_action_approval:
-    description: "Approvals of incident rule actions (ai, flow) whose Run-as role has a level"
-    group: "Incidents"
-    screens: ["#settings/incidentrules", "#approvals"]
-    protected: "approvals: decide them on the Approvals screen or on the Incident rules page"
-    columns:
-      id: {"kind": "id", "label": "Id"}
-      rule: {"kind": "text", "label": "Rule"}
-      sha256: {"kind": "readonly", "label": "Sha256", "description": "of kind, rule, guide or flow name, and run_as"}
-      kind: {"kind": "enum", "label": "Kind", "values": ["ai", "flow"]}
-      subject: {"kind": "multiline", "label": "Guide or flow"}
-      run_as: {"kind": "text", "label": "Run as"}
-      run_max: {"kind": "enum", "label": "Approved level", "values": ["normal", "minor", "warning", "major", "critical"]}
-      status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
-      requested_by: {"kind": "text", "label": "Requested by"}
-      requested_ms: {"kind": "timestamp_ms", "label": "Requested"}
-      decided_by: {"kind": "text", "label": "Decided by"}
-      decided_ms: {"kind": "timestamp_ms", "label": "Decided"}
-      note: {"kind": "multiline", "label": "Note"}
   incident_rules:
     description: "Incident rule versions (YAML)"
     group: "Incidents"

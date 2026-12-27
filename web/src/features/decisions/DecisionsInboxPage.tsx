@@ -19,10 +19,9 @@ import { DeployActions } from "./DeployActions";
 import { DeployDetailPane, type DeployRequestSummary } from "./DeployDetailPane";
 import { FunctionRequestPane, type FunctionRequestSummary, NewFunctionRequestDialog } from "./FunctionRequestPane";
 import { ProposalDetailPane, type ProposalRecord } from "./ProposalDetailPane";
-import { AiActionPane, type AiActionApproval } from "./AiActionPane";
 import { FlowReviewPane, type FlowReviewStep } from "./FlowReviewPane";
 
-export type DecisionKind = "approval" | "flow_review" | "deploy" | "function_request" | "proposal" | "ai_action";
+export type DecisionKind = "approval" | "flow_review" | "deploy" | "function_request" | "proposal";
 export type DecisionFilter = "all" | DecisionKind;
 export type StatusScope = "pending" | "all" | "mine";
 
@@ -39,7 +38,7 @@ export interface DecisionItem {
   isPending: boolean;
   canDecide: boolean;
   bundle?: string;
-  raw: ApprovalRecord | FlowReviewStep | DeployRequestSummary | FunctionRequestSummary | ProposalRecord | AiActionApproval;
+  raw: ApprovalRecord | FlowReviewStep | DeployRequestSummary | FunctionRequestSummary | ProposalRecord;
 }
 
 export interface DeepLinkTarget {
@@ -98,7 +97,6 @@ export function normalizeDecisionItems(input: {
   deploys?: DeployRequestSummary[];
   functionRequests?: FunctionRequestSummary[];
   proposals?: ProposalRecord[];
-  aiActions?: AiActionApproval[];
   flowReviews?: FlowReviewStep[];
 }): DecisionItem[] {
   const items: DecisionItem[] = [];
@@ -120,22 +118,6 @@ export function normalizeDecisionItems(input: {
     });
   }
 
-  for (const a of input.aiActions ?? []) {
-    items.push({
-      key: `ai_action:${a.id}`,
-      kind: "ai_action",
-      id: String(a.id),
-      title: a.kind === "flow" ? `Flow ${a.subject} of ${a.rule}` : `AI action of ${a.rule}`,
-      subtitle: `as ${a.run_as} · up to ${a.run_max}`,
-      status: a.status,
-      severity: a.run_max,
-      requester: a.requested_by,
-      created_ms: a.requested_ms,
-      isPending: a.status === "pending",
-      canDecide: Boolean(a.can_decide),
-      raw: a,
-    });
-  }
 
   for (const a of input.approvals ?? []) {
     const isPending = a.status === "pending";
@@ -242,14 +224,13 @@ const KIND_LABELS: Record<DecisionKind, string> = {
   deploy: "Deploy",
   function_request: "Function",
   proposal: "Proposal",
-  ai_action: "Rule action",
 };
 
 /** Which screen: Approvals (decisions on running or changing things) or Requests (deploys and new functions). */
 export type InboxScreen = "approvals" | "requests";
 
 export const SCREEN_KINDS: Record<InboxScreen, DecisionKind[]> = {
-  approvals: ["approval", "flow_review", "ai_action", "proposal"],
+  approvals: ["approval", "flow_review", "proposal"],
   requests: ["deploy", "function_request"],
 };
 
@@ -331,23 +312,17 @@ function InboxScreenPage({ me, route, screen }: RoutePageProps & { screen: Inbox
     enabled: canView && has("flow_review"),
   });
 
-  const aiActionsQ = useQuery({
-    queryKey: ["decisions", "incident-action-approvals"],
-    queryFn: () => api.get<{ approvals: AiActionApproval[] }>("/api/incident-action-approvals"),
-    enabled: canView && has("ai_action") && me.permissions.includes("incident.view"),
-  });
 
   const allItems = useMemo(
     () =>
       normalizeDecisionItems({
-        aiActions: mine ? [] : aiActionsQ.data?.approvals,
         approvals: mine ? [] : approvalsQ.data?.approvals,
         deploys: mine ? mineQ.data?.deploy_requests : deploysQ.data?.requests,
         functionRequests: mine ? mineQ.data?.function_requests : fnReqsQ.data?.requests,
         proposals: mine ? [] : proposalsQ.data?.proposals,
         flowReviews: mine ? [] : flowReviewsQ.data?.reviews,
       }).filter((i) => kinds.includes(i.kind)),
-    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, aiActionsQ.data, flowReviewsQ.data, mine, mineQ.data, kinds],
+    [approvalsQ.data, deploysQ.data, fnReqsQ.data, proposalsQ.data, flowReviewsQ.data, mine, mineQ.data, kinds],
   );
 
   // Sync selection & filters once per route deep link.
@@ -393,7 +368,6 @@ function InboxScreenPage({ me, route, screen }: RoutePageProps & { screen: Inbox
       deploy: 0,
       function_request: 0,
       proposal: 0,
-      ai_action: 0,
     };
     for (const item of allItems) {
       if (statusScope === "pending" && !item.isPending) continue;
@@ -498,7 +472,6 @@ function InboxScreenPage({ me, route, screen }: RoutePageProps & { screen: Inbox
     { id: "deploy", label: "Deploys" },
     { id: "function_request", label: "Functions" },
     { id: "proposal", label: "Proposals" },
-    ...(me.permissions.includes("incident.view") ? [{ id: "ai_action" as const, label: "Rule actions" }] : []),
   ];
   const filterTabs = allTabs.filter((t) => t.id === "all" || kinds.includes(t.id as DecisionKind));
 
@@ -735,8 +708,6 @@ function InboxScreenPage({ me, route, screen }: RoutePageProps & { screen: Inbox
               setSelectedKey(`function_request:${newId}`);
             }}
           />
-        ) : activeItem.kind === "ai_action" ? (
-          <AiActionPane key={activeItem.key} a={activeItem.raw as AiActionApproval} onMutated={refreshAll} />
         ) : (
           <ProposalDetailPane
             key={activeItem.key}

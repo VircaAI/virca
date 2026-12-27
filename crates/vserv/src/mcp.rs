@@ -177,7 +177,6 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("reject_run", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("update_schedule", PermRule::Need("schedule.manage"), ToolCategory::ScheduleAdmin),
     ro("preview_schedule", PermRule::Need("view"), ToolCategory::FleetRead),
-    rw("approve_schedule", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("undeploy_function", PermRule::Need("function.undeploy"), ToolCategory::Governance),
     rw("delete_function_file", PermRule::Need("function.delete"), ToolCategory::Governance),
     rw("create_action_group", PermRule::Need("group.manage"), ToolCategory::SystemAdmin),
@@ -455,7 +454,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool("list_schedules", "Scheduled runs (cron, server local time): what runs, next fire time, approval state, last result.", json!({}), &[]),
         tool("get_schedule", "One schedule with its next 5 fire times and recent fire history (started runs link to book run ids or a flow run id).", json!({"schedule": s}), &["schedule"]),
-        tool("create_schedule", "Create a repeating run. kind book: target ActionBook, group (action group), targets ('' or all, or vids/hostnames in the group). kind flow: target ActionFlow, params incl. its hosts param. cron: 5 fields (minute hour dom month dow), at least 5 min apart. A schedule above the approval-free severity waits for an approver (approve_schedule or the Web UI); the approval holds only while the content and what it calls stay the same.", json!({"name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s}), &["name", "kind", "target", "cron", "purpose"]),
+        tool("create_schedule", "Create a repeating run. kind book: target ActionBook, group (action group), targets ('' or all, or vids/hostnames in the group). kind flow: target ActionFlow, params incl. its hosts param. cron: 5 fields (minute hour dom month dow), at least 5 min apart. run_as: whose name every run is in (a user or mcp:<token>; default you); its level on the targets is the only authority: a run above it is refused, never sent for approval. You may set only a run_as whose level you cover.", json!({"name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "run_as": s}), &["name", "kind", "target", "cron", "purpose"]),
         tool("set_schedule_enabled", "Turn a schedule on or off.", json!({"schedule": s, "enabled": {"type": "boolean"}}), &["schedule", "enabled"]),
         tool("delete_schedule", "Delete a schedule and its history (past runs stay in Runs).", json!({"schedule": s}), &["schedule"]),
         tool("search_action_logs", "Search log lines, steps and reports across ActionBook, ActionFlow and ActionPage (report) runs (newest first, bounded). No q and no kind = the newest lines. q: text (2+ chars); kind: problems|alerts|runtime|outcome|log|info|warn|fatal|step|report; book/host: name contains; days: 1-30 (default 7); limit up to 1000; cursor: pass next_cursor from the previous answer for the next (older) page; it is set while has_more is true.", json!({"q": s, "kind": s, "book": s, "host": s, "days": {"type": "integer"}, "limit": {"type": "integer"}, "cursor": s}), &[]),
@@ -471,9 +470,8 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("review_actionflow", "Review the current content of an ActionFlow so it can run (flow.review; your own flow needs self.decide). sha256 from get_actionflow guards against reviewing a changed flow.", json!({"name": s, "sha256": s, "note": s}), &["name", "sha256", "note"]),
         tool("approve_run", "Approve a pending run approval (get_approval / list_approvals show who decides it and why). Needs run.approve, a level for the run's action groups that covers the severity, and being an assignee; your own request needs self.decide. One decision ends it: the run starts when approved.", json!({"approval_id": s, "note": s}), &["approval_id"]),
         tool("reject_run", "Reject a pending run approval with a reason (same rules as approve_run; not your own request; withdraw it with cancel_approval).", json!({"approval_id": s, "note": s}), &["approval_id", "note"]),
-        tool("update_schedule", "Change a schedule (all fields as in create_schedule; enabled optional). Changing what runs (target, group, targets, params) resets the approval.", json!({"schedule": s, "name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "enabled": {"type": "boolean"}}), &["schedule", "name", "kind", "target", "cron"]),
-        tool("preview_schedule", "Check a schedule before saving: next 5 fire times, severity, whether it needs approval, host count.", json!({"kind": s, "target": s, "group": s, "targets": s, "cron": s}), &["kind", "target", "cron"]),
-        tool("approve_schedule", "Approve a schedule that needs approval, for its current content (run.approve with a level covering the severity, being an assignee; a schedule you set up needs self.decide). One decision approves it.", json!({"schedule": s}), &["schedule"]),
+        tool("update_schedule", "Change a schedule (all fields as in create_schedule; enabled optional). Changing run_as (or the targets) is checked again: your level must cover the new run_as.", json!({"schedule": s, "name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "run_as": s, "enabled": {"type": "boolean"}}), &["schedule", "name", "kind", "target", "cron"]),
+        tool("preview_schedule", "Check a schedule before saving: next 5 fire times, severity, what run_as runs there (within_run_as), host count.", json!({"kind": s, "target": s, "group": s, "targets": s, "cron": s}), &["kind", "target", "cron"]),
         tool("delete_function_file", "Delete a function file and all its versions from VSERV (supervisor or admin). Only when no group has it (undeploy first) and no deploy request waits. Refused while ActionBooks import it unless force is true; ask the person first.", json!({"name": s, "os": s, "force": {"type": "boolean"}}), &["name", "os"]),
         tool("undeploy_function", "Remove a deployed function file from an action group (supervisor or admin). Refused while ActionBooks still import it, unless force is true: then those books fail on that group's hosts, so ask the person first.", json!({"name": s, "os": s, "action_group": s, "force": {"type": "boolean"}}), &["name", "os", "action_group"]),
         tool("create_action_group", "Create an action group (group.manage: supervisor, ai-setup, admin): OS + business, named from what its hosts do (order-api-linux), not from software. It also asks to deploy base (OS, processes, disks, network) when the creator may write functions; add software with install_library(addon, group). os: linux | darwin | windows; tags like env=prod.", json!({"name": s, "os": s, "description": s, "tags": {"type": "array", "items": s}}), &["name", "os"]),
@@ -759,7 +757,6 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
             crate::schedules::preview(s, p, &b)
         }
-        "approve_schedule" => crate::schedules::approve(s, p, str_arg(a, "schedule")),
         "get_setup_status" => crate::setup::status(s, p),
         "propose_change" => {
             let b: crate::proposals::ProposeBody =
@@ -1507,7 +1504,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 118);
+        assert_eq!(TOOL_META.len(), 117);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1583,7 +1580,6 @@ mod tests {
         for no in [
             "approve_run",
             "reject_run",
-            "approve_schedule",
             "decide_deploy_request",
             "undeploy_function",
             "create_action_group",
@@ -1624,7 +1620,6 @@ mod tests {
         for yes in [
             "approve_run",
             "reject_run",
-            "approve_schedule",
             "decide_deploy_request",
             "review_actionflow",
             "undeploy_function",
@@ -1702,7 +1697,7 @@ mod tests {
         };
         s.store.put_role(&no_ceiling, "t", 0).unwrap();
         let nc = names_for("no-ceiling");
-        for tool in ["approve_run", "reject_run", "approve_schedule", "decide_deploy_request"] {
+        for tool in ["approve_run", "reject_run", "decide_deploy_request"] {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
@@ -1716,7 +1711,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (45, 71, 62, 83, 50, 83, 110)
+            (45, 71, 62, 82, 49, 83, 109)
         );
     }
 
