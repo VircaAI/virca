@@ -718,7 +718,7 @@ indexmap 1.9.3
   Copyright (c) 2016--2017
   License texts: LICENSES/Apache-2.0.txt, LICENSES/MIT.txt
 
-indexmap 2.14.2
+indexmap 2.15.0
   License: Apache-2.0 OR MIT
   Source: https://github.com/indexmap-rs/indexmap
   Copyright (c) 2016--2017
@@ -1177,7 +1177,7 @@ rustc-hash 2.1.4
   Copyright: its authors
   License texts: LICENSES/Apache-2.0.txt, LICENSES/MIT.txt
 
-rustls 0.23.48
+rustls 0.23.49
   License: Apache-2.0 OR ISC OR MIT
   Source: https://github.com/rustls/rustls
   Copyright (c) 2016, Joseph Birr-Pixton <jpixton@gmail.com>
@@ -1458,7 +1458,7 @@ tinyvec 1.13.3
   Copyright (c) 2019 Daniel "Lokathor" Gee.
   License texts: LICENSES/Apache-2.0.txt, LICENSES/MIT.txt, LICENSES/Zlib.txt
 
-tokio 1.54.1
+tokio 1.55.0
   License: MIT
   Source: https://github.com/tokio-rs/tokio
   Copyright (c) Tokio Contributors
@@ -1533,19 +1533,19 @@ tower-service 0.3.3
   Copyright (c) 2019 Tower Contributors
   License texts: LICENSES/MIT.txt
 
-tracing 0.1.44
+tracing 0.1.45
   License: MIT
   Source: https://github.com/tokio-rs/tracing
   Copyright (c) 2019 Tokio Contributors
   License texts: LICENSES/MIT.txt
 
-tracing-appender 0.2.5
+tracing-appender 0.2.6
   License: MIT
   Source: https://github.com/tokio-rs/tracing
   Copyright (c) 2019 Tokio Contributors
   License texts: LICENSES/MIT.txt
 
-tracing-attributes 0.1.31
+tracing-attributes 0.1.32
   License: MIT
   Source: https://github.com/tokio-rs/tracing
   Copyright (c) 2019 Tokio Contributors
@@ -1569,7 +1569,7 @@ tracing-serde 0.2.0
   Copyright (c) 2019 Tokio Contributors
   License texts: LICENSES/MIT.txt
 
-tracing-subscriber 0.3.23
+tracing-subscriber 0.3.24
   License: MIT
   Source: https://github.com/tokio-rs/tracing
   Copyright (c) 2019 Tokio Contributors
