@@ -25,7 +25,7 @@ function write(store: () => Storage, key: string) {
 const FLOW: [string, string][] = [
   ["Deploy functions", "Approved host functions are deployed to VGENT on each host ahead of time. They are the guardrail: a host can only do what its deployed functions allow."],
   ["Write a book or flow", "An AI agent over MCP (or a person) writes an ActionBook (.book) or ActionFlow (.flow) that calls those functions, and asks VSERV to run it."],
-  ["Approve", "VSERV checks the approval line. A run that changes something waits for the approvers it names; people and AI follow the same rules."],
+  ["Approve", "VSERV checks the requester's level. A run above it waits for one approver up the chain; people and AI follow the same rules."],
   ["Run and record", "VGENT runs the steps by calling only its deployed functions. Every step, output and outcome lands in Runs and Action Logs."],
 ];
 
@@ -63,7 +63,7 @@ function RelationDiagram() {
       <text x="309" y="74" textAnchor="middle" {...sub}>call functions, nothing else</text>
       <rect x="210" y="94" width="198" height="44" rx="8" {...box} />
       <text x="309" y="113" textAnchor="middle" {...label}>Approvals</text>
-      <text x="309" y="128" textAnchor="middle" {...sub}>approval line decides who signs</text>
+      <text x="309" y="128" textAnchor="middle" {...sub}>role level decides who signs</text>
       <rect x="210" y="148" width="198" height="44" rx="8" {...box} />
       <text x="309" y="167" textAnchor="middle" {...label}>Runs &amp; Action Logs</text>
       <text x="309" y="182" textAnchor="middle" {...sub}>every step recorded</text>

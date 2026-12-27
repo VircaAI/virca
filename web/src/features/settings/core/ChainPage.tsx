@@ -291,7 +291,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
           <div>
             <CardTitle>Who holds the deciding roles</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Approval lines distinguish steps by role name. Give people{" "}
+              A request goes to the first approver up the chain whose role level covers it. Give people{" "}
               <strong>supervisor</strong> and AI tokens <strong>ai-supervisor</strong>.
             </p>
           </div>

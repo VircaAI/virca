@@ -112,7 +112,7 @@ function AskListView({ me }: Pick<RoutePageProps, "me">) {
                 Webhook - Ask
               </button>
             ) : "Webhook - Ask"}
-            , or the box below. A VPILOT handles each one with your permissions and approval lines; decisions still
+            , or the box below. A VPILOT handles each one with your permissions, level and approver chain; decisions still
             go to people. Monitoring alerts go to{" "}
             {me.permissions.includes("incident.view") ? (
               <button

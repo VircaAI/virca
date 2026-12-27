@@ -298,7 +298,7 @@ export function ApproverDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={principal ? `Upper approver for ${principal}` : "Upper approver"}
-      description="One person or token. Following each upper approver gives the approval chain that approval lines walk up. None sends requests to the default approvers."
+      description="One person or token. Following each upper approver gives the approver chain; a request goes to the first one whose level covers it. None sends requests to the default approvers."
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>

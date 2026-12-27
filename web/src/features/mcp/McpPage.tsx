@@ -314,7 +314,7 @@ export function McpPage({ me }: RoutePageProps) {
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               AI tools connect here with a token. An operator token writes functions, ActionBooks,
               and ActionFlows and requests runs; a supervisor or ai-supervisor token decides others'
-              requests when on their approval line.{" "}
+              requests routed to them by the approver chain.{" "}
               <a className="text-[var(--accent)] hover:underline" href="#users">Starter tokens</a> (ai_superman, ai_operman, ai_setman) are created
               with the starter accounts on the Users page.
             </p>

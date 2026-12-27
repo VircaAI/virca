@@ -52,7 +52,7 @@ export function hasSupervisorRole(roles: string): boolean {
 
 /**
  * The AI approver: every MCP token with the ai-supervisor role can decide the run approvals the
- * approval line routes to it, each switched on by itself and with its own Approval policy.
+ * approver chain routes to it, each switched on by itself and with its own Approval policy.
  */
 export function AiApproverPage(_props: SettingsSubPageProps) {
   const qc = useQueryClient();
