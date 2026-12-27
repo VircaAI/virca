@@ -70,7 +70,9 @@ describe("role level", () => {
         ? Response.json({})
         : String(input).includes("/api/groups")
           ? Response.json({ groups: [] })
-          : Response.json(offRoles),
+          : String(input).includes("/off-impact")
+            ? Response.json({ holders: ["kim"], schedules: [{ name: "nightly", runs_as: "kim" }], approvers: [{ approver: "kim", of: "op" }] })
+            : Response.json(offRoles),
     );
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     render(<QueryClientProvider client={qc}><ToastProvider><RolesPage me={me} /></ToastProvider></QueryClientProvider>);
@@ -80,6 +82,9 @@ describe("role level", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Edit/ }).at(-1)!);
     expect(screen.queryByLabelText("Off until")).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    // Turning off cannot be cleaned up first: what it affects is shown before saving.
+    expect(await screen.findByTestId("role-off-impact")).toHaveTextContent("nightly (as kim)");
+    expect(screen.getByTestId("role-off-impact")).toHaveTextContent("kim for op");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(enabledCall("ops")).toBeTruthy());
     expect(JSON.parse(String((enabledCall("ops")![1] as RequestInit).body))).toEqual({ enabled: false });

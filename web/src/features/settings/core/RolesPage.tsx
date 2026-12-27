@@ -52,6 +52,15 @@ export function RolesPage({ me }: { me: MeResponse }) {
     queryFn: () => api.get<{ groups: { name: string; os: string }[] }>("/api/groups"),
   });
   const groups = groupsQ.data?.groups ?? [];
+  const turningOff = Boolean(editingRole && !editingRole.off && !enabled);
+  const impactQ = useQuery({
+    queryKey: ["governance", "role-off-impact", editingRole?.name],
+    queryFn: () =>
+      api.get<{ holders: string[]; schedules: { name: string; runs_as: string }[]; approvers: { approver: string; of: string }[] }>(
+        `/api/roles/${encodeURIComponent(editingRole?.name ?? "")}/off-impact`,
+      ),
+    enabled: turningOff,
+  });
   const roles = rolesQ.data?.roles ?? [];
   const permissions = rolesQ.data?.permissions ?? [];
 
@@ -274,6 +283,25 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 <Switch checked={enabled} onChange={setEnabled} label="Enabled" />
                 <span className="text-sm">{enabled ? "Enabled" : "Off"}</span>
               </div>
+              {turningOff && impactQ.data && (
+                <div className="rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-2 text-xs space-y-1" data-testid="role-off-impact">
+                  <div>
+                    Holders: <strong>{impactQ.data.holders.join(", ") || "nobody"}</strong>
+                  </div>
+                  {impactQ.data.schedules.length > 0 && (
+                    <div>
+                      Enabled schedules that stop running:{" "}
+                      {impactQ.data.schedules.map((x) => `${x.name} (as ${x.runs_as})`).join(", ")}
+                    </div>
+                  )}
+                  {impactQ.data.approvers.length > 0 && (
+                    <div>
+                      Approvers passed over: {impactQ.data.approvers.map((x) => `${x.approver} for ${x.of}`).join(", ")}
+                    </div>
+                  )}
+                  <div>Admins are notified when it is turned off.</div>
+                </div>
+              )}
               <p className="text-xs text-[var(--text-muted)] m-0">
                 While off, the role grants nothing to the people and AI tokens holding it, until it is turned on again. A holder left with no role
                 that is on cannot sign in or use tokens; pending approvals they would decide pass on up the chain;

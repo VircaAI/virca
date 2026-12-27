@@ -87,7 +87,7 @@ impl Principal {
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|t| t.name == name && s.store.token_live(t, now))
-                    .ok_or_else(|| format!("token {name} is revoked or expired, or its owner is no longer active"))?;
+                    .ok_or_else(|| format!("token {name} is revoked or expired"))?;
                 let perms = s.store.perms_of(&t.role);
                 if let Some(why) = perms.turned_off() {
                     return Err(format!("token {name}: {why}"));

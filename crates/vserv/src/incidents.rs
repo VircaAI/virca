@@ -816,6 +816,24 @@ pub fn rules_running_as(token: &str) -> Vec<String> {
         .collect()
 }
 
+/// Moves every incident rule action that runs as token `from` to token `to`, saved as a new rules
+/// version by `p` (so each action is approved again by the registration rule). Returns the save result.
+pub fn move_run_as(s: &State, p: &Principal, from: &str, to: &str) -> ApiResult<Value> {
+    let st = store()?;
+    let (_, yaml) = current_rules(&st.db.lock().unwrap());
+    let from = regex::escape(from.trim_start_matches("mcp:"));
+    let re = regex::Regex::new(&format!(r#"(run_as:\s*)(["']?)(?:mcp:)?{from}(["']?)(\s*[,}}\n]|$)"#))
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let to = to.trim_start_matches("mcp:").to_string();
+    let moved = re.replace_all(&yaml, |c: &regex::Captures| format!("{}{}{}{}{}", &c[1], &c[2], to, &c[3], &c[4]));
+    if moved == yaml {
+        return Ok(json!({"changed": false}));
+    }
+    let mut v = put_rules(s, p, &moved, &format!("run_as moved to {to}"))?;
+    v["changed"] = json!(true);
+    Ok(v)
+}
+
 /// Names of the current incident rules that start this ActionFlow.
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };
@@ -2537,11 +2555,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert!(check().err().is_some_and(|e| e.contains("processor is off")));
         set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
 
-        // The token's owner disabled: the token cannot act.
+        // The token's owner disabled: a token is its own account and still acts.
         s.store.update_user("boss", None, None, Some(true)).unwrap();
-        assert!(check().is_err(), "a token whose owner is disabled cannot act");
+        assert!(check().is_ok(), "a token does not stop with its owner");
         s.store.update_user("boss", None, None, Some(false)).unwrap();
-        assert!(check().is_ok());
 
         // A run started as boss_ai never acts as anyone else.
         assert!(actions::incident_run_principal(&s, aid, "boss", 7)

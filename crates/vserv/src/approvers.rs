@@ -789,16 +789,20 @@ mod tests {
             rows(&v),
             vec![
                 ("boss".to_string(), "unset".to_string()),
+                // A token is its own account: its creator being disabled, expired or gone does not matter.
+                ("mcp:of_ghost".to_string(), "unset".to_string()),
+                ("mcp:of_gone".to_string(), "unset".to_string()),
+                ("mcp:of_off".to_string(), "unset".to_string()),
                 ("mcp:pub".to_string(), "inactive".to_string()),
                 ("sup".to_string(), "ok".to_string()),
             ],
             "{v}"
         );
-        assert_eq!(v["gaps"], 2, "{v}");
+        assert_eq!(v["gaps"], 5, "{v}");
     }
 
     #[test]
-    fn overview_drops_a_personal_token_when_its_owner_goes_inactive() {
+    fn overview_keeps_a_personal_token_when_its_owner_goes_inactive() {
         let s = State::for_test();
         user(&s, "boss", "admin");
         user(&s, "owner", "operator");
@@ -817,8 +821,12 @@ mod tests {
         assert_eq!(v["gaps"], 3, "{v}");
         s.store.update_user("owner", None, None, Some(true)).unwrap();
         let v = overview(&s).unwrap();
-        assert_eq!(rows(&v), vec![("boss".to_string(), "inactive".to_string())], "{v}");
-        assert_eq!(v["gaps"], 1, "{v}");
+        assert_eq!(
+            rows(&v),
+            vec![("boss".to_string(), "inactive".to_string()), ("mcp:mine".to_string(), "unset".to_string())],
+            "{v}"
+        );
+        assert_eq!(v["gaps"], 2, "{v}");
     }
 
     #[test]
@@ -840,11 +848,12 @@ mod tests {
         token(&s, "of_off", "supervisor", "off");
         token(&s, "of_ghost", "supervisor", "ghost");
         token(&s, "viewer", "viewer", "");
-        assert_eq!(approver_candidates(&s, "boss").unwrap(), vec!["sup".to_string(), "mcp:pub".to_string()]);
-        assert_eq!(approver_candidates(&s, "sup").unwrap(), vec!["boss".to_string(), "mcp:pub".to_string()]);
+        let toks = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(approver_candidates(&s, "boss").unwrap(), toks(&["sup", "mcp:pub", "mcp:of_off", "mcp:of_ghost"]));
+        assert_eq!(approver_candidates(&s, "sup").unwrap(), toks(&["boss", "mcp:pub", "mcp:of_off", "mcp:of_ghost"]));
         // A locked-out supervisor is still live but cannot act, so it is not offered.
         s.store.login_failed("sup", 1, 60_000, now_ms()).unwrap();
-        assert_eq!(approver_candidates(&s, "boss").unwrap(), vec!["mcp:pub".to_string()]);
+        assert_eq!(approver_candidates(&s, "boss").unwrap(), toks(&["mcp:pub", "mcp:of_off", "mcp:of_ghost"]));
     }
 
     /// Setting an upper approver still works for a principal that exists but is no longer live, so
@@ -890,7 +899,11 @@ mod tests {
         s.store.revoke_mcp_token(rid).unwrap();
         let listed = rows(&overview(&s).unwrap());
         for p in ["live", "gone", "mcp:old", "mcp:gones"] {
-            assert_eq!(listed.iter().any(|(n, _)| n == p), p == "live", "{p} in the live overview");
+            assert_eq!(
+                listed.iter().any(|(n, _)| n == p),
+                p == "live" || p == "mcp:gones",
+                "{p} in the live overview (a token outlives its creator)"
+            );
             let v = approvers_for(&s, &admin, p).unwrap_or_else(|e| panic!("{p}: {}", e.1));
             assert_eq!(v, json!({"principal": p, "approvers": ["bob"], "upper": "bob"}), "{p}");
         }

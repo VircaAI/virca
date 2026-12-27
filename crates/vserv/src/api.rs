@@ -247,6 +247,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::starter::routes())
         .merge(crate::limits::routes())
         .merge(crate::user_delete::routes())
+        .merge(crate::deactivate::routes())
         .merge(crate::pages::routes())
         .merge(crate::dbadmin::routes())
         .layer(axum::middleware::from_fn(json_api_errors))
@@ -1106,6 +1107,10 @@ pub fn change_user(
         None => None,
     };
     check_not_last_admin(s, &target, role.as_deref(), disabled)?;
+    if disabled == Some(true) && !target.is_disabled_flag() {
+        // Nothing is disabled silently: what depends on the account is moved first.
+        crate::deactivate::refuse_if_blocked(&crate::deactivate::user_blockers(s, name)?, name)?;
+    }
     let hash = match password {
         Some(pw) => {
             s.auth.policy.check(pw).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
@@ -2079,9 +2084,10 @@ mod tests {
         assert!(!ok, "a revoked token stops working");
     }
 
-    /// A personal token is its owner's: it stops with the owner and never outlasts a temporary one.
+    /// A personal token is its own account: it keeps working when its owner is disabled (who must
+    /// first stop being its upper approver), and never outlasts a temporary owner.
     #[tokio::test]
-    async fn own_token_stops_with_its_owner() {
+    async fn own_token_outlives_its_disabled_owner_but_not_a_temporary_one() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
@@ -2097,19 +2103,20 @@ mod tests {
         let kim_tok = t["token"].as_str().unwrap().to_string();
         assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0);
 
-        // Disabling the owner stops the token; enabling them brings it back.
+        // The owner is the token's upper approver, so disabling them is refused until that moves.
+        let (st, v) = admin.call("PUT", "/api/users/kim", Some(json!({"disabled":true}))).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("upper approver of mcp:kim_op"), "{v}");
+        let mv = json!({"upper_approver": "admin"});
+        let (st, v) = admin.call("POST", "/api/users/kim/transfer", Some(mv)).await;
+        assert_eq!((st, v["blockers"].clone()), (StatusCode::OK, json!([])), "{v}");
         assert_eq!(admin.call("PUT", "/api/users/kim", Some(json!({"disabled":true}))).await.0, StatusCode::NO_CONTENT);
-        assert!(!mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner disabled");
-        assert!(crate::approvers::principal_perms(&state, "mcp:kim_op", now_ms()).is_none());
-        assert!(crate::api_ops::Principal::load(&state, "mcp:kim_op").is_err());
+        // A token is its own account: it keeps working; the list only notes its creator is inactive.
+        assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner disabled, token still works");
+        assert!(crate::api_ops::Principal::load(&state, "mcp:kim_op").is_ok());
         let (_, v) = admin.call("GET", "/api/mcp-tokens", None).await;
         let listed = v["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "kim_op").unwrap().clone();
-        assert_eq!(listed["owner_inactive"], true, "the token list says why it is refused: {listed}");
-        assert_eq!(
-            admin.call("PUT", "/api/users/kim", Some(json!({"disabled":false}))).await.0,
-            StatusCode::NO_CONTENT
-        );
-        assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner enabled again");
+        assert_eq!(listed["owner_inactive"], true, "shown as information: {listed}");
 
         // A temporary person's token ends no later than they do, whatever end was asked for.
         let mut temp = Client::new(state.clone(), "127.0.0.1:5002");
@@ -2125,14 +2132,14 @@ mod tests {
         assert_eq!(end("temp_long"), owner_end);
         assert!(end("temp_short") > 0 && end("temp_short") < owner_end);
 
-        // The owner expired: the token is refused even when its own end date is later.
+        // A token keeps its own end date: with it cleared by hand, the owner's end does not stop it.
         let (_, t) = temp.call("POST", "/api/me/tokens", Some(json!({"name":"late","role":"operator"}))).await;
         let temp_tok = t["token"].as_str().unwrap().to_string();
         let id = state.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "temp_late").unwrap().id;
         state.store.set_token_expiry(id, 0).unwrap();
         assert!(mcp(&state, &temp_tok, "list_hosts", json!({})).await.0);
         state.store.set_user_expiry("temp", now_ms() - 1).unwrap();
-        assert!(!mcp(&state, &temp_tok, "list_hosts", json!({})).await.0, "owner expired");
+        assert!(mcp(&state, &temp_tok, "list_hosts", json!({})).await.0, "a token is its own account");
 
         // A token an admin issued has no owner and is not tied to that admin's account.
         let (st, t) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ops_ai","role":"ai-operator"}))).await;

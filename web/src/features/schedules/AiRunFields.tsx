@@ -15,7 +15,7 @@ const LEVELS = ["normal", "minor", "warning", "major", "critical"];
 
 /** A token that has not been revoked, is not past its end, and whose owner can still act. */
 export function tokenLive(t: McpTokenRecord, now: number): boolean {
-  return !t.revoked && !t.owner_inactive && (t.expires_ms === 0 || now < t.expires_ms);
+  return !t.revoked && (t.expires_ms === 0 || now < t.expires_ms);
 }
 
 /** What a role (or roles, comma separated) lets an AI do, in a few words. */

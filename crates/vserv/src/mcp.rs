@@ -939,9 +939,6 @@ pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, Strin
     if !t.live(now) {
         return Err(format!("token {} expired; an admin extends it or issues a new one", t.name));
     }
-    if !s.store.token_live(&t, now) {
-        return Err(format!("token {} belongs to {}, who is disabled or past their end date", t.name, t.owner));
-    }
     let perms = s.store.perms_of(&t.role);
     if let Some(why) = perms.turned_off() {
         return Err(format!("token {}: {why}", t.name));
@@ -1146,15 +1143,15 @@ struct ExpiryBody {
 
 async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json<Value>> {
     a.need("tokens.manage")?;
-    // `owner_inactive`: a personal token whose owner is disabled or past their end date; it is
-    // refused although its own row is neither revoked nor expired.
+    // `owner_inactive`: information only. A token is its own account; who created it does not
+    // decide whether it works.
     let now = now_ms();
     let tokens: Vec<Value> = s
         .store
         .mcp_tokens()?
         .into_iter()
         .map(|t| {
-            let stopped = t.live(now) && !s.store.token_live(&t, now);
+            let stopped = !t.owner.is_empty() && !s.store.user(&t.owner).ok().flatten().is_some_and(|u| u.live(now));
             let revoked = t.is_revoked();
             let mut v = json!(t);
             v["owner_inactive"] = json!(stopped);
@@ -1280,6 +1277,9 @@ async fn revoke_token(
 ) -> ApiResult<Json<Value>> {
     a.need("tokens.manage")?;
     let name = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.name);
+    if let Some(n) = &name {
+        crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(&s, n)?, n)?;
+    }
     if !s.store.revoke_mcp_token(id)? {
         return Err(err(StatusCode::NOT_FOUND, "no active token with that id"));
     }
@@ -1378,6 +1378,7 @@ async fn revoke_my_token(
         .into_iter()
         .find(|t| t.id == id && &t.owner == me)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no token of yours with that id"))?;
+    crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(&s, &t.name)?, &t.name)?;
     if !s.store.revoke_mcp_token(id)? {
         return Err(err(StatusCode::NOT_FOUND, "already revoked"));
     }

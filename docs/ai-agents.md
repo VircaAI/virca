@@ -15,7 +15,7 @@ The token page fills in this command for you. The token is shown once and stored
 
 - **One token per agent.** Actions are attributed to the token (`mcp:<name>`), so you always know which window did what.
 - **Tokens are users.** They have a role, an upper approver and an expiry, and can be assigned as approvers like anyone else.
-- **Personal tokens.** Each person can create their own operator token under Account → My AI tokens; they become its upper approver. The token is theirs: it stops working while they are disabled or after their end date, and it ends no later than they do.
+- **Personal tokens.** Each person can create their own operator token under Account → My AI tokens; they become its upper approver. It ends no later than their end date. A token is its own account: disabling the person who made it does not stop it (the token list shows "created by: inactive" as information), and since they are its upper approver, the person cannot be disabled until the token has another upper approver or is revoked.
 - Keep high-privilege tokens on a different OS user or machine: processes of the same OS user can read each other's config files.
 
 ## What an AI can do

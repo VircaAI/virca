@@ -560,9 +560,9 @@ pub(crate) fn live_token_in(db: &Connection, name: &str, now: i64) -> rusqlite::
     Ok(t.filter(|t| token_live_in(db, t, now)))
 }
 
-fn token_live_in(db: &Connection, t: &McpToken, now: i64) -> bool {
+/// A token is its own account: live while not revoked or expired, whatever happened to who made it.
+fn token_live_in(_db: &Connection, t: &McpToken, now: i64) -> bool {
     t.live(now)
-        && (t.owner.is_empty() || crate::store::user_in(db, &t.owner).ok().flatten().is_some_and(|u| u.live(now)))
 }
 
 const BOOK_COLS: &str =

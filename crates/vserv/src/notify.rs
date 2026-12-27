@@ -3498,20 +3498,10 @@ mod tests {
         ExpiredUser,
         RevokedToken,
         ExpiredToken,
-        OwnerDisabled,
-        OwnerExpired,
-        OwnerMissing,
     }
 
-    const GONE: [Gone; 7] = [
-        Gone::DisabledUser,
-        Gone::ExpiredUser,
-        Gone::RevokedToken,
-        Gone::ExpiredToken,
-        Gone::OwnerDisabled,
-        Gone::OwnerExpired,
-        Gone::OwnerMissing,
-    ];
+    // A token is its own account: its creator being disabled, expired or gone does not make it inactive.
+    const GONE: [Gone; 4] = [Gone::DisabledUser, Gone::ExpiredUser, Gone::RevokedToken, Gone::ExpiredToken];
 
     fn token_id(s: &State, name: &str) -> i64 {
         s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == name).unwrap().id
@@ -3527,10 +3517,6 @@ mod tests {
             }
             _ => {
                 s.store.add_mcp_token("tgt", "h-tgt", "operator", "boss", 0).unwrap();
-                if matches!(g, Gone::OwnerDisabled | Gone::OwnerExpired) {
-                    s.store.create_user("own", "x", "operator", 0).unwrap();
-                    s.store.set_token_owner(token_id(s, "tgt"), "own").unwrap();
-                }
                 (dest("mcp", "mcp:tgt"), dest("slack_dm", "mcp:tgt"))
             }
         }
@@ -3543,9 +3529,6 @@ mod tests {
             Gone::ExpiredUser => assert!(s.store.set_user_expiry("tgt", past).unwrap()),
             Gone::RevokedToken => assert!(s.store.revoke_mcp_token(token_id(s, "tgt")).unwrap()),
             Gone::ExpiredToken => assert!(s.store.set_token_expiry(token_id(s, "tgt"), past).unwrap()),
-            Gone::OwnerDisabled => assert!(s.store.update_user("own", None, None, Some(true)).unwrap()),
-            Gone::OwnerExpired => assert!(s.store.set_user_expiry("own", past).unwrap()),
-            Gone::OwnerMissing => s.store.set_token_owner(token_id(s, "tgt"), "ghost").unwrap(),
         }
     }
 
@@ -3866,10 +3849,12 @@ mod tests {
         };
         housekeeping(&s);
         housekeeping(&s);
-        let want: Vec<String> = ["mcp:t_live_owner", "mcp:t_pub", "u_soon"]
-            .iter()
-            .map(|n| format!("account.expiring:{n}:{soon}"))
-            .collect();
+        // Tokens are warned whatever happened to who made them: a token is its own account.
+        let want: Vec<String> =
+            ["mcp:t_ghost_owner", "mcp:t_live_owner", "mcp:t_off_owner", "mcp:t_past_owner", "mcp:t_pub", "u_soon"]
+                .iter()
+                .map(|n| format!("account.expiring:{n}:{soon}"))
+                .collect();
         assert_eq!(warned(), want);
     }
 }

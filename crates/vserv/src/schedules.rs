@@ -579,7 +579,7 @@ pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str) -> ApiResult<
         .find(|t| t.name == name)
         .ok_or_else(|| bad(format!("run_as: no MCP token {name}")))?;
     if !s.store.token_live(&t, now) {
-        return Err(bad(format!("run_as: MCP token {name} is revoked or expired, or its owner is no longer active")));
+        return Err(bad(format!("run_as: MCP token {name} is revoked or expired")));
     }
     let mine = !p.via_mcp && t.owner == p.who();
     let admin_issued = t.owner.is_empty() && p.has("tokens.manage");
@@ -938,6 +938,53 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
         crate::chat::schedule_changed(s, &sch.id, Some("Changed; approval starts again"));
     }
     Ok(json!({ "schedule": view(s, Some(p), &sch) }))
+}
+
+/// Moves a book or flow schedule to `new_owner` (it runs as its owner), re-evaluated against the
+/// new owner's level: within it nothing is needed, above it the schedule waits for approval.
+/// Returns the schedule's approval state after the move.
+pub fn transfer_owner(s: &State, p: &Principal, id: &str, new_owner: &str) -> ApiResult<String> {
+    p.need("schedule.manage")?;
+    let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
+    let owner = Principal::load(s, new_owner).map_err(|m| bad(format!("new owner: {m}")))?;
+    if !owner.has("schedule.manage") && !owner.has("run.execute") {
+        return Err(bad(format!("new owner {new_owner} cannot own schedules")));
+    }
+    let old = std::mem::replace(&mut sch.created_by, new_owner.to_string());
+    reset_approval(s, &mut sch).map_err(bad)?;
+    sch.updated_by = p.who();
+    sch.updated_ms = now_ms();
+    s.store.put_schedule(&sch, false)?;
+    s.store.audit(
+        &p.who(),
+        "schedule.owner",
+        &sch.name,
+        &format!("{old} -> {new_owner} ({})", sch.approval_state),
+        now_ms(),
+    );
+    Ok(sch.approval_state)
+}
+
+/// Moves an AI schedule to another Run-as token, re-approved by the (c) rule: within its creator's
+/// level it is approved at once, above it it waits for a person.
+pub fn transfer_run_as(s: &State, p: &Principal, id: &str, run_as: &str) -> ApiResult<String> {
+    p.need("schedule.manage")?;
+    let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
+    let run_as = if run_as.starts_with("mcp:") { run_as.to_string() } else { format!("mcp:{run_as}") };
+    check_run_as(s, p, &run_as)?;
+    let old = std::mem::replace(&mut sch.run_as, run_as.clone());
+    reset_approval(s, &mut sch).map_err(bad)?;
+    sch.updated_by = p.who();
+    sch.updated_ms = now_ms();
+    s.store.put_schedule(&sch, false)?;
+    s.store.audit(
+        &p.who(),
+        "schedule.run_as",
+        &sch.name,
+        &format!("{old} -> {run_as} ({})", sch.approval_state),
+        now_ms(),
+    );
+    Ok(sch.approval_state)
 }
 
 pub fn set_enabled(s: &State, p: &Principal, id: &str, on: bool) -> ApiResult<Value> {
@@ -1691,12 +1738,12 @@ mod tests {
         assert_eq!(sched_trace["consumer"], "schedule");
         assert_eq!(sched_trace["turns"][0]["spans"][0]["tool_name"], "complete_ask");
 
-        // The token's owner is disabled -> next fire records owner_inactive.
+        // The token is its own account: its owner disabled does not stop it.
         s.store.db.lock().unwrap().execute("UPDATE user SET disabled=1 WHERE username='alice'", []).unwrap();
         let sch3 = s.store.schedule("disk_audit").unwrap().unwrap();
         fire(&s, sch3, t1 + 2000).await;
         let sch4 = s.store.schedule("disk_audit").unwrap().unwrap();
-        assert_eq!(sch4.last_status, "owner_inactive");
+        assert_ne!(sch4.last_status, "owner_inactive");
     }
 
     #[test]

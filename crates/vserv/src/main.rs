@@ -22,6 +22,7 @@ mod chat_types;
 mod content;
 mod cron;
 mod dbadmin;
+mod deactivate;
 mod defaults;
 mod deploy;
 mod exec;

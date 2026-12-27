@@ -216,6 +216,9 @@ describe("Governance & Settings (PR7)", () => {
         ];
         return jsonResponse({ name: body.name, token: "vmcp_secret_one_time_value_1234" });
       }
+      if (url.endsWith("/api/mcp-tokens/1/revoke-check")) {
+        return jsonResponse({ name: "existing_op", blockers: [] });
+      }
       if (url.endsWith("/api/mcp-tokens/1/revoke") && method === "POST") {
         revokedIds.push(1);
         tokens = tokens.map((t) => (t.id === 1 ? { ...t, revoked: true } : t));
@@ -252,12 +255,10 @@ describe("Governance & Settings (PR7)", () => {
     const revokeBtns = screen.getAllByRole("button", { name: /^Revoke$/i });
     fireEvent.click(revokeBtns[0]);
 
-    await waitFor(() => {
-      expect(screen.getByText("Revoke token existing_op?")).toBeInTheDocument();
-    });
+    expect(await screen.findByTestId("deactivate-clear")).toBeInTheDocument();
     expect(revokedIds).toHaveLength(0);
 
-    fireEvent.click(screen.getByRole("button", { name: "Revoke token" }));
+    fireEvent.click(screen.getByTestId("deactivate-confirm"));
     await waitFor(() => {
       expect(revokedIds).toEqual([1]);
     });
@@ -560,7 +561,7 @@ describe("Governance & Settings (PR7)", () => {
     expect(server.posts.map((post) => post.approvers)).toEqual([[], ["kim"], ["kim"]]);
   });
 
-  it("UsersPage shows approval-reassignment warning confirmation when disabling an approver", async () => {
+  it("UsersPage disables an approver only after what depends on them is moved", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
     const users = [
       {
@@ -615,13 +616,23 @@ describe("Governance & Settings (PR7)", () => {
           default_approvers: ["role:admin"],
         });
       }
-      if (url.endsWith("/api/approvers/of/alice")) {
+      if (url.endsWith("/api/users/alice/disable-check")) {
         return jsonResponse({
-          principals: [{ principal: "mcp:ai_op", sole: true }],
+          name: "alice",
+          blockers: [
+            { kind: "upline", target: "mcp:ai_op", what: "upper approver of mcp:ai_op", href: "#chain" },
+            { kind: "schedule", target: "nightly", what: "enabled book schedule nightly runs as them", href: "#schedules" },
+          ],
         });
       }
-      if (url.endsWith("/api/approvers/replace") && method === "POST") {
-        return jsonResponse({ changed: ["mcp:ai_op"] });
+      if (url.endsWith("/api/users/alice/transfer") && method === "POST") {
+        return jsonResponse({
+          done: [
+            { moved: "mcp:ai_op", to: "bob" },
+            { schedule: "nightly", owner: "bob", state: "pending" },
+          ],
+          blockers: [],
+        });
       }
       if (url.endsWith("/api/users/alice") && method === "PUT") {
         return new Response(null, { status: 204 });
@@ -646,28 +657,21 @@ describe("Governance & Settings (PR7)", () => {
     fireEvent.change(screen.getByLabelText("Status"), { target: { value: "disabled" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    // Reassignment warning dialog must appear before PUT /api/users/alice
-    await waitFor(() => {
-      expect(screen.getByText("Disable alice")).toBeInTheDocument();
-    });
-    expect(screen.getByText(/only available approver for 1 of them/i)).toBeInTheDocument();
-    expect(screen.getByText(/mcp:ai_op \(only approver\)/)).toBeInTheDocument();
+    // What depends on alice is listed before PUT /api/users/alice, and Disable waits for an empty list.
+    expect(await screen.findByText("upper approver of mcp:ai_op")).toBeInTheDocument();
+    expect(screen.getByTestId("deactivate-confirm")).toBeDisabled();
     expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/users/alice"))).toBe(false);
 
-    // Choose replacement bob and confirm disable
-    fireEvent.change(screen.getByLabelText("Replace alice with"), { target: { value: "bob" } });
-    fireEvent.click(screen.getByRole("button", { name: "Disable user" }));
+    fireEvent.change(screen.getByLabelText("New upper approver for the listed accounts"), { target: { value: "bob" } });
+    fireEvent.change(screen.getByLabelText("New owner for the listed schedules"), { target: { value: "bob" } });
+    fireEvent.click(screen.getByTestId("deactivate-move"));
+    expect(await screen.findByText(/schedule nightly → owner bob · waits for approval: above the new level/)).toBeInTheDocument();
+    const moved = calls.find((c) => c.method === "POST" && c.url.endsWith("/api/users/alice/transfer"));
+    expect(moved?.body).toMatchObject({ upper_approver: "bob", schedule_owner: "bob" });
 
+    await waitFor(() => expect(screen.getByTestId("deactivate-confirm")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("deactivate-confirm"));
     await waitFor(() => {
-      expect(
-        calls.some(
-          (c) =>
-            c.method === "POST" &&
-            c.url.endsWith("/api/approvers/replace") &&
-            (c.body as { from: string; to: string }).from === "alice" &&
-            (c.body as { from: string; to: string }).to === "bob",
-        ),
-      ).toBe(true);
       expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/users/alice"))).toBe(true);
     });
   });

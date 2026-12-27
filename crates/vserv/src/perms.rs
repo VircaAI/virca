@@ -699,6 +699,22 @@ pub fn set_enabled(s: &State, p: &crate::api_ops::Principal, name: &str, b: &Ena
     );
     if !b.enabled {
         pass_on_off_holders(s, name, &p.who());
+        // The one deactivation that is not cleaned up first: tell the admins what it affects.
+        if let Ok(v) = crate::deactivate::role_off_impact(s, p, name) {
+            let n = |k: &str| v[k].as_array().map_or(0, Vec::len);
+            crate::notify::security(
+                s,
+                "security.roles",
+                "",
+                format!(
+                    "Role {name} turned off by {}: {} holders, {} enabled schedules running as them, {} approver links",
+                    p.who(),
+                    n("holders"),
+                    n("schedules"),
+                    n("approvers")
+                ),
+            );
+        }
     }
     roles_view(s)
 }

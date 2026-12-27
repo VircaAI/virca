@@ -23,7 +23,7 @@ export interface McpTokenRecord {
   revoked: boolean;
   expires_ms: number;
   owner: string;
-  /** A personal token whose owner is disabled or expired: refused although not revoked. */
+  /** Information only: its creator is disabled or expired. The token keeps working. */
   owner_inactive?: boolean;
   /** When it was revoked (0 = active). */
   revoked_ms?: number;
