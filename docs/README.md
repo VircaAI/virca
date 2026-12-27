@@ -12,7 +12,7 @@ Start with the overview, then read what you need.
 | [Getting started](getting-started.md) | install VSERV and VGENT, then let an AI finish the setup |
 | [ActionBook](actionbook.md) | the language: why it exists, syntax, rollback, reports, inspection, AI, function files, flows, built-ins |
 | [Functions, ActionBooks and ActionFlows](functions-books-flows.md) | the operations code, versions, deploys, the library |
-| [Approvals and permissions](approvals.md) | roles, approval lines, familiarity, self-decision |
+| [Approvals and permissions](approvals.md) | roles and levels, the approver chain, self-decision |
 | [Events and incidents](incidents.md) | adapters, grouping, incident rules, the AI agent |
 | [Asks, Slack and notifications](ask-chat-notifications.md) | requests from outside, deciding in Slack, routing notifications |
 | [Working with AI agents](ai-agents.md) | MCP tokens, guided setup, runners, cost |

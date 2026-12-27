@@ -51,8 +51,8 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 
 ## Approval
 
-- **No-approval limit** (`approval.free.max`, default `minor`): runs at or below it go straight through for anyone with `run.execute`.
-- **Approval line**: who decides whose requests, in which order. It is built from each user's **upper approver** chain and can have several stages. Each stage needs one assignee (or their delegate) whose decision ceiling covers the severity.
+- **Level**: each role has one level, with optional levels per action group. A holder's own run at or below it (for the target hosts' groups, the strictest one) goes straight through; above it, it waits for approval. As an approver, a holder decides requests at or below it.
+- **Approver chain**: each user's and token's **upper approver**, followed upward. A request goes to the first one whose level covers it (or their delegate); one decision ends it. When the chain runs out, the default approvers decide.
 - **Self-decision**: deciding your own request needs the `self.decide` permission and is recorded as such.
 - Approvals are bound to the content hash. If the book, flow or schedule changes, the approval expires.
 
@@ -69,8 +69,8 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 | **Ask** | A request from a person or system ("check why disk is full on web-03") arriving from the Web UI, Slack `/virca ask` or a webhook. A VPILOT handles it with the requester's own permissions, through VSERV's MCP with a run token that VSERV issues for that Ask (or an external agent claims it over the API with a temporary token owned by the requester). |
 | **Event → Alert → Incident** | Monitoring sends **events**; an **adapter** turns them into **alerts**; alerts with the same group key inside a time window form an **incident**. |
 | **Incident rule** | Says what to do with an incident: notify, run an ActionFlow, start an AI agent, or just record it. |
-| **Schedule** | Runs a book, flow, or AI Ask (as an MCP token, within its role's run ceiling) on a cron expression. |
-| **What an AI run may do** | Its acting principal's role (requester, Run-as MCP token, or person), under the same rules as people, including the role's run ceiling (`run_max`) on the ActionBooks and ActionFlows it may start. No other tool filter. |
+| **Schedule** | Runs a book, flow, or AI Ask (as an MCP token, within its role's level) on a cron expression. |
+| **What an AI run may do** | Its acting principal's role (requester, Run-as MCP token, or person), under the same rules as people, including the role's level on the ActionBooks and ActionFlows it may start. No other tool filter. |
 | **Notification** | Everything VIRCA sends to people: failed runs, approval requests, incident results. Routed by rules to Slack, email, webhooks or an MCP feed. |
 | **Library** | Base for every group, add-ons for software (nginx, MySQL, PostgreSQL, Redis, Kafka, Docker, security scans and more), function files and ActionBooks under `library/`, Apache-2.0. |
 | **Audit log** | Every review, approval, deploy, run, token change and settings change; every AI tool call that changes something or inspects a host; every model API call. |

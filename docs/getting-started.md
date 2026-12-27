@@ -37,7 +37,7 @@ curl -s http://127.0.0.1:7801/api/health
 
 Open `http://127.0.0.1:7801` and create the first admin with the one-time setup code. VSERV prints it only on its console when it starts with no account yet, never in its program log: `grep 'Setup code' vserv/logs/vserv.out` (the last line is the current one; `bin/virca.sh start` creates this file readable only by you), or the journal when systemd runs VSERV (`sudo journalctl -u vserv`, or `journalctl --user -u vserv`). `setup` can also create the admin, without a code. For remote access, put VSERV behind an HTTPS reverse proxy and set `http.secure_cookie=true` in `vserv/conf/vserv.conf`.
 
-Nothing else is created at first start. Admin → Users then shows **Starter accounts**: the people `superman` (supervisor) and `operman` (operator), and the MCP tokens `ai_superman` (ai-supervisor, listed on the AI approver page with its switch off), `ai_operman` (ai-operator) and `ai_setman` (ai-setup). Untick any you do not want, give the people a password ("Use the same password for both" is there), and Create: the approval line becomes operman → superman → admin, the token values are shown once to copy, and an account that already exists is skipped (`POST /api/starter-accounts`, admin only, audited as `starter.accounts`). Users, Roles and permissions and Approvals setup (with Approval lines and Approver chain under it) are in the sidebar under Admin.
+Nothing else is created at first start. Admin → Users then shows **Starter accounts**: the people `superman` (supervisor) and `operman` (operator), and the MCP tokens `ai_superman` (ai-supervisor, listed on the AI approver page with its switch off), `ai_operman` (ai-operator) and `ai_setman` (ai-setup). Untick any you do not want, give the people a password ("Use the same password for both" is there), and Create: the approver chain becomes operman → superman → admin, the token values are shown once to copy, and an account that already exists is skipped (`POST /api/starter-accounts`, admin only, audited as `starter.accounts`). Users, Roles and permissions and Approvals setup (with Approval lines and Approver chain under it) are in the sidebar under Admin.
 
 ## 3. Start VIRCA Action Agent (VGENT) on each host
 
@@ -61,7 +61,7 @@ Each VGENT trusts the TLS certificate it sees on its first connection and pins i
 
 1. In the Web UI, open **Help → Getting started** and click **Create setup token**. This creates an `ai-setup` token for you.
 2. Add it to your AI tool with the command shown (for Claude Code, `claude mcp add …`).
-3. Type `/mcp__virca__setup`. The AI reads the checklist and walks you through hosts, groups, library functions, approvers, approval lines, notifications and daily tokens. You approve deploys and confirm proposals in the Web UI.
+3. Type `/mcp__virca__setup`. The AI reads the checklist and walks you through hosts, groups, library functions, approvers, role levels per group, notifications and daily tokens. You approve deploys and confirm proposals in the Web UI.
 
 ![Help → Getting started with the setup token button](images/help.png)
 

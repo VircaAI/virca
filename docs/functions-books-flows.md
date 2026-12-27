@@ -5,7 +5,7 @@ VIRCA's operations code comes in three layers. Each layer has its own review gat
 | Layer | Scope | Format | Gate |
 |---|---|---|---|
 | Function | one operation | YAML file per OS | deploy request → approved = deployed to a group |
-| ActionBook | one host | `.book` script | validated on save; each run checked against severity and approval line |
+| ActionBook | one host | `.book` script | validated on save; each run checked against severity and the requester's level |
 | ActionFlow | many hosts | `.flow` script with `book_*` calls | content-hash review before it can run; each run checked like a book |
 
 ## Functions
@@ -116,7 +116,7 @@ ACTION "Uptime on hosts" {
 - `book_run` waits for a book; `book_start` / `book_wait` / `book_status` / `book_cancel` run books in parallel.
 - Book names must be string literals, so a flow's dependencies are always fully known.
 - A flow needs a **review** bound to its content hash before it can run. Change one character and it needs a new review.
-- A flow's severity is the highest of the books it calls, and the run goes through the approval line once (flows always use the common rules of the approval lines).
+- A flow's severity is the highest of the books it calls. A flow run is judged once, against the requester's level for the action groups of the hosts in its `hosts` params; while it runs, `book_run`/`book_start` may only use those hosts.
 
 ## The library
 

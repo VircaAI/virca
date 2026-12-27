@@ -13,7 +13,7 @@ An **Ask** is a request to VIRCA from a person or a system, such as "find out wh
 ### How an Ask runs
 
 1. VIRCA Action Server (VSERV) stores the Ask and replies "received as #42" right away.
-2. A **VPILOT** (VSERV hands the request to the next enabled VPILOT with a run token, and the Ask stays on that VPILOT until it ends; or an external agent claims it over the API) picks it up under the requester's own role, approval line and upper approver. VPILOT enforces daily and per-Ask token/USD budgets and checkpoints conversation state in its own database across `wait_ask` pauses.
+2. A **VPILOT** (VSERV hands the request to the next enabled VPILOT with a run token, and the Ask stays on that VPILOT until it ends; or an external agent claims it over the API) picks it up under the requester's own role, level and approver chain. VPILOT enforces daily and per-Ask token/USD budgets and checkpoints conversation state in its own database across `wait_ask` pauses.
 3. The agent reads the Ask with `get_ask`, investigates, builds or runs what is needed, posts optional progress updates with `reply_ask`, pauses on approvals or deploys with `wait_ask`, and finishes with `complete_ask`.
 4. The answer goes back to the source: the Slack thread, the callback URL or the Web UI.
 
@@ -29,7 +29,7 @@ If a run needs approval, the Ask pauses and shows who decides ("waiting for kim 
 
 Operators often prefer to stay in Slack. The **Chat** feature (Slack first, the name stays neutral) lets them receive approval cards and decide in the channel.
 
-- **No Slack role.** A role says *what* someone may do; the channel is only *where*. Each person links their Slack account once (`/virca link <code>` from Account → Slack), and every button press is checked against their own role and approval line.
+- **No Slack role.** A role says *what* someone may do; the channel is only *where*. Each person links their Slack account once (`/virca link <code>` from Account → Slack), and every button press is checked against their own role and level.
 - **Mixed channels are fine.** Everybody sees the same buttons; the server decides at the moment of the press and explains a refusal only to that person.
 - **Channels only narrow.** Each channel rule can limit which roles may decide there, cap the severity (for example, decide up to `major` in `#ops`, `critical` only on the web) or make the channel notify-only.
 - Channel rules route `approvals`, `deploys`, `proposals` and `results`, filtered by group, host tag and minimum severity.
