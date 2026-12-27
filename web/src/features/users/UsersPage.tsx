@@ -147,6 +147,7 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   const users = usersQ.data ?? [];
   const roles = rolesQ.data?.roles ?? [];
+  const offRoles = new Set(roles.filter((r) => r.off).map((r) => r.name));
   const overview = approversQ.data;
 
   const byPrincipal = useMemo(() => {
@@ -374,7 +375,9 @@ function UserManagement({ me, route }: RoutePageProps) {
                         <td>
                           <div className="flex flex-wrap gap-1">
                             {splitRoles(u.role).map((r) => (
-                              <Badge key={r}>{r}</Badge>
+                              <Badge key={r} tone={offRoles.has(r) ? "danger" : undefined}>
+                                {offRoles.has(r) ? `${r} (off)` : r}
+                              </Badge>
                             ))}
                           </div>
                         </td>

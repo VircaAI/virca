@@ -64,7 +64,8 @@ pub(crate) fn principal_perms_in(db: &rusqlite::Connection, name: &str, now: i64
         Some(t) => crate::repo::live_token_in(db, t, now).ok()??.role,
         None => crate::store::user_in(db, name).ok()?.filter(|u| active(u, now))?.role,
     };
-    Some(crate::perms::perms_of_in(db, &role))
+    // A holder whose every role is turned off is inactive: passed over like a disabled account.
+    Some(crate::perms::perms_of_in(db, &role)).filter(|p| p.turned_off().is_none())
 }
 
 /// `principal_perms` with the decide and run limits that apply on `groups` (role defaults plus

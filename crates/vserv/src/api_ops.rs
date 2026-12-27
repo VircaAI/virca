@@ -89,6 +89,9 @@ impl Principal {
                     .find(|t| t.name == name && s.store.token_live(t, now))
                     .ok_or_else(|| format!("token {name} is revoked or expired, or its owner is no longer active"))?;
                 let perms = s.store.perms_of(&t.role);
+                if let Some(why) = perms.turned_off() {
+                    return Err(format!("token {name}: {why}"));
+                }
                 Ok(Principal::mcp_token(t.name, t.role, perms))
             }
             None => {
@@ -100,6 +103,9 @@ impl Principal {
                     .filter(|u| u.can_act(now))
                     .ok_or_else(|| format!("{who} is not an active user"))?;
                 let perms = s.store.perms_of(&u.role);
+                if let Some(why) = perms.turned_off() {
+                    return Err(format!("{who}: {why}"));
+                }
                 Ok(Principal::user(u.username, u.role, perms))
             }
         }

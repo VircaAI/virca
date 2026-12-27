@@ -10,7 +10,7 @@
 
 main:
   role_def:
-    description: "Roles: named permission sets and decision ceilings"
+    description: "Roles: named permission sets, their level and whether they are on"
     group: "Access"
     screens: ["#roles"]
     protected: "roles and permissions: use Settings > Roles"
@@ -18,9 +18,11 @@ main:
       name: {"kind": "text", "label": "Name"}
       description: {"kind": "multiline", "label": "Description"}
       permissions: {"kind": "json", "label": "Permissions"}
-      decide_max: {"kind": "text", "label": "Decide max", "description": "'' = no decisions"}
-      run_max: {"kind": "text", "label": "Run max", "description": "highest severity holders may start; '' = cannot run"}
+      decide_max: {"kind": "text", "label": "Decide max", "description": "unused: the level is run_max"}
+      run_max: {"kind": "text", "label": "Level", "description": "runs without approval and decides up to it; '' = none"}
       builtin: {"kind": "bool", "label": "Builtin"}
+      enabled: {"kind": "bool", "label": "Enabled", "description": "0 = turned off: grants nothing to its holders"}
+      disabled_until: {"kind": "timestamp_ms", "label": "Disabled until", "description": "while off: when it is on again; 0 = until turned on"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
   notify_event:

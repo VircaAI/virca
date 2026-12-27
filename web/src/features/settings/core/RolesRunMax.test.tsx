@@ -60,6 +60,42 @@ describe("role level", () => {
     });
   });
 
+  it("turns a role off until a time, shows Off with when it is back, and turns it on", async () => {
+    const until = Date.now() + 3_600_000;
+    const offRoles: RolesResponse = {
+      ...roles,
+      roles: roles.roles.map((r) => (r.name === "viewer" ? { ...r, enabled: false, disabled_until: until, off: true } : r)),
+    };
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+      init?.method === "PUT"
+        ? Response.json({})
+        : String(input).includes("/api/groups")
+          ? Response.json({ groups: [] })
+          : Response.json(offRoles),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><RolesPage me={me} /></ToastProvider></QueryClientProvider>);
+    expect(await screen.findByTestId("role-off-viewer")).toHaveTextContent(/Off · back on at/);
+    // ops: on -> off until a date.
+    fireEvent.click(screen.getAllByRole("button", { name: /Edit/ }).at(-1)!);
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    fireEvent.change(screen.getByLabelText("Off until"), { target: { value: "date" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetch.mock.calls.some((c) => String(c[0]) === "/api/roles/ops/enabled")).toBe(true));
+    const call = fetch.mock.calls.find((c) => String(c[0]) === "/api/roles/ops/enabled")!;
+    const body = JSON.parse(String((call[1] as RequestInit).body));
+    expect(body.enabled).toBe(false);
+    expect(body.until_ms).toBeGreaterThan(Date.now());
+    // viewer: off -> on.
+    fireEvent.click(screen.getAllByRole("button", { name: /Edit/ })[1]);
+    expect(screen.getByRole("switch", { name: "Enabled" })).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(fetch.mock.calls.some((c) => String(c[0]) === "/api/roles/viewer/enabled")).toBe(true));
+    const on = fetch.mock.calls.find((c) => String(c[0]) === "/api/roles/viewer/enabled")!;
+    expect(JSON.parse(String((on[1] as RequestInit).body))).toEqual({ enabled: true, until_ms: 0 });
+  });
+
   it("summarizes a Run-as token: its level, and that a person approves it once", () => {
     expect(capabilities("ai-operator", roles)).toMatchObject({
       text: "ai-operator · level minor · authoring ✗ · approvals ✗ · incident close ✓",

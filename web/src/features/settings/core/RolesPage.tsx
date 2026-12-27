@@ -9,6 +9,7 @@ import { api } from "../../../api/client";
 import type { MeResponse } from "../../../api/types";
 import { Badge, SeverityPill } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
+import { Switch } from "../../../components/ui/Switch";
 import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
 import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
 import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
@@ -22,6 +23,13 @@ import {
   type RolesResponse,
 } from "../../users/ApproverDialog";
 
+/** A ms timestamp as a datetime-local input value (local time). */
+function toLocalInput(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function RolesPage({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -34,6 +42,8 @@ export function RolesPage({ me }: { me: MeResponse }) {
   const [runMax, setRunMax] = useState("");
   const [groupLevels, setGroupLevels] = useState<GroupLevel[]>([]);
   const [perms, setPerms] = useState<string[]>([]);
+  const [enabled, setEnabled] = useState(true);
+  const [offUntil, setOffUntil] = useState("");
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
@@ -71,6 +81,8 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setRunMax("minor");
     setGroupLevels([]);
     setPerms(["view", "run.execute"]);
+    setEnabled(true);
+    setOffUntil("");
     setSaveErr(null);
     setDialogOpen(true);
   }
@@ -82,6 +94,8 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setRunMax(r.run_max || "");
     setGroupLevels([...(r.group_limits ?? [])]);
     setPerms([...r.permissions]);
+    setEnabled(!r.off);
+    setOffUntil(r.off && r.disabled_until ? toLocalInput(r.disabled_until) : "");
     setSaveErr(null);
     setDialogOpen(true);
   }
@@ -104,6 +118,12 @@ export function RolesPage({ me }: { me: MeResponse }) {
       const before = JSON.stringify(editingRole?.group_limits ?? []);
       if (JSON.stringify(filled) !== before) {
         await api.put(`/api/roles/${encodeURIComponent(roleName)}/group-limits`, { limits: filled });
+      }
+      const untilMs = offUntil ? new Date(offUntil).getTime() : 0;
+      const wasOff = !!editingRole?.off;
+      const untilChanged = !enabled && untilMs !== (editingRole?.disabled_until ?? 0);
+      if (editingRole && (enabled === wasOff || untilChanged)) {
+        await api.put(`/api/roles/${encodeURIComponent(roleName)}/enabled`, { enabled, until_ms: enabled ? 0 : untilMs });
       }
       toast.push(`Role ${roleName} ${editingRole ? "updated" : "created"}.`, "ok");
       setDialogOpen(false);
@@ -183,6 +203,13 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 <div className="flex items-center gap-2">
                   <CardTitle>{r.name}</CardTitle>
                   {r.builtin ? <Badge>built-in</Badge> : <Badge tone="accent">custom</Badge>}
+                  {r.off && (
+                    <span data-testid={`role-off-${r.name}`}>
+                      <Badge tone="danger">
+                        Off{r.disabled_until ? ` · back on at ${new Date(r.disabled_until).toLocaleString()}` : ""}
+                      </Badge>
+                    </span>
+                  )}
                 </div>
                 {r.description && (
                   <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">{r.description}</p>
@@ -256,6 +283,42 @@ export function RolesPage({ me }: { me: MeResponse }) {
         }
       >
         <div className="space-y-3">
+          {editingRole && (
+            <div className="space-y-1.5" data-testid="role-enabled">
+              <div className="flex items-center gap-2">
+                <Switch checked={enabled} onChange={setEnabled} label="Enabled" />
+                <span className="text-sm">{enabled ? "Enabled" : "Off"}</span>
+              </div>
+              {!enabled && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label htmlFor="role-off-until-kind">Off until</Label>
+                  <Select
+                    id="role-off-until-kind"
+                    value={offUntil ? "date" : "manual"}
+                    onChange={(e) => setOffUntil(e.target.value === "date" ? toLocalInput(Date.now() + 86_400_000) : "")}
+                  >
+                    <option value="manual">Until I turn it back on</option>
+                    <option value="date">A date and time</option>
+                  </Select>
+                  {offUntil && (
+                    <Input
+                      id="role-off-until"
+                      aria-label="Back on at"
+                      type="datetime-local"
+                      value={offUntil}
+                      onChange={(e) => setOffUntil(e.target.value)}
+                      className="w-auto"
+                    />
+                  )}
+                </div>
+              )}
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                While off, the role grants nothing to the people and AI tokens holding it. A holder left with no role
+                that is on cannot sign in or use tokens; pending approvals they would decide pass on up the chain;
+                schedules and incident actions running as it are refused.
+              </p>
+            </div>
+          )}
           {!editingRole && (
             <div>
               <Label htmlFor="role-name">Name</Label>

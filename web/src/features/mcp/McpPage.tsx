@@ -99,6 +99,7 @@ export function McpPage({ me }: RoutePageProps) {
 
   const tokens = tokensQ.data?.tokens ?? [];
   const roles = rolesQ.data?.roles ?? [];
+  const offRoles = new Set(roles.filter((r) => r.off).map((r) => r.name));
 
   const byPrincipal = useMemo(() => {
     const map = new Map<string, ApproverPrincipal>();
@@ -432,7 +433,9 @@ export function McpPage({ me }: RoutePageProps) {
                         <td>
                           <div className="flex flex-wrap gap-1">
                             {tokenRoles.map((r) => (
-                              <Badge key={r}>{r}</Badge>
+                              <Badge key={r} tone={offRoles.has(r) ? "danger" : undefined}>
+                                {offRoles.has(r) ? `${r} (off)` : r}
+                              </Badge>
                             ))}
                           </div>
                         </td>

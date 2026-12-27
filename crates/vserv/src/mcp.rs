@@ -942,8 +942,11 @@ pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, Strin
     if !s.store.token_live(&t, now) {
         return Err(format!("token {} belongs to {}, who is disabled or past their end date", t.name, t.owner));
     }
-    let _ = s.store.touch_mcp_token(t.id, now);
     let perms = s.store.perms_of(&t.role);
+    if let Some(why) = perms.turned_off() {
+        return Err(format!("token {}: {why}", t.name));
+    }
+    let _ = s.store.touch_mcp_token(t.id, now);
     Ok(Principal::mcp_token(t.name, t.role, perms))
 }
 

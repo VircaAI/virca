@@ -331,8 +331,11 @@ impl FromRequestParts<Arc<State>> for Auth {
                 return Err(err(StatusCode::FORBIDDEN, "missing or wrong CSRF token"));
             }
         }
-        s.store.touch_session(&th, now)?;
         let perms = s.store.perms_of(&user.role);
+        if let Some(why) = perms.turned_off() {
+            return Err(err(StatusCode::FORBIDDEN, format!("{}: {why}", user.username)));
+        }
+        s.store.touch_session(&th, now)?;
         Ok(Auth { user, token_hash: th, csrf: sess.csrf, perms })
     }
 }
@@ -499,11 +502,14 @@ async fn login(
     let user = verify_user_credentials(s.clone(), &b.username, &b.password, &ip)
         .await
         .map_err(|(code, msg)| err(code, msg))?;
+    let perms = s.store.perms_of(&user.role);
+    if let Some(why) = perms.turned_off() {
+        return Err(err(StatusCode::FORBIDDEN, format!("{}: {why}; an admin turns it back on", user.username)));
+    }
     let now = now_ms();
     let token = auth::token(32);
     let csrf = auth::token(16);
     s.store.create_session(&auth::token_hash(&token), &user.username, &csrf, now)?;
-    let perms = s.store.perms_of(&user.role);
     let mut res = Json(MeResponse::new(&s, &user, perms, csrf)).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(&s, &token, s.auth.session_max_ms / 1000));
     Ok(res)

@@ -227,7 +227,18 @@ pub fn has_role(roles: &str) -> bool {
 /// as not live: its steps pass on).
 fn usable_token(s: &State, token: &str) -> Option<crate::repo::McpToken> {
     let now = now_ms();
-    s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == token && s.store.token_live(t, now) && has_role(&t.role))
+    // A turned-off ai-supervisor role grants nothing: the token is then not live.
+    s.store.mcp_tokens().ok()?.into_iter().find(|t| {
+        t.name == token
+            && s.store.token_live(t, now)
+            && has_role(&t.role)
+            && s.store.perms_of(&t.role).roles.iter().any(|r| r == ROLE)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn usable_for_test(s: &State, token: &str) -> bool {
+    usable_token(s, token).is_some()
 }
 
 fn token_perms(s: &State, token: &str) -> Option<crate::perms::Perms> {
