@@ -686,13 +686,10 @@ pub struct ApprovalCardSpec {
     pub hosts_label: String,
     pub requester: String,
     pub purpose: String,
-    pub familiarity_label: String,
-    pub familiarity_why: String,
     pub assign_reason: String,
     pub params_preview: Vec<String>,
     pub risky_functions: Vec<String>,
     pub stage: usize,
-    pub can_trust: bool,
     pub state: CardState,
     pub web_url: Option<String>,
 }
@@ -727,18 +724,6 @@ pub fn render_approval_card(spec: &ApprovalCardSpec) -> Value {
         "type": "section",
         "text": {"type": "mrkdwn", "text": clip(&lines.join("\n"), MAX_SECTION_CHARS)}
     })];
-    if !spec.familiarity_label.is_empty() {
-        blocks.push(json!({
-            "type": "context",
-            "elements": [{
-                "type": "mrkdwn",
-                "text": clip(
-                    &format!("Familiarity: *{}* — {}", md(&spec.familiarity_label.replace('_', " ")), md(&spec.familiarity_why)),
-                    MAX_SECTION_CHARS,
-                )
-            }]
-        }));
-    }
     let state_line = if spec.assign_reason.is_empty() {
         spec.state.badge_mrkdwn()
     } else {
@@ -754,9 +739,6 @@ pub fn render_approval_card(spec: &ApprovalCardSpec) -> Value {
         let v = format!("approval:{}:{}", spec.id, spec.stage);
         els.push(btn("Approve", "approve", &v, Some("primary")));
         els.push(btn("Reject", "reject", &v, Some("danger")));
-    }
-    if spec.can_trust && (spec.state.is_open() || matches!(spec.state, CardState::Approved { .. })) {
-        els.push(btn(crate::lines::MARK_FAMILIAR, "trust", &format!("trust:{}", spec.id), None));
     }
     if let Some(act_block) = maybe_actions(els, spec.web_url.as_deref(), &format!("approvals/{}", spec.id)) {
         blocks.push(act_block);
@@ -1373,13 +1355,10 @@ mod tests {
                 hosts_label: " on prod-web-01".into(),
                 requester: "alice".into(),
                 purpose: "restart after config reload".into(),
-                familiarity_label: "new_target".into(),
-                familiarity_why: "first run".into(),
                 assign_reason: "default line".into(),
                 params_preview: masked.clone(),
                 risky_functions: vec!["nginx.reload (warning)".into()],
                 stage: 0,
-                can_trust: false,
                 state: st,
                 web_url: None,
             });

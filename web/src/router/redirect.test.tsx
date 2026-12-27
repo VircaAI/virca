@@ -26,16 +26,19 @@ describe("route redirects", () => {
 
   it("old Roles, Approval lines and Approver chain links open their new places", async () => {
     // Rendered as their page at once, so the app shell's unknown-route guard leaves them alone.
-    expect(parseHash("#settings/lines").view).toBe("lines");
+    expect(parseHash("#settings/lines").view).toBe("roles");
+    expect(parseHash("#lines").view).toBe("roles");
     expect(parseHash("#settings/chain").view).toBe("chain");
     expect(parseHash("#approvals-setup?tab=chain").view).toBe("chain");
-    expect(parseHash("#approvals-setup").view).toBe("lines");
+    expect(parseHash("#approvals-setup").view).toBe("roles");
+    // Approval lines are gone: their old links open role levels; Approver chain stays its own page.
     for (const [old, to] of [
       ["#settings/roles", "#roles"],
       ["#settings/chain", "#chain"],
-      ["#settings/lines", "#lines"],
+      ["#settings/lines", "#roles"],
+      ["#lines", "#roles"],
       ["#approvals-setup?tab=chain", "#chain"],
-      ["#approvals-setup", "#lines"],
+      ["#approvals-setup", "#roles"],
     ]) {
       window.history.replaceState(null, "", old);
       const { unmount } = renderHook(() => useHashRoute());

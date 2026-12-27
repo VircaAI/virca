@@ -305,10 +305,9 @@ ACTION "Hello" { STEP "greet" { ok(); } }`;
             status: "pending_approval",
             approval_id: "apr-42",
             severity: "major",
-            approval_free_max: "minor",
+            run_limit: "minor",
             assignees: ["lead"],
-            assign_reason: "default line",
-            stages: [{ step: "next", assignees: ["lead"], why: "", approver: "", decided_ms: 0 }],
+            assign_reason: "chain",
             message: "major severity is above minor",
             person: "",
           };

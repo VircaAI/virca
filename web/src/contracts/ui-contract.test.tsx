@@ -19,10 +19,10 @@ describe("ui-contract completeness lock (PR9)", () => {
       ["overview", "hosts", "approvals", "ai-approver", "requests"],
       ["ask", "incidents", "incident-pipeline", "pages"],
       ["runs", "schedules", "action-logs", "groups", "functions", "books", "flows"],
-      ["mcp", "users", "roles", "lines", "chain", "settings", "audit", "server-log", "vgent-log", "ai-approver-decisions", "database"],
+      ["mcp", "users", "roles", "chain", "settings", "audit", "server-log", "vgent-log", "ai-approver-decisions", "database"],
     ]);
     const allViews = [...UI_CONTRACT.pillars.flatMap((p) => p.items.map((i) => i.view)), ...UI_CONTRACT.utilityViews];
-    expect(allViews).toHaveLength(30);
+    expect(allViews).toHaveLength(29);
     for (const view of allViews) {
       expect(Object.hasOwn(ROUTE_COMPONENTS, view), `Missing ROUTE_COMPONENTS entry for view "${view}"`).toBe(true);
       expect(VIEW_TITLES[view], `Missing VIEW_TITLES entry for view "${view}"`).toBeTruthy();
@@ -82,12 +82,12 @@ describe("ui-contract completeness lock (PR9)", () => {
   it("keeps Connections scoped to permitted children and exposes line proposals in Decisions", () => {
     const connections = getVisibleSettingsPages(["settings.manage"]).find((g) => g.group === "Connections");
     expect(connections?.items.map((i) => i.key)).toEqual(["chat"]);
-    expect(getVisibleSettingsPages(["lines.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual(["proposals"]);
-    expect(getVisiblePillars(["lines.manage"]).flatMap((p) => p.items.map((i) => i.view))).toEqual(
-      expect.arrayContaining(["approvals", "lines", "settings"]),
+    expect(getVisibleSettingsPages(["roles.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual(["proposals"]);
+    expect(getVisiblePillars(["roles.manage"]).flatMap((p) => p.items.map((i) => i.view))).toEqual(
+      expect.arrayContaining(["roles", "settings"]),
     );
-    expect(isRouteAllowed("decisions", ["lines.manage"])).toBe(true);
-    expect(isRouteAllowed("requests", ["lines.manage"])).toBe(false);
+    expect(isRouteAllowed("decisions", ["approvers.manage"])).toBe(true);
+    expect(isRouteAllowed("requests", ["approvers.manage"])).toBe(false);
     expect(isRouteAllowed("decisions", ["deploy.request"])).toBe(true);
     expect(isRouteAllowed("approvals", ["deploy.request"])).toBe(false);
     // ai-supervisor (view + run.approve) decides run approvals only: no Requests screen.

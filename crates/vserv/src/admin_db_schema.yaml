@@ -624,7 +624,7 @@ main:
   principal_approver:
     description: "Who approves for whom"
     group: "Approvals"
-    screens: ["#chain", "#lines", "#approvals"]
+    screens: ["#chain", "#approvals"]
     columns:
       principal: {"kind": "text", "label": "Principal", "description": "username, or mcp:<token name>"}
       approver: {"kind": "text", "label": "Approver", "description": "username"}
@@ -633,27 +633,23 @@ main:
   approver_delegate:
     description: "Approver delegations for a period"
     group: "Approvals"
-    screens: ["#chain", "#lines", "#approvals"]
+    screens: ["#chain", "#approvals"]
     columns:
       approver: {"kind": "text", "label": "Approver"}
       delegate: {"kind": "text", "label": "Delegate"}
       start_ms: {"kind": "timestamp_ms", "label": "Start ms"}
       end_ms: {"kind": "timestamp_ms", "label": "End ms"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
-  trust_mark:
-    description: "Known/familiar marks for approval lines"
+  role_group_limit:
+    description: "A role's level for one action group (overrides the role's default level)"
     group: "Approvals"
-    screens: ["#approvals"]
+    screens: ["#roles", "#groups"]
     columns:
-      id: {"kind": "id", "label": "Id"}
-      kind: {"kind": "enum", "label": "Kind", "description": "host | book | flow", "values": ["host", "book", "flow"]}
-      name: {"kind": "text", "label": "Name", "description": "host vid, or ActionBook / ActionFlow name"}
-      version: {"kind": "integer", "label": "Version", "description": "0 for a host"}
-      grp: {"kind": "text", "label": "Grp", "description": "action group ('' for a host or an ActionFlow)"}
-      level: {"kind": "enum", "label": "Level", "description": "known | familiar", "values": ["known", "familiar"]}
-      note: {"kind": "multiline", "label": "Note"}
-      created_by: {"kind": "text", "label": "Created by"}
-      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      role: {"kind": "text", "label": "Role"}
+      action_group: {"kind": "text", "label": "Action group"}
+      level: {"kind": "enum", "label": "Level", "description": "'' (cannot run or decide there) or a severity", "values": ["", "normal", "minor", "warning", "major", "critical"]}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
   page_run:
     description: "ActionPage report runs"
     group: "Runs"
@@ -1004,7 +1000,7 @@ incidents:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
   incident_action_approval:
-    description: "Approvals of incident rule actions (ai, flow) whose Run-as role run ceiling is above the no-approval level"
+    description: "Approvals of incident rule actions (ai, flow) whose Run-as role has a level"
     group: "Incidents"
     screens: ["#settings/incidentrules", "#approvals"]
     protected: "approvals: decide them on the Approvals screen or on the Incident rules page"
@@ -1015,7 +1011,7 @@ incidents:
       kind: {"kind": "enum", "label": "Kind", "values": ["ai", "flow"]}
       subject: {"kind": "multiline", "label": "Guide or flow"}
       run_as: {"kind": "text", "label": "Run as"}
-      run_max: {"kind": "enum", "label": "Approved run ceiling", "values": ["normal", "minor", "warning", "major", "critical"]}
+      run_max: {"kind": "enum", "label": "Approved level", "values": ["normal", "minor", "warning", "major", "critical"]}
       status: {"kind": "enum", "label": "Status", "values": ["pending", "approved", "rejected"]}
       requested_by: {"kind": "text", "label": "Requested by"}
       requested_ms: {"kind": "timestamp_ms", "label": "Requested"}

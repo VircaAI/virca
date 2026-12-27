@@ -35,14 +35,14 @@ export function capabilities(
   const has = (...ps: string[]) => ps.some((p) => perms.has(p));
   const mark = (ok: boolean) => (ok ? "✓" : "✗");
   const canRun = has("run.execute") && runMax !== "";
-  const free = roles.approval_free_max ?? "normal";
   return {
-    text: `${role} · ${canRun ? `runs up to ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
+    text: `${role} · ${canRun ? `level ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
       has("run.approve", "deploy.decide", "flow.review"),
     )} · incident close ${mark(has("incident.resolve"))}`,
     canRun,
     runMax,
-    needsApproval: canRun && LEVELS.indexOf(runMax) > LEVELS.indexOf(free),
+    // A person approves an unattended Run-as once, up to its level (runs above it are refused).
+    needsApproval: canRun,
   };
 }
 
@@ -120,8 +120,8 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens, what 
           Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's run ceiling) without asking each time;
           anything above is refused.{" "}
           {caps.needsApproval
-            ? `This is above the approval-free level, so the ${what} needs approval once.`
-            : `No approval needed: within the approval-free level.`}
+            ? `A person approves the ${what} once, up to this role's level (${caps.runMax}); runs above it are refused.`
+            : `This role runs nothing without approval, so the ${what} cannot start runs.`}
         </p>
       )}
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">

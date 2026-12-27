@@ -170,7 +170,7 @@ describe("screenLabel", () => {
     const { screenLabel } = await import("./DatabasePage");
     expect(screenLabel("#books")).toBe("Host Books");
     expect(screenLabel("#settings/limits")).toBe("Settings › Action log limits");
-    expect(screenLabel("#lines")).toBe("Approval lines");
+    expect(screenLabel("#chain")).toBe("Approver chain");
     expect(screenLabel("#roles")).toBe("Roles and permissions");
     expect(screenLabel("#settings/alert")).toBe("Settings › Webhook - Event");
   });

@@ -68,14 +68,15 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
         .iter()
         .map(|t| format!("mcp:{}", t.name))
         .chain(live_users.iter().filter(|u| !has_role(&u.role, "admin")).map(|u| u.username.clone()))
-        .filter(|p| crate::lines::upper(s, p).is_none())
+        .filter(|p| crate::routing::upper(s, p).is_none())
         .collect();
     let files = s.store.function_files()?;
     let deployed = s.store.deployments(None, None)?.len();
     let books = s.store.books("book")?;
     let flows = s.store.books("flow")?;
     let completed = s.store.executions(None, 500)?.iter().filter(|e| e.status == "completed").count();
-    let lines_saved = s.store.setting(crate::lines::LINES_KEY)?.is_some();
+    let group_limits: i64 =
+        s.store.db.lock().unwrap().query_row("SELECT COUNT(*) FROM role_group_limit", [], |r| r.get(0)).unwrap_or(0);
     let notify_rules = crate::notify::rules(s).len();
     let mail = crate::notify::mail_ready(s);
     let slack = crate::chat::configured(s);
@@ -100,7 +101,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
     let daily_no_upper: Vec<String> = op_tok
         .iter()
         .chain(sup_tok.iter())
-        .filter(|t| crate::lines::upper(s, &format!("mcp:{}", t.name)).is_none())
+        .filter(|t| crate::routing::upper(s, &format!("mcp:{}", t.name)).is_none())
         .map(|t| t.name.clone())
         .collect();
 
@@ -186,7 +187,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
             next: if books.is_empty() {
                 "Save the library ActionBooks (install_library again once its files are deployed), or write a read-only check (get_reference(actionbook)); then execute one on one host as a test.".into()
             } else if completed == 0 {
-                "Run an ActionBook on one host (execute with a purpose); a run above the approval-free level waits for its approval line.".into()
+                "Run an ActionBook on one host (execute with a purpose); a run above your level for its action group waits for one approver.".into()
             } else {
                 "Done.".into()
             },
@@ -195,40 +196,24 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
             perms: &["book.write", "run.execute"],
         },
         Step {
-            key: "lines",
-            title: "Check approval lines",
-            required: true,
-            state: state(lines_saved, false),
-            facts: {
-                let l = crate::lines::lines(s);
-                let policies: Vec<String> = l
-                    .group_policies
-                    .iter()
-                    .map(|p| format!("{} [{}]", if p.name.is_empty() { "unnamed" } else { &p.name }, p.groups.join(", ")))
-                    .collect();
-                format!(
-                    "{}; group policies: {}; {} common rules",
-                    if lines_saved { "saved" } else { "defaults, not yet confirmed" },
-                    if policies.is_empty() { "none".to_string() } else { policies.join("; ") },
-                    l.rules.len()
-                )
-            },
-            next: if lines_saved {
-                "Done. Revisit when groups change: a new development or production group may belong in a group policy.".into()
+            key: "limits",
+            title: "Check role levels per action group",
+            required: false,
+            state: state(group_limits > 0, false),
+            facts: format!("{group_limits} per-group role levels"),
+            next: if group_limits > 0 {
+                "Done. Revisit when groups change: a new development or production group may need its own limits.".into()
             } else {
-                "Approval lines have two parts. 1) Group policies: list the action groups (list_action_groups) and ask which \
-                 ones need their own rules, typically development or test groups whose own people may run things without \
-                 waiting (a rule 'up to major: start right away'; critical always needs approval) and sensitive groups such as \
-                 production databases that need a particular approver (e.g. first with dba). Each group belongs to one \
-                 policy; ActionFlows always use the common rules. 2) Common rules for everything else: explain the defaults \
-                 (get_reference(roles)) and ask whether they fit. Try a few cases with preview_approval_line (a dev host, a \
-                 prod host, a critical book), then save with set_approval_lines (save even when nothing changed, to confirm). \
-                 Without lines.manage, propose_change kind approval_lines."
+                "Each role has one level (get_role_limits): its own runs at or below it start without approval, above it \
+                 they wait for an approver, and as an approver it decides requests at or below it. List the action groups \
+                 (list_action_groups) and ask which differ: development groups where operators may run up to warning without \
+                 waiting, or production where only normal runs start at once and supervisors decide less. Raising what runs \
+                 without approval is a person's decision: propose it with propose_change kind role_limits."
                     .into()
             },
-            tools: &["get_reference", "get_approval_lines", "preview_approval_line", "set_approval_lines", "propose_change"],
-            person: "Check what was saved in Admin -> Approvals setup -> Approval lines; revert from its history if needed.",
-            perms: &["lines.manage"],
+            tools: &["get_reference", "get_role_limits", "propose_change"],
+            person: "Check or edit the levels in Admin -> Roles and permissions (per role: the default and action group levels).",
+            perms: &["roles.manage"],
         },
         Step {
             key: "notify",
@@ -287,7 +272,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 groups.len()
             ),
             next: format!("Ask which servers join and what they do (OS, role: web, AP, DB, cache, queue, container). 1) Install VGENT on each: unpack the vgent package for its OS and run bin/virca.sh start --vserv <this server's ip>:{port} (Windows: bin\\virca.ps1 start -Vserv ...) (port {port} must be reachable); 2) the person accepts it in Hosts if auto register is off; 3) look at it with match_library(host) (inspect_host for details) and confirm its software and what it does for the business; 4) put it in a group: an existing one for the same work, or a new OS + business group (create_action_group, which asks to deploy base), then set_host_config; add the software it runs with install_library(addon, group), so the files are asked to be deployed (a supervisor decides); 5) once deployed, run the library ActionBooks on it and explain the findings (analysis), and propose new functions or ActionBooks for what the library does not cover; 6) if the new role needs other decision rules, preview and adjust approval lines.", port = s.settings.vgent_port),
-            tools: &["list_hosts", "match_library", "inspect_host", "install_library", "list_action_groups", "update_action_group", "set_host_config", "create_action_group", "list_actionbooks", "execute", "get_execution_report", "create_actionbook", "preview_approval_line"],
+            tools: &["list_hosts", "match_library", "inspect_host", "install_library", "list_action_groups", "update_action_group", "set_host_config", "create_action_group", "list_actionbooks", "execute", "get_execution_report", "create_actionbook"],
             person: "Install VGENT on the new server (bin/virca.sh start --vserv <ip>:<server.port>); accept it in Hosts when asked; decide the deploy requests.",
             perms: &["group.manage"],
         },
@@ -303,8 +288,8 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 tokens.len(),
                 if no_upper.is_empty() { "none".to_string() } else { no_upper.join(", ") }
             ),
-            next: "Start with list_people and summarise who can do what: roles, approval chains, gaps (no approver), temporary accounts, tokens unused for long or past their owner. Then do what the person asks, one change at a time, as proposals they confirm in Settings -> Proposals: invite people (invite_user; the confirming admin becomes their upper approver), change roles, end dates or disable leavers (change_user), set who decides for whom (upper_approver; people to their lead, leads to an admin, AI tokens to their owner or an AI supervisor), the default approvers (default_approvers). Passwords and revoking tokens are done by a person in the Web UI (Users, Tokens). After changes, check the approval lines with preview_approval_line.".into(),
-            tools: &["list_people", "propose_change", "list_proposals", "preview_approval_line", "get_approval_lines"],
+            next: "Start with list_people and summarise who can do what: roles, approval chains, gaps (no approver), temporary accounts, tokens unused for long or past their owner. Then do what the person asks, one change at a time, as proposals they confirm in Settings -> Proposals: invite people (invite_user; the confirming admin becomes their upper approver), change roles, end dates or disable leavers (change_user), set who decides for whom (upper_approver; people to their lead, leads to an admin, AI tokens to their owner or an AI supervisor), the default approvers (default_approvers). Passwords and revoking tokens are done by a person in the Web UI (Users, Tokens).".into(),
+            tools: &["list_people", "propose_change", "list_proposals", "get_role_limits"],
             person: "Confirm proposals in Settings -> Proposals and set first passwords; revoke tokens or reset passwords in Users / Tokens.",
             perms: &["settings.propose"],
         },
@@ -499,7 +484,7 @@ pub const LEAD: &str = "Lead the user through setup one step at a time: say in t
 what comes next, ask before you change anything, do the step with the listed tools, then call get_setup_status \
 again. When a step is the person's (accepting hosts, applying proposals, approving, creating tokens, passwords), \
 say exactly where in the Web UI to do it and wait. Never try to work around a permission. The required steps \
-build the base: hosts, groups, deciders, functions, books, approval lines, notifications, daily tokens. Do not start \
+build the base: hosts, groups, deciders, functions, books, role levels, notifications, daily tokens. Do not start \
 optional steps on your own: when the required ones are done, list each item of `later` with its command (for example \
 /mcp__virca__setup_slack) and say the person can run it any time later with the setup token to set that up.";
 
@@ -597,9 +582,9 @@ mod tests {
         assert_ne!(slack_step.state, "done");
         assert!(slack_step.next.contains("no channel gets anything"));
 
-        // Reference setup guide mentions set_approval_lines and install_library.
+        // Reference setup guide mentions role levels and install_library.
         let guide = crate::reference::get("setup").to_string();
-        assert!(guide.contains("set_approval_lines"));
+        assert!(guide.contains("get_role_limits"), "{guide}");
         assert!(guide.contains("install_library"));
     }
 

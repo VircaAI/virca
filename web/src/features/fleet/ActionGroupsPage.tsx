@@ -558,7 +558,11 @@ export function ActionGroupsPage({ me }: RoutePageProps) {
           if (!open) setDeleteTarget(null);
         }}
         title={`Delete group ${deleteTarget?.name ?? ""}?`}
-        description="Only empty groups without hosts or deployed functions can be deleted."
+        description={`Only empty groups without hosts or deployed functions can be deleted.${
+          (deleteTarget?.role_limits ?? []).length > 0
+            ? ` The role levels set for it (${(deleteTarget?.role_limits ?? []).map((l) => l.role).join(", ")}) are deleted with it.`
+            : ""
+        }`}
         confirmLabel="Delete"
         confirmVariant="danger"
         busy={deleteBusy}
@@ -721,6 +725,15 @@ function BucketRows({
                   <summary className="cursor-pointer text-[11px] text-[var(--text-muted)]">more</summary>
                   <p className="mt-1 mb-0 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">{rest}</p>
                 </details>
+              )}
+              {(g.role_limits ?? []).length > 0 && (
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]" data-testid={`group-levels-${g.name}`}>
+                  Role levels here:{" "}
+                  {(g.role_limits ?? []).map((l) => `${l.role} ${l.level || "none"}`).join(", ")} ·{" "}
+                  <a className="text-[var(--accent)] hover:underline" href="#roles">
+                    Roles
+                  </a>
+                </div>
               )}
             </td>
             <td>

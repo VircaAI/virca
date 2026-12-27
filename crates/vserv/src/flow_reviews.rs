@@ -2,7 +2,7 @@
 
 //! Flow review steps: an ActionFlow version cannot run until someone with `flow.review` reviews it
 //! (`flow_not_reviewed`). When a valid version that is not reviewed yet is saved, a pending review
-//! step is opened with assignees from the approval line for the review decision (the author's upline
+//! step is opened with assignees from the approver chain for the review decision (the author's upline
 //! that holds `flow.review` over the flow's severity, else the default approvers). The AI approver
 //! does not take review steps (it decides run approvals only): a step assigned to a token waits for
 //! someone to use that token over MCP, or for the step timeout to pass it on. A review by anyone
@@ -125,7 +125,7 @@ pub fn open(s: &State, name: &str) -> Option<String> {
         return None;
     }
     let sev = crate::flow::live_severity(s, &f).severity();
-    let (assignees, why) = assign_for(s, &f.created_by, sev, Decision::Review);
+    let (assignees, why) = assign_for(s, &f.created_by, sev, Decision::Review, &[]);
     let id = format!("fr-{}", uuid::Uuid::new_v4());
     s.store
         .db
@@ -161,7 +161,7 @@ pub fn pass_on(s: &State, id: &str, from: &str, reason: &str, actor: &str) -> Ve
         return vec![];
     }
     let sev = Severity::parse(&r.severity).unwrap_or_default();
-    let (mut to, why) = assign_for(s, from, sev, Decision::Review);
+    let (mut to, why) = assign_for(s, from, sev, Decision::Review, &[]);
     to.retain(|x| x != from && *x != r.author);
     let rest: Vec<String> = r.assignees.iter().filter(|x| *x != from).cloned().collect();
     for x in rest {
@@ -229,6 +229,7 @@ pub fn may_decide(s: &State, p: &Principal, r: &ReviewRequest) -> bool {
             Severity::parse(&r.severity).unwrap_or_default(),
             &r.assignees,
             Decision::Review,
+            &[],
         )
 }
 

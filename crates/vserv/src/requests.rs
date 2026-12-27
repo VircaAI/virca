@@ -1074,7 +1074,8 @@ pub fn request_deploy(s: &State, p: &Principal, b: &NewDeployRequest) -> ApiResu
     }
     let who = p.who();
     let sev = Severity::parse(&f.severity).unwrap_or_default();
-    let (assignees, why) = crate::approvers::assign_for(s, &who, sev, Decision::Deploy);
+    let (assignees, why) =
+        crate::approvers::assign_for(s, &who, sev, Decision::Deploy, std::slice::from_ref(&b.action_group));
     let mut d = DeployRequest {
         id: uuid::Uuid::new_v4().to_string(),
         name: b.name.clone(),
@@ -1162,7 +1163,15 @@ fn may_decide_in(db: &rusqlite::Connection, p: &Principal, d: &DeployRequest, no
     let author = f.map(|f| f.created_by).unwrap_or_default();
     let own = d.requester == me || p.is_author(&author);
     (!own || (p.has("self.decide") && held.has("self.decide")))
-        && crate::approvers::may_decide_on_in(db, &me, sev, &d.assignees, Decision::Deploy, now)
+        && crate::approvers::may_decide_on_in(
+            db,
+            &me,
+            sev,
+            &d.assignees,
+            Decision::Deploy,
+            std::slice::from_ref(&d.action_group),
+            now,
+        )
 }
 
 /// The severity deciding `d` takes: its own, or that of its function file version `f` now when
@@ -2060,7 +2069,7 @@ mod tests {
             description: String::new(),
             permissions,
             decide_max: "normal".into(),
-            run_max: String::new(),
+            run_max: "normal".into(),
             builtin: false,
         };
         s.store.put_role(&r, "boss", 0).unwrap();

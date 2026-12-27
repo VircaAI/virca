@@ -14,8 +14,6 @@ import { useToast } from "../../../components/ui/Toast";
 import { when } from "../../../lib/format";
 
 interface GeneralSettingsResponse {
-  approval_free_max: string;
-  approval_free_ceiling: string;
   levels: string[];
   language: string;
   languages: Array<{ code: string; name: string }>;
@@ -54,7 +52,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
   const toast = useToast();
 
   const [language, setLanguage] = useState("en");
-  const [freeMax, setFreeMax] = useState("minor");
   const [autoRemoveHours, setAutoRemoveHours] = useState(0);
   const [runKeepDays, setRunKeepDays] = useState("90");
   const [auditKeepDays, setAuditKeepDays] = useState("365");
@@ -64,8 +61,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
 
   const [langBusy, setLangBusy] = useState(false);
   const [langErr, setLangErr] = useState<string | null>(null);
-  const [freeBusy, setFreeBusy] = useState(false);
-  const [freeErr, setFreeErr] = useState<string | null>(null);
   const [harBusy, setHarBusy] = useState(false);
   const [harErr, setHarErr] = useState<string | null>(null);
 
@@ -88,7 +83,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
   useEffect(() => {
     if (settingsQ.data) {
       setLanguage(settingsQ.data.language);
-      setFreeMax(settingsQ.data.approval_free_max);
       setAutoRemoveHours(settingsQ.data.host_auto_remove_hours);
       setRunKeepDays(String(settingsQ.data.run_keep_days));
       setAuditKeepDays(String(settingsQ.data.audit_keep_days));
@@ -112,20 +106,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
       setLangErr(e instanceof Error ? e.message : "Failed to save language");
     } finally {
       setLangBusy(false);
-    }
-  }
-
-  async function saveFreeMax() {
-    setFreeBusy(true);
-    setFreeErr(null);
-    try {
-      await api.put("/api/settings", { approval_free_max: freeMax });
-      toast.push("Approval-free severity saved.", "ok");
-      refresh();
-    } catch (e) {
-      setFreeErr(e instanceof Error ? e.message : "Failed to save severity setting");
-    } finally {
-      setFreeBusy(false);
     }
   }
 
@@ -210,9 +190,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
   }
 
   const st = settingsQ.data;
-  const levels = st.levels ?? ["normal", "minor", "warning", "major", "critical"];
-  const ceilIdx = levels.indexOf(st.approval_free_ceiling);
-  const allowedLevels = ceilIdx >= 0 ? levels.slice(0, ceilIdx + 1) : levels;
   const history = historyQ.data?.history ?? [];
   const sweep = st.retention_last_sweep;
 
@@ -252,43 +229,6 @@ export function GeneralPage(_props: { me: MeResponse }) {
             )}
           </div>
           <FieldError message={langErr} />
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>Approval-free maximum severity</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Runs at or below this severity start without waiting for approval (ceiling:{" "}
-              <strong>{st.approval_free_ceiling}</strong>).
-            </p>
-          </div>
-        </CardHeader>
-        <CardBody className="space-y-3">
-          <div className="virca-field-row">
-            <div className="w-48">
-              <Label htmlFor="gen-free-max">Max severity without approval</Label>
-              <Select
-                id="gen-free-max"
-                value={freeMax}
-                disabled={!st.can_edit}
-                onChange={(e) => setFreeMax(e.target.value)}
-              >
-                {allowedLevels.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            {st.can_edit && (
-              <Button variant="primary" onClick={() => void saveFreeMax()} disabled={freeBusy}>
-                {freeBusy ? "Saving..." : "Save"}
-              </Button>
-            )}
-          </div>
-          <FieldError message={freeErr} />
         </CardBody>
       </Card>
 
@@ -399,7 +339,7 @@ export function GeneralPage(_props: { me: MeResponse }) {
             <div>
               <CardTitle>Configuration history</CardTitle>
               <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">
-                Recent tracked changes across approval lines, familiarity, and notification rules.
+                Recent tracked changes across notification rules.
               </p>
             </div>
           </div>

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { LinesView } from "./core/LinesPage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactElement } from "react";
@@ -78,7 +77,7 @@ const SAMPLE_ROLES = {
     {
       name: "ai-setup",
       description: "Setup assistant",
-      permissions: ["view", "settings.propose", "lines.manage"],
+      permissions: ["view", "settings.propose", "roles.manage"],
       decide_max: "",
       builtin: true,
       holders: [],
@@ -120,14 +119,14 @@ describe("Governance & Settings (PR7)", () => {
     expect(screen.getByRole("button", { name: "Action log limits" })).toBeInTheDocument();
     adminRender.unmount();
 
-    // 2) User with only lines.manage sees only the Changes group (empty groups hidden)
+    // 2) User with only roles.manage sees only the Changes group (empty groups hidden)
     // and unauthorized #settings/general auto-redirects to #settings/proposals
     const limitedMe: MeResponse = {
       ...ADMIN_ME,
       username: "role-admin",
       role: "role-editor",
       roles: ["role-editor"],
-      permissions: ["view", "lines.manage"],
+      permissions: ["view", "roles.manage"],
     };
     window.location.hash = "#settings/general";
     renderWithProviders(<SettingsLayout me={limitedMe} route={parseHash("#settings/general")} />);
@@ -758,114 +757,7 @@ describe("Governance & Settings (PR7)", () => {
   });
 });
 
-describe("Approval lines, limits and live guides", () => {
-  const familiar = { new_host_days: 30, window_days: 30, min_success: 10 };
-  const levels = ["normal", "minor", "warning", "major", "critical"];
-  const lines = { rules: [{ steps: ["next"] }], default_steps: ["role:admin"] };
-  const config = {
-    lines,
-    familiar,
-    defaults: { lines, familiar },
-    roles: ["admin"],
-    groups: ["dev", "prod"],
-    levels,
-    can_edit: true,
-  };
-  function mockLines(canEdit = true) {
-    const writes: unknown[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (init?.body) writes.push(JSON.parse(String(init.body)));
-      if (url === "/api/settings")
-        return jsonResponse({ approval_free_max: "minor", approval_free_ceiling: "warning", levels, can_edit: true });
-      if (url === "/api/approval-lines")
-        return init?.method === "PUT"
-          ? jsonResponse({ error: "Policy conflict" }, 409)
-          : jsonResponse({ ...config, can_edit: canEdit });
-      // lines.manage without view: the page must get group names from /api/approval-lines.
-      if (url === "/api/action-groups") return jsonResponse({ error: "missing permission: view" }, 403);
-      if (url === "/api/approval-lines/preview")
-        return jsonResponse({
-          severity: "major",
-          version: 42,
-          needs_approval: false,
-          no_approval_rule: "Development policy",
-          plan: {
-            familiarity: "new_target",
-            familiarity_why: "new host",
-            reason: "default",
-            stages: [{ step: "next", assignees: ["lead"], why: "chain" }],
-          },
-        });
-      return jsonResponse({});
-    });
-    return writes;
-  }
-  it("limits free rules to policy groups up to major, excludes used groups and preserves a rejected draft", async () => {
-    const writes = mockLines();
-    renderWithProviders(<LinesView me={ADMIN_ME} route={parseHash("#lines")} />);
-    fireEvent.click(await screen.findByText("Add group policy"));
-    const add = screen.getByLabelText("Add an action group");
-    fireEvent.change(add, { target: { value: "dev" } });
-    expect(add.querySelectorAll("option")).toHaveLength(2);
-    expect(screen.getByText("no approval")).toBeInTheDocument();
-    const max = screen.getAllByLabelText("Maximum severity")[0] as HTMLSelectElement;
-    expect(max).toHaveValue("major");
-    expect([...max.options].map((o) => o.value)).not.toContain("critical");
-    fireEvent.change(screen.getByLabelText("Result"), { target: { value: "approve" } });
-    fireEvent.change(screen.getAllByLabelText("Minimum severity")[0], { target: { value: "minor" } });
-    fireEvent.change(max, { target: { value: "critical" } });
-    fireEvent.change(screen.getByLabelText("Result"), { target: { value: "free" } });
-    fireEvent.change(screen.getAllByLabelText("Add a step")[0], { target: { value: "role:admin" } });
-    fireEvent.click(screen.getByText("Save lines"));
-    expect(await screen.findByText("Policy conflict")).toBeInTheDocument();
-    expect(screen.getByText("dev")).toBeInTheDocument();
-    expect(writes[0]).toEqual({
-      lines: {
-        group_policies: [{ name: "", groups: ["dev"], rules: [{ steps: ["none"], max_severity: "major" }] }],
-        rules: [{ steps: ["next", "role:admin"] }],
-        default_steps: ["role:admin"],
-      },
-    });
-    fireEvent.click(screen.getByText("Reset to defaults"));
-    expect(screen.queryByLabelText("Result")).toBeNull();
-  });
-  it("separates settings access from policy edits and shows the fallback stages for an exemption", async () => {
-    const writes = mockLines(false);
-    renderWithProviders(<LinesView me={ADMIN_ME} route={parseHash("#lines")} />);
-    expect(await screen.findByLabelText("Familiarity")).toBeDisabled();
-    expect(screen.queryByText("Save lines")).toBeNull();
-    const threshold = screen.getByLabelText("Run without approval up to") as HTMLSelectElement;
-    expect([...threshold.options].map((o) => o.value)).toEqual(["normal", "minor", "warning"]);
-    fireEvent.change(threshold, { target: { value: "warning" } });
-    fireEvent.click(screen.getByText("Save"));
-    fireEvent.change(screen.getByLabelText("Name"), { target: { value: " check " } });
-    fireEvent.change(screen.getByLabelText(/Hosts \(comma/), { target: { value: " vid-1, , db " } });
-    fireEvent.click(screen.getByText("Show line"));
-    expect(await screen.findByText("starts right away")).toBeInTheDocument();
-    expect(screen.getByText(/fallback line/)).toBeInTheDocument();
-    expect(screen.getByText("lead")).toBeInTheDocument();
-    expect(writes).toEqual([
-      { approval_free_max: "warning", approval_step_timeout_min: 60 },
-      { requester: "admin", kind: "book", name: "check", hosts: ["vid-1", "db"] },
-    ]);
-  });
-  it("makes only the reads ui-contract.json lists for each permission that opens Approval lines", async () => {
-    const page = UI_CONTRACT.pillars.flatMap((p) => p.items).find((i) => i.view === "lines");
-    expect(page?.reads?.length).toBeGreaterThan(0);
-    for (const perm of page?.permissions ?? []) {
-      mockLines();
-      const fetchSpy = vi.mocked(globalThis.fetch);
-      const me = { ...ADMIN_ME, roles: ["custom"], permissions: [perm] };
-      const view = renderWithProviders(<LinesView me={me} route={parseHash("#lines")} />);
-      expect(await screen.findByLabelText("Familiarity")).toBeInTheDocument();
-      await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(page!.reads!.length));
-      const gets = fetchSpy.mock.calls.filter(([, init]) => !init?.method || init.method === "GET").map(([u]) => String(u));
-      expect(new Set(gets), perm).toEqual(new Set(page!.reads));
-      view.unmount();
-      vi.restoreAllMocks();
-    }
-  });
+describe("Limits and live guides", () => {
   it("writes only five unsigned hourly keys and reloads the clamped limits", async () => {
     const limits = {
       max_line_bytes: 4096,
@@ -890,11 +782,13 @@ describe("Approval lines, limits and live guides", () => {
     await waitFor(() => expect(body).toEqual({ ...limits, lines_per_hour: 321 }));
     expect(field).toHaveValue(10000);
   });
-  it("renders the live approval diagram and chain even if copy text is unavailable", async () => {
+  it("renders the live approval diagram, the chain and the role levels even if copy text is unavailable", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
-      if (path === "/api/overview") return jsonResponse({ approval_free_max: "warning" });
-      if (path === "/api/approval-lines") return jsonResponse(config);
+      if (path === "/api/roles")
+        return jsonResponse({
+          roles: [{ name: "operator", run_max: "minor", permissions: [], group_limits: [{ action_group: "prod", level: "normal" }] }],
+        });
       if (path === "/api/approvers")
         return jsonResponse({
           principals: [{ principal: "admin", chain: ["manager"] }],
@@ -903,13 +797,11 @@ describe("Approval lines, limits and live guides", () => {
       return jsonResponse({}, 404);
     });
     renderWithProviders(<HelpPage me={ADMIN_ME} route={parseHash("#help/approval")} />);
-    expect(screen.getByRole("img", { name: "How a run request is approved" })).toHaveAttribute(
-      "viewBox",
-      "0 0 830 710",
-    );
-    expect(await screen.findByText("Severity at or below warning?")).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Now set to" })).toBeInTheDocument();
-    expect(screen.getByText("manager")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "How a run request is approved" })).toHaveAttribute("viewBox", "0 0 830 330");
+    expect(screen.getByText("At or below the requester's level?")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Levels now" })).toBeInTheDocument();
+    expect(screen.getByText("prod: normal")).toBeInTheDocument();
+    expect(screen.getAllByText("manager").length).toBeGreaterThan(0);
     expect(screen.queryByText("Copy")).toBeNull();
   });
   it("keeps the local VGENT guide without a reference and places STEP options before language text", async () => {

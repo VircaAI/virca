@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Run approval: runs above the approval-free severity wait for an approver.
+//! Run approval: a run above the requester's "Runs up to" for its target groups (see `limits`)
+//! waits for one approver.
 //!
-//! Who decides is fixed when the request is made: an approval line of one or more steps (see
-//! `lines`). Each step is decided by one of its assignees (or their delegate); the last approval
-//! starts the run, and a rejection at any step ends the request. Deciding one's own request needs
-//! `self.decide` and is recorded as `self_approved`.
+//! Who decides is fixed when the request is made (see `routing`): the first principal up the
+//! requester's Approver chain whose "Decides up to" for those groups covers the severity, else the
+//! default approvers. One of them (or their delegate) approves, which starts the run, or rejects.
+//! Deciding one's own request needs `self.decide` and is recorded as `self_approved`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,38 +25,21 @@ use crate::api_ops::Principal;
 use crate::exec::{self, StartRequest};
 use crate::registry::State;
 
-pub const FREE_MAX_KEY: &str = "approval.free.max";
-/// Highest level that may ever run without approval, whatever the setting says.
-pub const FREE_CEILING: Severity = Severity::Warning;
-pub const FREE_DEFAULT: Severity = Severity::Minor;
-
-pub fn free_max(s: &State) -> Severity {
-    let v = s.store.setting(FREE_MAX_KEY).ok().flatten().and_then(|v| Severity::parse(&v)).unwrap_or(FREE_DEFAULT);
-    v.min(FREE_CEILING)
+/// The action groups whose limits apply to a request: its target hosts' groups.
+pub fn groups_of(s: &State, a: &crate::repo::Approval) -> Vec<String> {
+    let mut g: Vec<String> = targets(s, a).iter().filter_map(|t| t["group"].as_str().map(String::from)).collect();
+    g.sort();
+    g.dedup();
+    g
 }
 
-pub fn needs_approval(s: &State, severity: crate::content::LiveSeverity) -> bool {
-    severity.severity() > free_max(s)
+/// A run's limit text for messages: "minor", or "nothing" when every run needs approval.
+pub fn limit_text(v: Option<Severity>) -> &'static str {
+    v.map(|m| m.as_str()).unwrap_or("nothing")
 }
 
-/// [`needs_approval`] for an ActionBook run on known targets: a no-approval rule of the approval
-/// lines (for example "label env=dev, up to major") lets it run at once. Returns the rule when it
-/// did, so the caller can record why the run skipped approval.
-pub fn needs_approval_for(
-    s: &State,
-    severity: crate::content::LiveSeverity,
-    t: &crate::lines::Target,
-) -> (bool, Option<String>) {
-    if !needs_approval(s, severity) {
-        return (false, None);
-    }
-    match crate::lines::no_approval(s, severity.severity(), t) {
-        Some(rule) => (false, Some(rule)),
-        None => (true, None),
-    }
-}
-
-/// Audit entry for a run that a no-approval rule let through.
+/// Audit entry for a run that started without a per-run approval: an AI schedule's or incident
+/// rule's run within its approved limit.
 pub fn record_no_approval(s: &State, who: &str, book: &str, hosts: &str, sev: &str, rule: &str) {
     s.store.audit(who, "run.no_approval", book, &format!("{sev} on {hosts}: {rule}"), now_ms());
 }
@@ -117,37 +101,29 @@ pub fn request(
         now_ms(),
     )?;
     let saved = s.store.approval(&id)?.ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "request vanished"))?;
-    let target = crate::lines::Target {
-        kind: kind.into(),
-        name: book.name.clone(),
-        version: book.version,
-        vids: targets(s, &saved).iter().filter_map(|t| t["vid"].as_str().map(String::from)).collect(),
-        groups: vec![],
-    };
-    let plan = crate::lines::plan(s, &requester, sev, &target);
-    let assignees = plan.stages.first().map(|x| x.assignees.clone()).unwrap_or_default();
-    let why = crate::lines::reason_text(&plan);
+    let groups = groups_of(s, &saved);
+    let stage = crate::routing::assign(s, &requester, sev, crate::approvers::Decision::Run, &groups);
+    let assignees = stage.assignees.clone();
+    let why = stage.why.clone();
     s.store.set_assignees(&id, &assignees, &why)?;
-    s.store.set_stages(&id, &plan.stages, 0, &assignees)?;
+    s.store.set_stages(&id, std::slice::from_ref(&stage), 0, &assignees)?;
     announce(s, &id, None);
-    // The AI approver takes the step up when the approval line names its token for it.
+    // The AI approver takes the step up when the chain names its token for it.
     crate::ai_approver::notice(s, &id);
     let what = if host.is_empty() { book.name.clone() } else { format!("{} on {host}", book.name) };
     s.store.audit(&requester, "approval.request", &id, &format!("{kind} {what} ({sev_str})"), now_ms());
+    let limit = limit_text(crate::limits::effective(s, &p.perms.roles, &groups).run);
     let message = format!(
-        "{sev_str} severity is above {}; the approval line has {} step(s), starting with {}",
-        free_max(s).as_str(),
-        plan.stages.len(),
+        "{sev_str} severity is above what {requester} runs without approval here ({limit}); decided by {}",
         assignees.join(" or ")
     );
     Ok(json!(PendingApproval {
         status: PENDING_APPROVAL.into(),
         approval_id: id,
         severity: sev_str.into(),
-        approval_free_max: free_max(s).as_str().into(),
+        run_limit: limit.into(),
         assignees,
         assign_reason: why,
-        stages: plan.stages,
         message,
         person: RUN_PERSON_STEP.into(),
     }))
@@ -163,11 +139,11 @@ pub struct PendingApproval {
     pub status: String,
     pub approval_id: String,
     pub severity: String,
-    pub approval_free_max: String,
-    /// Who may approve the first step.
+    /// What the requester runs without approval on these targets ("nothing": every run needs it).
+    pub run_limit: String,
+    /// Who may approve it (one of them decides).
     pub assignees: Vec<String>,
     pub assign_reason: String,
-    pub stages: Vec<crate::lines::Stage>,
     pub message: String,
     /// What the approver does next, for an AI caller to relay.
     pub person: String,
@@ -181,7 +157,8 @@ fn may_decide(s: &State, p: &Principal, a: &crate::repo::Approval) -> bool {
 /// severity; their own request only with `self.decide`.
 pub(crate) fn can_approve(s: &State, p: &Principal, a: &crate::repo::Approval) -> ApiResult<()> {
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
-    if !p.perms.may_decide("run.approve", sev) {
+    let decide = crate::limits::effective(s, &p.perms.roles, &groups_of(s, a)).decide;
+    if !p.has("run.approve") || decide.is_none_or(|m| m < sev) {
         return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
     }
     p.check_not_self(&a.requester)?;
@@ -202,46 +179,10 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
     let a = s.store.approval(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such approval request"))?;
     can_approve(s, p, &a)?;
     let who = p.who();
-    if a.stages.iter().take(a.stage).any(|st| st.approver == who) {
-        return Err(err(StatusCode::FORBIDDEN, "already_approved: you approved an earlier step of this line"));
-    }
     let self_approved = a.requester == who;
-    if a.stage + 1 < a.stages.len() {
-        let mut stages = a.stages.clone();
-        stages[a.stage].approver = who.clone();
-        stages[a.stage].decided_ms = now_ms();
-        if !s.store.advance_stage(id, a.stage, &stages)? {
-            return Err(err(StatusCode::CONFLICT, "this step was already decided"));
-        }
-        crate::ai_approver::notice(s, id);
-        let next = &stages[a.stage + 1];
-        announce(
-            s,
-            id,
-            Some(&format!(
-                "Step {} of {} approved by {who}; next: {}",
-                a.stage + 1,
-                stages.len(),
-                next.assignees.join(" or ")
-            )),
-        );
-        s.store.audit(
-            &who,
-            "approval.step",
-            id,
-            &format!("step {} of {} approved; next: {}", a.stage + 1, stages.len(), next.assignees.join(", ")),
-            now_ms(),
-        );
-        return Ok(json!({
-            "approved": false,
-            "step_approved": a.stage + 1,
-            "steps": stages.len(),
-            "next_assignees": next.assignees,
-        }));
-    }
     if let Some(last) = a.stages.get(a.stage) {
         let mut stages = a.stages.clone();
-        stages[a.stage] = crate::lines::Stage { approver: who.clone(), decided_ms: now_ms(), ..last.clone() };
+        stages[a.stage] = crate::routing::Stage { approver: who.clone(), decided_ms: now_ms(), ..last.clone() };
         s.store.set_stages(id, &stages, a.stage, &a.assignees)?;
     }
     if !s.store.decide_approval(id, "approved", &who, self_approved, note, now_ms())? {
@@ -429,20 +370,11 @@ pub fn get_one(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     let can = a.status == "pending" && may_decide(s, p, &a);
     let t = targets(s, &a);
     let review = crate::review::analyze(s, &a.kind, &a.name, a.version, t.len(), &a.deps);
-    let facts = crate::lines::facts(
-        s,
-        &crate::lines::Target {
-            kind: a.kind.clone(),
-            name: a.name.clone(),
-            version: a.version,
-            vids: t.iter().filter_map(|x| x["vid"].as_str().map(String::from)).collect(),
-            groups: vec![],
-        },
-    );
-    Ok(
-        json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "familiarity": facts, "can_trust": p.has("approval.trust"),
-                "ai_approver": crate::ai_approver::label(s, id) }),
-    )
+    let groups = groups_of(s, &a);
+    let requester_limit =
+        crate::approvers::principal_perms_for(s, &a.requester, now_ms(), &groups).and_then(|x| x.run_max);
+    Ok(json!({ "approval": a, "targets": t, "can_decide": can, "review": review, "groups": groups,
+               "requester_run_limit": limit_text(requester_limit), "ai_approver": crate::ai_approver::label(s, id) }))
 }
 
 /// Hosts the request will run on, as {vid, hostname, group}.
@@ -482,7 +414,6 @@ pub struct SettingHistoryQuery {
 /// Configuration with its own versioned history; Settings history links to it.
 const OWN_HISTORY: &[(&str, &str, &str)] = &[
     ("Incident rules", "Versions with diff and revert", "#settings/incidentrules"),
-    ("Approval lines", "Versions with revert", "#lines"),
     ("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness"),
 ];
 
@@ -526,10 +457,8 @@ pub fn config_key(action: &str, target: &str) -> String {
 }
 
 pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
-    crate::lines::need_read(p)?;
+    p.need("view")?;
     Ok(json!({
-        "approval_free_max": free_max(s).as_str(),
-        "approval_free_ceiling": FREE_CEILING.as_str(),
         "levels": Severity::ALL.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
         "default_approvers": crate::approvers::default_approvers(s),
         "language": content_language(s),
@@ -545,29 +474,16 @@ pub fn settings(s: &State, p: &Principal) -> ApiResult<Value> {
     }))
 }
 
-/// The step timeout for every approver, person or token (`lines.manage` or `settings.manage`).
+/// The step timeout for every approver, person or token (`approvers.manage` or `settings.manage`).
 pub fn set_step_timeout(s: &State, p: &Principal, m: i64) -> ApiResult<Value> {
-    if !(p.has("lines.manage") || p.has("settings.manage")) {
-        return Err(err(StatusCode::FORBIDDEN, "missing permission: lines.manage"));
+    if !(p.has("approvers.manage") || p.has("settings.manage")) {
+        return Err(err(StatusCode::FORBIDDEN, "missing permission: approvers.manage"));
     }
     if !(0..=10_080).contains(&m) {
         return Err(err(StatusCode::BAD_REQUEST, "step timeout: 0 (off) to 10080 minutes"));
     }
     s.store.set_setting(crate::approvers::STEP_TIMEOUT_KEY, &m.to_string(), &p.who(), now_ms())?;
     Ok(json!(m))
-}
-
-pub fn set_free_max(s: &State, p: &Principal, value: &str) -> ApiResult<Value> {
-    p.need("settings.manage")?;
-    let v = Severity::parse(value).ok_or_else(|| err(StatusCode::BAD_REQUEST, "unknown severity"))?;
-    if v > FREE_CEILING {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            format!("the most that can run without approval is {}", FREE_CEILING.as_str()),
-        ));
-    }
-    s.store.set_setting(FREE_MAX_KEY, v.as_str(), &p.who(), now_ms())?;
-    Ok(json!({ "approval_free_max": v.as_str() }))
 }
 
 pub fn set_host_auto_remove(s: &State, p: &Principal, h: i64) -> ApiResult<Value> {
@@ -637,8 +553,6 @@ struct ListQ {
 #[derive(Deserialize)]
 struct SettingsBody {
     #[serde(default)]
-    approval_free_max: Option<String>,
-    #[serde(default)]
     language: Option<String>,
     #[serde(default)]
     host_auto_remove_hours: Option<i64>,
@@ -694,9 +608,6 @@ pub fn routes() -> Router<Arc<State>> {
                 |AxState(s): S, a: Auth, Json(b): Json<SettingsBody>| async move {
                     let p: Principal = (&a).into();
                     let mut out = json!({});
-                    if let Some(v) = &b.approval_free_max {
-                        out = set_free_max(&s, &p, v)?;
-                    }
                     if let Some(h) = b.host_auto_remove_hours {
                         out["host_auto_remove_hours"] = set_host_auto_remove(&s, &p, h)?;
                     }
@@ -788,9 +699,9 @@ mod line_tests {
 
     const FLOW: &str = "/**\n * @description = test flow\n */\nACTION \"F1\" {\n  STEP \"s\" {\n    report({ok: 1});\n    ok();\n  }\n}\n";
 
-    /// AI operator -> AI supervisor -> person supervisor, then the run starts.
+    /// AI operator -> AI supervisor -> person supervisor: the first who may decide does, in one step.
     #[tokio::test]
-    async fn a_two_step_line_is_decided_in_order() {
+    async fn the_first_approver_up_the_chain_who_may_decide_does_in_one_step() {
         let st = Arc::new(State::for_test());
         st.store.create_user("boss", "x", "admin", 0).unwrap();
         st.store.create_user("kim", "x", "operator,supervisor", 0).unwrap();
@@ -823,44 +734,26 @@ mod line_tests {
         let sup = Principal::for_test(&st, "ai_sup", "ai-supervisor", true);
         let kim = Principal::for_test(&st, "kim", "operator,supervisor", false);
 
-        // Never ran: new target, so the person decides alone (rule 1).
+        // One step: the first one up the chain whose Decides up to covers major (ai-supervisor).
         let sev = crate::flow::live_severity(&st, &book);
         let r = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "test"));
-        assert_eq!(r["assignees"], json!(["kim"]), "{r}");
-        u(cancel(&st, &op, r["approval_id"].as_str().unwrap()));
-
-        // The default line: AI supervisor, then a person.
-        let l = crate::lines::Lines {
-            group_policies: vec![],
-            rules: vec![],
-            default_steps: vec!["next".into(), "role:supervisor".into()],
-        };
-        let boss = Principal::for_test(&st, "boss", "admin", false);
-        u(crate::lines::set_lines(&st, &boss, &l));
-        let r = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "test"));
         let id = r["approval_id"].as_str().unwrap().to_string();
-        assert_eq!(r["stages"].as_array().unwrap().len(), 2, "{r}");
-        assert_eq!(r["assignees"], json!(["mcp:ai_sup"]));
+        assert_eq!(r["assignees"], json!(["mcp:ai_sup"]), "{r}");
+        assert_eq!(r["run_limit"], "minor", "operator runs up to minor without approval");
+        assert!(r["message"].as_str().unwrap().contains("decided by mcp:ai_sup"), "{r}");
 
-        // The person cannot jump the queue; the requester cannot approve.
+        // Someone else up the chain cannot jump in; the requester cannot approve.
         assert!(approve(&st, &kim, &id, "").await.is_err());
         assert!(approve(&st, &op, &id, "").await.is_err());
-        // Step 1 by the AI supervisor moves it on, not run yet.
-        let v = u(approve(&st, &sup, &id, "").await);
-        assert_eq!((v["approved"].clone(), v["next_assignees"].clone()), (json!(false), json!(["kim"])));
-        assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "pending");
-        assert!(approve(&st, &sup, &id, "").await.is_err(), "not assigned to step 2");
-        // Step 2 by the person starts the run.
-        let v = u(approve(&st, &kim, &id, "ok").await);
+        // One approval decides it.
+        let v = u(approve(&st, &sup, &id, "ok").await);
         assert_eq!(v["approved"], json!(true), "{v}");
         let a = st.store.approval(&id).unwrap().unwrap();
-        assert_eq!(a.status, "approved");
-        assert_eq!((a.stages[0].approver.as_str(), a.stages[1].approver.as_str()), ("mcp:ai_sup", "kim"));
+        assert_eq!((a.status.as_str(), a.approver.as_str()), ("approved", "mcp:ai_sup"));
 
-        // A rejection at step 1 ends the request.
+        // A rejection ends the request, and says why.
         let r = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "again"));
         let id = r["approval_id"].as_str().unwrap().to_string();
-        // A rejection says why: the requester, often an AI, has nothing else to act on.
         for empty in ["", "  \n"] {
             assert_eq!(reject(&st, &sup, &id, empty).unwrap_err().0, StatusCode::BAD_REQUEST);
         }
@@ -868,38 +761,16 @@ mod line_tests {
         u(reject(&st, &sup, &id, "no"));
         assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "rejected");
 
-        // The same principal cannot approve two stages of the same multi-stage line (`already_approved`),
-        // e.g. approving stage 0 as a delegate and then attempting stage 1 as the direct assignee.
-        let two_person = crate::lines::Lines {
-            group_policies: vec![],
-            rules: vec![],
-            default_steps: vec!["role:supervisor".into(), "role:admin".into()],
-        };
-        u(crate::lines::set_lines(&st, &boss, &two_person));
-        let now = now_ms();
-        st.store
-            .set_delegate(
-                &crate::repo::Delegate {
-                    approver: "kim".into(),
-                    delegate: "boss".into(),
-                    start_ms: now - 10_000,
-                    end_ms: now + 600_000,
-                },
-                now,
-            )
-            .unwrap();
-        let r2 = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "two-stage"));
-        let id2 = r2["approval_id"].as_str().unwrap().to_string();
-        assert_eq!(r2["stages"].as_array().unwrap().len(), 2, "{r2}");
-        u(approve(&st, &boss, &id2, "step1-delegate").await);
-        let dup = approve(&st, &boss, &id2, "step2-admin").await.unwrap_err();
-        assert_eq!(dup.0, StatusCode::FORBIDDEN);
-        assert!(dup.1.contains("already_approved"), "{}", dup.1);
+        // Above the ai-supervisor's limit (critical): the chain passes it over to kim's upper, boss.
+        let crit = crate::content::LiveSeverity::for_test(Severity::Critical);
+        let r = u(request(&st, &op, "flow", &book, crit, "", &BTreeMap::new(), "critical"));
+        assert_eq!(r["assignees"], json!(["boss"]), "{r}");
+        assert!(r["assign_reason"].as_str().unwrap().contains("mcp:ai_sup cannot decide critical"), "{r}");
     }
 }
 
 /// What an approver does in the Web UI; the button names must match web/src/contracts/ui-contract.json.
-pub const RUN_PERSON_STEP: &str = "The approver of the current step (assignees) signs in to the Web UI as themselves, opens Approvals, opens this run, and clicks \"Approve and run\" (or \"Approve step N of M\" when more steps follow), or Reject with a reason.";
+pub const RUN_PERSON_STEP: &str = "The approver (assignees) signs in to the Web UI as themselves, opens Approvals, opens this run, and clicks \"Approve and run\", or Reject with a reason.";
 
 #[cfg(test)]
 mod setting_history_tests {
@@ -925,16 +796,17 @@ mod setting_history_tests {
         crate::secrets::init_for_test();
         let s = State::for_test();
         let admin = Principal::for_test(&s, "boss", "admin", false);
-        set_free_max(&s, &admin, "minor").unwrap();
-        set_free_max(&s, &admin, "minor").unwrap(); // unchanged: no row
+        let key = crate::approvers::STEP_TIMEOUT_KEY;
+        set_step_timeout(&s, &admin, 30).unwrap();
+        set_step_timeout(&s, &admin, 30).unwrap(); // unchanged: no row
         let mcp = Principal::for_test(&s, "ops_ai", "admin", true);
-        set_free_max(&s, &mcp, "warning").unwrap();
-        assert_eq!(audit_rows(&s, FREE_MAX_KEY), 2, "one audit row per change, not two");
-        let rows = history(&s, &admin, FREE_MAX_KEY);
+        set_step_timeout(&s, &mcp, 45).unwrap();
+        assert_eq!(audit_rows(&s, key), 2, "one audit row per change, not two");
+        let rows = history(&s, &admin, key);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
             (rows[0]["actor"].as_str(), rows[0]["old"].as_str(), rows[0]["new"].as_str()),
-            (Some("mcp:ops_ai"), Some("minor"), Some("warning"))
+            (Some("mcp:ops_ai"), Some("30"), Some("45"))
         );
         assert_eq!(rows[1]["old"], Value::Null, "did not exist before");
 
@@ -990,8 +862,8 @@ mod setting_history_tests {
         r.run_max = "minor".into();
         r.permissions.push("audit.read".into());
         let (old, new) = crate::perms::role_diff_for_test(Some(&before), &r);
-        assert_eq!(old, "run_max=none · permissions -");
-        assert_eq!(new, "run_max=minor · permissions +audit.read");
+        assert_eq!(old, "level=none · permissions -");
+        assert_eq!(new, "level=minor · permissions +audit.read");
 
         let all: String = s
             .store

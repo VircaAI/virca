@@ -21,7 +21,7 @@ use crate::registry::State;
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS proposal (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind        TEXT NOT NULL,   -- settings | approval_lines | default_approvers | upper_approver | invite_user | change_user
+  kind        TEXT NOT NULL,   -- settings | role_limits | default_approvers | upper_approver | invite_user | change_user
   payload     TEXT NOT NULL,
   summary     TEXT NOT NULL,
   reason      TEXT NOT NULL DEFAULT '',
@@ -76,7 +76,7 @@ pub fn needs(kind: &str) -> &'static str {
     match kind {
         "default_approvers" | "upper_approver" => "approvers.manage",
         "invite_user" | "change_user" => "users.manage",
-        "approval_lines" => "lines.manage",
+        "role_limits" => "roles.manage",
         _ => "settings.manage",
     }
 }
@@ -108,8 +108,6 @@ pub struct ProposeBody {
 #[derive(Deserialize)]
 struct SettingsChange {
     #[serde(default)]
-    approval_free_max: Option<String>,
-    #[serde(default)]
     language: Option<String>,
     #[serde(default)]
     host_auto_remove_hours: Option<i64>,
@@ -119,12 +117,12 @@ struct SettingsChange {
     audit_keep_days: Option<i64>,
 }
 
+/// A role's per-group limits, as `PUT /api/roles/:name/group-limits` takes them (the whole list).
 #[derive(Deserialize)]
-struct LinesChange {
+struct RoleLimitsChange {
+    role: String,
     #[serde(default)]
-    lines: Option<crate::lines::Lines>,
-    #[serde(default)]
-    familiar: Option<crate::lines::FamiliarCfg>,
+    limits: Vec<crate::limits::GroupLimit>,
 }
 
 #[derive(Deserialize)]
@@ -185,14 +183,6 @@ fn check(s: &State, kind: &str, payload: &Value) -> ApiResult<String> {
         "settings" => {
             let c: SettingsChange = parse(payload)?;
             let mut parts = Vec::new();
-            if let Some(v) = &c.approval_free_max {
-                let sev =
-                    actionbook::Severity::parse(v).ok_or_else(|| err(StatusCode::BAD_REQUEST, "unknown severity"))?;
-                if sev > crate::approval::FREE_CEILING {
-                    return Err(err(StatusCode::BAD_REQUEST, "above the most that can run without approval"));
-                }
-                parts.push(format!("run without approval up to {}", sev.as_str()));
-            }
             if let Some(v) = &c.language {
                 if !crate::approval::LANGUAGES.iter().any(|(code, _)| code == v) {
                     return Err(err(StatusCode::BAD_REQUEST, "unknown language"));
@@ -218,40 +208,24 @@ fn check(s: &State, kind: &str, payload: &Value) -> ApiResult<String> {
             }
             parts.join("; ")
         }
-        "approval_lines" => {
-            let c: LinesChange = parse(payload)?;
+        "role_limits" => {
+            let c: RoleLimitsChange = parse(payload)?;
+            s.store.role(&c.role)?.ok_or_else(|| err(StatusCode::BAD_REQUEST, format!("no role {}", c.role)))?;
             let mut parts = Vec::new();
-            if let Some(l) = &c.lines {
-                let l = crate::lines::check_lines(s, l)?;
-                parts.push(format!(
-                    "approval lines: {} rules, default {}",
-                    l.rules.len(),
-                    l.default_steps.join(" -> ")
-                ));
-                // What starts with no approval is the part a person must not miss: name it.
-                for p in &l.group_policies {
-                    let groups = p.groups.join(", ");
-                    match p
-                        .rules
-                        .iter()
-                        .filter(|r| r.is_no_approval())
-                        .filter_map(|r| r.max_severity.as_deref())
-                        .max_by_key(|m| actionbook::Severity::parse(m))
-                    {
-                        Some(max) => parts.push(format!("STARTS WITHOUT APPROVAL up to {max} on {groups}")),
-                        None => parts.push(format!("group policy for {groups}: {} rules", p.rules.len())),
-                    }
+            for l in &c.limits {
+                if s.store.group(&l.action_group)?.is_none() {
+                    return Err(err(StatusCode::BAD_REQUEST, format!("no action group {}", l.action_group)));
                 }
-            }
-            if let Some(f) = &c.familiar {
-                crate::lines::check_familiar(f)?;
-                parts.push(format!(
-                    "familiarity: new host {}d, {} successes in {}d",
-                    f.new_host_days, f.min_success, f.window_days
-                ));
+                if !l.level.is_empty() && actionbook::Severity::parse(&l.level).is_none() {
+                    return Err(err(StatusCode::BAD_REQUEST, "level must be a severity or empty (none)"));
+                }
+                // What starts with no approval is the part a person must not miss: name it.
+                let lvl = if l.level.is_empty() { "nothing" } else { &l.level };
+                parts
+                    .push(format!("{} on {}: RUNS WITHOUT APPROVAL (and decides) up to {lvl}", c.role, l.action_group));
             }
             if parts.is_empty() {
-                return Err(err(StatusCode::BAD_REQUEST, "nothing to change"));
+                parts.push(format!("{}: remove every group override", c.role));
             }
             parts.join("; ")
         }
@@ -321,7 +295,7 @@ fn check(s: &State, kind: &str, payload: &Value) -> ApiResult<String> {
         _ => {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                "kind is settings, approval_lines, default_approvers, upper_approver, invite_user or change_user",
+                "kind is settings, role_limits, default_approvers, upper_approver, invite_user or change_user",
             ))
         }
     })
@@ -403,9 +377,6 @@ fn apply_change(s: &State, p: &Principal, pr: &Proposal, password: &str) -> ApiR
     match pr.kind.as_str() {
         "settings" => {
             let c: SettingsChange = parse(&pr.payload)?;
-            if let Some(v) = &c.approval_free_max {
-                crate::approval::set_free_max(s, p, v)?;
-            }
             if let Some(v) = &c.language {
                 crate::approval::set_language(s, p, v)?;
             }
@@ -419,9 +390,9 @@ fn apply_change(s: &State, p: &Principal, pr: &Proposal, password: &str) -> ApiR
                 crate::retention::set_keep_days(s, p, crate::retention::AUDIT_KEEP_KEY, d)?;
             }
         }
-        "approval_lines" => {
-            let c: LinesChange = parse(&pr.payload)?;
-            crate::lines::apply(s, p, c.lines.as_ref(), c.familiar.as_ref(), "edited")?;
+        "role_limits" => {
+            let c: RoleLimitsChange = parse(&pr.payload)?;
+            crate::limits::set_for_role(s, p, &c.role, &crate::limits::LimitsBody { limits: c.limits })?;
         }
         "default_approvers" => {
             let c: DefaultChange = parse(&pr.payload)?;
@@ -581,34 +552,24 @@ mod tests {
         let boss = Principal::for_test(&s, "boss", "admin", false);
         let kim = Principal::for_test(&s, "kim", "operator,supervisor", false);
 
-        // ai-setup cannot change general settings directly; approval lines it may (kept in history).
-        assert!(crate::approval::set_free_max(&s, &ai, "warning").is_err());
-        assert!(crate::lines::set_lines(&s, &ai, &crate::lines::Lines::default()).is_ok());
-        assert!(crate::lines::set_lines(&s, &kim, &crate::lines::Lines::default()).is_err(), "lines.manage needed");
+        // ai-setup cannot change general settings directly; it proposes them.
+        assert!(crate::approval::set_language(&s, &ai, "ko").is_err());
         // Bad proposals are refused up front.
-        let bad = ProposeBody {
-            kind: "settings".into(),
-            payload: json!({"approval_free_max": "critical"}),
-            reason: String::new(),
-        };
+        let bad = ProposeBody { kind: "settings".into(), payload: json!({"language": "xx"}), reason: String::new() };
         assert!(propose(&s, &ai, &bad).is_err());
         assert!(propose(&s, &kim, &bad).is_err(), "settings.propose needed");
 
-        let body = ProposeBody {
-            kind: "settings".into(),
-            payload: json!({"approval_free_max": "warning"}),
-            reason: "lab only".into(),
-        };
+        let body = ProposeBody { kind: "settings".into(), payload: json!({"language": "ko"}), reason: "team".into() };
         let id = u(propose(&s, &ai, &body))["proposal_id"].as_i64().unwrap();
-        assert_eq!(crate::approval::free_max(&s).as_str(), "minor", "not applied yet");
+        assert_eq!(crate::approval::content_language(&s), "en", "not applied yet");
         // A person without settings.manage cannot confirm.
         assert!(apply(&s, &kim, id, "", "").is_err());
         u(apply(&s, &boss, id, "ok", ""));
-        assert_eq!(crate::approval::free_max(&s).as_str(), "warning");
+        assert_eq!(crate::approval::content_language(&s), "ko");
         assert!(apply(&s, &boss, id, "", "").is_err(), "already applied");
 
-        // A start-right-away policy reaches the lines only through a person, and the summary the
-        // person reads says so in words.
+        // Widening what runs without approval in a group reaches the limits only through a person,
+        // and the summary the person reads says so in words.
         let g = crate::groups::ActionGroup {
             name: "dev".into(),
             os: "linux".into(),
@@ -619,24 +580,11 @@ mod tests {
             updated_ms: 0,
         };
         s.store.put_group(&g, true).unwrap();
-        let l = crate::lines::Lines {
-            group_policies: vec![crate::lines::GroupPolicy {
-                name: "lab".into(),
-                groups: vec!["dev".into()],
-                rules: vec![crate::lines::Rule {
-                    min_severity: None,
-                    max_severity: Some("major".into()),
-                    familiarity: None,
-                    steps: vec![crate::lines::NO_APPROVAL.into()],
-                }],
-            }],
-            ..Default::default()
-        };
-        assert_eq!(crate::lines::set_lines(&s, &ai, &l).unwrap_err().0, StatusCode::FORBIDDEN);
-        let body = ProposeBody { kind: "approval_lines".into(), payload: json!({"lines": l}), reason: "lab".into() };
+        let lim = json!({"role": "operator", "limits": [{"action_group": "dev", "level": "warning"}]});
+        let body = ProposeBody { kind: "role_limits".into(), payload: lim, reason: "lab".into() };
         let v = u(propose(&s, &ai, &body));
         let summary = v["summary"].as_str().unwrap();
-        assert!(summary.contains("STARTS WITHOUT APPROVAL up to major on dev"), "{summary}");
+        assert!(summary.contains("operator on dev: RUNS WITHOUT APPROVAL (and decides) up to warning"), "{summary}");
         let id = v["proposal_id"].as_i64().unwrap();
         s.store.add_mcp_token("ai_setup_2", "h2", "test-setup", "boss", 0).unwrap();
         let ai2 = Principal::for_test(&s, "ai_setup_2", "test-setup", true);
@@ -645,9 +593,11 @@ mod tests {
             StatusCode::FORBIDDEN,
             "another token cannot confirm it"
         );
-        assert!(crate::lines::lines(&s).group_policies.is_empty());
+        let op = vec!["operator".to_string()];
+        let dev = vec!["dev".to_string()];
+        assert_eq!(crate::limits::effective(&s, &op, &dev).run, Some(actionbook::Severity::Minor));
         u(apply(&s, &boss, id, "ok", ""));
-        assert_eq!(crate::lines::lines(&s).group_policies.len(), 1);
+        assert_eq!(crate::limits::effective(&s, &op, &dev).run, Some(actionbook::Severity::Warning));
 
         // Upper approver: needs approvers.manage; the normal checks run on apply.
         let up = ProposeBody {
@@ -657,7 +607,7 @@ mod tests {
         };
         let id = u(propose(&s, &ai, &up))["proposal_id"].as_i64().unwrap();
         u(apply(&s, &boss, id, "", ""));
-        assert_eq!(crate::lines::upper(&s, "kim").as_deref(), Some("boss"));
+        assert_eq!(crate::routing::upper(&s, "kim").as_deref(), Some("boss"));
 
         // Invite a temporary user: the confirming admin sets the first password.
         let inv = ProposeBody {
@@ -672,7 +622,7 @@ mod tests {
         let c = s.store.user("contractor1").unwrap().unwrap();
         assert!(c.expires_ms > now_ms() && !c.expired(now_ms()));
         assert_eq!(
-            crate::lines::upper(&s, "contractor1").as_deref(),
+            crate::routing::upper(&s, "contractor1").as_deref(),
             Some("boss"),
             "the confirming admin is the upper approver"
         );

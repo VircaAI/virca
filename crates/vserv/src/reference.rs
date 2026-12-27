@@ -168,7 +168,7 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    software comes as add-ons on any group. Add tags such as env=prod (update_action_group); tags show in approval
    and notifications. Check: no host without a group, no OS mismatch. Mistake: one huge group, so every deploy
    reaches every host.
-3. Who decides. Each person and token has one upper approver; the chain is what approval lines walk up. Have at
+3. Who decides. Each person and token has one upper approver; the chain is what requests walk up. Have at
    least one person supervisor. Typical chain: ai_operator -> ai_supervisor -> person supervisor -> admin. Setup
    tokens propose this (propose_change: invite_user, upper_approver); an admin applies it in Settings -> Proposals.
    Then the person signs in as that supervisor and decides from there; the admin account is for setup and
@@ -182,14 +182,14 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    checks; they are not part of the first setup. Then: security_preflight (targets, load), security_install
    (scanners, apart from scans), security_scan (skips a busy host).
 5. First ActionBook. Steps on one host that call deployed functions and report() results; the library add-ons bring
-   one each (os_check, nginx_check, ...). Run one once on one host as a test, with a purpose. The first run of a version is a new target, so a person approves it; they can mark it familiar.
-6. Approval lines, in two parts. First group policies: ask which action groups need rules of their own, such as
-   development groups whose people may run work up to major without waiting (start right away; critical always
-   needs approval) or production databases that need a DBA. A group belongs to one policy, and a run uses a policy
-   only when all its target hosts are in that policy's groups. Then the common rules for everything else (severity
-   and familiarity): read get_reference(roles) and ask whether the defaults fit: new targets to a person, critical
-   to an AI supervisor then a person, familiar work to the AI supervisor alone. Try cases with preview_approval_line,
-   then save with set_approval_lines (or propose approval_lines when you cannot).
+   one each (os_check, nginx_check, ...). Run one once on one host as a test, with a purpose. A run above what its
+   requester's role runs without approval goes to the first approver up the chain who may decide it.
+6. Role levels per action group. Each role has one level, with overrides per action group: a holder's own runs at
+   or below it start without approval, and as an upper approver it decides requests at or below it. Ask which
+   groups differ, such as development groups where operators may run up to warning without waiting, or production
+   where only normal runs start at once and supervisors decide less. Read them with get_role_limits. Raising what
+   runs without approval is a person's decision: propose it (propose_change kind role_limits); an admin applies it
+   in Settings -> Proposals or edits it in Admin -> Roles and permissions.
 7. ActionFlows and schedules (optional). A flow coordinates ActionBooks across hosts and needs a review by someone
    other than its author; a schedule repeats a run and is approved for its exact content.
 8. Daily tokens. Setup tokens are temporary. The admin adds the people who will run VIRCA (Users, or apply an
@@ -334,54 +334,47 @@ For AI agents
 - Use inspect_host to look at a host before writing or running anything; it works even while every run slot is taken."#;
 
 const APPROVAL: &str = r#"How approval works. People and AI tokens follow the same rules, except that only a person
-(Web UI) adds or widens a start-right-away policy or moves a host into its groups; tokens and the built-in AI
-propose it instead.
+(Web UI) raises what runs without approval (a role's level, or a group override) or moves a host into a group where
+a role runs more without approval; tokens and the built-in AI propose it instead (propose_change kind role_limits).
 
 1. Does a run need approval?
-- Runs at or below the no-approval level (Admin -> Approvals setup -> Approval lines, approval.free.max) start right away.
-- A group policy rule may say start right away (steps ["none"], up to major, never critical). It applies only
-  when every target host is in that policy's action groups. It covers ActionBook runs, their schedules and
-  handoffs; ActionFlows always use the common rules. Each such run is audited as run.no_approval.
-- Anything else waits for an approval line.
+- No run.execute: the run is refused.
+- Every role has one level: at or below it, a holder's run starts right away; above it, the run is sent for
+  approval (never refused for being too severe). A role can override it per action group (for example warning on
+  dev groups, normal on prod). See them with get_role_limits; edited in Admin -> Roles and permissions.
+- The target hosts' groups decide: several groups use the strictest one; a host outside any group uses the
+  role default. A holder of several roles gets the most permissive role.
+- An ActionFlow is judged once when it starts, over the hosts in its hosts params; at run time book_run and
+  book_start may only use those hosts.
+- AI schedules and incident AI or flow actions running as a token need a person's approval once, bound to the
+  Run-as role's run limit; their runs up to that limit then start (audited run.no_approval) and runs above it are
+  refused. A raised limit expires the approval; a lowered one keeps it.
 
-2. Which line?
-- If every target host is in the action groups of one group policy, its rules come first; the first match wins.
-- Otherwise, or when no policy rule matches, the common rules decide (first match), then the default line.
-- A rule matches on familiarity (new target, normal, familiar) and a severity range.
-- Familiarity per book version and target group: new target = host registered recently (default 30 days) and
-  not marked known, or this version never ran in the group; familiar = enough successful runs with no failure
-  (default 10 in 30 days) or marked familiar by someone with approval.trust.
+2. Who decides?
+- One step. Everyone has one upper approver; following them gives the Approver chain. The first one up the
+  requester's chain who holds run.approve and whose level for the target groups (the same level, with the same
+  per-group overrides) covers the severity decides; inactive approvers and those whose level is too low are passed
+  over. When the chain runs out, the default approvers decide, else admins.
+- A delegate, named by an approver for a date range, stands in for that approver.
+- A step that waits longer than the step timeout (approval.step.timeout.min, Admin -> Approver chain) passes on
+  to the next approver up.
+- Deciding your own request needs self.decide and is recorded as self approved.
 
-3. Who decides each step?
-- Everyone has one upper approver; following them gives the approver chain. A line's steps walk up the
-  requester's chain: next (the next approver up) or role:<name> (the first one up holding that role; skipped
-  when an earlier step already has it).
-- Inactive approvers, and approvers whose ceiling is below the severity, are passed over. An admin can fill any
-  step and ends the line. When the chain runs out, the default approvers take the step.
-- A delegate, named by an approver for a date range, stands in only for that approver's step.
-- Nobody approves two steps of the same line. Deciding your own request needs self.decide and is recorded as
-  self approved.
-
-4. Deciding
-- One approval per step; the run starts after the last step. A rejection at any step ends the request.
-- Steps are fixed when the request is created; later changes to the chain or lines do not alter it.
+3. Deciding
+- One approval starts the run; a rejection ends the request.
+- Who decides is fixed when the request is created; later changes to the chain or limits do not alter it.
 - An approval holds only for the exact content requested.
-- Function deploy requests use one step: the next approver who can decide.
-- Try a case with preview_approval_line; see the current lines with get_approval_lines."#;
+- Function deploy requests use the same rule, with the deploy's action group."#;
 
-const ROLES: &str = "Three separate settings decide what happens to a request. \
-(1) Roles: what someone may do. A role is a set of permissions plus a decision ceiling (the highest severity its \
-holder may approve or deploy). People and MCP tokens hold one or more roles and follow exactly the same rules. \
-(2) Approval lines: who decides, in which order. Everyone has at most one upper approver; following them gives a chain. \
-Rules (severity range, familiarity) pick the steps: next (the next approver up the chain) or \
-role:<name> (the first approver up the chain holding that role). Group policies come first: rules of their own for some \
-action groups, used when every target host is in the policy's groups; only there a rule may start ActionBook runs right \
-away (up to major, never critical), e.g. for development groups. Then the common rules, then the default line. Approvers who are inactive or below the severity \
-are passed over; an admin ends the line; one approval per step; a rejection ends the request. \
-(3) Familiarity: vserv judges each request from run history (new target, familiar or normal), and people with \
-approval.trust can mark a host known or a version known or familiar. \
-Accounts and tokens may be temporary: they stop working at their end time and approval lines pass over \
-them; an ai-setup token is the admin's management token (temporary, usually 24 hours, extended when it ends; Getting started in the Web UI makes one): it sets up and manages hosts, groups, functions, automation, schedules, approval lines and notifications, and proposes other settings or account changes (propose_change) for a person to apply; it decides nothing. Always: deciding your own request needs self.decide; nobody approves two steps of one line; approvals hold only \
+const ROLES: &str = "Two settings decide what happens to a request. \
+(1) Roles: what someone may do. A role is a set of permissions plus one level, a default with optional overrides per \
+action group (the strictest target group applies): a holder's own runs at or below it start without approval, above \
+it they are sent for approval; as an approver it decides runs and deploys at or below it. Only viewer cannot request runs. \
+People and MCP tokens hold one or more roles and follow exactly the same rules. \
+(2) The Approver chain: who decides. Everyone has at most one upper approver; following them gives a chain, and the \
+first one up whose level covers the request decides it, in one step. Approvers who are inactive or whose level \
+is too low are passed over; when the chain runs out, the default approvers decide. \
+Accounts and tokens may be temporary: they stop working at their end time and the chain passes over them; an ai-setup token is the admin's management token (temporary, usually 24 hours, extended when it ends; Getting started in the Web UI makes one): it sets up and manages hosts, groups, functions, automation, schedules, role levels and notifications, and proposes other settings or account changes (propose_change) for a person to apply; it decides nothing. Always: deciding your own request needs self.decide; approvals hold only \
 for the exact content that was requested.";
 
 /// The roles reference: built from the role table, so added roles and edited permissions show up.
@@ -395,9 +388,9 @@ pub fn roles(s: &State) -> Value {
             let mut v = json!({"area": area, "permission": key, "action": desc, "mcp": if *no_mcp { "Web UI only (no MCP tool)" } else { "same" }});
             for r in &roles {
                 let has = r.permissions.iter().any(|p| p == key);
-                v[&r.name] = json!(match (has, ceiling, r.decide_max.as_str()) {
+                v[&r.name] = json!(match (has, ceiling, r.run_max.as_str()) {
                     (false, _, _) => String::new(),
-                    (true, true, "") => "no ceiling".to_string(),
+                    (true, true, "") => "no level".to_string(),
                     (true, true, m) => format!("up to {m}"),
                     (true, false, _) => "yes".to_string(),
                 });
@@ -405,15 +398,11 @@ pub fn roles(s: &State) -> Value {
             v
         })
         .collect();
-    let lines = crate::lines::lines(s);
     json!({"topic": "roles", "text": ROLES, "role_names": roles.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
     "role_info": roles, "roles": rows,
     "approval": {
-        "free_max": crate::approval::free_max(s).as_str(),
-        "rules": lines.rules.iter().map(|r| json!({"when": crate::lines::describe(r), "steps": r.steps})).collect::<Vec<_>>(),
-        "default_steps": lines.default_steps,
-        "familiar": crate::lines::familiar_cfg(s),
         "default_approvers": crate::approvers::default_approvers(s),
+        "step_timeout_min": crate::approvers::step_timeout_min(s),
     }})
 }
 

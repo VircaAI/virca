@@ -91,7 +91,7 @@ pub fn build_request(s: &State, b: &AssistBody) -> ApiResult<String> {
         .iter()
         .map(|r| {
             let or = |v: &str| if v.is_empty() { "nothing".to_string() } else { v.to_string() };
-            format!("- {}: runs up to {}, decides up to {}", r.name, or(&r.run_max), or(&r.decide_max))
+            format!("- {}: level {} (runs without approval and decides up to it)", r.name, or(&r.run_max))
         })
         .collect();
     Ok(format!(
@@ -200,7 +200,7 @@ mod tests {
         assert!(u.contains("<current_overlay>\nReport in Korean.\n</current_overlay>"));
         assert!(u.contains("always mention disk usage"));
         assert!(u.contains("AI schedule (schedule)"), "the run kinds that use it");
-        assert!(u.contains("- ai-operator: runs up to minor, decides up to nothing"), "{u}");
+        assert!(u.contains("- ai-operator: level minor (runs without approval and decides up to it)"), "{u}");
         // site_policy is added to every run kind's prompt.
         let all = build_request(&s, &body("site_policy", "review", "", "Be brief.")).unwrap();
         for id in ["work_ask", "schedule_work", "work_incident", "work_interactive"] {

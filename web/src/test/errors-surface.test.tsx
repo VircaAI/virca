@@ -97,19 +97,18 @@ describe("errors are surfaced, not disguised", () => {
     expect(screen.queryByText(/Nothing yet/)).toBeNull();
   });
 
-  it("Help never substitutes 'minor' when the approval threshold cannot be read", async () => {
+  it("Help never substitutes a level when the caller's level cannot be read", async () => {
     fetchMock.mockImplementation(async (input) => (String(input) === "/api/overview" ? boom() : json({})));
     renderUi(<HelpPage me={ME} route={parseHash("#help/overview")} />);
-    expect(await screen.findByText(/Approval threshold unavailable/)).toBeInTheDocument();
-    expect(screen.queryByText(/above minor/)).toBeNull();
+    expect(await screen.findByText(/Your level is unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/your level \(minor/)).toBeNull();
   });
 
-  it("Approval help reports the failed threshold lookup instead of 'minor'", async () => {
-    fetchMock.mockImplementation(async (input) => (String(input) === "/api/overview" ? boom() : json({}, 404)));
+  it("Approval help reports the failed role level lookup instead of showing levels", async () => {
+    fetchMock.mockImplementation(async (input) => (String(input) === "/api/roles" ? boom() : json({}, 404)));
     renderUi(<HelpPage me={ME} route={parseHash("#help/approval")} />);
-    expect(await screen.findByText(/Could not load the current approval threshold: database is locked/)).toBeInTheDocument();
-    expect(screen.getByText("Severity at or below (unavailable)?")).toBeInTheDocument();
-    expect(screen.queryByText(/at or below minor/)).toBeNull();
+    expect(await screen.findByText(/Could not load the role levels: database is locked/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Levels now" })).toBeNull();
   });
 
   it("AuthGate shows an error with Retry on 5xx from /api/me, and the login form only on 401", async () => {

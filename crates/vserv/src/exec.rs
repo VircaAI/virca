@@ -504,24 +504,28 @@ async fn handoff_next(s: &State, br_exid: &str) -> Result<serde_json::Value, Str
     let host = resolve_host(s, &e.host_id).map_err(|e| e.to_string())?.ok_or("host not found")?;
     let sev =
         crate::content::live_book_severity(s, &b, Some((&host.action_group, crate::content::fn_os(&host.os_type))));
-    let t = crate::lines::Target {
-        kind: "book".into(),
-        name: b.name.clone(),
-        version: b.version,
-        vids: vec![host.virca_id.clone()],
-        groups: vec![],
+    // The requester's own limits decide, on the host's group; above them the handoff asks for approval.
+    let p = crate::api_ops::Principal::load(s, &e.requester)
+        .map_err(|why| format!("{target}: the requester cannot run it: {why}"))?;
+    let groups = vec![host.action_group.clone()];
+    let gate = if b.valid {
+        p.run_gate(s, &target, sev, &groups).map_err(|e| e.1)?
+    } else {
+        crate::api_ops::RunGate::Start(None)
     };
-    let (needs, free_rule) = crate::approval::needs_approval_for(s, sev, &t);
-    if let Some(rule) = &free_rule {
-        crate::approval::record_no_approval(s, &e.requester, &target, &host.hostname, sev.as_str(), rule);
-    }
-    if b.valid && needs {
-        // Approval needs a person or token to request it; schedule runs have neither.
-        let p = crate::api_ops::Principal::load(s, &e.requester)
-            .map_err(|why| format!("{target} needs approval, but the requester cannot ask for it: {why}"))?;
-        let purpose = format!("handoff from {} (run {br_exid})", e.book);
-        let r = crate::approval::request(s, &p, "book", &b, sev, &host.virca_id, &params, &purpose).map_err(|e| e.1)?;
-        return Ok(serde_json::json!({"status": "pending_approval", "book": target, "approval_id": r["approval_id"]}));
+    match gate {
+        crate::api_ops::RunGate::Approval => {
+            let purpose = format!("handoff from {} (run {br_exid})", e.book);
+            let r =
+                crate::approval::request(s, &p, "book", &b, sev, &host.virca_id, &params, &purpose).map_err(|e| e.1)?;
+            return Ok(
+                serde_json::json!({"status": "pending_approval", "book": target, "approval_id": r["approval_id"]}),
+            );
+        }
+        crate::api_ops::RunGate::Start(Some(rule)) => {
+            crate::approval::record_no_approval(s, &e.requester, &target, &host.hostname, sev.as_str(), &rule)
+        }
+        crate::api_ops::RunGate::Start(None) => {}
     }
     let r = start(
         s,

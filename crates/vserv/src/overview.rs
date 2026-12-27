@@ -81,7 +81,7 @@ pub fn overview(s: &State, p: &Principal) -> ApiResult<Value> {
                    "ai_supervisor_tokens": live_tokens.iter().filter(|t| has_role(&t.role, "supervisor") || has_role(&t.role, "ai-supervisor")).count()},
         "ai_configured": crate::llm::configured(s),
         "ai_enabled": crate::ai::profiles::ai_enabled(s),
-        "approval_free_max": crate::approval::free_max(s).as_str(),
+        "run_limit": crate::approval::limit_text(crate::limits::effective(s, &p.perms.roles, &[]).run),
         "me": {"name": p.display_name(), "role": p.role, "permissions": p.perms.set},
     }))
 }

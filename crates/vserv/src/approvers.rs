@@ -67,6 +67,25 @@ pub(crate) fn principal_perms_in(db: &rusqlite::Connection, name: &str, now: i64
     Some(crate::perms::perms_of_in(db, &role))
 }
 
+/// `principal_perms` with the decide and run limits that apply on `groups` (role defaults plus
+/// per-group overrides; the strictest group).
+pub fn principal_perms_for(s: &State, name: &str, now: i64, groups: &[String]) -> Option<crate::perms::Perms> {
+    principal_perms_for_in(&s.store.db.lock().unwrap(), name, now, groups)
+}
+
+pub(crate) fn principal_perms_for_in(
+    db: &rusqlite::Connection,
+    name: &str,
+    now: i64,
+    groups: &[String],
+) -> Option<crate::perms::Perms> {
+    let mut p = principal_perms_in(db, name, now)?;
+    let l = crate::limits::effective_in(db, &p.roles, groups);
+    p.decide_max = l.decide;
+    p.run_max = l.run;
+    Some(p)
+}
+
 fn can_cover(p: &crate::perms::Perms, sev: Severity, d: Decision) -> bool {
     p.may_decide(decision_perm(d), sev)
 }
@@ -114,11 +133,11 @@ pub fn default_approvers(s: &State) -> Vec<String> {
 }
 
 /// Keeps the names that are active and can approve `sev`, adding each one's active delegate.
-fn usable(s: &State, names: &[String], sev: Severity, d: Decision, now: i64) -> Vec<String> {
+fn usable(s: &State, names: &[String], sev: Severity, d: Decision, groups: &[String], now: i64) -> Vec<String> {
     let mut out = BTreeSet::new();
     for n in names {
         for cand in std::iter::once(n.clone()).chain(delegate_now(s, n, now)) {
-            if principal_perms(s, &cand, now).is_some_and(|p| can_cover(&p, sev, d)) {
+            if principal_perms_for(s, &cand, now, groups).is_some_and(|p| can_cover(&p, sev, d)) {
                 out.insert(cand);
             }
         }
@@ -126,36 +145,45 @@ fn usable(s: &State, names: &[String], sev: Severity, d: Decision, now: i64) -> 
     out.into_iter().collect()
 }
 
-/// Who decides a single-step request (a deploy decision, or a reassignment): the next approver
-/// up the chain who can decide `sev`, else the default approvers.
-pub fn assign_for(s: &State, requester: &str, sev: Severity, d: Decision) -> (Vec<String>, String) {
-    let st = crate::lines::resolve(s, requester, sev, d, &["next".to_string()]);
-    let first = st.into_iter().next().unwrap_or_default();
-    (first.assignees, first.why)
+/// Who decides a request (a run, deploy or review, or a reassignment): the next approver up the
+/// chain who can decide `sev` on `groups`, else the default approvers.
+pub fn assign_for(s: &State, requester: &str, sev: Severity, d: Decision, groups: &[String]) -> (Vec<String>, String) {
+    let st = crate::routing::assign(s, requester, sev, d, groups);
+    (st.assignees, st.why)
 }
 
 /// Whether principal `who` may decide `a` now: an assignee or an assignee's current delegate, and
 /// holding the permission with a ceiling that covers the severity. Requests made before assignees
 /// existed fall back to admin role holders. (Deciding one's own request is checked by the caller.)
 pub fn may_decide(s: &State, who: &str, a: &Approval) -> bool {
-    may_decide_on(s, who, Severity::parse(&a.severity).unwrap_or_default(), &a.assignees, Decision::Run)
+    let groups = crate::approval::groups_of(s, a);
+    may_decide_on(s, who, Severity::parse(&a.severity).unwrap_or_default(), &a.assignees, Decision::Run, &groups)
 }
 
-pub fn may_decide_on(s: &State, who: &str, sev: Severity, assignees: &[String], d: Decision) -> bool {
-    may_decide_on_in(&s.store.db.lock().unwrap(), who, sev, assignees, d, now_ms())
+pub fn may_decide_on(
+    s: &State,
+    who: &str,
+    sev: Severity,
+    assignees: &[String],
+    d: Decision,
+    groups: &[String],
+) -> bool {
+    may_decide_on_in(&s.store.db.lock().unwrap(), who, sev, assignees, d, groups, now_ms())
 }
 
 /// `may_decide_on` at `now`, on a connection the caller holds, so a decision checks who may make it
 /// in the transaction that records it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn may_decide_on_in(
     db: &rusqlite::Connection,
     who: &str,
     sev: Severity,
     assignees: &[String],
     d: Decision,
+    groups: &[String],
     now: i64,
 ) -> bool {
-    let Some(p) = principal_perms_in(db, who, now) else { return false };
+    let Some(p) = principal_perms_for_in(db, who, now, groups) else { return false };
     if !can_cover(&p, sev, d) {
         return false;
     }
@@ -180,10 +208,12 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
             continue;
         }
         let sev = Severity::parse(&a.severity).unwrap_or_default();
+        let groups = crate::approval::groups_of(s, &a);
         let rest: Vec<String> = a.assignees.iter().filter(|x| *x != who).cloned().collect();
-        let left = usable(s, &rest, sev, Decision::Run, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
+        let left =
+            usable(s, &rest, sev, Decision::Run, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
         let (to, why) = if left.is_empty() {
-            let (v, r) = assign_for(s, who, sev, Decision::Run);
+            let (v, r) = assign_for(s, who, sev, Decision::Run, &groups);
             (v, format!("reassigned:{reason_tag} ({r})"))
         } else {
             (left, format!("reassigned:{reason_tag}"))
@@ -219,10 +249,12 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
             continue;
         }
         let sev = Severity::parse(&d.severity).unwrap_or_default();
+        let groups = vec![d.action_group.clone()];
         let rest: Vec<String> = d.assignees.iter().filter(|x| *x != who).cloned().collect();
-        let left = usable(s, &rest, sev, Decision::Deploy, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
+        let left =
+            usable(s, &rest, sev, Decision::Deploy, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
         let (to, why) = if left.is_empty() {
-            let (v, r) = assign_for(s, who, sev, Decision::Deploy);
+            let (v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
             (v, format!("reassigned:{reason_tag} ({r})"))
         } else {
             (left, format!("reassigned:{reason_tag}"))
@@ -238,10 +270,12 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
             continue;
         }
         let sev = crate::schedules::live_severity(s, &sch).unwrap_or_default();
+        let groups = crate::schedules::groups_of(s, &sch);
         let rest: Vec<String> = sch.assignees.iter().filter(|x| *x != who).cloned().collect();
-        let left = usable(s, &rest, sev, Decision::Run, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
+        let left =
+            usable(s, &rest, sev, Decision::Run, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
         let (to, why) = if left.is_empty() {
-            let (v, r) = assign_for(s, who, sev, Decision::Run);
+            let (v, r) = assign_for(s, who, sev, Decision::Run, &groups);
             (v, format!("reassigned:{reason_tag} ({r})"))
         } else {
             (left, format!("reassigned:{reason_tag}"))
@@ -297,8 +331,8 @@ pub fn overview(s: &State) -> anyhow::Result<Value> {
             continue;
         }
         let ap = s.store.approvers_of(&u.username)?;
-        let up = crate::lines::upper(s, &u.username);
-        rows.push(json!({"principal": u.username, "kind": "user", "roles": crate::perms::split_roles(&u.role), "status": status(s, &ap, now), "approvers": ap, "upper": up, "chain": crate::lines::chain(s, &u.username)}));
+        let up = crate::routing::upper(s, &u.username);
+        rows.push(json!({"principal": u.username, "kind": "user", "roles": crate::perms::split_roles(&u.role), "status": status(s, &ap, now), "approvers": ap, "upper": up, "chain": crate::routing::chain(s, &u.username)}));
     }
     for t in s.store.mcp_tokens()? {
         if !s.store.token_live(&t, now) {
@@ -306,8 +340,8 @@ pub fn overview(s: &State) -> anyhow::Result<Value> {
         }
         let p = format!("mcp:{}", t.name);
         let ap = s.store.approvers_of(&p)?;
-        let up = crate::lines::upper(s, &p);
-        rows.push(json!({"principal": p.clone(), "kind": "token", "roles": crate::perms::split_roles(&t.role), "status": status(s, &ap, now), "approvers": ap, "upper": up, "chain": crate::lines::chain(s, &p)}));
+        let up = crate::routing::upper(s, &p);
+        rows.push(json!({"principal": p.clone(), "kind": "token", "roles": crate::perms::split_roles(&t.role), "status": status(s, &ap, now), "approvers": ap, "upper": up, "chain": crate::routing::chain(s, &p)}));
     }
     let gaps = rows.iter().filter(|r| r["status"] != "ok").count();
     Ok(json!({"principals": rows, "gaps": gaps, "default_approvers": default_approvers(s)}))
@@ -372,7 +406,7 @@ pub(crate) fn validate_upper(s: &State, principal: &str, approvers: &[String]) -
     if list.iter().any(|x| x == principal) {
         return Err(err(StatusCode::BAD_REQUEST, "a principal cannot be its own upper approver"));
     }
-    if list.first().is_some_and(|x| crate::lines::chain(s, x).iter().any(|c| c == principal)) {
+    if list.first().is_some_and(|x| crate::routing::chain(s, x).iter().any(|c| c == principal)) {
         return Err(err(StatusCode::BAD_REQUEST, "this would make the approver chain loop"));
     }
     if fixed_upper(s, principal) {
@@ -407,7 +441,7 @@ pub fn approvers_for(s: &State, p: &Principal, principal: &str) -> ApiResult<Val
         return Err(err(StatusCode::NOT_FOUND, format!("no user or token {principal}")));
     }
     let ap = s.store.approvers_of(principal)?;
-    Ok(json!({"principal": principal, "approvers": ap, "upper": crate::lines::upper(s, principal)}))
+    Ok(json!({"principal": principal, "approvers": ap, "upper": crate::routing::upper(s, principal)}))
 }
 
 /// Principals that list `user` as an approver; `sole` when nobody else in their list is usable.
@@ -587,15 +621,15 @@ mod tests {
         user(&s, "lead", "operator,supervisor");
         user(&s, "op", "operator");
         // No upper approver: default group (role:admin).
-        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run).0, vec!["boss".to_string()]);
+        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run, &[]).0, vec!["boss".to_string()]);
         s.store.set_approvers("op", &["lead".into()], "boss", 0).unwrap();
         s.store.set_approvers("lead", &["boss".into()], "boss", 0).unwrap();
-        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run).0, vec!["lead".to_string()]);
+        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run, &[]).0, vec!["lead".to_string()]);
         // Supervisors decide up to major; critical goes up the chain.
-        assert_eq!(assign_for(&s, "op", Severity::Critical, Decision::Run).0, vec!["boss".to_string()]);
+        assert_eq!(assign_for(&s, "op", Severity::Critical, Decision::Run, &[]).0, vec!["boss".to_string()]);
         // A disabled approver is passed over.
         s.store.update_user("lead", None, None, Some(true)).unwrap();
-        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run).0, vec!["boss".to_string()]);
+        assert_eq!(assign_for(&s, "op", Severity::Major, Decision::Run, &[]).0, vec!["boss".to_string()]);
     }
 
     #[test]
@@ -629,9 +663,9 @@ mod tests {
         let now = now_ms();
         let d = Delegate { approver: "a".into(), delegate: "b".into(), start_ms: now - 1000, end_ms: now + 60_000 };
         s.store.set_delegate(&d, now).unwrap();
-        assert!(may_decide_on(&s, "b", Severity::Minor, &["a".into()], Decision::Run));
+        assert!(may_decide_on(&s, "b", Severity::Minor, &["a".into()], Decision::Run, &[]));
         s.store.remove_delegate("a").unwrap();
-        assert!(!may_decide_on(&s, "b", Severity::Minor, &["a".into()], Decision::Run));
+        assert!(!may_decide_on(&s, "b", Severity::Minor, &["a".into()], Decision::Run, &[]));
     }
 
     #[test]
@@ -646,7 +680,7 @@ mod tests {
         assert!(set_approvers(&s, &root, "a", &["b".into()]).is_ok());
         assert!(set_approvers(&s, &root, "b", &["a".into()]).is_err(), "loop");
         assert!(set_approvers(&s, &root, "b", &["boss".into()]).is_ok());
-        assert_eq!(crate::lines::chain(&s, "a"), vec!["b".to_string(), "boss".to_string()]);
+        assert_eq!(crate::routing::chain(&s, "a"), vec!["b".to_string(), "boss".to_string()]);
     }
 
     /// People and tokens are judged the same way: by the permissions of their roles.
@@ -659,13 +693,16 @@ mod tests {
         s.store.add_mcp_token("ai_op", "h1", "operator", "boss", 0).unwrap();
         s.store.add_mcp_token("ai_sup", "h2", "supervisor", "boss", 0).unwrap();
         let who = vec!["person".to_string(), "mcp:ai_sup".to_string()];
-        assert!(may_decide_on(&s, "mcp:ai_sup", Severity::Major, &who, Decision::Run));
-        assert!(may_decide_on(&s, "person", Severity::Major, &who, Decision::Run));
-        assert!(!may_decide_on(&s, "mcp:ai_sup", Severity::Critical, &who, Decision::Run), "above the ceiling");
-        assert!(!may_decide_on(&s, "op", Severity::Minor, &["op".into()], Decision::Run), "operator cannot decide");
-        assert!(!may_decide_on(&s, "mcp:ai_op", Severity::Minor, &["mcp:ai_op".into()], Decision::Run));
+        assert!(may_decide_on(&s, "mcp:ai_sup", Severity::Major, &who, Decision::Run, &[]));
+        assert!(may_decide_on(&s, "person", Severity::Major, &who, Decision::Run, &[]));
+        assert!(!may_decide_on(&s, "mcp:ai_sup", Severity::Critical, &who, Decision::Run, &[]), "above the ceiling");
+        assert!(
+            !may_decide_on(&s, "op", Severity::Minor, &["op".into()], Decision::Run, &[]),
+            "operator cannot decide"
+        );
+        assert!(!may_decide_on(&s, "mcp:ai_op", Severity::Minor, &["mcp:ai_op".into()], Decision::Run, &[]));
         // A token that is not assigned cannot decide, like a person.
-        assert!(!may_decide_on(&s, "mcp:ai_sup", Severity::Minor, &["person".into()], Decision::Run));
+        assert!(!may_decide_on(&s, "mcp:ai_sup", Severity::Minor, &["person".into()], Decision::Run, &[]));
         // Giving the token another role changes what it may do, nothing else.
         s.store.set_token_roles(1, "operator,supervisor").unwrap();
         assert!(principal_perms(&s, "mcp:ai_op", now_ms()).unwrap().has("run.approve"));
@@ -879,7 +916,7 @@ pub fn step_timeout_min(s: &State) -> i64 {
 }
 
 /// Passes the current step of run approval `id` on from `from` (some of its assignees), the way the
-/// approval line moves past an approver: to each one's upper approver (the next who can decide the
+/// approver chain moves past an approver: to each one's upper approver (the next who can decide the
 /// severity) or, without one, the default approvers. Other assignees keep the step. Returns the new
 /// assignees, or an empty list when there is nobody to pass it to (the step is then left as it is).
 pub fn pass_on(s: &State, id: &str, from: &[String], reason: &str, actor: &str) -> anyhow::Result<Vec<String>> {
@@ -888,10 +925,11 @@ pub fn pass_on(s: &State, id: &str, from: &[String], reason: &str, actor: &str) 
         return Ok(vec![]);
     }
     let sev = Severity::parse(&a.severity).unwrap_or_default();
+    let groups = crate::approval::groups_of(s, &a);
     let mut to: Vec<String> = a.assignees.iter().filter(|x| !from.contains(x)).cloned().collect();
     let kept = to.len();
     for f in from {
-        for p in assign_for(s, f, sev, Decision::Run).0 {
+        for p in assign_for(s, f, sev, Decision::Run, &groups).0 {
             if !from.contains(&p) && p != a.requester && !to.contains(&p) {
                 to.push(p);
             }
@@ -1005,7 +1043,7 @@ mod step_timeout_tests {
             )
             .unwrap();
         let who: Vec<String> = assignees.iter().map(|x| x.to_string()).collect();
-        let st = vec![crate::lines::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        let st = vec![crate::routing::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
         s.store.set_stages(&id, &st, 0, &who).unwrap();
         id
     }

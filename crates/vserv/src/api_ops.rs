@@ -66,6 +66,14 @@ pub struct AiRun {
     pub name: String,
 }
 
+/// What a run request does: start now (with the rule that let an unattended run through, if any)
+/// or wait for approval.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunGate {
+    Start(Option<String>),
+    Approval,
+}
+
 impl Principal {
     /// The principal behind a stored actor string (`user` or `mcp:<token>`) as it stands now: an
     /// expired token or inactive user cannot act any more.
@@ -160,25 +168,40 @@ impl Principal {
         self
     }
 
-    /// The run ceiling of the principal's role, for people and AI alike: refuses a run above it
-    /// (never sent for approval). For an AI schedule's or incident rule's run, returns the rule to
-    /// record for running it without a per-run approval; `None` otherwise (normal approval rules).
-    pub fn severity_cap(&self, what: &str, sev: crate::content::LiveSeverity) -> ApiResult<Option<String>> {
-        let roles = self.perms.roles.join(",");
-        let Some(max) = self.perms.run_max else {
-            return Err(crate::api::err(
-                StatusCode::FORBIDDEN,
-                format!("run_max: role {roles} cannot run ActionBooks or ActionFlows"),
-            ));
+    /// Whether a run of `sev` on `groups` starts now or waits for approval, by the principal's
+    /// "Runs up to" for those groups (people and AI alike; run.execute is checked by the caller).
+    /// An AI schedule's or incident rule's run (approved once by a person) starts within that
+    /// limit, with the rule to record, and is refused above it: unattended runs never queue
+    /// approvals.
+    pub fn run_gate(
+        &self,
+        s: &State,
+        what: &str,
+        sev: crate::content::LiveSeverity,
+        groups: &[String],
+    ) -> ApiResult<RunGate> {
+        let limit = crate::limits::effective(s, &self.perms.roles, groups).run;
+        let within = limit.is_some_and(|m| sev.severity() <= m);
+        let Some(c) = &self.ai_run else {
+            return Ok(if within { RunGate::Start(None) } else { RunGate::Approval });
         };
-        if sev.severity() > max {
+        if !within {
             return Err(crate::api::err(
                 StatusCode::FORBIDDEN,
-                format!("above the run ceiling of role {roles} ({}): {what} is {}", max.as_str(), sev.as_str()),
+                format!(
+                    "above the run limit of role {} ({}): {what} is {}",
+                    self.perms.roles.join(","),
+                    crate::approval::limit_text(limit),
+                    sev.as_str()
+                ),
             ));
         }
-        let Some(c) = &self.ai_run else { return Ok(None) };
-        Ok(Some(format!("{} {} approved up to {}", c.owner, c.name, max.as_str())))
+        Ok(RunGate::Start(Some(format!(
+            "{} {} approved up to {}",
+            c.owner,
+            c.name,
+            crate::approval::limit_text(limit)
+        ))))
     }
 
     /// The same principal, acting in one builtin `ask_run`.
@@ -635,12 +658,32 @@ pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool
 
 pub fn review_flow(s: &State, p: &Principal, name: &str, sha256: &str, note: &str) -> ApiResult<Value> {
     p.need("flow.review")?;
+    // Only a person records a review: in the Web UI, or driving a token from an external MCP client.
+    // VIRCA's own AI runs (asks, schedules, incident agents, AI threads) may only give an opinion.
+    if p.model || p.ask.is_some() || p.ask_run.is_some() || p.incident.is_some() || p.ai_run.is_some() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "a built-in AI run cannot record a flow review: give your opinion; a person reviews it",
+        ));
+    }
     let f = s.store.book("flow", name, None)?.ok_or_else(|| not_found(format!("no flow {name}")))?;
     if f.sha256 != sha256 {
         return Err(err(StatusCode::CONFLICT, "content_changed: the flow changed after you opened it"));
     }
     if !f.valid {
         return Err(bad(format!("invalid: {}", f.last_error)));
+    }
+    // Capped by the reviewer's default level, like every decision.
+    let sev = crate::flow::live_severity(s, &f);
+    if !p.perms.may_decide("flow.review", sev.severity()) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!(
+                "the flow is {}, above your level ({})",
+                sev.as_str(),
+                crate::approval::limit_text(p.perms.decide_max)
+            ),
+        ));
     }
     let who = p.who();
     let own = p.check_not_self(&f.created_by)?;
@@ -669,13 +712,18 @@ pub fn run_flow(
     let reviewed = s.store.flow_review(&f.name, &f.sha256)?.is_some();
     // Judge by the books the flow references now, not the severity stored when it was saved.
     let sev = crate::flow::live_severity(s, &f);
-    let cap_rule = p.severity_cap(&f.name, sev)?;
-    if f.valid && reviewed && crate::approval::needs_approval(s, sev) {
-        if let Some(rule) = cap_rule {
-            crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule);
-        } else {
-            crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-            return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+    // Decided once over every host the flow's params name; at run time it may not leave them.
+    let groups = crate::limits::groups_of_hosts(s, &crate::flow::param_hosts(&f, &params));
+    if f.valid && reviewed {
+        match p.run_gate(s, &f.name, sev, &groups)? {
+            RunGate::Approval => {
+                crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
+                return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
+            }
+            RunGate::Start(Some(rule)) => {
+                crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule)
+            }
+            RunGate::Start(None) => {}
         }
     }
     match crate::flow::start(s.clone(), f, params, &principal, None) {
@@ -749,8 +797,10 @@ pub async fn execute_book(
         let resolved_host = exec::resolve_host(s, host)?;
         let grp_os = resolved_host.as_ref().map(|h| (h.action_group.as_str(), content::fn_os(&h.os_type)));
         let sev = content::live_book_severity(s, &b, grp_os);
-        let cap_rule = p.severity_cap(&b.name, sev)?;
-        if b.valid && crate::approval::needs_approval(s, sev) {
+        let groups: Vec<String> = resolved_host.iter().map(|h| h.action_group.clone()).collect();
+        let gate = p.run_gate(s, &b.name, sev, &groups)?;
+        // Every valid book is checked before it starts or is sent for approval.
+        if b.valid {
             let Some(h) = resolved_host else {
                 return Err(not_found(format!("no host {host}")));
             };
@@ -777,23 +827,14 @@ pub async fn execute_book(
                     h.action_group
                 )));
             }
-            let t = crate::lines::Target {
-                kind: "book".into(),
-                name: b.name.clone(),
-                version: b.version,
-                vids: vec![h.virca_id.clone()],
-                groups: vec![],
-            };
-            if let Some(rule) = &cap_rule {
-                crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), rule);
-            } else {
-                match crate::approval::needs_approval_for(s, sev, &t) {
-                    (true, _) => return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose),
-                    (false, Some(rule)) => {
-                        crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), &rule)
-                    }
-                    (false, None) => {}
+            match &gate {
+                RunGate::Approval => {
+                    return crate::approval::request(s, p, "book", &b, sev, &h.virca_id, &params, purpose)
                 }
+                RunGate::Start(Some(rule)) => {
+                    crate::approval::record_no_approval(s, &principal, &b.name, &h.hostname, sev.as_str(), rule)
+                }
+                RunGate::Start(None) => {}
             }
         }
     }
@@ -875,28 +916,17 @@ pub async fn execute_in_group(
     let (g, vids, b, sev) = group_targets(s, group, targets, book)?;
     crate::flow::check_params(&b, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
     let principal = p.who();
-    let t = crate::lines::Target {
-        kind: "book".into(),
-        name: b.name.clone(),
-        version: b.version,
-        vids: vids.clone(),
-        groups: vec![],
-    };
-    if let Some(rule) = p.severity_cap(&b.name, sev)? {
-        crate::approval::record_no_approval(s, &principal, &b.name, &format!("group {}", g.name), sev.as_str(), &rule);
-    } else {
-        match crate::approval::needs_approval_for(s, sev, &t) {
-            (true, _) => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
-            (false, Some(rule)) => crate::approval::record_no_approval(
-                s,
-                &principal,
-                &b.name,
-                &format!("group {}", g.name),
-                sev.as_str(),
-                &rule,
-            ),
-            (false, None) => {}
-        }
+    match p.run_gate(s, &b.name, sev, std::slice::from_ref(&g.name))? {
+        RunGate::Approval => return crate::approval::request(s, p, "book", &b, sev, &vids.join(","), &params, purpose),
+        RunGate::Start(Some(rule)) => crate::approval::record_no_approval(
+            s,
+            &principal,
+            &b.name,
+            &format!("group {}", g.name),
+            sev.as_str(),
+            &rule,
+        ),
+        RunGate::Start(None) => {}
     }
     let mut runs = Vec::new();
     for vid in &vids {

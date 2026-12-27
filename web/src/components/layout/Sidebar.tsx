@@ -23,7 +23,6 @@ import {
   Send,
   Server,
   Settings,
-  ListChecks,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -58,7 +57,6 @@ const VIEW_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   mcp: KeyRound,
   users: Users,
   roles: ShieldCheck,
-  lines: ListChecks,
   chain: GitBranch,
   audit: ShieldCheck,
   "server-log": FileText,
@@ -73,7 +71,6 @@ const GROUPS_KEY = "virca.sidebar.groups";
 const GROUP_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   Logs: ScrollText,
   Library: BookOpen,
-  "Approvals setup": ShieldCheck,
 };
 
 type NavEntry = { item: NavItemContract } | { group: string; items: NavItemContract[] };

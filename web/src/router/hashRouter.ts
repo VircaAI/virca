@@ -34,14 +34,18 @@ export function parseHash(hash: string): ParsedRoute {
     return { raw: cleaned, view: "runs", segments: ["exec", parts[1]], originalView, originalSegments };
   }
 
-  // Old places of Approval lines and Approver chain render their page at once, until the redirect
-  // in useHashRoute fixes the address, so no other guard sends them elsewhere first.
-  if (originalView === "settings" && (parts[1] === "lines" || parts[1] === "chain")) {
-    return { raw: cleaned, view: parts[1], segments: [], originalView, originalSegments };
+  // Old places of Approval lines (gone: role levels live on Roles and permissions) and of Approver
+  // chain render their new page at once, until the redirect in useHashRoute fixes the address, so
+  // no other guard sends them elsewhere first.
+  if (originalView === "lines" || (originalView === "settings" && parts[1] === "lines")) {
+    return { raw: cleaned, view: "roles", segments: [], originalView, originalSegments };
   }
   if (originalView === "approvals-setup") {
     const tab = new URLSearchParams(hash.split("?")[1] ?? "").get("tab");
-    return { raw: cleaned, view: tab === "chain" ? "chain" : "lines", segments: [], originalView, originalSegments };
+    return { raw: cleaned, view: tab === "chain" ? "chain" : "roles", segments: [], originalView, originalSegments };
+  }
+  if (originalView === "settings" && parts[1] === "chain") {
+    return { raw: cleaned, view: "chain", segments: [], originalView, originalSegments };
   }
 
   // Check 2-segment alias first (e.g. "settings/alert" -> "settings/event")
@@ -136,15 +140,15 @@ export function useHashRoute(): ParsedRoute {
         return;
       }
     }
-    // Roles and permissions moved from Settings to the sidebar; Approval lines and Approver chain
-    // are the pages of Admin → Approvals setup.
-    const sub = route.originalView === "settings" ? route.originalSegments[0] : "";
-    if (sub === "roles" || sub === "lines" || sub === "chain") {
-      navigate(sub, true);
+    // Roles and permissions and Approver chain moved from Settings to the sidebar; Approval lines
+    // are gone (role levels are on Roles and permissions).
+    if (route.originalView !== route.view && ["lines", "approvals-setup"].includes(route.originalView)) {
+      navigate(route.view, true);
       return;
     }
-    if (route.originalView === "approvals-setup") {
-      navigate(route.view, true);
+    const sub = route.originalView === "settings" ? route.originalSegments[0] : "";
+    if (sub === "roles" || sub === "lines" || sub === "chain") {
+      navigate(sub === "lines" ? "roles" : sub, true);
       return;
     }
     // The combined Decisions Inbox is now two screens: Approvals and Requests.

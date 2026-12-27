@@ -85,7 +85,6 @@ const AiApproverView = lazy(() =>
   import("../features/settings/core/AiApproverPage").then((m) => ({ default: m.AiApproverView })),
 );
 const RolesView = lazy(() => import("../features/settings/core/RolesPage").then((m) => ({ default: m.RolesView })));
-const LinesView = lazy(() => import("../features/settings/core/LinesPage").then((m) => ({ default: m.LinesView })));
 const ChainView = lazy(() => import("../features/settings/core/ChainPage").then((m) => ({ default: m.ChainView })));
 const SettingsLayout = lazy(() =>
   import("../features/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
@@ -112,7 +111,6 @@ export const ROUTE_COMPONENTS = {
   "incident-pipeline": IncidentPipelinePage,
   users: UsersPage,
   roles: RolesView,
-  lines: LinesView,
   chain: ChainView,
   mcp: McpPage,
   audit: AuditPage,
@@ -152,7 +150,6 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   "incident-pipeline": "fluid",
   users: "fluid",
   roles: "fluid",
-  lines: "fluid",
   chain: "fluid",
   mcp: "fluid",
   audit: "fluid",
@@ -187,7 +184,6 @@ export const VIEW_TITLES: Record<string, string> = {
   mcp: "MCP Tokens",
   users: "Users",
   roles: "Roles and permissions",
-  lines: "Approval lines",
   chain: "Approver chain",
   audit: "Audit Log",
   "server-log": "Server Log",

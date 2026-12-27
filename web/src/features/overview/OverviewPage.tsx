@@ -210,7 +210,7 @@ export function OverviewPage({ me }: RoutePageProps) {
               {runs24hTotal}
             </div>
             <div className="mt-2 text-xs text-[var(--ink-3)]">
-              Approval-free max: <span className="font-medium text-[var(--ink-2)]">{d.approval_free_max}</span>
+              Your level: <span className="font-medium text-[var(--ink-2)]">{d.run_limit}</span>
               {runs24hFailed > 0 && (
                 <span className="ml-1.5 font-medium text-[var(--major-ink)]">· {runs24hFailed} failed</span>
               )}

@@ -130,7 +130,7 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
     (
         "approval.stuck",
         "warning",
-        "lines.manage",
+        "approvers.manage",
         false,
         "An approval step timed out and there is nobody to pass it to",
     ),
@@ -631,11 +631,6 @@ fn history_add(s: &State, key: &str, value: &str, by: &str, note: &str) {
     );
 }
 
-/// Records a configuration value so it can be looked at and restored later.
-pub fn remember(s: &State, key: &str, value: &Value, by: &str, note: &str) {
-    history_add(s, key, &value.to_string(), by, note);
-}
-
 pub fn history(s: &State, key: &str) -> anyhow::Result<Vec<Value>> {
     let db = s.store.db.lock().unwrap();
     let mut st = db.prepare(
@@ -818,7 +813,7 @@ pub fn delete_rule(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     save_rules_inner(s, p, &all, &format!("delete {id}"), &current, SaveMode::Edit)
 }
 
-/// Restores a remembered value (notification rules or approval lines).
+/// Restores a remembered value (notification rules).
 pub fn revert(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
     let (key, value) = history_entry(s, id).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such history entry"))?;
     match key.as_str() {
@@ -829,7 +824,7 @@ pub fn revert(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
             let current = rules(s);
             save_rules_inner(s, p, &v, &format!("revert to #{id}"), &current, SaveMode::Restore)
         }
-        k => crate::lines::restore(s, p, k, value, &format!("revert to #{id}")),
+        k => Err(bad(format!("{k} has no versions to revert to"))),
     }
 }
 
@@ -2494,8 +2489,8 @@ pub fn mcp_tools() -> Vec<Value> {
         t("preview_notify_rule", &format!("What a rule would have sent over the last 7 days (events, messages per destination, by kind, samples, silenced, trial skipped) without saving it. Call it before put_notify_rule and narrow noisy rules. {rule_doc}"), json!({"rule": obj}), &["rule"]),
         t("put_notify_rule", &format!("Add a notification rule or replace one (same id, or same name when id is empty). Needs notify.manage. Every change is kept in history (notify_history) and can be reverted. {rule_doc}"), json!({"rule": obj}), &["rule"]),
         t("delete_notify_rule", "Delete a notification rule by id. Needs notify.manage.", json!({"id": s}), &["id"]),
-        t("notify_history", "Past versions of the notification rules (and approval lines): id, who, when, value. Use revert_notify_rules with an id to restore one.", json!({"key": s}), &[]),
-        t("revert_notify_rules", "Restore a past version by history id (notification rules or approval lines). Needs the permission that changes it.", json!({"id": n}), &["id"]),
+        t("notify_history", "Past versions of the notification rules: id, who, when, value. Use revert_notify_rules with an id to restore one.", json!({"key": s}), &[]),
+        t("revert_notify_rules", "Restore a past version by history id (notification rules). Needs the permission that changes it.", json!({"id": n}), &["id"]),
         t("list_silences", "Silences (muted scopes): active or ended, how many events they muted.", json!({}), &[]),
         t("silence", "Mute notifications for a while: events (kinds or patterns; empty = every kind that can be muted), filter (groups, tags, books, labels, requesters, origins, rules, sources, alert_labels), hours (at most 168), reason. Approval requests and security events cannot be muted. Without notify.silence only what you requested yourself is muted.", json!({"events": {"type": "array", "items": s}, "filter": obj, "hours": {"type": "number"}, "reason": s}), &["hours", "reason"]),
         t("end_silence", "End a silence early by id.", json!({"id": n}), &["id"]),
@@ -2519,7 +2514,7 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> Option<ApiRe
         "put_notify_rule" => arg::<Rule>(&a["rule"]).and_then(|r| put_rule(s, p, &r)),
         "delete_notify_rule" => delete_rule(s, p, a["id"].as_str().unwrap_or("")),
         "notify_history" => {
-            if !(p.has("notify.manage") || p.has("lines.manage") || p.has("settings.manage")) {
+            if !(p.has("notify.manage") || p.has("settings.manage")) {
                 Err(err(StatusCode::FORBIDDEN, "missing permission notify.manage"))
             } else {
                 history(s, a["key"].as_str().unwrap_or("")).map(|v| json!({"history": v})).map_err(Into::into)
@@ -2604,7 +2599,7 @@ pub fn routes() -> Router<Arc<State>> {
             "/api/config-history",
             get(|AxState(s): S, a: Auth, Query(q): Query<KeyQuery>| async move {
                 let p: Principal = (&a).into();
-                if !(p.has("notify.manage") || p.has("lines.manage") || p.has("settings.manage")) {
+                if !(p.has("notify.manage") || p.has("settings.manage")) {
                     return Err(err(StatusCode::FORBIDDEN, "missing permission"));
                 }
                 Ok::<_, crate::api::ApiError>(Json(json!({"history": history(&s, &q.key)?})))

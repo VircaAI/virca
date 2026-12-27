@@ -86,7 +86,7 @@ describe("AI harness", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Tools by role" }));
     expect(screen.getByLabelText("Role")).toHaveValue("ai-operator");
     expect(screen.getByTestId("tools-FleetRead")).toHaveTextContent("list_hosts");
-    expect(screen.getByTestId("role-ceilings")).toHaveTextContent("Runs up to minor · decides up to nothing");
+    expect(screen.getByTestId("role-ceilings")).toHaveTextContent("Level minor (runs without approval and decides up to it");
     expect(screen.getByTestId("tools-ActionExec")).toHaveTextContent("execute");
     fireEvent.click(screen.getByRole("tab", { name: "Context card" }));
     expect(screen.getByText(/At most 4,096 bytes/)).toBeInTheDocument();

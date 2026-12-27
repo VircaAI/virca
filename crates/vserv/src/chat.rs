@@ -3,7 +3,7 @@
 //! Chat (Slack): requests go to the channels their rules pick, and people decide them there.
 //!
 //! There is no chat role. A Slack user links to a VIRCA account and every button press is judged
-//! with that account's own roles and approval lines. A channel rule can only narrow what may be done
+//! with that account's own roles, levels and approver chain. A channel rule can only narrow what may be done
 //! in that channel (roles, ceiling, notify only), never widen it.
 //!
 //! Outgoing messages go through an outbox table that a background task sends, so a slow or broken
@@ -2406,16 +2406,6 @@ pub fn approval_changed(s: &State, id: &str, note: Option<&str>) {
         "expired" => chat_cards::CardState::Expired { note: a.note.clone() },
         _ => chat_cards::CardState::Failed { note: a.note.clone() },
     };
-    let facts = crate::lines::facts(
-        s,
-        &crate::lines::Target {
-            kind: a.kind.clone(),
-            name: a.name.clone(),
-            version: a.version,
-            vids: targets.iter().filter_map(|t| t["vid"].as_str().map(String::from)).collect(),
-            groups: vec![],
-        },
-    );
     let (params_preview, risky_functions) = crate::approval::card_meta(s, &a);
     let payload = chat_cards::render_approval_card(&chat_cards::ApprovalCardSpec {
         id: a.id.clone(),
@@ -2426,13 +2416,10 @@ pub fn approval_changed(s: &State, id: &str, note: Option<&str>) {
         hosts_label,
         requester: a.requester.clone(),
         purpose: a.purpose.clone(),
-        familiarity_label: facts.label.clone(),
-        familiarity_why: facts.why.clone(),
         assign_reason: a.assign_reason.clone(),
         params_preview,
         risky_functions,
         stage: a.stage,
-        can_trust: facts.label != "familiar" && matches!(a.status.as_str(), "pending" | "approved"),
         state,
         web_url: web_url(s),
     });
@@ -2977,16 +2964,13 @@ fn precheck_action(
                 sev.unwrap_or_default(),
                 &sch.assignees,
                 crate::approvers::Decision::Run,
+                &crate::schedules::groups_of(s, &sch),
             );
             if !allowed {
                 let who = if sch.assignees.is_empty() { "admins".to_string() } else { sch.assignees.join(", ") };
                 return Err(format!("not_assigned: this schedule is for {who}"));
             }
             Ok(())
-        }
-        SlackAction::Trust { id } => {
-            let a = s.store.approval(id).map_err(|e| e.to_string())?.ok_or("That request no longer exists.")?;
-            surface_allows(s, surface, "approvals", &approval_subject(s, &a), Severity::parse(&a.severity), p)
         }
     }
 }
@@ -3081,50 +3065,6 @@ async fn act_with_principal(
             let sev = crate::schedules::live_severity(s, &sch);
             surface_allows(s, surface, "approvals", &schedule_subject(&sch, sev), sev, p)?;
             crate::schedules::approve(s, p, &id).map_err(msg)?;
-        }
-        SlackAction::Trust { id } => {
-            let a = s.store.approval(&id).map_err(|e| e.to_string())?.ok_or("That request no longer exists.")?;
-            surface_allows(s, surface, "approvals", &approval_subject(s, &a), Severity::parse(&a.severity), p)?;
-            let t = crate::approval::targets(s, &a);
-            let facts = crate::lines::facts(
-                s,
-                &crate::lines::Target {
-                    kind: a.kind.clone(),
-                    name: a.name.clone(),
-                    version: a.version,
-                    vids: t.iter().filter_map(|x| x["vid"].as_str().map(String::from)).collect(),
-                    groups: vec![],
-                },
-            );
-            let mut done = Vec::new();
-            for sc in &facts.scopes {
-                let b = crate::lines::MarkBody {
-                    kind: a.kind.clone(),
-                    name: a.name.clone(),
-                    version: a.version,
-                    group: sc.group.clone(),
-                    level: "familiar".into(),
-                    note: "marked in chat".into(),
-                };
-                crate::lines::mark(s, p, &b).map_err(msg)?;
-                done.push(if sc.group.is_empty() { a.name.clone() } else { format!("{} in {}", a.name, sc.group) });
-            }
-            for h in facts.hosts.iter().filter(|h| h.new) {
-                let b = crate::lines::MarkBody {
-                    kind: "host".into(),
-                    name: h.vid.clone(),
-                    version: 0,
-                    group: String::new(),
-                    level: "known".into(),
-                    note: "marked in chat".into(),
-                };
-                crate::lines::mark(s, p, &b).map_err(msg)?;
-            }
-            approval_changed(
-                s,
-                &id,
-                Some(&format!("{} marked v{} familiar ({}) for new requests", p.who(), a.version, done.join(", "))),
-            );
         }
     }
     s.store.audit(&p.who(), "chat.action", value, &format!("{action} in {}", surface.label()), now_ms());
@@ -4290,16 +4230,17 @@ mod tests {
         assert_eq!(crate::approval::content_language(&st), "ko");
         drained(&st).await;
 
-        // Two-step line: the AI supervisor step is decided over MCP, the person's step in Slack.
-        let l = crate::lines::Lines {
-            group_policies: vec![],
-            rules: vec![],
-            default_steps: vec!["next".into(), "role:supervisor".into()],
-        };
-        crate::lines::set_lines(&st, &boss, &l).unwrap_or_else(|e| panic!("{}", e.1));
+        // One step, decided in Slack: the AI supervisor decides only up to warning here, so the
+        // chain passes it over to kim, who approves the major flow from the message.
+        st.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE role_def SET run_max='warning' WHERE name='ai-supervisor'", [])
+            .unwrap();
         let f = add_flow(&st, "f3", "major");
         let op = Principal::for_test(&st, "ai_op", "operator", true);
-        let id = crate::approval::request(
+        let r = crate::approval::request(
             &st,
             &op,
             "flow",
@@ -4309,23 +4250,13 @@ mod tests {
             &BTreeMap::new(),
             "x",
         )
-        .unwrap_or_else(|e| panic!("{}", e.1))["approval_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        .unwrap_or_else(|e| panic!("{}", e.1));
+        assert_eq!(r["assignees"], json!(["kim"]), "{r}");
+        let id = r["approval_id"].as_str().unwrap().to_string();
         drained(&st).await;
-        // kim presses on step 1, which belongs to the AI supervisor: refused.
-        press(&st, "UKIM", "COPS", "approve", &format!("approval:{id}:0")).await;
-        assert_eq!(st.store.approval(&id).unwrap().unwrap().stage, 0);
         let sup = Principal::for_test(&st, "ai_sup", "ai-supervisor", true);
-        crate::approval::approve(&st, &sup, &id, "").await.unwrap_or_else(|e| panic!("{}", e.1));
-        assert!(
-            outbox(&st).iter().any(|x| x.0 == "thread" && x.2.contains("Step 1 of 2 approved by mcp:ai_sup")),
-            "{:?}",
-            outbox(&st)
-        );
-        drained(&st).await;
-        press(&st, "UKIM", "COPS", "approve", &format!("approval:{id}:1")).await;
+        assert!(crate::approval::approve(&st, &sup, &id, "").await.is_err(), "passed over: not its decision");
+        press(&st, "UKIM", "COPS", "approve", &format!("approval:{id}:0")).await;
         let a = st.store.approval(&id).unwrap().unwrap();
         assert_eq!(a.status, "approved");
         drained(&st).await;
@@ -4342,9 +4273,9 @@ mod tests {
         assert!(c.iter().any(|(m, b)| m == "chat.postMessage" && b["thread_ts"] == json!("111.222")));
     }
 
-    /// Reject asks for a reason in a modal; Mark familiar needs approval.trust; schedules are approved in the channel.
+    /// Reject asks for a reason in a modal; schedules are approved in the channel.
     #[tokio::test(flavor = "multi_thread")]
-    async fn reject_with_reason_mark_familiar_and_schedules() {
+    async fn reject_with_reason_and_schedules() {
         crate::secrets::init_for_test();
         let (base, calls) = mock_slack().await;
         let st = Arc::new(State::for_test());
@@ -4384,7 +4315,7 @@ mod tests {
             .unwrap()
             .to_string();
         drained(&st).await;
-        assert!(calls.lock().unwrap()[0].1.to_string().contains("Mark familiar"));
+        assert!(!calls.lock().unwrap()[0].1.to_string().contains("Mark familiar"), "familiarity is gone");
 
         // Reject with a trigger: a modal opens; its submit rejects with the reason.
         let payload = json!({"type": "block_actions", "trigger_id": "T1", "user": {"id": "UKIM"}, "channel": {"id": "COPS"},
@@ -4404,29 +4335,7 @@ mod tests {
         assert_eq!((a.status.as_str(), a.note.as_str()), ("rejected", "wrong host group"));
         drained(&st).await;
 
-        // Mark familiar from the message: kim (supervisor holds approval.trust).
-        let id2 = crate::approval::request(
-            &st,
-            &op,
-            "flow",
-            &f,
-            crate::flow::live_severity(&st, &f),
-            "",
-            &BTreeMap::new(),
-            "y",
-        )
-        .unwrap_or_else(|e| panic!("{}", e.1))["approval_id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        drained(&st).await;
-        press(&st, "UKIM", "COPS", "trust", &format!("trust:{id2}")).await;
-        let marks = crate::lines::marks(&st).unwrap();
-        assert!(marks.iter().any(|m| m.name == "f4" && m.version == f.version && m.level == "familiar"), "{marks:?}");
-        assert!(outbox(&st).iter().any(|x| x.0 == "thread" && x.2.contains("marked v")));
-        drained(&st).await;
-
-        // A schedule above the approval-free level gets a message and is approved in the channel.
+        // A schedule above what its owner runs without approval gets a message and is approved in the channel.
         let sb = crate::schedules::Body {
             name: "nightly".into(),
             kind: "flow".into(),
@@ -4472,7 +4381,7 @@ mod tests {
         assert_eq!(SlackAction::parse("schedule:sch-1:0"), Ok(SlackAction::Schedule { id: "sch-1".into(), stage: 0 }));
         assert_eq!(SlackAction::parse("deploy:d1"), Ok(SlackAction::Deploy { id: "d1".into() }));
         assert_eq!(SlackAction::parse("proposal:42"), Ok(SlackAction::Proposal { id: 42 }));
-        assert_eq!(SlackAction::parse("trust:a1"), Ok(SlackAction::Trust { id: "a1".into() }));
+        assert!(SlackAction::parse("trust:a1").is_err(), "familiarity is gone");
         assert!(SlackAction::parse("unknown:1").is_err());
         assert!(SlackAction::parse("approval:onlyid").is_err());
 
@@ -4540,19 +4449,6 @@ mod tests {
         redeem(&st, &code, "UKIM").unwrap();
 
         let f = add_flow(&st, "f_empty", "major");
-        crate::lines::mark(
-            &st,
-            &boss,
-            &crate::lines::MarkBody {
-                kind: "flow".into(),
-                name: "f_empty".into(),
-                version: f.version,
-                group: String::new(),
-                level: "familiar".into(),
-                note: "ok".into(),
-            },
-        )
-        .unwrap();
 
         let id = crate::approval::request(
             &st,
@@ -6956,12 +6852,9 @@ mod tests {
         assert!(!notify_msg.2.contains("\"action_id\""), "notify_only must strip decision buttons: {}", notify_msg.2);
         assert!(notify_msg.2.contains("Open in VIRCA"));
 
-        // CMIX has dev(major) and prod(minor); prod warning approval must be blocked by prod rule's minor ceiling
-        // for BOTH approve and Mark familiar (trust).
+        // CMIX has dev(major) and prod(minor); prod warning approval must be blocked by prod rule's minor ceiling.
         let err_app = act(&st, "USUP", "CMIX", "approve", &format!("approval:{aid}:0"), "").await.unwrap_err();
         assert!(err_app.contains("decides up to minor"), "{err_app}");
-        let err_trust = act(&st, "USUP", "CMIX", "trust", &format!("trust:{aid}"), "").await.unwrap_err();
-        assert!(err_trust.contains("decides up to minor"), "{err_trust}");
         let err_notify = act(&st, "USUP", "CNOTIFY", "approve", &format!("approval:{aid}:0"), "").await.unwrap_err();
         assert!(err_notify.contains("only notifies"), "{err_notify}");
 

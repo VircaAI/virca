@@ -49,7 +49,6 @@ fn bindings() -> BTreeMap<String, String> {
     c.visit::<crate::exec::StartResult>();
     c.visit::<crate::approval::PendingApproval>();
     c.visit::<crate::incidents::views::IncidentList>();
-    c.visit::<crate::lines::LinesView>();
     c.visit::<crate::action_logs::LogSearch>();
     c.visit::<crate::server_log::ServerLogPage>();
     let mut out: BTreeMap<String, String> =
@@ -247,5 +246,4 @@ fn bindings_carry_the_license_header_and_number_types() {
     let incident = &files["IncidentAction.ts"];
     assert!(incident.contains("\"ref\": string") || incident.contains("ref: string"), "{incident}");
     assert!(incident.contains("outcome: string | null"), "{incident}");
-    assert!(files["Rule.ts"].contains("min_severity?: string"), "skipped None is optional, not null");
 }

@@ -5,7 +5,7 @@
 //!
 //! - Every request belongs to one VIRCA user; requests nobody can be matched to are refused.
 //! - The built-in runner (VSERV calling the AI model itself) claims requests and acts with the
-//!   requester's own permissions and approval lines. An external runner claims over MCP and gets a
+//!   requester's own permissions, level and approver chain. An external runner claims over MCP and gets a
 //!   request token owned by the requester, valid for that request only.
 //! - The request text and payload come from outside: tools hand them over as data.
 //! - A runner that asks for a decision can wait for it (`wait_ask`); when the decision and its

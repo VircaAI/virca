@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Approval of incident rule actions that run as a Run-as token (`ai` and `flow`), as for AI
-//! schedules: an action whose Run-as role's run ceiling (`run_max`) is above the no-approval level
-//! needs a person's approval once, bound to the SHA-256 of (kind, rule, guide or flow name, run_as,
-//! flow params) and to that ceiling. Saving rules asks for it; changing the guide, flow, params or
-//! run_as, or the role's ceiling rising above the approved one, asks again. A lowered ceiling keeps
-//! the approval (the cap simply shrinks). Until it is approved the action fails with a clear reason; afterwards its runs
-//! up to the ceiling start without a per-run approval (recorded as `run.no_approval`).
+//! schedules: an action whose Run-as role runs anything without approval needs a person's approval
+//! once, bound to the SHA-256 of (kind, rule, guide or flow name, run_as, flow params) and to that
+//! role's run limit on the action's target groups (a flow's hosts params; an AI action has none, so
+//! the role default). Saving rules asks for it; changing the guide, flow, params or run_as, or the
+//! limit rising above the approved one, asks again. A lowered limit keeps the approval (the cap
+//! simply shrinks). Until it is approved the action fails with a clear reason; afterwards its runs
+//! up to the limit start without a per-run approval (recorded as `run.no_approval`), and runs above
+//! it are refused.
 
 use super::*;
 
@@ -56,14 +58,23 @@ pub(crate) fn action_sha256(rule: &str, a: &Act) -> String {
     hex::encode(h.finalize())
 }
 
-/// The Run-as role's run ceiling, read now (`None`: the role cannot run).
-pub(crate) fn run_max(s: &State, a: &Act) -> Option<actionbook::Severity> {
-    crate::schedules::role_run_max(s, &a.run_as)
+/// The action's target groups: a flow action's hosts params; none for an AI action.
+fn groups(s: &State, a: &Act) -> Vec<String> {
+    if a.kind != "flow" {
+        return vec![];
+    }
+    let hosts: Vec<String> = a.params.values().flat_map(|v| v.split(',').map(|x| x.trim().to_string())).collect();
+    crate::limits::groups_of_hosts(s, &hosts).into_iter().filter(|g| !g.is_empty()).collect()
 }
 
-/// Whether the Run-as role's run ceiling is above the no-approval level.
+/// The Run-as role's run limit on the action's groups, read now (`None`: it runs nothing without approval).
+pub(crate) fn run_max(s: &State, a: &Act) -> Option<actionbook::Severity> {
+    crate::schedules::role_run_max(s, &a.run_as, &groups(s, a))
+}
+
+/// Whether the action needs a person's approval once: its Run-as role runs something without approval.
 pub(crate) fn needs_approval(s: &State, a: &Act) -> bool {
-    run_max(s, a).is_some_and(|m| m > crate::approval::free_max(s))
+    run_max(s, a).is_some()
 }
 
 /// The highest run ceiling approved for this rule and hash, if any.
@@ -90,12 +101,12 @@ pub(crate) fn missing(s: &State, db: &Connection, rule: &str, a: &Act) -> Option
     match approved_max(db, rule, &action_sha256(rule, a)) {
         Some(m) if m >= max => None,
         Some(m) => Some(format!(
-            "approval_expired: the run ceiling of the Run-as role rose to {} (approved up to {}); a person approves it again on the Approvals screen",
+            "approval_expired: the run limit of the Run-as role rose to {} (approved up to {}); a person approves it again on the Approvals screen",
             max.as_str(),
             m.as_str()
         )),
         None => Some(format!(
-            "waiting for approval: the {what} of rule {rule} may run up to {} (its Run-as role's run ceiling), above the no-approval level; a person approves it on the Approvals screen",
+            "waiting for approval: the {what} of rule {rule} may run up to {} without a per-run approval (its Run-as role's run limit); a person approves it once on the Approvals screen",
             max.as_str()
         )),
     }

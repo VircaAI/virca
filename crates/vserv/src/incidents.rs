@@ -1704,7 +1704,7 @@ pub fn mcp_tools() -> Vec<Value> {
         t("put_event_adapter", "Save a new version of an adapter definition (YAML; its name must match). Needs event.manage. Try it first with test_event_adapter.", json!({"name": s, "yaml": s}), &["name", "yaml"]),
         t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
         t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
-        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its run ceiling caps what they start, and a ceiling above the no-approval level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
+        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its level caps what they start (above it refused), and a role with a level needs one approval; at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
         t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. fixed_yaml is the rules in the fixed format (2-space indentation, actions listed under do:, keys in the order name, when, do, continue) with mechanical mistakes fixed (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows), and fixes lists what changed by line; errors and warnings then refer to fixed_yaml. Save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
         t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
         t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
@@ -2351,8 +2351,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
         .unwrap();
         set_processor(s, &admin, &ProcessorSetting { enabled: true }).unwrap();
         // The token AI actions in the test rules act as (run_as: boss_ai), owned by boss.
-        // Its role has admin's permissions but runs only up to normal, the no-approval level, so the
-        // test rules need no registration approval.
+        // Its role has admin's permissions but runs only up to normal; a person approves each
+        // test rule's actions once (approve_all).
         s.store
             .db
             .lock()
@@ -2370,7 +2370,18 @@ CREATE TABLE IF NOT EXISTS incident_state (
         }
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
         put_rules(s, &admin, rules_yaml, "").unwrap();
+        approve_all(s, &admin);
         (admin, 1_800_000_000_000i64)
+    }
+
+    /// A person approves every waiting rule action once, as on the Approvals screen.
+    fn approve_all(s: &State, admin: &Principal) {
+        let list = action_approval::list(admin).unwrap();
+        for a in list["approvals"].as_array().into_iter().flatten() {
+            if let Some(id) = a["id"].as_i64() {
+                let _ = action_approval::decide(s, admin, id, true, "");
+            }
+        }
     }
 
     fn st_clear_ai_approvals() {
@@ -2433,21 +2444,23 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert_eq!(p.role, "ai-operator", "the token's role");
         assert!(!p.has("run.approve"), "ai-operator has no approval permission: the role decides");
         let sev = |x| crate::content::LiveSeverity::for_test(x);
-        assert!(p
-            .severity_cap("b", sev(actionbook::Severity::Warning))
-            .unwrap()
-            .unwrap()
-            .contains("incident rule disk approved up to warning"));
-        let e = p.severity_cap("b", sev(actionbook::Severity::Major)).unwrap_err();
-        assert!(e.1.contains("above the run ceiling of role ai-operator (warning)"), "{}", e.1);
+        let gate = |p: &Principal, x| p.run_gate(&s, "b", sev(x), &[]);
+        match gate(&p, actionbook::Severity::Warning).unwrap() {
+            crate::api_ops::RunGate::Start(Some(rule)) => {
+                assert!(rule.contains("incident rule disk approved up to warning"), "{rule}")
+            }
+            other => panic!("{other:?}"),
+        }
+        let e = gate(&p, actionbook::Severity::Major).unwrap_err();
+        assert!(e.1.contains("above the run limit of role ai-operator (warning)"), "{}", e.1);
         // Acting as anyone else is refused.
         assert!(actions::incident_run_principal(&s, aid, "boss", 9).err().unwrap().contains("principal changed"));
 
         // The role lowered after approval: still approved, the cap shrinks.
         set_run_max("ai-operator", "minor");
         let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
-        assert!(p.severity_cap("b", sev(actionbook::Severity::Warning)).is_err(), "cap shrank to minor");
-        assert!(p.severity_cap("b", sev(actionbook::Severity::Minor)).is_ok());
+        assert!(gate(&p, actionbook::Severity::Warning).is_err(), "cap shrank to minor");
+        assert!(gate(&p, actionbook::Severity::Minor).is_ok());
         // Raised above what was approved: the approval expires until a person approves again.
         set_run_max("ai-operator", "major");
         let e = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).err().unwrap();
@@ -2485,8 +2498,12 @@ CREATE TABLE IF NOT EXISTS incident_state (
             )
             .unwrap();
         let aid = st.db.lock().unwrap().last_insert_rowid();
+        // A person approved rule r's AI action once.
+        let parsed = rules::parse("- name: r\n  when: {}\n  do:\n    - ai: {guide: g, run_as: boss_ai}\n").unwrap();
+        action_approval::request_missing(&s, &st.db.lock().unwrap(), &admin, &parsed);
+        approve_all(&s, &admin);
         let check = || actions::incident_run_principal(&s, aid, "mcp:boss_ai", 7);
-        assert!(check().is_ok());
+        assert!(check().is_ok(), "{:?}", check().err());
 
         set_processor(&s, &admin, &ProcessorSetting { enabled: false }).unwrap();
         assert!(check().err().is_some_and(|e| e.contains("processor is off")));
@@ -2611,7 +2628,12 @@ CREATE TABLE IF NOT EXISTS incident_state (
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
         let yaml = "- name: tri\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
         let v = put_rules(&s, &admin, yaml, "").unwrap();
-        assert!(v["approvals_requested"].as_array().unwrap().is_empty(), "run_max normal: no approval");
+        assert_eq!(
+            v["approvals_requested"].as_array().unwrap().len(),
+            1,
+            "a token-run action is approved once by a person"
+        );
+        approve_all(&s, &admin);
         incident_at(&s, t0, "Critical");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
@@ -2633,7 +2655,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .unwrap();
         assert_eq!(actor, format!("mcp:boss_ai (incident #{}, flow)", rows[0].0));
 
-        // Above the no-approval level: approval asked on save, in the same list as AI actions.
+        // A raised level expires the approval and asks again on save, in the same list as AI actions.
         let set_run_max = |m: &str| {
             s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?1 WHERE name='boss-ai'", [m]).unwrap();
         };
@@ -2643,10 +2665,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert_eq!(v["approvals_requested"][0]["subject"], "triage");
         let act = action_approval::Act::flow(&rules::parse(yaml).unwrap()[0].actions[0].flow_action().unwrap());
         let gate = || action_approval::missing(&s, &STORE.get().unwrap().db.lock().unwrap(), "tri", &act);
-        assert!(gate().unwrap().starts_with("waiting for approval: the flow triage"), "{:?}", gate());
+        assert!(gate().unwrap().starts_with("approval_expired"), "{:?}", gate());
         let list = action_approval::list(&admin).unwrap();
         assert_eq!(list["approvals"][0]["kind"], "flow");
-        action_approval::decide(&s, &admin, list["approvals"][0]["id"].as_i64().unwrap(), true, "").unwrap();
+        approve_all(&s, &admin);
         assert_eq!(gate(), None);
         set_run_max("minor");
         assert_eq!(gate(), None, "a lowered ceiling keeps the approval");
@@ -2860,7 +2882,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let a = &h["rules"]["rules"][0]["actions"];
         assert_eq!(
             a[0],
-            json!({"kind": "flow", "subject": "triage", "run_as": "mcp:boss_ai", "role": "boss-ai", "run_max": "normal", "approval": "not needed"})
+            json!({"kind": "flow", "subject": "triage", "run_as": "mcp:boss_ai", "role": "boss-ai", "run_max": "normal", "approval": "approved"})
         );
         assert_eq!(a[1], json!({"kind": "notify"}));
     }

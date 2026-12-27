@@ -12,7 +12,6 @@ import { Skeleton } from "../../components/ui/Card";
 import { FieldError, Input } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { cn } from "../../lib/format";
-import { stepLabel } from "../settings/core/PolicyRules";
 import { ApprovalHelp } from "./ApprovalHelp";
 import { StepOptions } from "./StepOptions";
 import { VgentHelp } from "./VgentHelp";
@@ -58,11 +57,8 @@ interface ReferenceTopicResponse {
   role_info?: Array<{ name: string; description: string; decide_max: string; run_max?: string; builtin: boolean }>;
   roles?: Array<Record<string, string>>;
   approval?: {
-    free_max: string;
-    rules: Array<{ when: string; steps: string[] }>;
-    default_steps: string[];
-    familiar: { new_host_days: number; window_days: number; min_success: number };
     default_approvers: string[];
+    step_timeout_min: number;
   };
 }
 
@@ -216,7 +212,7 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
       <div className="virca-stack text-xs text-[var(--text-secondary)] leading-relaxed">
         <p className="m-0">
           VIRCA runs automation on your servers safely: <strong>AI writes</strong> functions, ActionBooks, and
-          ActionFlows, <strong>people decide</strong> through roles and approval lines, and{" "}
+          ActionFlows, <strong>people decide</strong> through role levels and the approver chain, and{" "}
           <strong>VIRCA executes</strong> with every step in Audit.
         </p>
 
@@ -488,15 +484,15 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
                 onClick={() => navigate("chain")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Admin → Approvals setup → Approver chain
+                Admin → Approver chain
               </button>{" "}
-              and{" "}
+              and role levels in{" "}
               <button
                 type="button"
-                onClick={() => navigate("lines")}
+                onClick={() => navigate("roles")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Approval lines
+                Admin → Roles and permissions
               </button>
               .
             </li>
@@ -569,13 +565,13 @@ function HowItWorksView() {
     queryKey: ["help", "overview"],
     queryFn: () => api.get<OverviewResponse>("/api/overview"),
   });
-  // Never guess the threshold: a wrong one tells people a run starts without approval.
+  // Never guess the level: a wrong one tells people a run starts without approval.
   const unavailable = !ovQ.data && ovQ.isError;
   const runText = ovQ.data
-    ? `Approval needed above ${ovQ.data.approval_free_max}`
+    ? `Approval needed above your level (${ovQ.data.run_limit}; action groups may differ)`
     : ovQ.isError
-      ? "Approval threshold unavailable (could not load it)"
-      : "Approval needed above …";
+      ? "Your level is unavailable (could not load it)"
+      : "Approval needed above your level …";
 
   return (
     <>
@@ -764,19 +760,19 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Step timeout</h3>
         <p className="m-0">
-          In Admin → Approvals setup → Approval lines, "Pass a step on after" (default 60 minutes, 0 = never) applies to every approval
-          step, for people and AI tokens alike: a step that waits longer passes to its approvers' upper approver, or the
-          default approvers, and the request records why. With nobody to pass it to, it stays and approval.stuck is sent.
+          In Admin → Approver chain, "Pass a request on after" (default 60 minutes, 0 = never) applies to every approval
+          request, for people and AI tokens alike: a request that waits longer passes to its approvers' upper approver,
+          or the default approvers, and the request records why. With nobody to pass it to, it stays and approval.stuck is sent.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
-          The AI approver page (sidebar, below Approvals) lets MCP tokens decide the run approvals the approval line routes to them (for example
-          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Admin → Approvals setup → Approver chain), in place of a person and
+          The AI approver page (sidebar, below Approvals) lets MCP tokens decide the run approvals the approver chain routes to them (for example
+          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Admin → Approver chain), in place of a person and
           under the same rules; it never decides its own request. It decides run approvals only: flow reviews are done by people, or by an ai-supervisor token that someone uses over MCP (a review step assigned to a token waits for that, or for the step timeout). Function deploys and function requests stay with people. Every flow version is reviewed whatever its severity, because even a read-only flow can load many hosts at once: the review shows its fan-out (how many hosts as of now, parallel or not, loops, estimated calls, and flags for anything unbounded), and policy items can limit it (max target hosts, parallel to all, unbounded). People review flows on the Approvals screen (Flow reviews): approve, or reject with a reason that goes to the author; the Workflows list shows each version's review state. Every token with the ai-supervisor role (create one in
           Admin → MCP) is listed with its own switch (off by default) and its own policy; several can be on at once. A token
-          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy: an ordered list of numbered items, each with optional conditions (weekdays, times, dates, host tags, groups and name patterns, requesters and roles, item names, severity, and the functions the run uses) and a plain-language body. The server picks the items whose conditions hold, records why the others did not, passes the request on when none applies, and gives the AI only the matching items: the first that covers the request decides. The AI names the item and quotes it; when no matching item covers the request, it defers. Above its decide_max,
+          that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy: an ordered list of numbered items, each with optional conditions (weekdays, times, dates, host tags, groups and name patterns, requesters and roles, item names, severity, and the functions the run uses) and a plain-language body. The server picks the items whose conditions hold, records why the others did not, passes the request on when none applies, and gives the AI only the matching items: the first that covers the request decides. The AI names the item and quotes it; when no matching item covers the request, it defers. Above its level,
           when it defers or fails, when no item applies, when the request cannot be parsed, or when AI is off,
-          the step passes on to its upper approver, as the approval line does (a step that waits too long is passed on by the
+          the request passes on to its upper approver, as the chain does (a request that waits too long is passed on by the
           step timeout, like anyone's). The editor shows the items as numbered cards (drag or Move up/down), conditions as chips, Save/Discard for the whole list, history with a per-item diff and revert, 35 concrete item templates grouped by situation, Copy items from another token, Ask AI on the whole list (build, merge, tighten, reorder or explain; a proposal is checked like a save and shown as a per-item diff with Apply, which only fills the editor), three starter sets for an empty policy, Read as text, and a test panel that shows which items apply to a recent request (Try with AI runs a dry run). Every approval request also shows "What this run does": the flow, books and functions it will call (with each function's severity), its params, hosts and a summary. Admin → Logs → AI Approver Decisions shows what it
           decided, the item ([n] title), its words and the policy version, the run's outcome and people's follow-up, and lets you flag a decision; only
           people change the policy.
@@ -1016,9 +1012,10 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
   return (
     <div className="virca-sections">
       <p className="m-0">
-        Three separate settings decide what happens to a request: <strong>roles</strong> say what someone may do,{" "}
-        <strong>approval lines</strong> say who decides and in which order, and <strong>familiarity</strong> says how
-        much checking a request needs.
+        Two settings decide what happens to a request: <strong>roles</strong> say what someone may do and give each
+        holder a <strong>level</strong> (a default and, where set, a level per action group: runs at or below it start
+        without approval, and as an approver the holder decides requests at or below it), and the{" "}
+        <strong>Approver chain</strong> says who is asked, one approver per request.
       </p>
 
       <div className="virca-stack">
@@ -1039,8 +1036,7 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
             <thead>
               <tr>
                 <th>Role</th>
-                <th>Decides up to</th>
-                <th>Runs up to</th>
+                <th>Level</th>
                 <th>Description</th>
               </tr>
             </thead>
@@ -1051,13 +1047,6 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
                   <tr key={k}>
                     <td className="font-semibold text-[var(--text-primary)]">
                       {k} {info && !info.builtin && <Badge tone="accent">custom</Badge>}
-                    </td>
-                    <td>
-                      {info?.decide_max ? (
-                        <SeverityPill severity={info.decide_max} />
-                      ) : (
-                        <span className="text-[var(--text-muted)]">nothing</span>
-                      )}
                     </td>
                     <td>
                       {info?.run_max ? (
@@ -1077,34 +1066,13 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
 
       {ap && (
         <div className="virca-stack">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">
-            2. Approval lines (free up to {ap.free_max})
-          </h3>
-          <div className="overflow-x-auto rounded-lg border border-[var(--border-default)]">
-            <table className="virca-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>When</th>
-                  <th>Steps</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ap.rules.map((r, i) => (
-                  <tr key={i}>
-                    <td>{i + 1}</td>
-                    <td>{r.when.replace("new_target", "new target")}</td>
-                    <td>{r.steps.map(stepLabel).join(" → ")}</td>
-                  </tr>
-                ))}
-                <tr>
-                  <td>—</td>
-                  <td className="text-[var(--text-muted)]">anything else</td>
-                  <td>{ap.default_steps.map(stepLabel).join(" → ")}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">2. Approver chain</h3>
+          <p className="m-0">
+            A run above the requester&apos;s level goes to the first approver up their chain whose level covers it (for the
+            run&apos;s action groups); one decision ends it. When the chain runs out, the default approvers decide (
+            {ap.default_approvers.join(", ") || "admin"}). A request waiting longer than {ap.step_timeout_min} minutes
+            passes on up the chain.
+          </p>
         </div>
       )}
 

@@ -183,6 +183,8 @@ pub fn list(s: &State, p: &Principal) -> ApiResult<Value> {
             let mut v = serde_json::to_value(&g).unwrap_or_default();
             v["hosts"] = json!(hs);
             v["functions"] = json!(deployed.iter().filter(|d| d.action_group == g.name).collect::<Vec<_>>());
+            // Read-only summary of the role limits set for this group (edited on the Roles page).
+            v["role_limits"] = json!(crate::limits::for_group(s, &g.name).unwrap_or_default());
             v
         })
         .collect();
@@ -353,18 +355,14 @@ pub fn delete(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
     if hosts + deploys > 0 {
         return Err(err(StatusCode::CONFLICT, format!("group still has {hosts} hosts and {deploys} deployed files")));
     }
-    let policies = crate::lines::policies_using_group(s, name);
-    if !policies.is_empty() {
-        return Err(err(
-            StatusCode::CONFLICT,
-            format!("approval lines use this group ({}); remove it there first", policies.join(", ")),
-        ));
-    }
     if !s.store.delete_group(name)? {
         return Err(err(StatusCode::NOT_FOUND, "no such group"));
     }
-    s.store.audit(&p.who(), "group.delete", name, "", now_ms());
-    Ok(json!({"deleted": true}))
+    // Role limits set for this group go with it.
+    let limits = crate::limits::delete_group(s, name)?;
+    let detail = if limits > 0 { format!("and {limits} role limit override(s)") } else { String::new() };
+    s.store.audit(&p.who(), "group.delete", name, &detail, now_ms());
+    Ok(json!({"deleted": true, "role_limits_removed": limits}))
 }
 
 type S = AxState<Arc<State>>;

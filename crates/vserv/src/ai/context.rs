@@ -91,9 +91,14 @@ fn run_line(p: &Principal) -> String {
 pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_>) -> String {
     let mut out = String::from("<context_card>\n");
 
-    // 1. Caller role & approval-free ceiling
-    let free_max = crate::approval::free_max(s);
-    out.push_str(&format!("Caller: {} (role: {}, approval_free_max: {})\n", p.who(), p.role, free_max.as_str()));
+    // 1. Caller role and what it runs without approval (role default; groups may differ)
+    let limits = crate::limits::effective(s, &p.perms.roles, &[]);
+    out.push_str(&format!(
+        "Caller: {} (role: {}, level: {}: runs without approval and decides up to it; action groups may override)\n",
+        p.who(),
+        p.role,
+        crate::approval::limit_text(limits.run)
+    ));
 
     // 2. Action groups summary (OS, host counts)
     let hosts = s.store.list().unwrap_or_default();
@@ -228,7 +233,7 @@ mod tests {
         assert!(card.ends_with("</context_card>"));
         assert!(card.contains("Caller: alice"));
         assert!(card.contains("Scope: schedule (name=nightly)"));
-        assert!(card.contains("up to critical (its run ceiling)"), "{card}");
+        assert!(card.contains("level: minor"), "{card}");
     }
 
     #[test]

@@ -186,7 +186,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::groups::SCHEMA)?;
     db.execute_batch(crate::schedules::SCHEMA)?;
     db.execute_batch(crate::watch::SCHEMA)?;
-    db.execute_batch(crate::lines::SCHEMA)?;
     db.execute_batch(crate::proposals::SCHEMA)?;
     db.execute_batch(crate::chat::SCHEMA)?;
     db.execute_batch(crate::notify::SCHEMA)?;
@@ -200,6 +199,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::flow_reviews::SCHEMA)?;
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
+    db.execute_batch(crate::limits::SCHEMA)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
     for sql in [
         "ALTER TABLE host ADD COLUMN lib_digest TEXT NOT NULL DEFAULT ''",
@@ -636,7 +636,7 @@ pub struct Approval {
     /// Why the requester wants this run and what it should do, in their own words.
     pub purpose: String,
     /// The approval line: one entry per step, fixed when the request is made.
-    pub stages: Vec<crate::lines::Stage>,
+    pub stages: Vec<crate::routing::Stage>,
     /// Index of the step waiting for a decision.
     pub stage: usize,
 }
@@ -1337,7 +1337,7 @@ impl Store {
     pub fn set_stages(
         &self,
         id: &str,
-        stages: &[crate::lines::Stage],
+        stages: &[crate::routing::Stage],
         stage: usize,
         assignees: &[String],
     ) -> anyhow::Result<()> {
@@ -1347,17 +1347,6 @@ impl Store {
             params![id, serde_json::to_string(stages)?, stage as i64, serde_json::to_string(assignees)?],
         )?;
         Ok(())
-    }
-
-    /// Moves a pending request from step `from` to the next one. False when someone else moved it.
-    pub fn advance_stage(&self, id: &str, from: usize, stages: &[crate::lines::Stage]) -> anyhow::Result<bool> {
-        let next = stages.get(from + 1).map(|s| s.assignees.clone()).unwrap_or_default();
-        let db = self.db.lock().unwrap();
-        let n = db.execute(
-            "UPDATE approval SET stages=?3, stage=?2+1, assignees=?4 WHERE id=?1 AND stage=?2 AND status='pending'",
-            params![id, from as i64, serde_json::to_string(stages)?, serde_json::to_string(&next)?],
-        )?;
-        Ok(n == 1)
     }
 
     // ---- approvers -----------------------------------------------------------
@@ -1786,17 +1775,17 @@ mod tests {
             )
             .unwrap();
         let st = Store::open(&path).unwrap();
-        st.set_setting(crate::approval::FREE_MAX_KEY, "minor", "boss", 1).unwrap();
+        st.set_setting(crate::approvers::STEP_TIMEOUT_KEY, "30", "boss", 1).unwrap();
         let (old, new): (Option<String>, Option<String>) = st
             .db
             .lock()
             .unwrap()
             .query_row(
                 "SELECT old_value, new_value FROM audit_log WHERE target=?1",
-                [crate::approval::FREE_MAX_KEY],
+                [crate::approvers::STEP_TIMEOUT_KEY],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((old, new.as_deref()), (None, Some("minor")));
+        assert_eq!((old, new.as_deref()), (None, Some("30")));
     }
 }

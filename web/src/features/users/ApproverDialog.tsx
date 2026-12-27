@@ -35,11 +35,20 @@ export interface RoleDef {
   name: string;
   description: string;
   permissions: string[];
+  /** The same as run_max: one level per role. */
   decide_max: string;
-  /** The highest severity holders may start; "" = cannot run. */
+  /** The role's level: holders' own runs at or below it start without approval and, with run.approve,
+   * they decide requests at or below it; "" = none. */
   run_max?: string;
+  /** Levels for some action groups, overriding run_max there. */
+  group_limits?: GroupLevel[];
   builtin: boolean;
   holders: string[];
+}
+
+export interface GroupLevel {
+  action_group: string;
+  level: string;
 }
 
 export interface PermissionDef {
@@ -53,7 +62,6 @@ export interface PermissionDef {
 export interface RolesResponse {
   roles: RoleDef[];
   permissions: PermissionDef[];
-  approval_free_max?: string;
 }
 
 export interface ApproverPrincipal {

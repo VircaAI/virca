@@ -115,7 +115,7 @@ pub struct Schedule {
     pub updated_by: String,
     pub updated_ms: i64,
     /// The approval line while approval is pending or once approved.
-    pub stages: Vec<crate::lines::Stage>,
+    pub stages: Vec<crate::routing::Stage>,
     pub stage: usize,
     pub prompt: String,
     pub run_as: String,
@@ -310,10 +310,19 @@ fn ask_schedule_sha256(prompt: &str, run_as: &str) -> String {
     hex::encode(h.finalize())
 }
 
-/// The run ceiling (`run_max`) of the role of the MCP token `run_as` (`mcp:<name>`), read now;
-/// `None` when the role cannot run ActionBooks/ActionFlows or the token is gone.
-pub(crate) fn role_run_max(s: &State, run_as: &str) -> Option<actionbook::Severity> {
-    Principal::load(s, run_as).ok().and_then(|p| p.perms.run_max)
+/// What the role of the MCP token `run_as` (`mcp:<name>`) runs without approval on `groups`
+/// (its default with no groups), read now; `None` when it runs nothing that way or the token is gone.
+pub(crate) fn role_run_max(s: &State, run_as: &str, groups: &[String]) -> Option<actionbook::Severity> {
+    let p = Principal::load(s, run_as).ok()?;
+    if !p.has("run.execute") {
+        return None;
+    }
+    crate::limits::effective(s, &p.perms.roles, groups).run
+}
+
+/// The action groups whose limits apply to a schedule's runs.
+pub fn groups_of(s: &State, sch: &Schedule) -> Vec<String> {
+    target_of(s, sch).groups(s)
 }
 
 /// The per-run limits an AI schedule may set; a positive integer caps that limit, anything else
@@ -352,7 +361,7 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
         // An AI schedule may start what its Run-as role's run ceiling allows: that is its severity.
         // The approval records it (approved_severity): a raised ceiling expires it, a lowered one
         // keeps it and the cap simply shrinks.
-        let run_max = role_run_max(s, &sch.run_as);
+        let run_max = role_run_max(s, &sch.run_as, &[]);
         let sev = crate::content::LiveSeverity::fixed(run_max.unwrap_or(actionbook::Severity::Normal));
         return Ok(Live {
             sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as),
@@ -391,54 +400,30 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
     }
 }
 
-/// The approval line for a schedule, from its current content and targets.
-fn line_for(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> Vec<crate::lines::Stage> {
-    crate::lines::plan(s, &sch.created_by, sev.severity(), &target_of(s, sch)).stages
+/// Who decides a schedule's approval, from its current content and targets.
+fn line_for(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> Vec<crate::routing::Stage> {
+    let groups = groups_of(s, sch);
+    vec![crate::routing::assign(s, &sch.created_by, sev.severity(), crate::approvers::Decision::Run, &groups)]
 }
 
-/// The no-approval rule of a group policy that let a book schedule run, with the targets it was
-/// judged on, as decided: recorded as it is, never looked up again.
-#[derive(Debug, Clone, PartialEq)]
-struct NoApprovalRule {
-    rule: String,
-    hosts: String,
-}
-
-/// Whether the schedule's content needs approval and, when a group policy's no-approval rule lets
-/// a book run without it, that rule. An AI (`ask`) schedule needs it when its Run-as role's run
-/// ceiling (`run_max`) is above the no-approval level. A book or flow needs it above the
-/// no-approval level, unless (book only) a no-approval rule of the group policy covers it.
-fn decide(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> (bool, Option<NoApprovalRule>) {
-    if sch.kind == "ask" {
-        return (role_run_max(s, &sch.run_as).is_some_and(|m| m > crate::approval::free_max(s)), None);
-    }
-    if sch.kind == "flow" {
-        return (crate::approval::needs_approval(s, sev), None);
-    }
-    let t = target_of(s, sch);
-    let (need, rule) = crate::approval::needs_approval_for(s, sev, &t);
-    let hosts = if sch.group.is_empty() { t.vids.join(",") } else { format!("group {}", sch.group) };
-    (need, rule.map(|rule| NoApprovalRule { rule, hosts }))
-}
-
-/// Whether the schedule's content needs approval: see [`decide`].
+/// Whether the schedule needs a person's approval once. An AI (`ask`) schedule always does when
+/// its Run-as role may run anything without approval (the approval binds that limit). A book or
+/// flow schedule does when its content is above what its owner runs without approval on its
+/// targets.
 fn needs(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> bool {
-    decide(s, sch, sev).0
+    if sch.kind == "ask" {
+        return role_run_max(s, &sch.run_as, &[]).is_some();
+    }
+    let Ok(owner) = Principal::load(s, &sch.created_by) else { return true };
+    crate::limits::needs_approval(s, &owner.perms, sev.severity(), &groups_of(s, sch))
 }
 
-/// What a schedule runs on, for its approval line. An AI schedule has no group or hosts.
-fn target_of(s: &State, sch: &Schedule) -> crate::lines::Target {
+/// What a schedule runs on, for its approver chain. An AI schedule has no group or hosts.
+fn target_of(s: &State, sch: &Schedule) -> crate::routing::Target {
     if sch.kind == "ask" {
-        return crate::lines::Target {
-            kind: "ask".into(),
-            name: sch.name.clone(),
-            version: 1,
-            vids: vec![],
-            groups: vec![],
-        };
+        return crate::routing::Target::default();
     }
     let kind = if sch.kind == "flow" { "flow" } else { "book" };
-    let version = s.store.book(kind, &sch.target, None).ok().flatten().map(|b| b.version).unwrap_or(0);
     let vids = if kind == "book" {
         crate::api_ops::group_targets(s, &sch.group, &sch.targets, &sch.target)
             .map(|(_, v, _, _)| v)
@@ -457,16 +442,10 @@ fn target_of(s: &State, sch: &Schedule) -> crate::lines::Target {
     } else {
         vec![]
     };
-    crate::lines::Target {
-        kind: kind.into(),
-        name: sch.target.clone(),
-        version,
-        vids,
-        groups: if sch.group.is_empty() { vec![] } else { vec![sch.group.clone()] },
-    }
+    crate::routing::Target { vids, groups: if sch.group.is_empty() { vec![] } else { vec![sch.group.clone()] } }
 }
 
-fn set_line(sch: &mut Schedule, stages: Vec<crate::lines::Stage>) {
+fn set_line(sch: &mut Schedule, stages: Vec<crate::routing::Stage>) {
     sch.assignees = stages.first().map(|x| x.assignees.clone()).unwrap_or_default();
     sch.stages = stages;
     sch.stage = 0;
@@ -632,7 +611,7 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
     let mut v = serde_json::to_value(sch).unwrap_or_default();
     if sch.kind == "ask" {
         // What the Run-as role may start now ('' = it only inspects).
-        v["run_max"] = json!(role_run_max(s, &sch.run_as).map(|m| m.as_str()).unwrap_or(""));
+        v["run_max"] = json!(role_run_max(s, &sch.run_as, &[]).map(|m| m.as_str()).unwrap_or(""));
     }
     match live(s, sch) {
         Ok(l) => {
@@ -642,7 +621,7 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
             if let Some(p) = p_opt {
                 let me = p.who();
                 let fresh_line;
-                let (assignees, stage, stages): (&[String], usize, &[crate::lines::Stage]) =
+                let (assignees, stage, stages): (&[String], usize, &[crate::routing::Stage]) =
                     if sch.assignees.is_empty() || sch.approval_state == "expired" || sch.stages.is_empty() {
                         fresh_line = line_for(s, sch, l.severity);
                         let first = fresh_line.first().map(|x| x.assignees.as_slice()).unwrap_or(&[]);
@@ -653,7 +632,7 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
                 let can_decide = needs(s, sch, l.severity)
                     && l.reviewed
                     && sch.approval_state != "approved"
-                    && p.perms.may_decide("run.approve", l.severity.severity())
+                    && crate::limits::decides(s, &p.perms, "run.approve", l.severity.severity(), &groups_of(s, sch))
                     && p.check_not_self(&sch.created_by).is_ok()
                     && !stages.iter().take(stage).any(|st| st.approver == me)
                     && crate::approvers::may_decide_on(
@@ -662,6 +641,7 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
                         l.severity.severity(),
                         assignees,
                         crate::approvers::Decision::Run,
+                        &groups_of(s, sch),
                     );
                 v["can_decide"] = json!(can_decide);
             }
@@ -678,13 +658,12 @@ fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
 
 /// Ok when the schedule may run its content now, with the no-approval rule that lets it run
 /// without approval if one did; Err(status, detail) otherwise.
-fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<Option<NoApprovalRule>, (&'static str, String)> {
+fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<(), (&'static str, String)> {
     if !l.reviewed {
         return Err(("flow_not_reviewed", "the ActionFlow content is not reviewed".into()));
     }
-    let (need, why) = decide(s, sch, l.severity);
-    if !need {
-        return Ok(why);
+    if !needs(s, sch, l.severity) {
+        return Ok(());
     }
     if sch.approval_state != "approved" {
         return Err(("approval_needed", format!("{} schedule is not approved", l.severity.as_str())));
@@ -709,12 +688,12 @@ fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<Option<NoApprov
         ) {
             return Err(("approval_expired", "ai_limits were raised after approval".into()));
         }
-        return Ok(None);
+        return Ok(());
     }
     if l.deps != sch.approved_deps {
         return Err(("approval_expired", "what it calls changed after approval".into()));
     }
-    Ok(None)
+    Ok(())
 }
 
 pub fn list(s: &State, p: &Principal) -> ApiResult<Value> {
@@ -964,7 +943,8 @@ pub fn approve(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
         sch.approval_state = "pending".into();
     }
     p.check_not_self(&sch.created_by)?;
-    if !p.perms.may_decide("run.approve", l.severity.severity()) {
+    let groups = groups_of(s, &sch);
+    if !crate::limits::decides(s, &p.perms, "run.approve", l.severity.severity(), &groups) {
         return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
     }
     let allowed = crate::approvers::may_decide_on(
@@ -973,6 +953,7 @@ pub fn approve(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
         l.severity.severity(),
         &sch.assignees,
         crate::approvers::Decision::Run,
+        &groups,
     );
     if !allowed {
         let who = if sch.assignees.is_empty() { "admins".to_string() } else { sch.assignees.join(", ") };
@@ -1074,7 +1055,7 @@ async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
                     }
                     (st.into(), String::new(), d)
                 }
-                Ok(why) => run_decided(s, &sch, l.severity, why, &requester).await,
+                Ok(()) => start(s, &sch, &requester).await,
             },
         }
     };
@@ -1106,22 +1087,6 @@ async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
         }
         let _ = s.store.put_schedule(&cur, false);
     }
-}
-
-/// Starts a schedule that may run now. When a no-approval rule let it run, `run.no_approval`
-/// records that rule and targets as decided, as for a run started by hand, even if the policy has
-/// changed since.
-async fn run_decided(
-    s: &Arc<State>,
-    sch: &Schedule,
-    sev: crate::content::LiveSeverity,
-    why: Option<NoApprovalRule>,
-    requester: &str,
-) -> (String, String, String) {
-    if let Some(w) = why {
-        crate::approval::record_no_approval(s, requester, &sch.target, &w.hosts, sev.as_str(), &w.rule);
-    }
-    start(s, sch, requester).await
 }
 
 async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, String, String) {
@@ -1297,7 +1262,9 @@ mod tests {
     #[test]
     fn approval_is_bound_to_content_severity_and_deps() {
         let st = State::for_test();
+        st.store.create_user("op", "h", "operator", 0).unwrap();
         let mut sch = Schedule {
+            created_by: "op".into(),
             approval_state: "approved".into(),
             approved_sha256: "a".into(),
             approved_severity: "major".into(),
@@ -1315,70 +1282,41 @@ mod tests {
         assert_eq!(approval_valid(&st, &sch, &l).unwrap_err().0, "flow_not_reviewed");
         sch.approval_state = "pending".into();
         assert_eq!(approval_valid(&st, &sch, &live_of(Severity::Major, "a")).unwrap_err().0, "approval_needed");
-        // At or below the approval-free level nothing is needed.
+        // At or below what its owner runs without approval (operator: minor) nothing is needed.
         assert!(approval_valid(&st, &sch, &live_of(Severity::Normal, "zzz")).is_ok());
     }
 
-    #[tokio::test]
-    async fn a_book_schedule_records_the_no_approval_rule_that_lets_it_run() {
-        use crate::lines::{GroupPolicy, Lines, Rule, NO_APPROVAL};
-        let st = Arc::new(State::for_test());
+    #[test]
+    fn a_book_schedule_needs_approval_above_its_owners_run_limit_on_its_group() {
+        let st = State::for_test();
         st.store.create_user("boss", "h", "admin", 0).unwrap();
+        st.store.create_user("op", "h", "operator", 0).unwrap();
         let boss = Principal::for_test(&st, "boss", "admin", false);
         for name in ["dev", "prod"] {
-            let g = crate::groups::ActionGroup {
+            let g = crate::groups::GroupBody {
                 name: name.into(),
                 os: "linux".into(),
                 description: String::new(),
                 tags: vec![],
-                created_by: "boss".into(),
-                created_ms: 0,
-                updated_ms: 0,
             };
-            st.store.put_group(&g, true).unwrap();
+            crate::groups::create(&st, &boss, &g).unwrap();
         }
-        let start = Rule {
-            min_severity: None,
-            max_severity: Some("major".into()),
-            familiarity: None,
-            steps: vec![NO_APPROVAL.into()],
+        let lim = crate::limits::GroupLimit { action_group: "dev".into(), level: "warning".into() };
+        crate::limits::set_for_role(&st, &boss, "operator", &crate::limits::LimitsBody { limits: vec![lim] }).unwrap();
+        let book = Schedule {
+            kind: "book".into(),
+            target: "restart".into(),
+            group: "dev".into(),
+            created_by: "op".into(),
+            ..blank()
         };
-        let policy = |name: &str, max: &str| Lines {
-            group_policies: vec![GroupPolicy {
-                name: name.into(),
-                groups: vec!["dev".into()],
-                rules: vec![Rule { max_severity: Some(max.into()), ..start.clone() }],
-            }],
-            ..Lines::default()
-        };
-        crate::lines::apply(&st, &boss, Some(&policy("lab", "major")), None, "test").unwrap();
-        let audited = |st: &State| {
-            st.store.audit_recent(50).unwrap().into_iter().filter(|e| e.action == "run.no_approval").collect::<Vec<_>>()
-        };
-        let book = Schedule { kind: "book".into(), target: "restart".into(), group: "dev".into(), ..blank() };
         let live = |x| live_of(x, "a");
-
-        // Below the no-approval level nothing needed a rule; above major the policy does not
-        // apply; a group outside the policy needs approval.
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Minor)), Ok(None));
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Critical)).unwrap_err().0, "approval_needed");
+        // dev: operators run up to warning without approval; above it, or on prod (minor), it waits.
+        assert_eq!(approval_valid(&st, &book, &live(Severity::Warning)), Ok(()));
+        assert_eq!(approval_valid(&st, &book, &live(Severity::Major)).unwrap_err().0, "approval_needed");
         let prod = Schedule { group: "prod".into(), ..book.clone() };
         assert_eq!(approval_valid(&st, &prod, &live(Severity::Warning)).unwrap_err().0, "approval_needed");
-        run_decided(&st, &book, live(Severity::Minor).severity, None, "schedule:nightly").await;
-        assert!(audited(&st).is_empty());
-
-        // The rule recorded is the one the decision used, even when the policy changes (here
-        // renamed and narrowed so it would no longer let warning through) before the run starts.
-        let why = approval_valid(&st, &book, &live(Severity::Warning)).unwrap();
-        let rule = "group policy \"lab\", rule 1: severity <= major";
-        assert_eq!(why, Some(NoApprovalRule { rule: rule.into(), hosts: "group dev".into() }));
-        crate::lines::apply(&st, &boss, Some(&policy("other", "minor")), None, "test").unwrap();
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Warning)).unwrap_err().0, "approval_needed");
-        run_decided(&st, &book, live(Severity::Warning).severity, why, "schedule:nightly").await;
-        let e = audited(&st);
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert_eq!((e[0].actor.as_str(), e[0].target.as_str()), ("schedule:nightly", "restart"));
-        assert_eq!(e[0].detail, format!("warning on group dev: {rule}"));
+        assert_eq!(approval_valid(&st, &prod, &live(Severity::Minor)), Ok(()));
     }
 
     #[test]
@@ -1473,12 +1411,12 @@ mod tests {
         let v = create(&s, &op, &ask_body("look_only", "alice_look")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "not_needed");
 
-        // Own token, with or without the prefix; stored with it. Its role (operator) runs up to
-        // critical, above the no-approval level, so the schedule needs one approval.
+        // Own token, with or without the prefix; stored with it. Its role (operator) has a level
+        // (minor), so the schedule needs one approval by a person.
         let v = create(&s, &op, &ask_body("mine", "alice_ai")).unwrap();
         assert_eq!(v["schedule"]["run_as"], "mcp:alice_ai");
         assert!(v["schedule"].get("ai_max_severity").is_none());
-        assert_eq!(v["schedule"]["severity"], "critical");
+        assert_eq!(v["schedule"]["severity"], "minor");
         assert_eq!(v["schedule"]["approval_state"], "pending");
         update(&s, &op, "mine", &ask_body("mine", "mcp:alice_ai")).unwrap();
         let e = update(&s, &op, "mine", &ask_body("mine", "bob_ai")).unwrap_err();
@@ -1519,11 +1457,11 @@ mod tests {
         tok(&s, "low_ai", "ai-low", "alice");
         tok(&s, "fix_ai", "ai-fix", "alice");
         tok(&s, "look_ai", "viewer", "alice");
-        // At or below the no-approval level, or a role that cannot run: no approval.
-        for (name, tok) in [("low", "low_ai"), ("inspect", "look_ai")] {
-            let v = create(&s, &op, &ask_body(name, tok)).unwrap();
-            assert_eq!(v["schedule"]["approval_state"], "not_needed", "{name}");
-        }
+        // A role that cannot run only inspects: no approval. Any level needs one approval.
+        let v = create(&s, &op, &ask_body("inspect", "look_ai")).unwrap();
+        assert_eq!(v["schedule"]["approval_state"], "not_needed");
+        let v = create(&s, &op, &ask_body("low", "low_ai")).unwrap();
+        assert_eq!(v["schedule"]["approval_state"], "pending");
         let v = create(&s, &op, &ask_body("fixer", "fix_ai")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "pending");
         assert_eq!(v["schedule"]["severity"], "major");
@@ -1549,7 +1487,7 @@ mod tests {
         // Raised above what was approved: it stops until approved again.
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='critical' WHERE name='ai-fix'", []).unwrap();
         assert_eq!(valid("fixer"), Err("approval_expired"));
-        // A role raised above the no-approval level makes an unapproved schedule wait for one.
+        // An unapproved schedule keeps waiting for its approval.
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='warning' WHERE name='ai-low'", []).unwrap();
         assert_eq!(valid("low"), Err("approval_needed"));
     }
@@ -1565,7 +1503,7 @@ mod tests {
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
         crate::ask::enable_builtin_for_test(&s);
-        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        // A role that runs up to normal: a person approves the schedule once.
         run_role(&s, "ai-low", "normal");
         tok(&s, "alice_ai", "ai-low", "alice");
 
@@ -1584,6 +1522,7 @@ mod tests {
             },
         )
         .unwrap();
+        approve(&s, &admin, "disk_audit").unwrap();
 
         let sch = s.store.schedule("disk_audit").unwrap().unwrap();
         let t1 = now_ms();
@@ -1870,7 +1809,6 @@ mod tests {
         let sev = crate::content::LiveSeverity::fixed(actionbook::Severity::Major);
         assert!(!needs(&s, &ro, sev) && needs(&s, &pr, sev));
         let t = target_of(&s, &pr);
-        assert_eq!((t.kind.as_str(), t.name.as_str()), ("ask", "a"));
         assert!(t.vids.is_empty() && t.groups.is_empty());
         assert_eq!(live(&s, &ro).unwrap().severity.severity(), actionbook::Severity::Normal);
         assert_eq!(live(&s, &pr).unwrap().severity.severity(), actionbook::Severity::Major);
@@ -1881,7 +1819,9 @@ mod tests {
         let s = Arc::new(State::for_test());
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let op = Principal::for_test(&s, "alice", "operator", false);
-        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        // A role that runs up to normal: a person approves the schedule once.
         run_role(&s, "ai-low", "normal");
         tok(&s, "alice_ai", "ai-low", "alice");
         create(
@@ -1894,6 +1834,7 @@ mod tests {
             },
         )
         .unwrap();
+        approve(&s, &admin, "as_tok").unwrap();
         // No AI profile for asks: refused at fire time, nothing queued.
         let sch = s.store.schedule("as_tok").unwrap().unwrap();
         fire(&s, sch, now_ms()).await;
@@ -1956,6 +1897,7 @@ mod tests {
             ..Default::default()
         };
         create(&s, &boss, &body).unwrap();
+        approve(&s, &boss, "disk_watch").unwrap();
         let sch = s.store.schedule("disk_watch").unwrap().unwrap();
         fire(&s, sch, now_ms()).await;
         let cur = s.store.schedule("disk_watch").unwrap().unwrap();

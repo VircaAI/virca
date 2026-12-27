@@ -160,7 +160,6 @@ pub enum SlackAction {
     DeployBundle { bundle: String, scope: BundleScope },
     Proposal { id: i64 },
     Schedule { id: String, stage: usize },
-    Trust { id: String },
 }
 
 impl SlackAction {
@@ -214,7 +213,6 @@ impl SlackAction {
                 let stage = stage_str.parse::<usize>().map_err(|_| "Unknown action.".to_string())?;
                 Ok(Self::Schedule { id: id.to_string(), stage })
             }
-            "trust" => Ok(Self::Trust { id: rest.to_string() }),
             _ => Err("Unknown action.".into()),
         }
     }

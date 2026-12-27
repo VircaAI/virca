@@ -130,8 +130,8 @@ const SAMPLE_FN_REQ: FunctionRequestSummary = {
 const SAMPLE_PROPOSAL: ProposalRecord = {
   id: 7,
   kind: "settings",
-  payload: { approval_free_max: "warning" },
-  summary: "run without approval up to warning",
+  payload: { language: "ko" },
+  summary: "content language ko",
   reason: "Allow low-risk diagnostics automatically",
   status: "pending",
   created_by: "mcp:ai_setup",
@@ -148,7 +148,7 @@ function makeApprovalDetail(overrides?: Partial<ApprovalRecord>): ApprovalDetail
     approval: { ...SAMPLE_APPROVAL, ...overrides },
     targets: [{ vid: "vid-1", hostname: "web-01", group: "web-prod" }],
     can_decide: true,
-    can_trust: true,
+    requester_run_limit: "minor",
     review: {
       kind: "book",
       title: "Restart Nginx",
@@ -167,16 +167,6 @@ function makeApprovalDetail(overrides?: Partial<ApprovalRecord>): ApprovalDetail
         { name: "service_restart", import: "sys", severity: "major", description: "Restarts systemd service", uses: 1 },
       ],
       source: 'ACTION "Restart Nginx" {\n  STEP "Restart" { service_restart("nginx"); }\n}',
-    },
-    familiarity: {
-      kind: "book",
-      name: "restart_nginx",
-      version: 2,
-      label: "new_target",
-      why: "restart_nginx v2 never ran in group web-prod",
-      hosts: [{ vid: "vid-1", hostname: "web-01", group: "web-prod", days: 2, new: true, known_by: "" }],
-      scopes: [{ group: "web-prod", runs: 0, ok: 0, failed: 0, mark: "", mark_by: "", label: "new_target" }],
-      familiar: { new_host_days: 30, window_days: 30, min_success: 10 },
     },
   };
 }
@@ -335,30 +325,15 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    // 1. Single-step approval -> "Approve and run", "Reject", "Mark familiar"
+    // 1. An approval -> "Approve and run", "Reject" (one decision; no familiarity marks any more)
     const r1 = renderWithProviders(<ApprovalDetailPane id="apr-single" me={ADMIN_ME} />);
     await waitFor(() => {
       expect(screen.getByRole("button", { name: BUTTON_LABELS.APPROVE_AND_RUN })).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: BUTTON_LABELS.REJECT })).toBeInTheDocument();
-    const markBtn = screen.getByRole("button", { name: BUTTON_LABELS.MARK_FAMILIAR });
-    expect(markBtn).toBeInTheDocument();
-
-    // Click Mark familiar -> dialog -> confirm -> POST /api/trust
-    fireEvent.click(markBtn);
-    const confirmTrustBtns = await screen.findAllByRole("button", { name: BUTTON_LABELS.MARK_FAMILIAR });
-    fireEvent.click(confirmTrustBtns[confirmTrustBtns.length - 1]);
-    await waitFor(() => {
-      expect(calls.some((c) => c.url === "/api/trust" && c.method === "POST")).toBe(true);
-    });
+    expect(screen.queryByRole("button", { name: "Mark familiar" })).toBeNull();
+    expect(screen.getByText(/minor \(above it: one approver\)/)).toBeInTheDocument();
     r1.unmount();
-
-    // 2. Multi-step approval -> "Approve step 1 of 2" (starts with BUTTON_LABELS.APPROVE_STEP_PREFIX)
-    const r2 = renderWithProviders(<ApprovalDetailPane id="apr-multi" me={ADMIN_ME} />);
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: `${BUTTON_LABELS.APPROVE_STEP_PREFIX}1 of 2` })).toBeInTheDocument();
-    });
-    r2.unmount();
 
     // 3. Bundled deploy -> "Deploy" and "Deploy all (2)"
     renderWithProviders(
