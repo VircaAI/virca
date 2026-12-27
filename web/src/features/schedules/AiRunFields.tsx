@@ -117,10 +117,10 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens, what 
       )}
       {caps && caps.canRun && (
         <p className="mt-1 text-xs text-[var(--text-muted)] m-0" role="status">
-          Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's run ceiling) without asking each time;
+          Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's level) without asking each time;
           anything above is refused.{" "}
           {caps.needsApproval
-            ? `A person approves the ${what} once, up to this role's level (${caps.runMax}); runs above it are refused.`
+            ? `Approved once up to this role's level (${caps.runMax}): by saving it if that is within your own level, otherwise by a person whose level covers it; runs above it are refused.`
             : `This role runs nothing without approval, so the ${what} cannot start runs.`}
         </p>
       )}

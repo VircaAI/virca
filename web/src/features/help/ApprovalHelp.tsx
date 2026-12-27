@@ -149,8 +149,9 @@ export function ApprovalHelp({ username }: { username: string }) {
           <code>self.decide</code> and is audited.
         </li>
         <li>
-          AI schedules and incident AI actions running as a token are approved once by a person, up to the token&apos;s
-          level; runs above that level are refused.
+          AI schedules and incident AI actions running as a token are approved once, up to the token&apos;s level: by
+          registering them when that is within your own level, otherwise by a person whose level covers it. Runs above
+          that level are refused.
         </li>
       </ul>
       {rows.length > 0 && (

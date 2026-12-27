@@ -139,6 +139,29 @@ pub(crate) fn request_missing(s: &State, db: &Connection, p: &Principal, parsed:
             if approved(db, &r.name, &sha, max) {
                 continue;
             }
+            if crate::schedules::within_registrar(s, p, max, &groups(s, &a)) {
+                // Within the rule editor's own level: approved at registration, bound to that level.
+                let _ = db.execute(
+                    "INSERT OR REPLACE INTO incident_action_approval
+                       (rule, sha256, kind, subject, run_as, run_max, status, requested_by, requested_ms, decided_by, decided_ms, note)
+                     VALUES (?1,?2,?3,?4,?5,?6,'approved',?7,?8,?7,?8,'within the editor''s level (at registration)')",
+                    params![r.name, sha, a.kind, a.subject, a.run_as, max.as_str(), p.who(), now],
+                );
+                s.store.audit(
+                    &p.who(),
+                    "incident.action.approved",
+                    &r.name,
+                    &format!(
+                        "{} {} as {} up to {} within the editor's level (at registration)",
+                        a.kind,
+                        a.subject,
+                        a.run_as,
+                        max.as_str()
+                    ),
+                    now,
+                );
+                continue;
+            }
             let _ = db.execute(
                 "INSERT OR IGNORE INTO incident_action_approval
                    (rule, sha256, kind, subject, run_as, run_max, status, requested_by, requested_ms)

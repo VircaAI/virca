@@ -320,6 +320,19 @@ pub(crate) fn role_run_max(s: &State, run_as: &str, groups: &[String]) -> Option
     crate::limits::effective(s, &p.perms.roles, groups).run
 }
 
+/// Whether `who` (the person registering an unattended run: schedule creator or rule editor) runs at
+/// least what the Run-as role runs without approval on `groups`. Then the registration counts as the
+/// one-time approval; above it, a person whose level covers it approves once.
+pub(crate) fn within_registrar(
+    s: &State,
+    who: &Principal,
+    run_as_level: actionbook::Severity,
+    groups: &[String],
+) -> bool {
+    who.has("run.execute")
+        && crate::limits::effective(s, &who.perms.roles, groups).run.is_some_and(|m| m >= run_as_level)
+}
+
 /// The action groups whose limits apply to a schedule's runs.
 pub fn groups_of(s: &State, sch: &Schedule) -> Vec<String> {
     target_of(s, sch).groups(s)
@@ -406,8 +419,9 @@ fn line_for(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> Vec
     vec![crate::routing::assign(s, &sch.created_by, sev.severity(), crate::approvers::Decision::Run, &groups)]
 }
 
-/// Whether the schedule needs a person's approval once. An AI (`ask`) schedule always does when
-/// its Run-as role may run anything without approval (the approval binds that limit). A book or
+/// Whether the schedule needs an approval bound to its content. An AI (`ask`) schedule does when
+/// its Run-as role may run anything without approval (the approval binds that level; within the
+/// creator's own level the registration itself is that approval, see `reset_approval`). A book or
 /// flow schedule does when its content is above what its owner runs without approval on its
 /// targets.
 fn needs(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> bool {
@@ -464,7 +478,28 @@ fn reset_approval(s: &State, sch: &mut Schedule) -> Result<(), String> {
     sch.approved_sha256.clear();
     sch.approved_severity.clear();
     sch.approved_deps = json!({});
-    if needs(s, sch, l.severity) {
+    let creator = Principal::load(s, &sch.created_by).ok();
+    if needs(s, sch, l.severity)
+        && sch.kind == "ask"
+        && creator.as_ref().is_some_and(|c| within_registrar(s, c, l.severity.severity(), &[]))
+    {
+        // Within the creator's own level: approved at registration, bound to that level.
+        let now = now_ms();
+        sch.approval_state = "approved".into();
+        sch.approved_by = sch.created_by.clone();
+        sch.approved_ms = now;
+        sch.approved_sha256 = l.sha256;
+        sch.approved_severity = l.severity.as_str().into();
+        sch.approved_deps = l.deps;
+        set_line(sch, vec![]);
+        s.store.audit(
+            &sch.created_by,
+            "schedule.approve",
+            &sch.name,
+            &format!("{} within the creator's level (at registration)", sch.approved_severity),
+            now,
+        );
+    } else if needs(s, sch, l.severity) {
         sch.approval_state = "pending".into();
         let line = line_for(s, sch, l.severity);
         set_line(sch, line);
@@ -1411,13 +1446,14 @@ mod tests {
         let v = create(&s, &op, &ask_body("look_only", "alice_look")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "not_needed");
 
-        // Own token, with or without the prefix; stored with it. Its role (operator) has a level
-        // (minor), so the schedule needs one approval by a person.
+        // Own token, with or without the prefix; stored with it. Its role (operator, minor) is within
+        // alice's own level, so creating the schedule is its approval.
         let v = create(&s, &op, &ask_body("mine", "alice_ai")).unwrap();
         assert_eq!(v["schedule"]["run_as"], "mcp:alice_ai");
         assert!(v["schedule"].get("ai_max_severity").is_none());
         assert_eq!(v["schedule"]["severity"], "minor");
-        assert_eq!(v["schedule"]["approval_state"], "pending");
+        assert_eq!(v["schedule"]["approval_state"], "approved");
+        assert_eq!(v["schedule"]["approved_by"], "alice");
         update(&s, &op, "mine", &ask_body("mine", "mcp:alice_ai")).unwrap();
         let e = update(&s, &op, "mine", &ask_body("mine", "bob_ai")).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
@@ -1457,11 +1493,18 @@ mod tests {
         tok(&s, "low_ai", "ai-low", "alice");
         tok(&s, "fix_ai", "ai-fix", "alice");
         tok(&s, "look_ai", "viewer", "alice");
-        // A role that cannot run only inspects: no approval. Any level needs one approval.
+        // A role that cannot run only inspects: no approval. Within the creator's level (alice:
+        // minor), creating it is the approval; above it, a person approves once.
         let v = create(&s, &op, &ask_body("inspect", "look_ai")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "not_needed");
         let v = create(&s, &op, &ask_body("low", "low_ai")).unwrap();
-        assert_eq!(v["schedule"]["approval_state"], "pending");
+        assert_eq!(v["schedule"]["approval_state"], "approved");
+        assert!(s
+            .store
+            .audit_recent(5)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "schedule.approve" && a.detail.contains("creator's level")));
         let v = create(&s, &op, &ask_body("fixer", "fix_ai")).unwrap();
         assert_eq!(v["schedule"]["approval_state"], "pending");
         assert_eq!(v["schedule"]["severity"], "major");
@@ -1487,9 +1530,9 @@ mod tests {
         // Raised above what was approved: it stops until approved again.
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='critical' WHERE name='ai-fix'", []).unwrap();
         assert_eq!(valid("fixer"), Err("approval_expired"));
-        // An unapproved schedule keeps waiting for its approval.
+        // Approved at registration up to normal: raised to warning, it expires like any approval.
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='warning' WHERE name='ai-low'", []).unwrap();
-        assert_eq!(valid("low"), Err("approval_needed"));
+        assert_eq!(valid("low"), Err("approval_expired"));
     }
 
     #[tokio::test]
@@ -1668,7 +1711,7 @@ mod tests {
         assert!(!ai_limits_expanded(&l(json!({"other": 1})), &l(json!({}))), "unknown keys are not limits");
     }
 
-    /// MD4: an AI schedule above the no-approval level needs a new approval when ai_limits are raised or removed; lowering
+    /// MD4: an AI schedule above its creator's level needs a new approval when ai_limits are raised or removed; lowering
     /// or keeping them does not reset the approval, and the fire-time check agrees.
     #[test]
     fn approved_ai_schedule_reapproval_on_ai_limits_expansion_only() {
@@ -1677,7 +1720,9 @@ mod tests {
         s.store.create_user("boss", "h", "admin", 0).unwrap();
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
-        tok(&s, "alice_ai", "operator", "alice");
+        // Above alice's own level (minor), so a person approves it.
+        run_role(&s, "ai-fix", "major");
+        tok(&s, "alice_ai", "ai-fix", "alice");
         let body = |limits: Value| Body {
             name: "fixer".into(),
             kind: "ask".into(),
