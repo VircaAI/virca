@@ -3010,7 +3010,7 @@ mod tests {
         assert_eq!(r["run_limit"], "normal");
         let capped = |role: &str| {
             crate::api_ops::Principal::for_test(&state, "capper", role, false)
-                .with_ai_run(Some(crate::api_ops::AiRun { owner: "AI schedule", name: "nightly".to_string() }))
+                .with_unattended(Some(crate::api_ops::Trigger::schedule("nightly", "capper")))
         };
         let low = capped("cap_normal");
         let at = |sev| crate::content::LiveSeverity::for_test(sev);
@@ -3037,7 +3037,7 @@ mod tests {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly within its Run-as level warning%'",
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%schedule nightly as capper within its Run-as level warning%'",
                 [],
                 |r| r.get(0),
             )

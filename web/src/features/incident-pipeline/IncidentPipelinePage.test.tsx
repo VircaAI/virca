@@ -36,7 +36,7 @@ const harness: PipelineHarness = {
   intake: { channels: ["webhook"], sources: [{ name: "wt", channel: "webhook", adapter: "whatap", overrides: {}, config: { signed: true }, last_ms: 1 }], rate_per_sec: 10, rate_burst: 50, queue_max: 100000, body_max_kb: 256, commit_ms: 50, retry_max: 5 },
   adapters: { fingerprint_by: ["source", "name", "host"], group_by: ["host"] },
   grouping: { window_min: 1, tick_sec: 60, group_by: ["host"], open_level: "warning", min_count: 1, rerun_min: 30 },
-  rules: { version: 3, processor_on: true, rules: [{ name: "disk", when: {}, actions: [{ kind: "flow", subject: "triage", run_as: "mcp:ops_ai", role: "ai-operator", run_max: "minor", approval: "not needed" }, { kind: "notify" }] }] },
+  rules: { version: 3, processor_on: true, rules: [{ name: "disk", when: {}, actions: [{ kind: "flow", subject: "triage", run_as: "mcp:ops_ai", role: "ai-operator", run_max: "minor", refused_now: "would be refused now (major > minor)" }, { kind: "notify" }] }] },
   actions: { flow_max: 4, ai_max: 2, ai_timeout_sec: 900, ai_session_hours: 24, raw_keep_days: 7, incident_keep_days: 90 },
 };
 

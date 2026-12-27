@@ -644,7 +644,8 @@ pub(crate) fn incident_run_principal(s: &State, aid: i64, who: &str, incident_id
 /// An incident run's principal: its role as it is (AI follows the same rules as people); within
 /// the role's run ceiling its runs need no per-run approval, recorded under the rule.
 fn capped_principal(p: Principal, rule: &str) -> Principal {
-    p.with_ai_run(Some(crate::api_ops::AiRun { owner: "incident rule", name: rule.to_string() }))
+    let run_as = p.who();
+    p.with_unattended(Some(crate::api_ops::Trigger::incident(rule, &run_as)))
 }
 
 /// What a VPILOT taking over a group key's session is told: the incident's timeline (AI notes,

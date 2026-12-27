@@ -35,8 +35,12 @@ pub(crate) fn harness(s: &State, p: &Principal) -> ApiResult<Value> {
                         Some(act) => {
                             let max = run_as::run_max(s, &act);
                             let role = Principal::load(s, &act.run_as).map(|p| p.role).unwrap_or_default();
-                            json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as, "role": role,
-                                   "run_max": max.map(|m| m.as_str()).unwrap_or("")})
+                            let mut v = json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as,
+                                   "role": role, "run_max": max.map(|m| m.as_str()).unwrap_or("")});
+                            if let Some(why) = run_as::refused_now(s, &act) {
+                                v["refused_now"] = json!(why);
+                            }
+                            v
                         }
                         None => json!({"kind": a.kind()}),
                     }

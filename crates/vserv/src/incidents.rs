@@ -818,15 +818,6 @@ pub fn move_run_as(s: &State, p: &Principal, from: &str, to: &str) -> ApiResult<
     Ok(v)
 }
 
-/// The Run-as token of the current incident rule `rule` (its first flow or AI action), if any.
-pub fn rule_run_as(rule: &str) -> Option<String> {
-    let st = store().ok()?;
-    let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    let rs = rules::parse_stored(&yaml).map(|(r, _)| r).ok()?;
-    let r = rs.into_iter().find(|r| r.name == rule)?;
-    run_as::Act::of_rule(&r).into_iter().map(|a| a.run_as).find(|x| !x.is_empty())
-}
-
 /// Names of the current incident rules that start this ActionFlow.
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
     let Ok(st) = store() else { return vec![] };
@@ -2445,6 +2436,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
             crate::api_ops::RunGate::Start(Some(rule)) => assert!(rule.contains("incident rule disk"), "{rule}"),
             other => panic!("{other:?}"),
         }
+        // What it starts names the rule and the action's own Run as; a handoff from it stays unattended.
+        assert_eq!(p.run_requester(), "rule:disk as mcp:inc_ai");
+        let handoff = Principal::load(&s, &p.run_requester()).unwrap();
+        assert!(gate(&handoff, actionbook::Severity::Major).is_err(), "a handoff above the level is refused");
         // Above the Run-as level: refused, never sent for approval.
         let e = gate(&p, actionbook::Severity::Major).unwrap_err();
         assert!(e.1.contains("above the run limit of role ai-operator (warning)"), "{}", e.1);
@@ -3316,7 +3311,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%incident rule ai_fix within its Run-as level major%'",
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%incident rule ai_fix as mcp:boss_ai within its Run-as level major%'",
                 [],
                 |r| r.get(0),
             )

@@ -52,6 +52,22 @@ pub(crate) fn run_max(s: &State, a: &Act) -> Option<actionbook::Severity> {
     crate::schedules::role_run_max(s, &a.run_as, &groups(s, a))
 }
 
+/// Why this action's runs would be refused now: its Run as cannot act, or (a flow action) the
+/// flow's severity is above what the Run as runs on its targets. None when they fit.
+pub(crate) fn refused_now(s: &State, a: &Act) -> Option<String> {
+    if let Err(m) = Principal::load(s, &a.run_as) {
+        return Some(format!("Run as {} cannot act: {m}", a.run_as));
+    }
+    if a.kind != "flow" {
+        return None;
+    }
+    let f = s.store.book("flow", &a.subject, None).ok().flatten()?;
+    let sev = crate::flow::live_severity(s, &f).severity();
+    let max = run_max(s, a);
+    (!max.is_some_and(|m| sev <= m))
+        .then(|| format!("would be refused now ({} > {})", sev.as_str(), crate::approval::limit_text(max)))
+}
+
 /// Before rules are saved by `p`: every Run-as token is one `p` may choose, and `p`'s own level on
 /// each action's targets covers the token's (no escalation). Actions whose Run as did not change
 /// are not checked again.

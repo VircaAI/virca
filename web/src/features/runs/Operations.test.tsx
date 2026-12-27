@@ -274,6 +274,19 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     enabled: true, cron: "0 9 * * *", created_by: "kim",
   };
 
+  it("lists each schedule's Run as and warns when its runs would be refused now", async () => {
+    const book = {
+      id: "s2", name: "nightly", kind: "book", target: "restart", group: "macos", targets: "all", run_as: "operman",
+      run_max: "", within_run_as: false, refused_now: "would be refused now (normal > nothing)", severity: "normal",
+      enabled: true, cron: "0 3 * * *", created_by: "admin", last_status: "role_exceeded", last_ref: "",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedules: [book] }));
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules")} />);
+    expect(await screen.findByTestId("refused-now-nightly")).toHaveTextContent("would be refused now (normal > nothing)");
+    expect(screen.getByRole("columnheader", { name: "Run as" })).toBeInTheDocument();
+    expect(screen.getByText("operman")).toBeInTheDocument();
+  });
+
   it("lists scheduled Ask requests separately and links the last Ask", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedules: [aiSchedule] }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules")} />);

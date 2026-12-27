@@ -27,6 +27,8 @@ export interface ScheduleRecord {
   run_max?: string;
   /** Whether what the schedule runs is within what Run as runs there (a run above it is refused). */
   within_run_as?: boolean;
+  /** Why its runs would be refused now, e.g. "would be refused now (major > minor)". */
+  refused_now?: string;
   ai_limits: { max_turns?: number; max_tokens?: number; max_cost_micros?: number };
   target: string;
   group: string;
@@ -169,12 +171,15 @@ export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?:
 
 /** Whose name a schedule runs in, and whether what it runs fits that level (above it, runs are refused). */
 export function ScheduleRunAsPill({ schedule }: { schedule: ScheduleRecord }) {
-  const over = schedule.kind !== "ask" && schedule.within_run_as === false;
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       <span className="font-mono text-xs">{schedule.run_as || "—"}</span>
       {schedule.run_max ? <SeverityPill severity={schedule.run_max} /> : <Badge tone="danger">runs nothing</Badge>}
-      {over && <Badge tone="danger">above its level: refused</Badge>}
+      {schedule.refused_now && (
+        <span data-testid={`refused-now-${schedule.name}`}>
+          <Badge tone="danger">{schedule.refused_now}</Badge>
+        </span>
+      )}
     </span>
   );
 }

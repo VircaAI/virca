@@ -523,6 +523,31 @@ fn probe(b: &Body, run_as: String) -> Schedule {
     }
 }
 
+/// Why the schedule's runs would be refused now (its content above what Run as runs on its
+/// targets, or Run as cannot act), or None when they fit.
+fn refused_now(s: &State, sch: &Schedule) -> Option<String> {
+    if let Err(m) = Principal::load(s, &sch.run_as) {
+        return Some(format!("Run as {} cannot act: {m}", sch.run_as));
+    }
+    if sch.kind == "ask" {
+        return None;
+    }
+    let l = live(s, sch).ok()?;
+    let run_max = role_run_max(s, &sch.run_as, &groups_of(s, sch));
+    (!run_max.is_some_and(|m| l.severity.severity() <= m))
+        .then(|| format!("would be refused now ({} > {})", l.severity.as_str(), crate::approval::limit_text(run_max)))
+}
+
+/// Saving refuses a schedule whose runs would be refused right away.
+fn check_fits(s: &State, sch: &Schedule) -> ApiResult<()> {
+    match refused_now(s, sch) {
+        Some(why) => {
+            Err(bad(format!("{} {} {why}: choose a Run as whose level on its targets covers it", sch.kind, sch.target)))
+        }
+        None => Ok(()),
+    }
+}
+
 fn view(s: &State, _p: Option<&Principal>, sch: &Schedule) -> Value {
     let mut v = serde_json::to_value(sch).unwrap_or_default();
     // What its Run as runs on its targets now ('' = nothing: every run is refused, or it only inspects).
@@ -535,6 +560,9 @@ fn view(s: &State, _p: Option<&Principal>, sch: &Schedule) -> Value {
             v["within_run_as"] = json!(sch.kind == "ask" || run_max.is_some_and(|m| l.severity.severity() <= m));
         }
         Err(m) => v["problem"] = json!(m),
+    }
+    if let Some(why) = refused_now(s, sch) {
+        v["refused_now"] = json!(why);
     }
     v
 }
@@ -649,6 +677,7 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         ai_limits: if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
         ..blank()
     };
+    check_fits(s, &sch)?;
     sch.next_fire_ms = next_fire(&sch, now);
     if !s.store.put_schedule(&sch, true)? {
         return Err(err(StatusCode::CONFLICT, format!("a schedule named {} exists", sch.name)));
@@ -705,6 +734,7 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     }
     sch.updated_by = who.clone();
     sch.updated_ms = now_ms();
+    check_fits(s, &sch)?;
     if old_run_as != sch.run_as {
         sch.delegated_by = who.clone();
         s.store.audit(&who, "schedule.run_as", &sch.name, &format!("{old_run_as} -> {}", sch.run_as), now_ms());
@@ -731,6 +761,7 @@ pub fn change_run_as(s: &State, p: &Principal, id: &str, b: &RunAsBody) -> ApiRe
     let to = if sch.kind == "ask" && !raw.starts_with("mcp:") { format!("mcp:{raw}") } else { raw.to_string() };
     check_run_as(s, p, &to, &groups_of(s, &sch))?;
     let from = std::mem::replace(&mut sch.run_as, to.clone());
+    check_fits(s, &sch)?;
     sch.delegated_by = p.who();
     sch.updated_by = p.who();
     sch.updated_ms = now_ms();
@@ -786,7 +817,6 @@ fn still_running(s: &State, sch: &Schedule) -> bool {
 /// Runs one due fire time of a schedule and records the outcome.
 async fn fire(s: &Arc<State>, sch: Schedule, planned: i64) {
     let now = now_ms();
-    let requester = format!("schedule:{}", sch.name);
     let (status, ref_, detail): (String, String, String) = if now - planned > MISFIRE_GRACE_MS {
         ("skipped_misfire".into(), String::new(), "vserv was not running at this time".into())
     } else if still_running(s, &sch) {
@@ -797,7 +827,7 @@ async fn fire(s: &Arc<State>, sch: Schedule, planned: i64) {
             Ok(l) if !l.reviewed => {
                 ("flow_not_reviewed".into(), String::new(), "the ActionFlow content is not reviewed".into())
             }
-            Ok(l) => start(s, &sch, &requester, l.severity).await,
+            Ok(l) => start(s, &sch, l.severity).await,
         }
     };
     tracing::info!(target: "schedule", name = %sch.name, %status, "schedule fired");
@@ -831,20 +861,18 @@ async fn fire(s: &Arc<State>, sch: Schedule, planned: i64) {
 /// is refused instead of being sent for approval.
 pub(crate) fn run_principal(s: &State, sch: &Schedule) -> Result<Principal, String> {
     let p = Principal::load(s, &sch.run_as).map_err(|m| format!("run_as: {m}"))?;
-    Ok(p.with_ai_run(Some(crate::api_ops::AiRun { owner: "schedule", name: sch.name.clone() })))
+    Ok(p.with_unattended(Some(crate::api_ops::Trigger::schedule(&sch.name, &sch.run_as))))
 }
 
-async fn start(
-    s: &Arc<State>,
-    sch: &Schedule,
-    requester: &str,
-    sev: crate::content::LiveSeverity,
-) -> (String, String, String) {
+async fn start(s: &Arc<State>, sch: &Schedule, sev: crate::content::LiveSeverity) -> (String, String, String) {
     // Runs act as Run as: it must still be able to act (not disabled, revoked, expired, or its roles off).
     let p = match run_principal(s, sch) {
         Ok(p) => p,
         Err(m) => return ("owner_inactive".into(), String::new(), m),
     };
+    // `schedule:<name> as <run_as>`: what it starts shows the account and stays unattended.
+    let requester = p.run_requester();
+    let requester = requester.as_str();
     if sch.kind == "ask" {
         // AI turned off in VIRCA: skipped with its own status, before anything contacts a runner.
         if !crate::ai::profiles::ai_enabled(s) {
@@ -1022,20 +1050,25 @@ mod tests {
         // A book schedule running as op (minor) with a major book: refused, no approval row.
         let book = sched("book", "nightly", "op", "");
         s.store.put_schedule(&book, true).unwrap();
-        let (st, _, detail) = start(&s, &book, "schedule:nightly", sev(Severity::Major)).await;
+        let (st, _, detail) = start(&s, &book, sev(Severity::Major)).await;
         assert_eq!(st, "role_exceeded", "{detail}");
         // A flow schedule: its live severity is the highest book it runs; above the level, refused.
         let flow = sched("flow", "sweep", "op", "");
-        let (st, _, _) = start(&s, &flow, "schedule:sweep", sev(Severity::Warning)).await;
+        let (st, _, _) = start(&s, &flow, sev(Severity::Warning)).await;
         assert_eq!(st, "role_exceeded");
         assert!(s.store.approvals(false, 10).unwrap().is_empty(), "never sent for approval");
         // A book it hands off to keeps the unattended mark: refused above the level too.
-        let p = Principal::load(&s, "schedule:nightly").unwrap();
-        assert_eq!(p.run_requester(), "schedule:nightly");
+        let p = Principal::load(&s, "schedule:nightly as op").unwrap();
+        assert_eq!(p.run_requester(), "schedule:nightly as op", "the account stays visible");
         assert!(p.run_gate(&s, "next", sev(Severity::Major), &[]).is_err());
-        // An AI schedule's run (run_actionbook) is unattended too; an interactive Ask asks for approval.
+        // An AI schedule's run (run_actionbook) is unattended too; an interactive Ask and an
+        // external MCP client (a person driving a token) ask for approval instead.
         let ai = crate::ask::ask_principal(&s, "op", "operator", 1)
-            .with_ai_run(Some(crate::api_ops::AiRun { owner: "AI schedule", name: "watch".into() }));
+            .with_unattended(Some(crate::api_ops::Trigger::schedule("watch", "op")));
+        s.store.add_mcp_token("op_ai", "h-op_ai", "ai-operator", "op", 1).unwrap();
+        let external = Principal::load(&s, "mcp:op_ai").unwrap();
+        assert!(external.unattended.is_none(), "a token used from an MCP client is a person's request");
+        assert_eq!(external.run_gate(&s, "fix", sev(Severity::Major), &[]).unwrap(), crate::api_ops::RunGate::Approval);
         assert!(ai.run_gate(&s, "fix", sev(Severity::Major), &[]).is_err());
         let interactive = crate::ask::ask_principal(&s, "op", "operator", 2);
         assert_eq!(
@@ -1065,6 +1098,22 @@ mod tests {
         let v = create(&s, &op, &ask_body("low", "low_ai")).unwrap();
         assert_eq!(v["schedule"]["run_as"], "mcp:low_ai");
         assert!(v["schedule"].get("approval_state").is_none(), "nothing to approve");
+        // Saving refuses a schedule whose runs would be refused right away.
+        let src = "ACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "f_major", src, "boss").unwrap();
+        s.store.db.lock().unwrap().execute("UPDATE book SET severity='major' WHERE name='f_major'", []).unwrap();
+        let f = s.store.book("flow", "f_major", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "f_major", &f.sha256, "ok").unwrap();
+        let fb = Body {
+            name: "big".into(),
+            kind: "flow".into(),
+            target: "f_major".into(),
+            cron: "0 3 * * *".into(),
+            ..Default::default()
+        };
+        let e = create(&s, &op, &fb).unwrap_err();
+        assert!(e.1.contains("would be refused now (major > minor)"), "{}", e.1);
+        assert!(create(&s, &admin, &fb).is_ok(), "an admin (critical) runs it");
         // A higher-level person changes it A -> B, audited with the reason.
         let own = RunAsBody { run_as: "fix_ai".into(), reason: String::new() };
         assert!(change_run_as(&s, &op, "low", &own).unwrap_err().1.contains("above your own level"));
@@ -1491,7 +1540,7 @@ mod tests {
         let p = crate::ask::run_principal(&s, ask_id, claim.run_id).unwrap();
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
-        assert_eq!(p.ai_run, Some(crate::api_ops::AiRun { owner: "AI schedule", name: "as_tok".to_string() }));
+        assert_eq!(p.unattended, Some(crate::api_ops::Trigger::schedule("as_tok", "mcp:alice_ai")));
         assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's run ceiling");
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();

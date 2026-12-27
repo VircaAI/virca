@@ -1875,6 +1875,8 @@ fn book_info(s: &State, kind: &str, name: &str, version: i64) -> (Vec<String>, b
 fn origin_of(requester: &str, in_flow: bool) -> &'static str {
     if requester.starts_with("schedule:") {
         "schedule"
+    } else if requester.starts_with("rule:") {
+        "incident"
     } else if in_flow {
         "flow"
     } else if requester.starts_with("mcp:") {
@@ -1885,7 +1887,7 @@ fn origin_of(requester: &str, in_flow: bool) -> &'static str {
 }
 
 fn person(requester: &str) -> Vec<String> {
-    if requester.is_empty() || requester.starts_with("schedule:") {
+    if requester.is_empty() || requester.starts_with("schedule:") || requester.starts_with("rule:") {
         vec![]
     } else {
         vec![requester.to_string()]

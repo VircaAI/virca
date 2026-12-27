@@ -52,18 +52,42 @@ pub struct Principal {
     model: bool,
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
-    /// Set for an AI schedule's or incident rule's run: within the role's run ceiling it runs
-    /// without a per-run approval, recorded under this schedule or rule.
-    pub ai_run: Option<AiRun>,
+    /// Set only when a trigger started the run with no person present (a schedule firing, an
+    /// incident rule action) and for what that run starts (flow books, handoffs, the AI's runs).
+    /// Never set because an AI or an MCP token is involved: an external MCP client or an
+    /// interactive Ask is a person's request. Unattended, a run above the Run-as level is refused
+    /// instead of being sent for approval.
+    pub unattended: Option<Trigger>,
 }
 
-/// The AI schedule or incident AI action a run acts for.
+/// The trigger an unattended run acts for, and whose name it runs in.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AiRun {
-    /// "AI schedule" or "incident rule".
-    pub owner: &'static str,
-    /// The schedule's or rule's name, for the no-approval record.
+pub struct Trigger {
+    /// "schedule" or "incident".
+    pub kind: &'static str,
+    /// The schedule's or incident rule's name.
     pub name: String,
+    /// Its Run as (a user or `mcp:<token>`).
+    pub run_as: String,
+}
+
+impl Trigger {
+    pub fn schedule(name: &str, run_as: &str) -> Self {
+        Trigger { kind: "schedule", name: name.to_string(), run_as: run_as.to_string() }
+    }
+    pub fn incident(rule: &str, run_as: &str) -> Self {
+        Trigger { kind: "incident", name: rule.to_string(), run_as: run_as.to_string() }
+    }
+    /// How runs it starts name their requester: `schedule:<name> as <run_as>` or
+    /// `rule:<name> as <run_as>`, so the account stays visible and [`Principal::load`] can rebuild it.
+    pub fn requester(&self) -> String {
+        let prefix = if self.kind == "schedule" { "schedule" } else { "rule" };
+        format!("{prefix}:{} as {}", self.name, self.run_as)
+    }
+    fn label(&self) -> String {
+        let what = if self.kind == "schedule" { "schedule" } else { "incident rule" };
+        format!("{what} {} as {}", self.name, self.run_as)
+    }
 }
 
 /// What a run request does: start now (with the rule that let an unattended run through, if any)
@@ -78,17 +102,16 @@ impl Principal {
     /// The principal behind a stored actor string (`user` or `mcp:<token>`) as it stands now: an
     /// expired token or inactive user cannot act any more.
     pub fn load(s: &State, who: &str) -> Result<Principal, String> {
-        // An unattended run's tag (`schedule:<name>`, `rule:<name>`): its Run as, still marked
-        // unattended, so a book it hands off to is refused above the level instead of queued.
-        if let Some(name) = who.strip_prefix("schedule:") {
-            let sch = s.store.schedule(name).ok().flatten().ok_or_else(|| format!("no schedule {name}"))?;
-            return crate::schedules::run_principal(s, &sch);
-        }
-        if let Some(rule) = who.strip_prefix("rule:") {
-            let run_as =
-                crate::incidents::rule_run_as(rule).ok_or_else(|| format!("incident rule {rule} names no run_as"))?;
-            let p = Principal::load(s, &format!("mcp:{}", run_as.trim_start_matches("mcp:")))?;
-            return Ok(p.with_ai_run(Some(AiRun { owner: "incident rule", name: rule.to_string() })));
+        // An unattended run's requester (`schedule:<name> as <run_as>`, `rule:<name> as <run_as>`):
+        // that Run as, still marked unattended, so a book it hands off to is refused above the
+        // level instead of being queued for approval.
+        for (prefix, kind) in [("schedule:", "schedule"), ("rule:", "incident")] {
+            if let Some(rest) = who.strip_prefix(prefix) {
+                let (name, run_as) = rest.split_once(" as ").ok_or_else(|| format!("{who}: no Run as"))?;
+                let p = Principal::load(s, run_as)?;
+                let t = Trigger { kind, name: name.to_string(), run_as: run_as.to_string() };
+                return Ok(p.with_unattended(Some(t)));
+            }
         }
         let now = now_ms();
         match who.strip_prefix("mcp:") {
@@ -134,7 +157,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            ai_run: None,
+            unattended: None,
         }
     }
 
@@ -149,7 +172,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            ai_run: None,
+            unattended: None,
         }
     }
 
@@ -169,7 +192,7 @@ impl Principal {
             incident: None,
             model: true,
             external_runner: false,
-            ai_run: None,
+            unattended: None,
         }
     }
 
@@ -181,18 +204,14 @@ impl Principal {
     }
 
     /// The same principal, acting for an AI schedule or incident AI action.
-    /// Who a run it starts is requested by: an unattended run's tag (`schedule:<name>` or
-    /// `rule:<name>`, see [`Principal::load`]) so its handoffs stay unattended; otherwise [`Self::who`].
+    /// Who a run it starts is requested by: an unattended run's [`Trigger::requester`] so its
+    /// handoffs stay unattended (and show the account); otherwise [`Self::who`].
     pub fn run_requester(&self) -> String {
-        match &self.ai_run {
-            Some(r) if r.owner.contains("schedule") => format!("schedule:{}", r.name),
-            Some(r) if r.owner == "incident rule" => format!("rule:{}", r.name),
-            _ => self.who(),
-        }
+        self.unattended.as_ref().map(Trigger::requester).unwrap_or_else(|| self.who())
     }
 
-    pub fn with_ai_run(mut self, run: Option<AiRun>) -> Self {
-        self.ai_run = run;
+    pub fn with_unattended(mut self, t: Option<Trigger>) -> Self {
+        self.unattended = t;
         self
     }
 
@@ -210,7 +229,7 @@ impl Principal {
     ) -> ApiResult<RunGate> {
         let limit = crate::limits::effective(s, &self.perms.roles, groups).run;
         let within = limit.is_some_and(|m| sev.severity() <= m);
-        let Some(c) = &self.ai_run else {
+        let Some(c) = &self.unattended else {
             return Ok(if within { RunGate::Start(None) } else { RunGate::Approval });
         };
         if !within {
@@ -225,9 +244,8 @@ impl Principal {
             ));
         }
         Ok(RunGate::Start(Some(format!(
-            "{} {} within its Run-as level {}",
-            c.owner,
-            c.name,
+            "{} within its Run-as level {}",
+            c.label(),
             crate::approval::limit_text(limit)
         ))))
     }
@@ -273,7 +291,7 @@ impl Principal {
             incident: None,
             model: false,
             external_runner: false,
-            ai_run: None,
+            unattended: None,
         }
     }
 
@@ -688,7 +706,7 @@ pub fn review_flow(s: &State, p: &Principal, name: &str, sha256: &str, note: &st
     p.need("flow.review")?;
     // Only a person records a review: in the Web UI, or driving a token from an external MCP client.
     // VIRCA's own AI runs (asks, schedules, incident agents, AI threads) may only give an opinion.
-    if p.model || p.ask.is_some() || p.ask_run.is_some() || p.incident.is_some() || p.ai_run.is_some() {
+    if p.model || p.ask.is_some() || p.ask_run.is_some() || p.incident.is_some() || p.unattended.is_some() {
         return Err(err(
             StatusCode::FORBIDDEN,
             "a built-in AI run cannot record a flow review: give your opinion; a person reviews it",

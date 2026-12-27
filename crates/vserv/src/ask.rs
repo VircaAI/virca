@@ -526,7 +526,7 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
     // without a per-run approval.
     let cap = if i.source.starts_with("schedule:") {
         let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
-        Some(crate::api_ops::AiRun { owner: "AI schedule", name: name.to_string() })
+        Some(crate::api_ops::Trigger::schedule(name, &u.who()))
     } else {
         None
     };
@@ -538,7 +538,7 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
     Ok(ask_principal(s, &u.who(), &u.role, ask_id)
-        .with_ai_run(cap)
+        .with_unattended(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }
