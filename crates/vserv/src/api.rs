@@ -2607,7 +2607,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
+        assert_eq!(settings_count, 11, "ui-contract.json must declare all 11 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -3177,7 +3177,8 @@ mod tests {
         }
     }
 
-    /// A settings page's `reads` in ui-contract.json work for each of its permissions alone.
+    /// A page's `reads` in ui-contract.json (settings pages and sidebar pages) work for each of its
+    /// permissions alone.
     #[tokio::test]
     async fn settings_page_reads_work_for_each_listed_permission() {
         let contract: Value =
@@ -3187,7 +3188,13 @@ mod tests {
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
         admin.login("admin", "password").await;
         let mut checked = 0;
-        let items = contract["settingsPages"].as_array().unwrap().iter().flat_map(|g| g["items"].as_array().unwrap());
+        // Settings pages, and sidebar pages that list their reads (Approval lines moved there).
+        let items = contract["settingsPages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["items"].as_array().unwrap())
+            .chain(contract["pillars"].as_array().unwrap().iter().flat_map(|p| p["items"].as_array().unwrap()));
         for item in items.filter(|i| i.get("reads").is_some()) {
             for (n, perm) in item["permissions"].as_array().unwrap().iter().filter_map(Value::as_str).enumerate() {
                 let (role, user) = (format!("only_{}", perm.replace('.', "_")), format!("u{checked}x{n}"));
@@ -3198,7 +3205,12 @@ mod tests {
                 c.login(&user, "password1").await;
                 for uri in item["reads"].as_array().unwrap().iter().filter_map(Value::as_str) {
                     let (st, v) = c.call("GET", uri, None).await;
-                    assert_eq!(st, StatusCode::OK, "settings/{} with only {perm}: GET {uri} -> {v}", item["key"]);
+                    assert_eq!(
+                        st,
+                        StatusCode::OK,
+                        "{} with only {perm}: GET {uri} -> {v}",
+                        item.get("key").unwrap_or(&item["view"])
+                    );
                     checked += 1;
                 }
             }

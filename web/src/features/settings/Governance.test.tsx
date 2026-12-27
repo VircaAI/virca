@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { LinesView } from "./core/LinesPage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactElement } from "react";
@@ -106,21 +107,21 @@ describe("Governance & Settings (PR7)", () => {
       return jsonResponse({});
     });
 
-    // 1) Admin sees all 5 groups and all 12 settings pages
-    const adminRender = renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/lines")} />);
+    // 1) Admin sees all 4 groups and all 11 settings pages
+    const adminRender = renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/limits")} />);
     expect(screen.queryByRole("button", { name: "AI" })).not.toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Settings navigation" });
     expect(screen.getByText("Connections")).toBeInTheDocument();
-    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(5);
-    // Roles and permissions and Approver chain live in the sidebar (Admin) now.
+    expect(nav.querySelectorAll("[data-settings-group]")).toHaveLength(4);
+    // Roles and permissions and Approvals setup (lines, chain) live in the sidebar (Admin) now.
     expect(screen.queryByRole("button", { name: "Roles and permissions" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approval lines" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approval lines" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notifications" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Action log limits" })).toBeInTheDocument();
     adminRender.unmount();
 
-    // 2) User with only lines.manage sees only the Approval group (empty groups hidden)
-    // and unauthorized #settings/general auto-redirects to #settings/lines
+    // 2) User with only lines.manage sees only the Changes group (empty groups hidden)
+    // and unauthorized #settings/general auto-redirects to #settings/proposals
     const limitedMe: MeResponse = {
       ...ADMIN_ME,
       username: "role-admin",
@@ -133,13 +134,13 @@ describe("Governance & Settings (PR7)", () => {
 
     const limitedNav = screen.getByRole("navigation", { name: "Settings navigation" });
     const visibleGroups = limitedNav.querySelectorAll("[data-settings-group]");
-    expect([...visibleGroups].map((g) => g.getAttribute("data-settings-group"))).toEqual(["Approval", "Changes"]);
-    expect(screen.getByRole("button", { name: "Approval lines" })).toBeInTheDocument();
+    expect([...visibleGroups].map((g) => g.getAttribute("data-settings-group"))).toEqual(["Changes"]);
+    expect(screen.getByRole("button", { name: "Proposals" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "General" })).not.toBeInTheDocument();
     expect(screen.queryByText("Connections")).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(window.location.hash).toBe("#settings/lines");
+      expect(window.location.hash).toBe("#settings/proposals");
     });
   });
 
@@ -802,7 +803,7 @@ describe("Approval lines, limits and live guides", () => {
   }
   it("limits free rules to policy groups up to major, excludes used groups and preserves a rejected draft", async () => {
     const writes = mockLines();
-    renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/lines")} />);
+    renderWithProviders(<LinesView me={ADMIN_ME} route={parseHash("#lines")} />);
     fireEvent.click(await screen.findByText("Add group policy"));
     const add = screen.getByLabelText("Add an action group");
     fireEvent.change(add, { target: { value: "dev" } });
@@ -831,7 +832,7 @@ describe("Approval lines, limits and live guides", () => {
   });
   it("separates settings access from policy edits and shows the fallback stages for an exemption", async () => {
     const writes = mockLines(false);
-    renderWithProviders(<SettingsLayout me={ADMIN_ME} route={parseHash("#settings/lines")} />);
+    renderWithProviders(<LinesView me={ADMIN_ME} route={parseHash("#lines")} />);
     expect(await screen.findByLabelText("Familiarity")).toBeDisabled();
     expect(screen.queryByText("Save lines")).toBeNull();
     const threshold = screen.getByLabelText("Run without approval up to") as HTMLSelectElement;
@@ -850,13 +851,13 @@ describe("Approval lines, limits and live guides", () => {
     ]);
   });
   it("makes only the reads ui-contract.json lists for each permission that opens Approval lines", async () => {
-    const page = UI_CONTRACT.settingsPages.flatMap((g) => g.items).find((i) => i.key === "lines");
+    const page = UI_CONTRACT.pillars.flatMap((p) => p.items).find((i) => i.view === "lines");
     expect(page?.reads?.length).toBeGreaterThan(0);
     for (const perm of page?.permissions ?? []) {
       mockLines();
       const fetchSpy = vi.mocked(globalThis.fetch);
       const me = { ...ADMIN_ME, roles: ["custom"], permissions: [perm] };
-      const view = renderWithProviders(<SettingsLayout me={me} route={parseHash("#settings/lines")} />);
+      const view = renderWithProviders(<LinesView me={me} route={parseHash("#lines")} />);
       expect(await screen.findByLabelText("Familiarity")).toBeInTheDocument();
       await waitFor(() => expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(page!.reads!.length));
       const gets = fetchSpy.mock.calls.filter(([, init]) => !init?.method || init.method === "GET").map(([u]) => String(u));

@@ -338,7 +338,7 @@ const APPROVAL: &str = r#"How approval works. People and AI tokens follow the sa
 propose it instead.
 
 1. Does a run need approval?
-- Runs at or below the no-approval level (Settings -> Approval lines, approval.free.max) start right away.
+- Runs at or below the no-approval level (Admin -> Approvals setup -> Approval lines, approval.free.max) start right away.
 - A group policy rule may say start right away (steps ["none"], up to major, never critical). It applies only
   when every target host is in that policy's action groups. It covers ActionBook runs, their schedules and
   handoffs; ActionFlows always use the common rules. Each such run is audited as run.no_approval.

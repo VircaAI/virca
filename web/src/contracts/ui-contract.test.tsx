@@ -19,20 +19,20 @@ describe("ui-contract completeness lock (PR9)", () => {
       ["overview", "hosts", "approvals", "ai-approver", "requests"],
       ["ask", "incidents", "incident-pipeline", "pages"],
       ["runs", "schedules", "action-logs", "groups", "functions", "books", "flows"],
-      ["mcp", "users", "roles", "chain", "settings", "audit", "server-log", "vgent-log", "ai-approver-decisions", "database"],
+      ["mcp", "users", "roles", "lines", "chain", "settings", "audit", "server-log", "vgent-log", "ai-approver-decisions", "database"],
     ]);
     const allViews = [...UI_CONTRACT.pillars.flatMap((p) => p.items.map((i) => i.view)), ...UI_CONTRACT.utilityViews];
-    expect(allViews).toHaveLength(29);
+    expect(allViews).toHaveLength(30);
     for (const view of allViews) {
       expect(Object.hasOwn(ROUTE_COMPONENTS, view), `Missing ROUTE_COMPONENTS entry for view "${view}"`).toBe(true);
       expect(VIEW_TITLES[view], `Missing VIEW_TITLES entry for view "${view}"`).toBeTruthy();
     }
   });
 
-  it("maps all 12 settings pages across 5 groups to real SettingsLayout page components", () => {
-    expect(UI_CONTRACT.settingsPages).toHaveLength(5);
+  it("maps all 11 settings pages across 4 groups to real SettingsLayout page components", () => {
+    expect(UI_CONTRACT.settingsPages).toHaveLength(4);
     const keys = UI_CONTRACT.settingsPages.flatMap((g) => g.items.map((i) => i.key));
-    expect(keys).toHaveLength(12);
+    expect(keys).toHaveLength(11);
     for (const key of keys) {
       expect(ALL_SETTINGS_PAGES[key], `Missing SettingsLayout component for settings page "${key}"`).toBeDefined();
     }
@@ -82,12 +82,9 @@ describe("ui-contract completeness lock (PR9)", () => {
   it("keeps Connections scoped to permitted children and exposes line proposals in Decisions", () => {
     const connections = getVisibleSettingsPages(["settings.manage"]).find((g) => g.group === "Connections");
     expect(connections?.items.map((i) => i.key)).toEqual(["chat"]);
-    expect(getVisibleSettingsPages(["lines.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual([
-      "lines",
-      "proposals",
-    ]);
+    expect(getVisibleSettingsPages(["lines.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual(["proposals"]);
     expect(getVisiblePillars(["lines.manage"]).flatMap((p) => p.items.map((i) => i.view))).toEqual(
-      expect.arrayContaining(["approvals", "settings"]),
+      expect.arrayContaining(["approvals", "lines", "settings"]),
     );
     expect(isRouteAllowed("decisions", ["lines.manage"])).toBe(true);
     expect(isRouteAllowed("requests", ["lines.manage"])).toBe(false);
@@ -108,7 +105,7 @@ describe("ui-contract completeness lock (PR9)", () => {
     navigate("#help");
     navigate("help/start", true);
     expect(window.history.length).toBe(length + 1);
-    for (const target of ["help/approval", "account/password", "settings/lines", "settings/limits"]) navigate(target);
+    for (const target of ["help/approval", "account/password", "settings/proposals", "settings/limits"]) navigate(target);
     expect(window.history.length).toBe(length + 5);
   });
 

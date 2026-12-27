@@ -115,7 +115,7 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
             )}
             <p className="text-xs text-[var(--text-muted)] m-0 mt-0.5">{meta.subtitle}</p>
           </div>
-          <a className="ml-auto text-xs text-[var(--accent)]" href="#settings/lines">
+          <a className="ml-auto text-xs text-[var(--accent)]" href="#lines">
             Approval lines
           </a>
           {canWrite && (

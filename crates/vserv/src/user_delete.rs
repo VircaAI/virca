@@ -76,10 +76,10 @@ pub fn blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
     }
     let quoted = json!(name).to_string();
     if s.store.setting(crate::lines::LINES_KEY)?.is_some_and(|v| v.contains(&quoted)) {
-        out.push(r("named in the approval lines".into(), "#settings/lines"));
+        out.push(r("named in the approval lines".into(), "#lines"));
     }
     if crate::approvers::default_approvers(s).iter().any(|x| x == name) {
-        out.push(r("one of the default approvers".into(), "#settings/lines"));
+        out.push(r("one of the default approvers".into(), "#lines"));
     }
     for t in s.store.mcp_tokens()? {
         if t.owner == name && !t.is_revoked() {

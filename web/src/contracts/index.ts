@@ -11,6 +11,8 @@ export interface NavItemContract {
   group?: string;
   /** A routable view that has no sidebar link (opened from another page). */
   hidden?: boolean;
+  /** GETs the page makes on open, checked per permission by a server test. */
+  reads?: string[];
 }
 
 export interface PillarContract {

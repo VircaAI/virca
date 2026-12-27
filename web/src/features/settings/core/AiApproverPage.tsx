@@ -107,7 +107,7 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
               Every MCP token with the ai-supervisor role can decide run approvals in place of a person, under the same
               rules, on the steps where the approval line names it (for example as the upper approver of an AI token,
               mcp:ai_op → mcp:ai_sup, set in <a className="text-[var(--accent)] hover:underline" href="#chain">Approver chain</a>{" "}
-              and <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>). Each token is
+              and <a className="text-[var(--accent)] hover:underline" href="#lines">Approval lines</a>). Each token is
               switched on by itself and decides by its own Approval policy, with one AI call on a VPILOT (prompt
               approve_work), quoting the policy line it relied on; with no policy, or when the policy does not clearly cover
               a request, it defers. It never decides its own request. Above its decide_max, when it defers or fails, or when

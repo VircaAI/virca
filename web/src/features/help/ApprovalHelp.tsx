@@ -17,7 +17,7 @@ const colors = {
 function Diagram({ threshold }: { threshold: string }) {
   const nodes: [string, string, keyof typeof colors][] = [
     ["Run requested", "ActionBook, Workflow or a schedule of them", "step"],
-    [`Severity at or below ${threshold}?`, "Settings → Approval lines", threshold === "(unavailable)" ? "bad" : "ask"],
+    [`Severity at or below ${threshold}?`, "Admin → Approvals setup → Approval lines", threshold === "(unavailable)" ? "bad" : "ask"],
     ["All target hosts in one policy’s groups?", "Group policies apply to books only", "ask"],
     ["That policy’s rules", "First matching rule wins", "step"],
     ["Common rules", "First matching rule wins", "step"],
@@ -164,7 +164,7 @@ export function ApprovalHelp({ username }: { username: string }) {
       <h3>1. Does it need approval?</h3>
       <p>
         Runs at or below <strong>{threshold}</strong> start right away. Change the threshold in{" "}
-        <a href="#settings/lines">Settings → Approval lines</a>. Above it, a group policy can allow immediate starts
+        <a href="#lines">Admin → Approvals setup → Approval lines</a>. Above it, a group policy can allow immediate starts
         through major, never critical. Every target must belong to the policy’s groups. This covers ActionBooks, their
         schedules and handoffs. Workflows use common rules. Audit records each policy exemption as{" "}
         <code>run.no_approval</code>.
@@ -183,7 +183,7 @@ export function ApprovalHelp({ username }: { username: string }) {
       </p>
       <h3>3. Who decides each step?</h3>
       <p>
-        {mine ? "Your chain" : "Example chain"} · <a href="#chain">Admin → Approver chain</a>
+        {mine ? "Your chain" : "Example chain"} · <a href="#chain">Admin → Approvals setup → Approver chain</a>
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {chain.map((name, i) => (

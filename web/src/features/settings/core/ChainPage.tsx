@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { PageLayout } from "../../../components/layout/PageLayout";
 import type { RoutePageProps } from "../../../router/routes";
+import { PageLayout } from "../../../components/layout/PageLayout";
 import { AiApproverLink, aiApproverOn, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
@@ -132,7 +132,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
               Each person and AI token has one upper approver. Following them gives a chain that{" "}
               <button
                 type="button"
-                onClick={() => navigate("settings/lines")}
+                onClick={() => navigate("lines")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
                 approval lines
@@ -140,7 +140,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
               walk up. Requests with no upper approver go to the default approvers (
               {(ov?.default_approvers ?? ["role:admin"]).join(", ")}).
             {" "}A step that waits too long passes to the next upper approver: the step timeout is set in{" "}
-              <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
+              <a className="text-[var(--accent)] hover:underline" href="#lines">Approval lines</a>.
             </p>
           </div>
         </CardHeader>
@@ -344,7 +344,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
   );
 }
 
-/** The page on its own screen (sidebar Admin). */
+/** The page on its own screen (Admin → Approvals setup). */
 export function ChainView({ me }: RoutePageProps) {
   return (
     <PageLayout archetype="fluid">

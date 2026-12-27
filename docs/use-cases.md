@@ -64,7 +64,7 @@ An operator asks for a check that does not exist yet ("list MySQL replication la
 | 1 | Action Groups | Keep development and production hosts in separate action groups, e.g. `dev-api`, `dev-web` and `prod-api`, `prod-db`. |
 | 2 | Host Functions | DevOps deploys the functions developers may use: logs, status, restart, cache flush, deploy checks. Arguments are typed (paths only under `basedir`), and each function has a severity. |
 | 3 | Users | Each developer gets an account with the `operator` role; their upper approver is a DevOps engineer. |
-| 4 | Settings → Approval lines | Add a group policy "Development servers" with the development action groups and one rule: severity up to `major`, result **Start right away**. Keep the common rules as they are. |
+| 4 | Admin → Approvals setup → Approval lines | Add a group policy "Development servers" with the development action groups and one rule: severity up to `major`, result **Start right away**. Keep the common rules as they are. |
 | 5 | Each developer | Account → My AI tokens: create an operator token and add it to Claude Code or Codex. |
 
 **What happens**

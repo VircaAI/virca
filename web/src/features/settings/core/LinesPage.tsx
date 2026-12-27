@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import type { RoutePageProps } from "../../../router/routes";
+import { PageLayout } from "../../../components/layout/PageLayout";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { History, Play, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -640,5 +642,14 @@ export function LinesPage({ me }: { me: MeResponse }) {
         </Card>
       )}
     </div>
+  );
+}
+
+/** The page on its own screen (Admin → Approvals setup). */
+export function LinesView({ me }: RoutePageProps) {
+  return (
+    <PageLayout archetype="fluid">
+      <LinesPage me={me} />
+    </PageLayout>
   );
 }

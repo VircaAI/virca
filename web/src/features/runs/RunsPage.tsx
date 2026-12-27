@@ -90,7 +90,7 @@ function RunList() {
     <Card>
       <CardBody className="space-y-4">
         <div className="flex justify-end gap-3 text-xs">
-          <a className="text-[var(--accent)]" href="#settings/lines">Approval lines</a>
+          <a className="text-[var(--accent)]" href="#lines">Approval lines</a>
           <a className="text-[var(--accent)]" href="#settings/limits">Action log limits</a>
         </div>
         <div className="flex flex-wrap items-end gap-2">

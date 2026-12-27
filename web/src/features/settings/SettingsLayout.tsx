@@ -20,7 +20,6 @@ function page<M>(load: () => Promise<M>, pick: (m: M) => ComponentType<SettingsS
 }
 
 const CORE_PAGES: Record<string, ComponentType<SettingsSubPageProps>> = {
-  lines: page(() => import("./core/LinesPage"), (m) => m.LinesPage),
   proposals: page(() => import("./core/ProposalsPage"), (m) => m.ProposalsPage),
   history: page(() => import("./core/SettingsHistoryPage"), (m) => m.SettingsHistoryPage),
   general: page(() => import("./core/GeneralPage"), (m) => m.GeneralPage),
@@ -48,7 +47,7 @@ const SETTINGS_KEY_ALIASES: Record<string, string> = {
 
 const SETTINGS_DENSITY: Record<string, "form" | "table"> = {
   general: "form", limits: "form", aiharness: "table", vpilots: "table",
-  lines: "table", proposals: "table", history: "table",
+proposals: "table", history: "table",
   notifications: "table", chat: "table", ask: "table", event: "table", incidentrules: "table",
 };
 

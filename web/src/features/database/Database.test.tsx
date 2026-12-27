@@ -169,7 +169,8 @@ describe("screenLabel", () => {
   it("names views and settings pages, folding aliases", async () => {
     const { screenLabel } = await import("./DatabasePage");
     expect(screenLabel("#books")).toBe("Host Books");
-    expect(screenLabel("#settings/lines")).toBe("Settings › Approval lines");
+    expect(screenLabel("#settings/limits")).toBe("Settings › Action log limits");
+    expect(screenLabel("#lines")).toBe("Approval lines");
     expect(screenLabel("#roles")).toBe("Roles and permissions");
     expect(screenLabel("#settings/alert")).toBe("Settings › Webhook - Event");
   });

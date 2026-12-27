@@ -624,7 +624,7 @@ main:
   principal_approver:
     description: "Who approves for whom"
     group: "Approvals"
-    screens: ["#chain", "#settings/lines", "#approvals"]
+    screens: ["#chain", "#lines", "#approvals"]
     columns:
       principal: {"kind": "text", "label": "Principal", "description": "username, or mcp:<token name>"}
       approver: {"kind": "text", "label": "Approver", "description": "username"}
@@ -633,7 +633,7 @@ main:
   approver_delegate:
     description: "Approver delegations for a period"
     group: "Approvals"
-    screens: ["#chain", "#settings/lines", "#approvals"]
+    screens: ["#chain", "#lines", "#approvals"]
     columns:
       approver: {"kind": "text", "label": "Approver"}
       delegate: {"kind": "text", "label": "Delegate"}

@@ -488,12 +488,12 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
                 onClick={() => navigate("chain")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                Admin → Approver chain
+                Admin → Approvals setup → Approver chain
               </button>{" "}
               and{" "}
               <button
                 type="button"
-                onClick={() => navigate("settings/lines")}
+                onClick={() => navigate("lines")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
                 Approval lines
@@ -764,14 +764,14 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Step timeout</h3>
         <p className="m-0">
-          In Settings → Approval lines, "Pass a step on after" (default 60 minutes, 0 = never) applies to every approval
+          In Admin → Approvals setup → Approval lines, "Pass a step on after" (default 60 minutes, 0 = never) applies to every approval
           step, for people and AI tokens alike: a step that waits longer passes to its approvers' upper approver, or the
           default approvers, and the request records why. With nobody to pass it to, it stays and approval.stuck is sent.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The AI approver</h3>
         <p className="m-0">
           The AI approver page (sidebar, below Approvals) lets MCP tokens decide the run approvals the approval line routes to them (for example
-          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Approver chain), in place of a person and
+          as the upper approver of an AI token, mcp:ai_op → mcp:ai_sup, set in Admin → Approvals setup → Approver chain), in place of a person and
           under the same rules; it never decides its own request. It decides run approvals only: flow reviews are done by people, or by an ai-supervisor token that someone uses over MCP (a review step assigned to a token waits for that, or for the step timeout). Function deploys and function requests stay with people. Every flow version is reviewed whatever its severity, because even a read-only flow can load many hosts at once: the review shows its fan-out (how many hosts as of now, parallel or not, loops, estimated calls, and flags for anything unbounded), and policy items can limit it (max target hosts, parallel to all, unbounded). People review flows on the Approvals screen (Flow reviews): approve, or reject with a reason that goes to the author; the Workflows list shows each version's review state. Every token with the ai-supervisor role (create one in
           Admin → MCP) is listed with its own switch (off by default) and its own policy; several can be on at once. A token
           that is off leaves its steps to people; if it loses the role, its steps pass on to the next approver. Each decides by its own Approval policy: an ordered list of numbered items, each with optional conditions (weekdays, times, dates, host tags, groups and name patterns, requesters and roles, item names, severity, and the functions the run uses) and a plain-language body. The server picks the items whose conditions hold, records why the others did not, passes the request on when none applies, and gives the AI only the matching items: the first that covers the request decides. The AI names the item and quotes it; when no matching item covers the request, it defers. Above its decide_max,

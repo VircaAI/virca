@@ -99,6 +99,23 @@ describe("Sidebar & Topbar", () => {
     expect(link).toHaveAttribute("target", "vpilot");
   });
 
+  it("nests Approval lines and Approver chain under Approvals setup, open when one is active, by permission", () => {
+    window.localStorage.clear();
+    const { rerender } = render(
+      <Sidebar me={makeMe("admin", ["view", "lines.manage", "approvers.manage"])} activeView="chain" pendingApprovals={0} pendingRequests={0} />,
+    );
+    const parent = screen.getByRole("button", { name: "Approvals setup" });
+    expect(parent).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "Approval lines" })).toHaveAttribute("href", "#lines");
+    expect(screen.getByRole("link", { name: "Approver chain" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(parent);
+    expect(screen.queryByRole("link", { name: "Approval lines" })).toBeNull();
+    rerender(<Sidebar me={makeMe("custom", ["view", "approvers.manage"])} activeView="chain" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByRole("link", { name: "Approval lines" })).toBeNull();
+    rerender(<Sidebar me={makeMe("custom", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByRole("button", { name: "Approvals setup" })).toBeNull();
+  });
+
   it("keeps the footer on one compact row of labelled icon links and the account", () => {
     render(<Sidebar me={makeMe("admin", ["view", "pilot.view"])} activeView="help" pendingApprovals={0} pendingRequests={0} />);
     const footer = screen.getByTestId("sidebar-footer");
@@ -218,7 +235,7 @@ describe("Sidebar & Topbar", () => {
 });
 
 it("assigns a layout to every route including the combined inbox", () => {
-  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(30);
+  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(31);
   expect(Object.keys(ROUTE_ARCHETYPES).sort()).toEqual(Object.keys(ROUTE_COMPONENTS).sort());
   expect(Object.keys(ROUTE_ARCHETYPES).filter((key) => Reflect.get(ROUTE_ARCHETYPES, key) === "workspace"))
     .toEqual(["approvals", "requests", "decisions"]);

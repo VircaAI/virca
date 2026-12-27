@@ -227,7 +227,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                     .into()
             },
             tools: &["get_reference", "get_approval_lines", "preview_approval_line", "set_approval_lines", "propose_change"],
-            person: "Check what was saved in Settings -> Approval lines; revert from its history if needed.",
+            person: "Check what was saved in Admin -> Approvals setup -> Approval lines; revert from its history if needed.",
             perms: &["lines.manage"],
         },
         Step {

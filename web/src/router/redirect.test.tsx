@@ -2,7 +2,7 @@
 
 import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { useHashRoute } from "./hashRouter";
+import { parseHash, useHashRoute } from "./hashRouter";
 
 describe("route redirects", () => {
   it("#settings/aiapprover goes to #ai-approver with its query", async () => {
@@ -24,8 +24,19 @@ describe("route redirects", () => {
     window.history.replaceState(null, "", "#");
   });
 
-  it("Roles and permissions and Approver chain moved from Settings to the sidebar", async () => {
-    for (const [old, to] of [["#settings/roles", "#roles"], ["#settings/chain", "#chain"]]) {
+  it("old Roles, Approval lines and Approver chain links open their new places", async () => {
+    // Rendered as their page at once, so the app shell's unknown-route guard leaves them alone.
+    expect(parseHash("#settings/lines").view).toBe("lines");
+    expect(parseHash("#settings/chain").view).toBe("chain");
+    expect(parseHash("#approvals-setup?tab=chain").view).toBe("chain");
+    expect(parseHash("#approvals-setup").view).toBe("lines");
+    for (const [old, to] of [
+      ["#settings/roles", "#roles"],
+      ["#settings/chain", "#chain"],
+      ["#settings/lines", "#lines"],
+      ["#approvals-setup?tab=chain", "#chain"],
+      ["#approvals-setup", "#lines"],
+    ]) {
       window.history.replaceState(null, "", old);
       const { unmount } = renderHook(() => useHashRoute());
       await waitFor(() => expect(window.location.hash).toBe(to));

@@ -50,7 +50,14 @@
         { "view": "mcp", "label": "MCP", "permissions": ["tokens.manage"] },
         { "view": "users", "label": "Users", "permissions": ["users.manage"] },
         { "view": "roles", "label": "Roles and permissions", "permissions": ["roles.manage"] },
-        { "view": "chain", "label": "Approver chain", "permissions": ["approvers.manage"] },
+        {
+          "view": "lines",
+          "label": "Approval lines",
+          "group": "Approvals setup",
+          "permissions": ["lines.manage", "settings.manage"],
+          "reads": ["/api/approval-lines", "/api/settings", "/api/trust", "/api/config-history?key=approval.lines"]
+        },
+        { "view": "chain", "label": "Approver chain", "group": "Approvals setup", "permissions": ["approvers.manage"] },
         { "view": "settings", "label": "Settings", "derivedFromSettings": true, "permissions": [] },
         { "view": "audit", "label": "Audit Log", "group": "Logs", "permissions": ["audit.read"] },
         { "view": "server-log", "label": "Server Log", "group": "Logs", "permissions": ["log.read"] },
@@ -62,17 +69,6 @@
   ],
   "utilityViews": ["account", "help", "about"],
   "settingsPages": [
-    {
-      "group": "Approval",
-      "items": [
-        {
-          "key": "lines",
-          "label": "Approval lines",
-          "permissions": ["lines.manage", "settings.manage"],
-          "reads": ["/api/approval-lines", "/api/settings", "/api/trust", "/api/config-history?key=approval.lines"]
-        }
-      ]
-    },
     {
       "group": "Changes",
       "items": [
