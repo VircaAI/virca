@@ -620,7 +620,7 @@ pub fn preview(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
     Ok(out)
 }
 
-fn blank() -> Schedule {
+pub(crate) fn blank() -> Schedule {
     Schedule {
         id: String::new(),
         name: String::new(),
@@ -692,6 +692,18 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
     Ok(json!({ "schedule": view(s, Some(p), &sch) }))
 }
 
+/// Whether two states of a schedule run the same thing: what, with which params, where, and for an
+/// AI schedule the prompt and its limits.
+fn same_work(a: &Schedule, b: &Schedule) -> bool {
+    a.kind == b.kind
+        && a.target == b.target
+        && a.group == b.group
+        && a.targets == b.targets
+        && a.params == b.params
+        && a.prompt == b.prompt
+        && a.ai_limits == b.ai_limits
+}
+
 pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> {
     p.need("schedule.manage")?;
     let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
@@ -712,12 +724,10 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     }
     let who = p.who();
     let is_ask = b.kind == "ask";
-    // Left out, Run as stays what it was; changed, it is checked like any Run-as change.
+    // Left out, Run as stays what it was.
     let new_run_as = if b.run_as.trim().is_empty() && !is_ask { sch.run_as.clone() } else { effective_run_as(b, &who) };
     let groups = groups_of(s, &probe(b, new_run_as.clone()));
-    if new_run_as != sch.run_as || groups != groups_of(s, &sch) {
-        check_run_as(s, p, &new_run_as, &groups)?;
-    }
+    let before = sch.clone();
     let old_run_as = std::mem::replace(&mut sch.run_as, new_run_as);
     sch.name = b.name.clone();
     sch.kind = b.kind.clone();
@@ -734,6 +744,11 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     }
     sch.updated_by = who.clone();
     sch.updated_ms = now_ms();
+    // Pointing a schedule at other work puts that work under its Run as, so it is checked like a
+    // Run-as change. An edit of the name, the cron, the purpose or enabled alone is not.
+    if old_run_as != sch.run_as || groups != groups_of(s, &before) || !same_work(&before, &sch) {
+        check_run_as(s, p, &sch.run_as, &groups)?;
+    }
     check_fits(s, &sch)?;
     if old_run_as != sch.run_as {
         sch.delegated_by = who.clone();
@@ -1126,6 +1141,15 @@ mod tests {
             .unwrap()
             .iter()
             .any(|a| a.action == "schedule.run_as" && a.detail == "mcp:low_ai -> mcp:ops_fix (needs restarts)"));
+        // Pointing it at other work is checked like setting its Run as; an edit of the cron is not.
+        let mut edit = ask_body("low", "ops_fix");
+        edit.cron = "0 * * * *".into();
+        update(&s, &op, "low", &edit).unwrap();
+        edit.prompt = "restart everything".into();
+        let e = update(&s, &op, "low", &edit).unwrap_err();
+        assert!(e.1.contains("run_as"), "{}", e.1);
+        assert_eq!(s.store.schedule("low").unwrap().unwrap().prompt, "check hosts", "nothing was saved");
+        update(&s, &admin, "low", &edit).unwrap();
     }
 
     #[test]
