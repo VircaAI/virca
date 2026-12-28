@@ -2020,8 +2020,7 @@ npm packages in the Web UI
 @astryxdesign/core 0.7.28
   License: MIT
   Source: git+https://github.com/meta/astryx.git
-  Copyright: its authors (Meta Open Source)
-  (The package ships no license file; the standard texts of its licenses apply.)
+  Copyright (c) 2026 Meta Platforms, Inc.
   License texts: LICENSES/MIT.txt
 
 @codemirror/autocomplete 6.20.4
