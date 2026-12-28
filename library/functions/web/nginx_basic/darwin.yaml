@@ -41,6 +41,17 @@ nginx_config_test:
   severity: normal
   timeout: 30
   command: |
-    command -v nginx >/dev/null && nginx -t 2>&1 | tail -n 1 || echo 'not installed'
+    # A worker that is not root cannot open nginx's pid or log file, so "nginx -t" ends with
+    # "test failed" even when the file is valid. The syntax line is the answer in that case.
+    if ! command -v nginx >/dev/null; then
+      echo 'not installed'
+    else
+      out="$(nginx -t 2>&1)"
+      if [ "$(id -u)" != 0 ] && printf '%s\n' "$out" | grep -q 'syntax is ok' && printf '%s\n' "$out" | grep -q 'Permission denied'; then
+        printf '%s\n' "$out" | grep 'syntax is ok' | head -n 1
+      else
+        printf '%s\n' "$out" | tail -n 1
+      fi
+    fi
   parser: single_value
   returns: string
