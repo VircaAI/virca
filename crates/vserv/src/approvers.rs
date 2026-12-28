@@ -213,11 +213,28 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
         let left =
             usable(s, &rest, sev, Decision::Run, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
         let (to, why) = if left.is_empty() {
+            // Never back to `who` (a default approver, say) nor to the requester.
             let (v, r) = assign_for(s, who, sev, Decision::Run, &groups);
+            let v: Vec<String> = v.into_iter().filter(|x| x != who && *x != a.requester).collect();
             (v, format!("reassigned:{reason_tag} ({r})"))
         } else {
             (left, format!("reassigned:{reason_tag}"))
         };
+        if to.is_empty() {
+            s.store.audit(by, "approval.reassign", &a.id, &format!("{who}: nobody to pass it to ({reason_tag})"), now);
+            crate::notify::emit(
+                s,
+                crate::notify::Event {
+                    kind: "approval.stuck".into(),
+                    title: format!("Approval {} waits for {} with nobody to pass it to", a.id, a.assignees.join(", ")),
+                    text: reason_tag.to_string(),
+                    link: format!("approvals/{}", a.id),
+                    key: format!("approval.stuck:{}:{}", a.id, a.stage),
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
         let mut stages = a.stages.clone();
         if let Some(st) = stages.get_mut(a.stage) {
             st.assignees = to.clone();
@@ -269,11 +286,34 @@ pub(crate) fn pass_on_deploy(
     let left =
         usable(s, &rest, sev, Decision::Deploy, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
     let (to, why) = if left.is_empty() {
+        // Up `who`'s chain, else the default approvers; never `who` again (they may be a default
+        // approver) nor the requester, as run approvals and flow reviews pass on.
         let (v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
+        let v: Vec<String> = v.into_iter().filter(|x| x != who && *x != d.requester).collect();
         (v, format!("reassigned:{reason_tag} ({r})"))
     } else {
         (left, format!("reassigned:{reason_tag}"))
     };
+    if to.is_empty() {
+        // Nobody to pass it to: it stays, and admins hear about it once.
+        s.store.audit(by, "deploy.reassign", &d.id, &format!("{who}: nobody to pass it to ({reason_tag})"), now);
+        crate::notify::emit(
+            s,
+            crate::notify::Event {
+                kind: "approval.stuck".into(),
+                title: format!(
+                    "Deploy request {} waits for {} with nobody to pass it to",
+                    d.id,
+                    d.assignees.join(", ")
+                ),
+                text: reason_tag.to_string(),
+                link: format!("requests/deploy/{}", d.id),
+                key: format!("deploy.stuck:{}:{who}", d.id),
+                ..Default::default()
+            },
+        );
+        return Ok(vec![]);
+    }
     s.store.set_deploy_assignees(&d.id, &to, &why)?;
     s.store.audit(by, "deploy.reassign", &d.id, &format!("{who} -> {}", to.join(", ")), now);
     crate::chat::deploy_changed(s, &d.id);

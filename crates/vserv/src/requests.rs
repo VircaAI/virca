@@ -2480,6 +2480,29 @@ mod tests {
         assert_eq!(s.store.deploy_request(&b).unwrap().unwrap().assignees, ["boss"]);
     }
 
+    #[tokio::test]
+    async fn a_deploy_passed_on_never_returns_to_the_leaver_and_stays_with_a_notice_when_nobody_is_left() {
+        let (s, _boss, op) = deploy_setup(&["a"]);
+        let a = request(&s, &op, "a", "");
+        let d = s.store.deploy_request(&a).unwrap().unwrap();
+        assert_eq!(d.assignees, ["boss"]);
+        // boss is also the only default approver: nobody else to pass it to.
+        let to = crate::approvers::pass_on_deploy(&s, &d, "boss", "boss", "test").unwrap();
+        assert!(to.is_empty(), "{to:?}");
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["boss"], "it stays");
+        assert!(s
+            .store
+            .audit_recent(20)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == "deploy.reassign" && e.detail.contains("nobody to pass it to")));
+        // Another admin among the default approvers: it goes there, not back to boss.
+        s.store.create_user("boss2", "x", "admin", 0).unwrap();
+        let to = crate::approvers::pass_on_deploy(&s, &d, "boss", "boss", "test").unwrap();
+        assert_eq!(to, ["boss2"]);
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["boss2"]);
+    }
+
     // R2-S2: who may decide a request is judged at its file's severity now when that is higher.
     #[tokio::test]
     async fn a_request_made_before_file_content_was_kept_is_decided_at_its_files_severity_now() {

@@ -38,27 +38,42 @@ impl Act {
     }
 }
 
-/// The action's target groups: a flow action's hosts params ("" for a host outside any group, where
-/// the role defaults apply); none for an AI action.
+/// The hosts a flow action is fixed to: its hosts params as saved in the rule, with selectors such
+/// as `group:web` and declared defaults resolved the way a schedule's are. `None` when they are not
+/// fixed: a hosts param is unset or does not resolve, or the incident replaces it when the action
+/// fires (`host` always gets the incident's first host; `hosts` left out of the rule is filled from
+/// the incident, even over a declared default).
+fn fixed_hosts(s: &State, a: &Act) -> Option<Vec<String>> {
+    let f = s.store.book("flow", &a.subject, None).ok().flatten()?;
+    let mut params = a.params.clone();
+    crate::flow::normalize_hosts(s, &f, &mut params).ok()?;
+    let fixed = |n: &String| {
+        n != "host" && (n != "hosts" || a.params.contains_key(n)) && params.get(n).is_some_and(|v| !v.trim().is_empty())
+    };
+    if !crate::flow::host_params(&f).iter().all(fixed) {
+        return None;
+    }
+    Some(crate::flow::param_hosts(&f, &params))
+}
+
+/// The action's target groups ("" for a host outside any group, where the role defaults apply):
+/// a flow action's fixed hosts, or every group when its hosts are not fixed; none for an AI action.
 pub(crate) fn groups(s: &State, a: &Act) -> Vec<String> {
     if a.kind != "flow" {
         return vec![];
     }
-    // Only the flow's hosts params name hosts; its other params are not looked up.
-    let hosts: Vec<String> = match s.store.book("flow", &a.subject, None).ok().flatten() {
-        Some(f) => crate::flow::param_hosts(&f, &a.params),
-        None => a.params.values().flat_map(|v| v.split(',').map(|x| x.trim().to_string())).collect(),
-    };
-    crate::limits::groups_of_hosts(s, &hosts)
+    match fixed_hosts(s, a) {
+        Some(hosts) => crate::limits::groups_of_hosts(s, &hosts),
+        None => crate::limits::every_group_in(&s.store.db.lock().unwrap()),
+    }
 }
 
-/// Where the action's Run as is checked: a flow action's targets, or everywhere for an AI action
-/// (its AI may run work on any host).
+/// Where the action's Run as is checked: a flow action's fixed targets; everywhere for an AI action
+/// or a flow action whose hosts come from the incident (it may run on any host).
 pub(crate) fn scope(s: &State, a: &Act) -> crate::limits::Scope {
-    if a.kind == "flow" {
-        crate::limits::Scope::Targets(groups(s, a))
-    } else {
-        crate::limits::Scope::Everywhere
+    match (a.kind, fixed_hosts(s, a)) {
+        ("flow", Some(hosts)) => crate::limits::Scope::Targets(crate::limits::groups_of_hosts(s, &hosts)),
+        _ => crate::limits::Scope::Everywhere,
     }
 }
 
