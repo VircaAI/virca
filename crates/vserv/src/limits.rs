@@ -249,16 +249,35 @@ pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> Api
         }
     }
     let before = overrides_in(&s.store.db.lock().unwrap(), role)?;
+    // A group whose row is removed falls back to the role default there: that is the level being
+    // set on it, so it is checked like a level set directly.
+    let default = s.store.role(role)?.map(|r| sev(&r.run_max)).unwrap_or_default();
+    let removed: Vec<&GroupLimit> =
+        before.iter().filter(|o| !b.limits.iter().any(|l| l.action_group == o.action_group)).collect();
+    for o in &removed {
+        let mine = effective(s, &p.perms.roles, std::slice::from_ref(&o.action_group)).run;
+        if default.is_some_and(|m| mine.is_none_or(|c| m > c)) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "removing {}'s level falls back to the default {} there, higher than your own ({})",
+                    o.action_group,
+                    crate::approval::limit_text(default),
+                    crate::approval::limit_text(mine)
+                ),
+            ));
+        }
+    }
     if p.via_mcp {
         // A token may lower but never raise what runs without approval.
         let db = s.store.db.lock().unwrap();
-        for l in &b.limits {
-            if sev(&l.level) > role_level_in(&db, role, Some(&l.action_group)) {
-                return Err(err(
-                    StatusCode::FORBIDDEN,
-                    "raising what runs without approval is decided by a person in the Web UI; propose it instead",
-                ));
-            }
+        let raised = b.limits.iter().any(|l| sev(&l.level) > role_level_in(&db, role, Some(&l.action_group)))
+            || removed.iter().any(|o| default > sev(&o.level));
+        if raised {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "raising what runs without approval is decided by a person in the Web UI; propose it instead",
+            ));
         }
     }
     let who = p.who();
@@ -372,6 +391,36 @@ mod tests {
         // Within lead's level there: allowed.
         set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "warning"), lim("prod", "minor")] })
             .unwrap();
+    }
+
+    #[test]
+    fn removing_a_group_level_is_checked_like_setting_the_default_there() {
+        let (s, boss) = setup();
+        // lead runs up to major by default but only minor on prod.
+        let r = crate::perms::Role {
+            name: "lead-role".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into(), "roles.manage".into()],
+            run_max: "major".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        set_for_role(&s, &boss, "lead-role", &LimitsBody { limits: vec![lim("prod", "minor")] }).unwrap();
+        s.store.create_user("lead", "x", "lead-role", 0).unwrap();
+        let lead = Principal::for_test(&s, "lead", "lead-role", false);
+        // supervisor (default major) is held to normal on prod; removing that row gives it major there.
+        set_for_role(&s, &boss, "supervisor", &LimitsBody { limits: vec![lim("prod", "normal"), lim("dev", "minor")] })
+            .unwrap();
+        let e = set_for_role(&s, &lead, "supervisor", &LimitsBody { limits: vec![lim("dev", "minor")] }).unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        assert!(e.1.contains("removing prod"), "{}", e.1);
+        // Removing dev's row is fine: lead's level on dev (major) covers the default there.
+        set_for_role(&s, &lead, "supervisor", &LimitsBody { limits: vec![lim("prod", "normal")] }).unwrap();
+        // A token may not raise by removing either.
+        s.store.add_mcp_token("setup_ai", "h", "admin", "boss", 0).unwrap();
+        let tok = Principal::for_test(&s, "mcp:setup_ai", "admin", true);
+        let e = set_for_role(&s, &tok, "supervisor", &LimitsBody { limits: vec![] }).unwrap_err();
+        assert!(e.1.contains("propose"), "{}", e.1);
     }
 
     #[test]

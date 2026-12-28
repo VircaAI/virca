@@ -33,6 +33,32 @@ pub fn groups_of(s: &State, a: &crate::repo::Approval) -> Vec<String> {
     g
 }
 
+/// `groups_of` on a connection the caller holds (inside its transaction), so the groups judged are
+/// the ones read with the request.
+pub(crate) fn groups_of_in(db: &rusqlite::Connection, a: &crate::repo::Approval) -> rusqlite::Result<Vec<String>> {
+    use rusqlite::OptionalExtension;
+    let mut vids: Vec<String> = Vec::new();
+    if a.kind == "flow" {
+        if let Some(f) = crate::repo::book_in(db, "flow", &a.name, a.version)? {
+            for name in crate::flow::host_params(&f) {
+                if let Some(v) = a.params.get(&name).and_then(Value::as_str) {
+                    vids.extend(v.split(',').filter(|x| !x.is_empty()).map(String::from));
+                }
+            }
+        }
+    } else {
+        vids.extend(a.host.split(',').filter(|x| !x.is_empty()).map(String::from));
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for v in &vids {
+        let g: Option<String> = db
+            .query_row("SELECT action_group FROM host WHERE virca_id=?1 OR hostname=?1", [v], |r| r.get(0))
+            .optional()?;
+        out.insert(g.unwrap_or_default());
+    }
+    Ok(out.into_iter().collect())
+}
+
 /// A run's limit text for messages: "minor", or "nothing" when every run needs approval.
 pub fn limit_text(v: Option<Severity>) -> &'static str {
     v.map(|m| m.as_str()).unwrap_or("nothing")
@@ -178,15 +204,16 @@ pub(crate) fn can_approve(s: &State, p: &Principal, a: &crate::repo::Approval) -
 /// Records `p`'s decision (`status`: approved or rejected) on a pending request in ONE transaction:
 /// it reads the request again, checks with the roles `p` holds now that `p` may still decide it (an
 /// assignee or their delegate whose level on `groups` covers it; their own request only with
-/// self.decide), names `p` on the current step and moves the request. Someone passed over, or whose
-/// role or level changed, since the request was first read is refused and nothing is written.
+/// self.decide), names `p` on the current step and moves the request, the step and the status in one
+/// update guarded by status='pending'. The groups are read in the same transaction. Someone passed
+/// over, or whose role or level changed, since the request was first read is refused and nothing is
+/// written.
 pub(crate) fn record_decision(
     s: &State,
     p: &Principal,
     id: &str,
     status: &str,
     note: &str,
-    groups: &[String],
 ) -> ApiResult<crate::repo::Approval> {
     let who = p.who();
     let now = now_ms();
@@ -197,6 +224,7 @@ pub(crate) fn record_decision(
             return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
         }
         let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
+        let groups = groups_of_in(db, &a)?;
         // What this call was given (a token's or a run's permissions may be fewer than its roles').
         if !p.has("run.approve") {
             return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
@@ -215,7 +243,7 @@ pub(crate) fn record_decision(
             sev,
             &a.assignees,
             crate::approvers::Decision::Run,
-            groups,
+            &groups,
             now,
         ) {
             return Err(err(
@@ -251,7 +279,7 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
     can_approve(s, p, &a)?;
     let who = p.who();
     let self_approved = a.requester == who;
-    let a = record_decision(s, p, id, "approved", note, &groups_of(s, &a))?;
+    let a = record_decision(s, p, id, "approved", note)?;
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
     crate::ai_approver::note_human(s, id, "approved", &who);
     let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
@@ -380,7 +408,7 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
         return Err(err(StatusCode::BAD_REQUEST, "a reason is required to reject"));
     }
     let who = p.who();
-    let a = record_decision(s, p, id, "rejected", note, &groups_of(s, &a))?;
+    let a = record_decision(s, p, id, "rejected", note)?;
     let detail = if a.requester == who { format!("self_rejected: {note}") } else { note.to_string() };
     s.store.audit(&who, "approval.reject", id, &detail, now_ms());
     crate::ai_approver::note_human(s, id, "rejected", &who);
@@ -872,7 +900,7 @@ mod line_tests {
         assert!(can_approve(&st, &kim, &seen).is_ok());
         crate::approvers::pass_on(&st, &id, &["kim".to_string()], "test", "boss").unwrap();
         for status in ["approved", "rejected"] {
-            let e = record_decision(&st, &kim, &id, status, "late", &groups_of(&st, &seen)).unwrap_err();
+            let e = record_decision(&st, &kim, &id, status, "late").unwrap_err();
             assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
         }
         let a = st.store.approval(&id).unwrap().unwrap();
@@ -880,13 +908,73 @@ mod line_tests {
         // lee's role level drops below major between the check and the write: refused as well.
         assert_eq!(a.assignees, ["lee"]);
         st.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='minor' WHERE name='supervisor'", []).unwrap();
-        assert_eq!(record_decision(&st, &lee, &id, "approved", "", &[]).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(record_decision(&st, &lee, &id, "approved", "").unwrap_err().0, StatusCode::FORBIDDEN);
         st.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='supervisor'", []).unwrap();
         // lee decides: the step names lee, the decider.
         u(approve(&st, &lee, &id, "ok").await);
         let a = st.store.approval(&id).unwrap().unwrap();
         assert_eq!((a.status.as_str(), a.approver.as_str()), ("approved", "lee"));
         assert_eq!(a.stages[a.stage].approver, "lee");
+    }
+
+    #[test]
+    fn a_decision_reads_the_request_s_groups_in_its_own_transaction() {
+        let st = State::for_test();
+        st.store.create_user("boss", "x", "admin", 0).unwrap();
+        // kim decides up to minor by default, major on web.
+        let r = crate::perms::Role {
+            name: "web-approver".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.approve".into()],
+            run_max: "minor".into(),
+            builtin: false,
+        };
+        st.store.put_role(&r, "boss", 0).unwrap();
+        st.store.create_user("kim", "x", "web-approver", 0).unwrap();
+        {
+            let db = st.store.db.lock().unwrap();
+            db.execute("INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('web-approver','web','major','boss',0)", []).unwrap();
+            db.execute(
+                "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                 VALUES ('h-web', 'web-01', 'linux', '', '', '', '', 'web', 'accepted', 0, 'ok')",
+                [],
+            )
+            .unwrap();
+        }
+        let id = st
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind: "book",
+                    name: "fix",
+                    version: 1,
+                    host: "h-web",
+                    params: &json!({}),
+                    severity: "major",
+                    requester: "boss",
+                    via: "web",
+                    deps: &json!({}),
+                    purpose: "t",
+                },
+                now_ms(),
+            )
+            .unwrap();
+        let who = vec!["kim".to_string()];
+        let stages = vec![crate::routing::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        st.store.set_stages(&id, &stages, 0, &who).unwrap();
+        let kim = Principal::for_test(&st, "kim", "web-approver", false);
+        assert!(can_approve(&st, &kim, &st.store.approval(&id).unwrap().unwrap()).is_ok());
+        // The host leaves web after the first check: kim's default (minor) no longer covers major.
+        st.store.db.lock().unwrap().execute("UPDATE host SET action_group='other' WHERE virca_id='h-web'", []).unwrap();
+        assert_eq!(record_decision(&st, &kim, &id, "rejected", "no").unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "pending");
+        st.store.db.lock().unwrap().execute("UPDATE host SET action_group='web' WHERE virca_id='h-web'", []).unwrap();
+        record_decision(&st, &kim, &id, "rejected", "no").unwrap();
+        let a = st.store.approval(&id).unwrap().unwrap();
+        assert_eq!((a.status.as_str(), a.stages[0].approver.as_str()), ("rejected", "kim"));
+        // Decided: a second decision writes nothing, the step included.
+        assert_eq!(record_decision(&st, &kim, &id, "approved", "").unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(st.store.approval(&id).unwrap().unwrap().status, "rejected");
     }
 
     #[test]
