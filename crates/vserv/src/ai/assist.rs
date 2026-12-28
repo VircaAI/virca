@@ -95,7 +95,7 @@ pub fn build_request(s: &State, b: &AssistBody) -> ApiResult<String> {
         })
         .collect();
     Ok(format!(
-        "<mode>{mode}</mode>\n<scope>{scope}</scope>\n<admin_request>\n{}\n</admin_request>\n<used_by>\n{}\n</used_by>\n<roles>\nWhat a run may do is its role: permissions, the decision ceiling and the run ceiling. AI follows the same rules as people.\n{}\n</roles>\n{}\n<current_overlay>\n{current}\n</current_overlay>\n<draft>\n{}\n</draft>",
+        "<mode>{mode}</mode>\n<scope>{scope}</scope>\n<admin_request>\n{}\n</admin_request>\n<used_by>\n{}\n</used_by>\n<roles>\nWhat a run may do is its role: permissions and its level (per action group). AI follows the same rules as people.\n{}\n</roles>\n{}\n<current_overlay>\n{current}\n</current_overlay>\n<draft>\n{}\n</draft>",
         b.instruction.trim(),
         used_by.join("\n"),
         roles.join("\n"),

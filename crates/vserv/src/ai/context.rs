@@ -78,7 +78,7 @@ pub fn card_for(s: &State, p: &Principal) -> String {
 fn run_line(p: &Principal) -> String {
     if let (true, Some(max)) = (p.has("run.execute"), p.perms.run_max) {
         format!(
-            "Your role can run ActionBooks and ActionFlows up to {} (its run ceiling); above it is refused.\n",
+            "Your role can run ActionBooks and ActionFlows up to {} (its level); above it is refused.\n",
             max.as_str()
         )
     } else {

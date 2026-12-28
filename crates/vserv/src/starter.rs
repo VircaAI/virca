@@ -104,7 +104,7 @@ pub fn create(s: &State, p: &Principal, b: &CreateBody) -> ApiResult<Value> {
         }
         created.push(*name);
     }
-    // The approval line, for starter people that have no upper approver yet.
+    // The approver chain, for starter people that have no upper approver yet.
     let mut line = vec![];
     for (who, up) in LINE {
         let up_ok = up == "admin" || s.store.user(up)?.is_some();

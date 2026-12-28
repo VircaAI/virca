@@ -226,7 +226,7 @@ export function RunnerWarning({ reason, me }: { reason: string | null; me: MeRes
   );
 }
 
-/** How an AI schedule's Run-as run ceiling reads. */
+/** How an AI schedule's Run-as level reads. */
 export function severityCapLabel(runMax: string | undefined) {
   return runMax ? `Runs up to ${runMax}` : "Inspects only";
 }

@@ -152,7 +152,7 @@ Single binaries, SQLite storage, and no external services required. VSERV holds 
 |---|---|---|
 | Linux amd64 (`x86_64`, glibc 2.17 or later) | Yes | [Linux guide](packaging/linux/INSTALL.md) |
 | Linux arm64 (`aarch64`, glibc 2.17 or later) | Yes | [Linux guide](packaging/linux/INSTALL.md) |
-| macOS arm64 (Apple silicon) | Yes, not signed with an Apple Developer ID and not notarized (planned for a follow-up patch release) | [macOS guide](packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) |
+| macOS arm64 (Apple silicon) | Yes, not signed with an Apple Developer ID and not notarized (planned for a follow-up patch release) | [macOS guide](packaging/macos/INSTALL.md#v011-is-not-notarized-verify-first-then-allow) |
 | Windows x64 | No; build from source | [Windows guide](packaging/windows/INSTALL.md) |
 
 Every release publishes `SHA256SUMS`, its Cosign signature (`SHA256SUMS.sigstore.json`), and GitHub build attestations. Get the signed packages and verification commands from [virca.ai/download](https://virca.ai/download) (served from `https://releases.virca.ai`, manifest at `https://releases.virca.ai/latest.json`) or [GitHub Releases](https://github.com/VircaAI/virca/releases), download them with `curl -O --fail` into a new directory (for example `~/virca-download`), and verify them before you run anything.
@@ -172,7 +172,7 @@ xattr -d com.apple.quarantine ~/virca/vserv/bin/vserv
 xattr -d com.apple.quarantine ~/virca/vgent/bin/vgent
 ```
 
-Never run `xattr` recursively and never run it on your home directory or an existing install directory. The [macOS guide](packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) lists the exact commands.
+Never run `xattr` recursively and never run it on your home directory or an existing install directory. The [macOS guide](packaging/macos/INSTALL.md#v011-is-not-notarized-verify-first-then-allow) lists the exact commands.
 
 </details>
 

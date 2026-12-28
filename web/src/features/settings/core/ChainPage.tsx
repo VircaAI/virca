@@ -346,7 +346,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
   );
 }
 
-/** The page on its own screen (Admin → Approvals setup). */
+/** The page on its own screen (Admin → Approver chain). */
 export function ChainView({ me }: RoutePageProps) {
   return (
     <PageLayout archetype="fluid">

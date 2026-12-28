@@ -727,16 +727,15 @@ function AskHelpView() {
           prompt schedule reports what it saw each run; VIRCA tells you only when that changes (new, worse,
           recovered), and warning or critical findings become alerts of the <code className="font-mono">watcher</code>{" "}
           source, so they join incidents. A prompt schedule runs as an MCP token you own (or an admin-issued one, with
-          tokens.manage), and that token's role decides everything: the AI may run existing ActionBooks/ActionFlows up to
-          the role's run ceiling ("Runs up to" on the Roles page) without asking each time, and anything above is refused;
-          a role that cannot run only inspects. When the ceiling is above the approval-free level the schedule needs
-          approval once; raising the role's ceiling later asks again, lowering it keeps the approval. The same applies to
-          incident AI actions, and the run ceiling applies to people too: a run above your role's ceiling is refused.
+          tokens.manage), and that token's role decides everything. Every schedule runs in the name of its Run as: within
+          that name&apos;s level on its targets it runs, above it the run is refused and stops, never sent for approval; a
+          role that cannot run only inspects. You may set a Run as only when your own level covers it. The same applies to
+          incident AI and flow actions. A person running something by hand above their level gets an approval request.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Rule actions and the Incident pipeline page</h3>
         <p className="m-0">
           A rule's flow and AI actions each name a Run-as MCP token (<code className="font-mono">run_as</code>); that token's
-          role decides what they may do and its run ceiling caps what they start. Operations → Incident pipeline shows the
+          role decides what they may do and its level caps what they start. Operations → Incident pipeline shows the
           four background tasks (queue writer, processor tick, actions loop, AI starts) with their health, dead events to
           reprocess, the effective settings of every stage, and a trace that follows one event, alert or incident to the
           incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}

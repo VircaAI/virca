@@ -192,7 +192,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 "Done.".into()
             },
             tools: &["install_library", "get_reference", "create_actionbook", "validate_actionbook", "execute", "get_execution_report"],
-            person: "Approve the first runs in Approvals (open the run, click \"Approve and run\"; they are new targets, so a person decides), then use \"Mark familiar\" there for work that may run without asking next time.",
+            person: "Approve the first runs in Approvals (open the run, click \"Approve and run\"; they are new targets, so a person decides), then raise a role's level for an action group on Roles and permissions for work that may run without asking next time.",
             perms: &["book.write", "run.execute"],
         },
         Step {
@@ -271,7 +271,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 os_mix,
                 groups.len()
             ),
-            next: format!("Ask which servers join and what they do (OS, role: web, AP, DB, cache, queue, container). 1) Install VGENT on each: unpack the vgent package for its OS and run bin/virca.sh start --vserv <this server's ip>:{port} (Windows: bin\\virca.ps1 start -Vserv ...) (port {port} must be reachable); 2) the person accepts it in Hosts if auto register is off; 3) look at it with match_library(host) (inspect_host for details) and confirm its software and what it does for the business; 4) put it in a group: an existing one for the same work, or a new OS + business group (create_action_group, which asks to deploy base), then set_host_config; add the software it runs with install_library(addon, group), so the files are asked to be deployed (a supervisor decides); 5) once deployed, run the library ActionBooks on it and explain the findings (analysis), and propose new functions or ActionBooks for what the library does not cover; 6) if the new role needs other decision rules, preview and adjust approval lines.", port = s.settings.vgent_port),
+            next: format!("Ask which servers join and what they do (OS, role: web, AP, DB, cache, queue, container). 1) Install VGENT on each: unpack the vgent package for its OS and run bin/virca.sh start --vserv <this server's ip>:{port} (Windows: bin\\virca.ps1 start -Vserv ...) (port {port} must be reachable); 2) the person accepts it in Hosts if auto register is off; 3) look at it with match_library(host) (inspect_host for details) and confirm its software and what it does for the business; 4) put it in a group: an existing one for the same work, or a new OS + business group (create_action_group, which asks to deploy base), then set_host_config; add the software it runs with install_library(addon, group), so the files are asked to be deployed (a supervisor decides); 5) once deployed, run the library ActionBooks on it and explain the findings (analysis), and propose new functions or ActionBooks for what the library does not cover; 6) if the new role needs other levels, set its level per action group on Roles and permissions.", port = s.settings.vgent_port),
             tools: &["list_hosts", "match_library", "inspect_host", "install_library", "list_action_groups", "update_action_group", "set_host_config", "create_action_group", "list_actionbooks", "execute", "get_execution_report", "create_actionbook"],
             person: "Install VGENT on the new server (bin/virca.sh start --vserv <ip>:<server.port>); accept it in Hosts when asked; decide the deploy requests.",
             perms: &["group.manage"],

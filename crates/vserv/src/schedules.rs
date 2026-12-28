@@ -1401,7 +1401,7 @@ mod tests {
         let user_content = captured["messages"][1]["content"].as_str().unwrap();
         assert!(!sys_content.contains("<context_card>"));
         assert!(user_content.contains("<context_card>"));
-        assert!(user_content.contains("up to normal (its run ceiling)"), "{user_content}");
+        assert!(user_content.contains("up to normal (its level)"), "{user_content}");
         // 4. Budget recorded under consumer='schedule'.
         let sched_calls: i64 = s
             .store
@@ -1565,7 +1565,7 @@ mod tests {
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
         assert_eq!(p.unattended, Some(crate::api_ops::Trigger::schedule("as_tok", "mcp:alice_ai")));
-        assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's run ceiling");
+        assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's level");
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();
 

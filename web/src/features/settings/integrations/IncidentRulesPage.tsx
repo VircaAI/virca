@@ -160,8 +160,8 @@ function ActionBuilder({ me, rules, onInsert }: { me: MeResponse; rules: string[
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             An <code className="font-mono">ai</code> action hands the incident to the AI agent; a{" "}
             <code className="font-mono">flow</code> action runs a reviewed ActionFlow with the incident as data. Both act as a
-            Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to that role's run
-            ceiling.
+            Run-as MCP token, with that role's rules, and may start ActionBooks and ActionFlows only up to that role's level;
+            anything above it is refused.
           </p>
         </div>
       </CardHeader>

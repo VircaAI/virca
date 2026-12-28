@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="250" viewBox="0 0 1200 250" font-family="'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
   <title id="title">VIRCA execution pipeline</title>
-  <desc id="desc">AI gets no SSH or interactive shell and calls only reviewed, deployed functions. An AI agent or human writes and reviews an ActionBook. After the approval gate, VSERV deploys it with signing and TLS by default, VGENT runs it, and VSERV records an audit trail. The default approval.free.max is minor. Group policies can allow immediate runs up to major. Critical always requires approval.</desc>
+  <desc id="desc">AI gets no SSH or interactive shell and calls only reviewed, deployed functions. An AI agent or human writes and reviews an ActionBook. After the approval gate, VSERV deploys it with signing and TLS by default, VGENT runs it, and VSERV records an audit trail. A run within the requester's level (operators: minor) starts at once; above it, one approver up the chain decides. Levels can differ per action group.</desc>
   <rect x="0.5" y="0.5" width="1199" height="249" rx="16" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="24" y="34" font-size="14" font-weight="700" letter-spacing="1.6" fill="#09090b">EXECUTION PIPELINE</text>
   <rect x="882.5" y="13.5" width="293" height="27" rx="13.5" fill="#f5f3ff" stroke="#ddd6fe"/>
@@ -70,9 +70,9 @@
     <rect x="840.5" y="12.5" width="83" height="25" rx="8" fill="#fef2f2" stroke="#fecaca"/>
     <text x="882" y="29.5" font-size="13" font-weight="600" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" fill="#b91c1c">critical</text>
     <text x="168" y="21" font-size="14" font-weight="600" fill="#09090b">Runs immediately</text>
-    <text x="168" y="39" font-size="13" fill="#71717a">Default <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">approval.free.max</tspan></text>
-    <text x="571" y="21" font-size="14" font-weight="600" fill="#09090b">Waits for approval line</text>
-    <text x="571" y="39" font-size="13" fill="#71717a">Group policy can allow up to major</text>
-    <text x="938" y="30" font-size="14" font-weight="600" fill="#09090b">Always requires approval</text>
+    <text x="168" y="39" font-size="13" fill="#71717a">Within the requester's level</text>
+    <text x="571" y="21" font-size="14" font-weight="600" fill="#09090b">Waits for one approver</text>
+    <text x="571" y="39" font-size="13" fill="#71717a">Above the level, up the approver chain</text>
+    <text x="938" y="30" font-size="14" font-weight="600" fill="#09090b">Approval unless admin</text>
   </g>
 </svg>

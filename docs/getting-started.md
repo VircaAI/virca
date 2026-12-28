@@ -2,7 +2,7 @@
 
 ## 1. Get the packages
 
-Download the release packages, or build them. v0.1.1 publishes packages for Linux amd64, Linux arm64 and macOS arm64; the macOS ones are not notarized yet, so verify and allow them as the [macOS guide](../packaging/macos/INSTALL.md#v020-is-not-notarized-verify-first-then-allow) shows. Windows x64 has no v0.1.1 package: build it from source.
+Download the release packages, or build them. v0.1.1 publishes packages for Linux amd64, Linux arm64 and macOS arm64; the macOS ones are not notarized yet, so verify and allow them as the [macOS guide](../packaging/macos/INSTALL.md#v011-is-not-notarized-verify-first-then-allow) shows. Windows x64 has no v0.1.1 package: build it from source.
 
 ```sh
 npm --prefix web ci && npm --prefix web run build           # Node.js 22: the Web UI vserv embeds
@@ -37,7 +37,7 @@ curl -s http://127.0.0.1:7801/api/health
 
 Open `http://127.0.0.1:7801` and create the first admin with the one-time setup code. VSERV prints it only on its console when it starts with no account yet, never in its program log: `grep 'Setup code' vserv/logs/vserv.out` (the last line is the current one; `bin/virca.sh start` creates this file readable only by you), or the journal when systemd runs VSERV (`sudo journalctl -u vserv`, or `journalctl --user -u vserv`). `setup` can also create the admin, without a code. For remote access, put VSERV behind an HTTPS reverse proxy and set `http.secure_cookie=true` in `vserv/conf/vserv.conf`.
 
-Nothing else is created at first start. Admin → Users then shows **Starter accounts**: the people `superman` (supervisor) and `operman` (operator), and the MCP tokens `ai_superman` (ai-supervisor, listed on the AI approver page with its switch off), `ai_operman` (ai-operator) and `ai_setman` (ai-setup). Untick any you do not want, give the people a password ("Use the same password for both" is there), and Create: the approver chain becomes operman → superman → admin, the token values are shown once to copy, and an account that already exists is skipped (`POST /api/starter-accounts`, admin only, audited as `starter.accounts`). Users, Roles and permissions and Approvals setup (with Approval lines and Approver chain under it) are in the sidebar under Admin.
+Nothing else is created at first start. Admin → Users then shows **Starter accounts**: the people `superman` (supervisor) and `operman` (operator), and the MCP tokens `ai_superman` (ai-supervisor, listed on the AI approver page with its switch off), `ai_operman` (ai-operator) and `ai_setman` (ai-setup). Untick any you do not want, give the people a password ("Use the same password for both" is there), and Create: the approver chain becomes operman → superman → admin, the token values are shown once to copy, and an account that already exists is skipped (`POST /api/starter-accounts`, admin only, audited as `starter.accounts`). Users, Roles and permissions (each role's level, per action group) and Approver chain are in the sidebar under Admin.
 
 ## 3. Start VIRCA Action Agent (VGENT) on each host
 

@@ -1468,7 +1468,7 @@ mod tests {
         let s = Arc::new(State::for_test());
         token(&s, "ops_ai", "ai-operator");
         token(&s, "boss_ai", "ai-supervisor");
-        // The approval line passes past the AI approver to its upline, kim.
+        // The chain passes past the AI approver to its upline, kim.
         s.store.create_user("kim", "x", "admin", 0).unwrap();
         s.store.set_approvers("mcp:boss_ai", &["kim".to_string()], "boss", 1).unwrap();
         set_token(&s, &admin(&s), "boss_ai", &TokenBody { enabled: true }).unwrap();
