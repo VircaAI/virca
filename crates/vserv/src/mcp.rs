@@ -436,7 +436,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("validate_actionflow", "Check an ActionFlow source.", json!({"content": s}), &["content"]),
         tool(
             "execute",
-            "Run an ActionBook inside one action group (book + group + targets: \"all\", or vids/hostnames/conditions in that group; one approval covers them all), on one host (book + host), or a reviewed ActionFlow (flow). wait_sec (book only, max 600) waits for the result. Runs above the approval-free severity return status pending_approval with an approval_id; an approver (a person, or a token whose role covers the severity via approve_run) decides it. purpose: why you want this run and what it should change, in a few plain sentences; approvers read it next to vserv's own analysis, so always give it when the run may need approval.",
+            "Run an ActionBook inside one action group (book + group + targets: \"all\", or vids/hostnames/conditions in that group; one approval covers them all), on one host (book + host), or a reviewed ActionFlow (flow). wait_sec (book only, max 600) waits for the result. Runs above your level for the targets return status pending_approval with an approval_id; an approver (a person, or a token whose role covers the severity via approve_run) decides it. purpose: why you want this run and what it should change, in a few plain sentences; approvers read it next to vserv's own analysis, so always give it when the run may need approval.",
             json!({"book": s, "host": s, "group": s, "targets": s, "flow": s, "params": params, "wait_sec": n, "purpose": s}),
             &[],
         ),

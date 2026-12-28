@@ -128,6 +128,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
     ("approval.requested", "info", "view", false, "A run waits for approval"),
     ("approval.decided", "info", "view", true, "A run approval was approved or rejected"),
     (
+        "approval.canceled",
+        "info",
+        "view",
+        false,
+        "A pending run approval was canceled (its requester was disabled or revoked)",
+    ),
+    (
         "approval.stuck",
         "warning",
         "approvers.manage",
@@ -2048,6 +2055,12 @@ pub fn approval_event(s: &State, id: &str) {
             "approval.decided",
             format!("{what} {} v{} {} by {}", a.name, a.version, a.status, a.approver),
             person(&a.requester),
+        ),
+        // Told to the approvers who had it, so a request does not vanish from their inbox unexplained.
+        "canceled" => (
+            "approval.canceled",
+            format!("{what} {} v{} from {} canceled: {}", a.name, a.version, a.requester, a.note),
+            a.assignees.clone(),
         ),
         _ => return,
     };

@@ -623,6 +623,7 @@ describe("Governance & Settings (PR7)", () => {
             { kind: "upline", target: "mcp:ai_op", what: "upper approver of mcp:ai_op", href: "#chain" },
             { kind: "schedule", target: "nightly", what: "enabled book schedule nightly runs as them", href: "#schedules" },
           ],
+          will_cancel: [{ kind: "approval", target: "ap-1", what: "approval request ap-1 (book restart, major)", href: "#approvals/ap-1" }],
         });
       }
       if (url.endsWith("/api/users/alice/transfer") && method === "POST") {
@@ -659,6 +660,8 @@ describe("Governance & Settings (PR7)", () => {
 
     // What depends on alice is listed before PUT /api/users/alice, and Disable waits for an empty list.
     expect(await screen.findByText("upper approver of mcp:ai_op")).toBeInTheDocument();
+    // Its own pending requests are not blockers: listed as what will be canceled.
+    expect(screen.getByTestId("deactivate-will-cancel")).toHaveTextContent("1 pending request made by alice will be canceled");
     expect(screen.getByTestId("deactivate-confirm")).toBeDisabled();
     expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/users/alice"))).toBe(false);
 

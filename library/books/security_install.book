@@ -1,6 +1,6 @@
 /**
  * @description = Install vulnerability scanners into VGENT's lib/bin and download their databases, apart
- *   from any scan. Changes the host (severity warning), so each run goes through its approval line.
+ *   from any scan. Changes the host (severity warning): above the requester's level it waits for one approver up the chain.
  *   Needs the security add-on's optional files (trivy_change, grype_change, syft_change) and internet access.
  * @param       = scanners: string, optional, "Comma-separated: trivy, grype, syft (default trivy)"
  * @param       = update_db: bool, optional, "Download the vulnerability database after installing (default true)"

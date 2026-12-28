@@ -114,7 +114,7 @@ type Guard = "read" | "severity" | "own_approval" | "decision" | "run" | "role_o
 
 const GUARD: Record<Guard, { label: string; tone: "neutral" | "ok" | "info" | "warn" | "danger" }> = {
   read: { label: "read", tone: "neutral" },
-  severity: { label: "run ceiling", tone: "ok" },
+  severity: { label: "level", tone: "ok" },
   own_approval: { label: "own approval", tone: "info" },
   decision: { label: "decision (ceiling, not own)", tone: "warn" },
   run: { label: "its run only", tone: "neutral" },
@@ -554,8 +554,8 @@ function MayDoTab({ h }: { h: Harness }) {
           <div>
             <CardTitle>What an AI run may do</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              {h.tools} One thing sets the rest: whose role the run acts with. That role's run ceiling (run_max) caps the
-              ActionBooks and ActionFlows any run may start, for people and AI alike.
+              {h.tools} One thing sets the rest: whose role the run acts with. That role's level caps what runs
+              without approval, for people and AI alike; for a schedule or incident action, above it is refused.
             </p>
           </div>
         </CardHeader>
@@ -594,8 +594,8 @@ function ToolsByRoleTab({ h }: { h: Harness }) {
             <CardTitle>Tools by role</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               The MCP tools a token of each role can call, from the same permission check the MCP handler applies. Tools
-              that change something are held back by the role's run ceiling (runs), by their own approval (deploy requests,
-              schedules, proposals), by the decision ceiling (approvals, reviews, trust), or by the role only.
+              that change something are held back by the role's level (runs), by their own approval (deploy requests,
+              proposals), by the level as an approver (approvals, reviews), or by the role only.
             </p>
           </div>
           <Select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)} className="w-auto">
@@ -682,7 +682,7 @@ export function AiHarnessPage({ me }: SettingsSubPageProps) {
               <CardTitle>AI harness</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
                 What VIRCA gives any AI agent that works for it: the system prompts, what each run may do (its role,
-                including the role's run ceiling), and the first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
+                including the role's level), and the first-turn context. VIRCA owns it; the agent (VPILOT, or another) only receives it over MCP.
               </p>
             </div>
           </CardHeader>

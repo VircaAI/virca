@@ -56,7 +56,7 @@ pub const ASK: RunKind = RunKind {
     task_route: "ask_ticket",
     consumer: "ask",
     acts_as: "The requester: the person, or the owner of the webhook source.",
-    cap: "The requester's role run ceiling (run_max); within it the normal approval rules apply.",
+    cap: "The requester's role level; above it a run waits for one approver up the chain.",
     decisions: SAME_RULES,
 };
 pub const SCHEDULE: RunKind = RunKind {
@@ -76,7 +76,7 @@ pub const INCIDENT: RunKind = RunKind {
     task_route: "incident_remediate",
     consumer: "incident",
     acts_as: "The rule's Run-as MCP token. A role without run.execute only inspects.",
-    cap: "The Run-as role's run ceiling (run_max), as for AI schedules.",
+    cap: "The Run-as role's level, as for AI schedules: above it a run is refused.",
     decisions: SAME_RULES,
 };
 pub const INTERACTIVE: RunKind = RunKind {
@@ -86,7 +86,7 @@ pub const INTERACTIVE: RunKind = RunKind {
     task_route: "ask_interactive",
     consumer: "interactive",
     acts_as: "The person chatting.",
-    cap: "The person's role run ceiling (run_max); within it the normal approval rules apply.",
+    cap: "The person's role level; above it a run waits for one approver up the chain.",
     decisions: SAME_RULES,
 };
 
@@ -240,7 +240,7 @@ fn context_card() -> Value {
         "max_bytes": crate::ai::context::MAX_CONTEXT_CARD_BYTES,
         "placement": "The first user message of a run, never the system prompt (so the system prompt stays cacheable).",
         "always": [
-            "Caller: the acting person or token, its role and the approval-free severity",
+            "Caller: the acting person or token, its role and its level",
             "Action groups with their OS and host count (up to 12)",
             "ActionBooks (up to 15) and ActionFlows (up to 10): name and one-line summary; sources through get_actionbook / get_actionflow",
         ],

@@ -3,15 +3,13 @@
 //! Scheduled runs: an ActionBook (on an action group, all or some hosts) or an ActionFlow repeated
 //! on a cron expression in the server's local time.
 //!
-//! - A risky schedule (severity above the approval-free level) is approved once, when it is saved,
-//!   by someone who could approve such a run. The approval is bound to the content (sha256), the
-//!   severity and what the content calls (function hashes for a book, ActionBook versions for a
-//!   flow). When any of these change, the schedule stops running (`approval_expired`) until it is
-//!   approved again. Editing what runs (target, group, hosts, params) also needs a new approval.
+//! - Every schedule runs in the name of its Run as (a user or `mcp:<token>`). Nothing is approved:
+//!   a run within the Run-as level for its targets starts, above it it is refused (`role_exceeded`).
+//!   Saving a schedule above its Run-as level is refused; setting Run as needs a level that covers it.
 //! - An ActionFlow must also be reviewed in its current content.
 //! - A run that would overlap the previous run of the same schedule is skipped. Missed fire times
 //!   (vserv was down) are not caught up: one `skipped_misfire` entry, then the next time.
-//! - Runs are requested as `schedule:<name>` and show up in Runs like any other run.
+//! - Runs are requested as `schedule:<name> as <run_as>` and show up in Runs like any other run.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1401,7 +1399,7 @@ mod tests {
         let user_content = captured["messages"][1]["content"].as_str().unwrap();
         assert!(!sys_content.contains("<context_card>"));
         assert!(user_content.contains("<context_card>"));
-        assert!(user_content.contains("up to normal (its run ceiling)"), "{user_content}");
+        assert!(user_content.contains("up to normal (its level)"), "{user_content}");
         // 4. Budget recorded under consumer='schedule'.
         let sched_calls: i64 = s
             .store
@@ -1565,7 +1563,7 @@ mod tests {
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
         assert_eq!(p.unattended, Some(crate::api_ops::Trigger::schedule("as_tok", "mcp:alice_ai")));
-        assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's run ceiling");
+        assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's level");
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();
 

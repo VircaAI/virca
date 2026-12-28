@@ -359,8 +359,8 @@ export function RunScriptDialog({ open, onOpenChange, kind, name, source }: RunS
       title={`Run ${name}`}
       description={
         kind === "book"
-          ? "Pick an action group and supply parameters. Runs above the approval-free severity threshold go to Approvals."
-          : "Supply workflow parameters. Flows above the approval-free severity threshold go to Approvals."
+          ? "Pick an action group and supply parameters. Runs above your level for the targets go to Approvals."
+          : "Supply workflow parameters. Flows above your level for their hosts go to Approvals."
       }
       maxWidth="max-w-2xl"
       footer={

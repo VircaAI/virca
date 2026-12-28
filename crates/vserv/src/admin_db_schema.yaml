@@ -298,7 +298,7 @@ main:
       schedule_id: {"kind": "text", "label": "Schedule id"}
       planned_ms: {"kind": "timestamp_ms", "label": "Planned ms"}
       fired_ms: {"kind": "timestamp_ms", "label": "Fired ms"}
-      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "approval_needed", "approval_expired", "flow_not_reviewed", "owner_inactive", "role_exceeded", "ai_disabled", "failed"]}
+      status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "flow_not_reviewed", "owner_inactive", "role_exceeded", "ai_disabled", "failed"]}
       ref: {"kind": "text", "label": "Ref"}
       detail: {"kind": "multiline", "label": "Detail"}
   schedule_observation:

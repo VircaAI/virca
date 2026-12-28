@@ -2,7 +2,7 @@
 
 //! Deleting a user account. Only a disabled account can be deleted, never the built-in `admin`,
 //! the last admin or yourself. Whatever still depends on the person (pending steps they decide or
-//! asked for, being someone else's upper approver or delegate, approval lines, default approvers,
+//! asked for, being someone else's upper approver or delegate, default approvers,
 //! live tokens they own, schedules that run as them) blocks the delete and is listed with a link,
 //! so it can be reassigned first. History (audit, runs, authors, decided approvals) keeps the name
 //! as text. Their own upline, sessions, invites, personal settings, Slack links and notification

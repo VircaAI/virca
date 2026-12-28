@@ -633,7 +633,7 @@ pub struct Approval {
     pub deps: serde_json::Value,
     /// Why the requester wants this run and what it should do, in their own words.
     pub purpose: String,
-    /// The approval line: one entry per step, fixed when the request is made.
+    /// Who decides: one step, fixed when the request is made.
     pub stages: Vec<crate::routing::Stage>,
     /// Index of the step waiting for a decision.
     pub stage: usize,

@@ -272,7 +272,7 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
 /// A user was disabled: re-route pending requests that only they could decide, cancel the ones they
 /// made, and drop delegations given by or to them.
 pub fn on_user_disabled(s: &State, user: &str, by: &str) -> anyhow::Result<()> {
-    retire_principal(s, user, by, "requester was disabled", "approver_disabled")?;
+    retire_principal(s, user, by, "requester disabled", "approver_disabled")?;
     s.store.clear_delegations(Some(user), now_ms())?;
     Ok(())
 }
@@ -280,7 +280,7 @@ pub fn on_user_disabled(s: &State, user: &str, by: &str) -> anyhow::Result<()> {
 /// A token was revoked: cancel its pending requests and re-route requests assigned to it.
 pub fn on_token_revoked(s: &State, token: &str, by: &str) -> anyhow::Result<()> {
     let who = format!("mcp:{token}");
-    retire_principal(s, &who, by, "token was revoked", "approver_revoked")
+    retire_principal(s, &who, by, "requesting token revoked", "approver_revoked")
 }
 
 /// approvers status of one principal: ok | unset | inactive.
