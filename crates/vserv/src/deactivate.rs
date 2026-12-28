@@ -65,6 +65,21 @@ fn uplines_of(s: &State, who: &str, out: &mut Vec<Value>) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Pending requests `who` made: not blockers, but canceled on deactivation ("requester disabled" /
+/// "requesting token revoked"), audited and told to the approvers who had them. Listed in the dialog.
+pub fn will_cancel(s: &State, who: &str) -> anyhow::Result<Vec<Value>> {
+    let mut out = vec![];
+    for a in s.store.approvals(true, 10_000)?.into_iter().filter(|a| a.status == "pending" && a.requester == who) {
+        let what = format!("approval request {} ({} {}, {})", a.id, a.kind, a.name, a.severity);
+        out.push(item("approval", &a.id, what, &format!("#approvals/{}", a.id)));
+    }
+    for d in s.store.deploy_requests()?.into_iter().filter(|d| d.status == "pending" && d.requester == who) {
+        let what = format!("deploy request {} ({} to {})", d.id, d.name, d.action_group);
+        out.push(item("deploy", &d.id.to_string(), what, &format!("#requests/deploy/{}", d.id)));
+    }
+    Ok(out)
+}
+
 /// What blocks disabling user `name` (empty: it can be disabled).
 pub fn user_blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
     let mut out = vec![];
@@ -279,7 +294,9 @@ pub fn routes() -> Router<Arc<State>> {
             "/api/users/:name/disable-check",
             get(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
                 a.need("users.manage")?;
-                Ok::<_, crate::api::ApiError>(Json(json!({"name": n, "blockers": user_blockers(&s, &n)?})))
+                Ok::<_, crate::api::ApiError>(Json(
+                    json!({"name": n, "blockers": user_blockers(&s, &n)?, "will_cancel": will_cancel(&s, &n)?}),
+                ))
             }),
         )
         .route(
@@ -293,7 +310,10 @@ pub fn routes() -> Router<Arc<State>> {
             get(|AxState(s): S, a: Auth, Path(id): Path<i64>| async move {
                 a.need("tokens.manage")?;
                 let t = token_by_id(&s, id)?;
-                Ok::<_, crate::api::ApiError>(Json(json!({"name": t.name, "blockers": token_blockers(&s, &t.name)?})))
+                let me = format!("mcp:{}", t.name);
+                Ok::<_, crate::api::ApiError>(Json(
+                    json!({"name": t.name, "blockers": token_blockers(&s, &t.name)?, "will_cancel": will_cancel(&s, &me)?}),
+                ))
             }),
         )
         .route(
@@ -388,6 +408,33 @@ mod tests {
         assert!(s.store.schedule("ai_only").unwrap().unwrap().enabled, "an AI schedule runs as its token");
         assert!(!s.store.approval(&id).unwrap().unwrap().assignees.contains(&"lead".to_string()));
         crate::api::change_user(&s, &boss, "lead", None, None, Some(true), None).unwrap();
+    }
+
+    #[test]
+    fn disabling_a_requester_lists_then_cancels_their_pending_requests_and_tells_the_approvers() {
+        let s = State::for_test();
+        s.store.create_user("boss", "x", "admin", 0).unwrap();
+        s.store.create_user("lead", "x", "supervisor", 0).unwrap();
+        s.store.create_user("op", "x", "operator", 0).unwrap();
+        let boss = Principal::for_test(&s, "boss", "admin", false);
+        let id = pending_for_lead(&s);
+        // Not a blocker: listed so the person disabling sees what goes.
+        assert!(user_blockers(&s, "op").unwrap().is_empty());
+        let listed = will_cancel(&s, "op").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["target"], id.as_str());
+        crate::api::change_user(&s, &boss, "op", None, None, Some(true), None).unwrap();
+        let a = s.store.approval(&id).unwrap().unwrap();
+        assert_eq!((a.status.as_str(), a.note.as_str()), ("canceled", "requester disabled"));
+        assert!(s.store.audit_recent(20).unwrap().iter().any(|e| e.action == "approval.cancel" && e.target == id));
+        let told: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notify_event WHERE kind='approval.canceled'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(told, 1, "the approvers who had it are told");
     }
 
     #[test]

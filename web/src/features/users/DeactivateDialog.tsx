@@ -50,6 +50,7 @@ export function DeactivateDialog({
   onClose: () => void;
 }) {
   const [blockers, setBlockers] = useState<Blocker[] | null>(null);
+  const [willCancel, setWillCancel] = useState<Blocker[]>([]);
   const [upper, setUpper] = useState("");
   const [owner, setOwner] = useState("");
   const [stop, setStop] = useState<string[]>([]);
@@ -63,12 +64,16 @@ export function DeactivateDialog({
   useEffect(() => {
     if (!open) return;
     setBlockers(null);
+    setWillCancel([]);
     setDone([]);
     setError(null);
     setStop([]);
     api
-      .get<{ blockers: Blocker[] }>(checkUrl)
-      .then((v) => setBlockers(v.blockers))
+      .get<{ blockers: Blocker[]; will_cancel?: Blocker[] }>(checkUrl)
+      .then((v) => {
+        setBlockers(v.blockers);
+        setWillCancel(v.will_cancel ?? []);
+      })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not check what depends on it"));
   }, [open, checkUrl]);
 
@@ -166,6 +171,25 @@ export function DeactivateDialog({
               ))}
             </ul>
           </>
+        )}
+        {willCancel.length > 0 && (
+          <div
+            className="space-y-1 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-2.5"
+            data-testid="deactivate-will-cancel"
+          >
+            <div className="font-medium">
+              {willCancel.length} pending request{willCancel.length === 1 ? "" : "s"} made by {name} will be canceled
+              (reason: {kind === "user" ? "requester disabled" : "requesting token revoked"}); the approvers who had
+              them are told.
+            </div>
+            <ul className="m-0 space-y-0.5 pl-4">
+              {willCancel.map((b) => (
+                <li key={`${b.kind}:${b.target}`}>
+                  <a href={b.href}>{b.what}</a>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {movable.length > 0 && (
           <div className="space-y-2 rounded-lg border border-[var(--border-default)] p-2.5">
