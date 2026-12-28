@@ -153,8 +153,9 @@
   gap: var(--gap-block);
 }
 
-/* Limit the reading column independently of tables, editors and diff panes. */
-:where(.virca-card-header, .virca-card-body, .virca-layout-docs-content, .virca-prose) p:not(:where(td *, th *)),
+/* Limit the reading column of documents (Help, docs-style pages). Card text spans its card like the
+   tables and forms in it, so it does not leave half a wide screen empty. */
+:where(.virca-layout-docs-content, .virca-prose) p:not(:where(td *, th *)),
 :where(.help-guide, .virca-prose, .virca-layout-docs-content) li:not(:where(td *, th *)) {
   max-inline-size: var(--measure-prose);
   overflow-wrap: break-word;

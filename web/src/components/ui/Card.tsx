@@ -55,7 +55,7 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-center justify-center rounded-[var(--r-xl)] border border-dashed border-[var(--line-default)] bg-[var(--bg-surface)] px-6 py-10 text-center">
       <p className="text-[length:var(--fs-title)] font-medium text-[var(--ink-1)] m-0">{title}</p>
-      {description && <p className="mt-1 text-xs text-[var(--ink-3)] max-w-md m-0">{description}</p>}
+      {description && <p className="mt-1 text-xs text-[var(--ink-3)] m-0">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
