@@ -480,7 +480,7 @@ impl Store {
 
     /// Runs a decision in one IMMEDIATE transaction, which also holds the write lock against other
     /// connections, and commits it only when it returns Ok: what it checks is what it writes over.
-    fn decision<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> ApiResult<T>) -> ApiResult<T> {
+    pub(crate) fn decision<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> ApiResult<T>) -> ApiResult<T> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let v = f(&tx)?;
@@ -1155,7 +1155,9 @@ pub(crate) fn may_decide(s: &State, p: &Principal, d: &DeployRequest) -> bool {
 fn may_decide_in(db: &rusqlite::Connection, p: &Principal, d: &DeployRequest, now: i64) -> bool {
     let f = crate::repo::function_file_in(db, &d.name, &d.os, Some(d.version)).ok().flatten();
     let sev = decision_severity(d, f.as_ref());
-    if !p.perms.may_decide("deploy.decide", sev) {
+    // What this call was given (a token's or a run's permissions may be fewer than its roles'),
+    // then the level is the deploy's action group's (checked with the roles held now, below).
+    if !p.has("deploy.decide") {
         return false;
     }
     let me = p.who();
@@ -2092,7 +2094,6 @@ mod tests {
             name: name.into(),
             description: String::new(),
             permissions,
-            decide_max: "normal".into(),
             run_max: "normal".into(),
             builtin: false,
         };
@@ -2422,6 +2423,61 @@ mod tests {
         let c = request(&s, &op, "a", "");
         sql(&s, &format!("UPDATE deploy_request SET file_sha256='' WHERE id='{c}'"));
         assert_eq!(cancel(&s, &op, &c).unwrap()["status"], "canceled");
+    }
+
+    #[tokio::test]
+    async fn a_deploy_is_decided_at_the_groups_level_not_the_default() {
+        let (s, _boss, op) = deploy_setup(&["a"]);
+        let r = crate::perms::Role {
+            name: "web-approver".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "deploy.decide".into()],
+            run_max: "minor".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        s.store.create_user("lead", "x", "web-approver", 0).unwrap();
+        s.store.set_approvers("op1", &["lead".into()], "boss", 0).unwrap();
+        let lead = Principal::for_test(&s, "lead", "web-approver", false);
+        let warn = FN_YAML.replace("severity: normal", "severity: warning");
+        crate::content::save_function_file(&s, "a", "linux", &warn, "warning now", "op1").unwrap();
+        // web lets the role decide up to major, above its default (minor).
+        let web_major = "INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('web-approver','web','major','boss',0);";
+        sql(&s, web_major);
+        let id = request_v(&s, &op, "a", 2, "");
+        let d = s.store.deploy_request(&id).unwrap().unwrap();
+        assert_eq!((d.severity.as_str(), d.assignees.clone()), ("warning", vec!["lead".to_string()]));
+        // The group's level decides, not the default.
+        assert!(may_decide(&s, &lead, &d));
+        sql(&s, "DELETE FROM role_group_limit;");
+        assert!(!may_decide(&s, &lead, &d), "without the group level, minor does not cover warning");
+        sql(&s, web_major);
+        // What the call was given still counts: without deploy.decide in it, no decision.
+        let mut narrow = Principal::for_test(&s, "lead", "web-approver", false);
+        narrow.perms.set.remove("deploy.decide");
+        assert!(!may_decide(&s, &narrow, &d));
+        decide(&s, &lead, &id, true, "").await.unwrap();
+        assert_eq!(s.store.deploy_request(&id).unwrap().unwrap().status, "deployed");
+    }
+
+    #[tokio::test]
+    async fn deactivating_or_turning_off_an_approver_passes_their_deploy_requests_on() {
+        let (s, boss, op) = deploy_setup(&["a", "b"]);
+        approver_role(&s, "dep-approver", false);
+        s.store.create_user("lead", "x", "dep-approver", 0).unwrap();
+        s.store.set_approvers("op1", &["lead".into()], "boss", 0).unwrap();
+        s.store.set_approvers("lead", &["boss".into()], "boss", 0).unwrap();
+        let a = request(&s, &op, "a", "");
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["lead"]);
+        // Deactivation: pass_on_pending moves deploy requests too, not only run approvals.
+        let t = crate::deactivate::Transfer { pass_on_pending: true, ..Default::default() };
+        crate::deactivate::transfer_user(&s, &boss, "lead", &t).unwrap();
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["boss"]);
+        // Turning lead's role off moves the next one as well.
+        let b = request(&s, &op, "b", "");
+        assert_eq!(s.store.deploy_request(&b).unwrap().unwrap().assignees, ["lead"]);
+        crate::perms::set_enabled(&s, &boss, "dep-approver", &crate::perms::EnabledBody { enabled: false }).unwrap();
+        assert_eq!(s.store.deploy_request(&b).unwrap().unwrap().assignees, ["boss"]);
     }
 
     // R2-S2: who may decide a request is judged at its file's severity now when that is higher.

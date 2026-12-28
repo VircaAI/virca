@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_creates_the_starter_accounts_once_with_the_approval_line() {
+    async fn admin_creates_the_starter_accounts_once_with_their_upper_approvers() {
         let s = State::for_test();
         s.store.create_user("admin", "x", "admin", 0).unwrap();
         let admin = Principal::for_test(&s, "admin", "admin", false);

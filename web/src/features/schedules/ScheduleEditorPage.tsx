@@ -14,7 +14,7 @@ import { FieldError, Input, Label, Select, Textarea } from "../../components/ui/
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import { RunAsField, useRunAsTokens } from "./AiRunFields";
+import { RunAsField, useRunAsTokens } from "./RunAsFields";
 import type { ScheduleDetailResponse, ScheduleRecord } from "./ScheduleDetailPage";
 
 export const CRON_PRESETS: ReadonlyArray<readonly [string, string]> = [

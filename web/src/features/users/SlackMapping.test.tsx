@@ -14,7 +14,7 @@ const me: MeResponse = {
   role: "admin",
   roles: ["admin"],
   permissions: ["users.manage", "view", "settings.manage"],
-  decide_max: "critical",
+  level: "critical",
   csrf: "test",
   welcome_seen: true, vgent_port: 7800,
 };

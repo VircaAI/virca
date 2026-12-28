@@ -46,7 +46,7 @@ const ADMIN_ME: MeResponse = {
   role: "admin",
   roles: ["admin"],
   permissions: [...UI_CONTRACT.permissions],
-  decide_max: "critical",
+  level: "critical",
   csrf: "csrf-test",
   welcome_seen: true, vgent_port: 7800,
 };

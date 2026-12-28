@@ -532,8 +532,8 @@ pub(crate) struct MeResponse {
     role: String,
     roles: Vec<String>,
     permissions: Vec<String>,
-    /// The highest severity this person may approve; "" = none.
-    decide_max: String,
+    /// The person's default level (runs without approval and decides up to it); "" = none.
+    level: String,
     csrf: String,
     welcome_seen: bool,
     /// The port VGENT agents connect to (`server.port` in the vserv config).
@@ -548,7 +548,7 @@ impl MeResponse {
             role: user.role.clone(),
             roles: perms.roles,
             permissions: perms.set.into_iter().collect(),
-            decide_max: perms.decide_max.map(|m| m.as_str()).unwrap_or("").to_string(),
+            level: perms.run_max.map(|m| m.as_str()).unwrap_or("").to_string(),
             csrf,
             vgent_port: s.settings.vgent_port,
         }
@@ -1819,7 +1819,7 @@ mod tests {
         assert_eq!(aud.call("GET", "/api/users", None).await.0, StatusCode::FORBIDDEN);
         assert_eq!(admin.call("DELETE", "/api/roles/auditor", None).await.0, StatusCode::CONFLICT, "still held");
         assert_eq!(admin.call("DELETE", "/api/roles/operator", None).await.0, StatusCode::BAD_REQUEST, "built-in");
-        // The run ceiling is edited next to decide_max and must be a severity or empty.
+        // The level must be a severity or empty.
         let runner = json!({"name":"runner","permissions":["view","run.execute"],"run_max":"minor"});
         assert_eq!(admin.call("POST", "/api/roles", Some(runner)).await.0, StatusCode::OK);
         assert_eq!(state.store.role("runner").unwrap().unwrap().run_max, "minor");
@@ -2736,6 +2736,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn levels_are_compared_on_every_group_when_granting_roles_or_setting_a_default() {
+        let state = Arc::new(State::for_test());
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5110");
+        assert_eq!(
+            admin.call("POST", "/api/setup", Some(json!({"username":"boss","password":"password"}))).await.0,
+            StatusCode::CREATED
+        );
+        assert_eq!(admin.login("boss", "password").await, StatusCode::OK);
+        let boss = crate::api_ops::Principal::for_test(&state, "boss", "admin", false);
+        let g = crate::groups::GroupBody {
+            name: "prod".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+        };
+        crate::groups::create(&state, &boss, &g).unwrap();
+        // lead: major by default, minor on prod. wide: minor by default, major on prod.
+        let roles = [
+            json!({"name": "lead-role", "permissions": ["view", "run.execute", "users.manage", "roles.manage"], "run_max": "major"}),
+            json!({"name": "wide", "permissions": ["view", "run.execute"], "run_max": "minor"}),
+        ];
+        for r in roles {
+            assert_eq!(admin.call("POST", "/api/roles", Some(r)).await.0, StatusCode::OK);
+        }
+        for (role, level) in [("lead-role", "minor"), ("wide", "major")] {
+            let body = json!({"limits": [{"action_group": "prod", "level": level}]});
+            let (st, v) = admin.call("PUT", &format!("/api/roles/{role}/group-limits"), Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+        let lead_user = json!({"username": "lead", "password": "password1", "role": "lead-role"});
+        assert_eq!(admin.call("POST", "/api/users", Some(lead_user)).await.0, StatusCode::CREATED);
+        let mut lead = Client::new(state.clone(), "127.0.0.1:5111");
+        assert_eq!(lead.login("lead", "password1").await, StatusCode::OK);
+        // wide runs more than lead on prod: lead cannot give it to anyone, though its default is lower.
+        let (st, v) = lead
+            .call("POST", "/api/users", Some(json!({"username": "w", "password": "password2", "role": "wide"})))
+            .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        // A default applies on prod too: lead cannot set one above its own level there.
+        let (st, v) = lead
+            .call("POST", "/api/roles", Some(json!({"name": "mine", "permissions": ["view"], "run_max": "warning"})))
+            .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        let (st, v) = lead
+            .call("POST", "/api/roles", Some(json!({"name": "mine", "permissions": ["view"], "run_max": "minor"})))
+            .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+
+    #[tokio::test]
     async fn privilege_escalation_is_blocked_across_users_roles_and_tokens() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5100");
@@ -2750,7 +2800,7 @@ mod tests {
             "name": "delegated-mgr",
             "description": "limited manager",
             "permissions": ["view", "users.manage", "roles.manage", "tokens.manage"],
-            "decide_max": "minor"
+            "run_max": "minor"
         });
         assert_eq!(admin.call("POST", "/api/roles", Some(limited_role)).await.0, StatusCode::OK);
         assert_eq!(
@@ -2791,7 +2841,7 @@ mod tests {
             mgr.call(
                 "POST",
                 "/api/roles",
-                Some(json!({"name":"esc-perm","permissions":["view","run.execute"],"decide_max":""}))
+                Some(json!({"name":"esc-perm","permissions":["view","run.execute"],"run_max":""}))
             )
             .await
             .0,
@@ -2849,7 +2899,7 @@ mod tests {
         let claimed = crate::ask::claim(&state, "runner", None).unwrap().unwrap();
         assert_eq!(claimed.id, ask_id);
         let principal = crate::run_token::principal(&state, &claimed.token).unwrap();
-        assert!(principal.has("run.approve") && principal.perms.decide_max == Some(actionbook::Severity::Major));
+        assert!(principal.has("run.approve") && principal.perms.run_max == Some(actionbook::Severity::Major));
 
         let flow_src = "/**\n * @description = Hook flow\n */\nACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
         crate::content::save_script(&state, "flow", "f_hook", flow_src, "boss").unwrap();
@@ -2996,7 +3046,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .execute(
-                    "INSERT INTO role_def (name, permissions, run_max, decide_max) VALUES (?1, '[\"view\",\"run.execute\"]', ?2, '')",
+                    "INSERT INTO role_def (name, permissions, run_max) VALUES (?1, '[\"view\",\"run.execute\"]', ?2)",
                     rusqlite::params![name, max],
                 )
                 .unwrap();

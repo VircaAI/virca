@@ -19,7 +19,7 @@ export interface TokenRow {
   name: string;
   role: string;
   enabled: boolean;
-  decide_max: string | null;
+  level: string | null;
   policy_version: number;
   policy_items?: number;
   upper: string;
@@ -135,7 +135,7 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
                 <tbody>
                   {choices.map((t) => (
                     <tr key={t.name} className={t.name === selected ? "bg-[var(--bg-subtle)]" : undefined}>
-                      <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">level {t.decide_max ?? "none"}</div></td>
+                      <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">level {t.level ?? "none"}</div></td>
                       <td><Switch label={`${t.name} AI approver`} checked={t.enabled} disabled={!d.can_edit || busy} onChange={(on) => void toggle(t, on)} /></td>
                       <td className="text-xs">{t.policy_version ? `v${t.policy_version} · ${t.policy_items ?? 0} item(s)` : <span className="text-[var(--warn-ink)]">none (passes all on)</span>}</td>
                       <td className="text-xs">

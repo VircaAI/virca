@@ -2347,8 +2347,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .lock()
             .unwrap()
             .execute(
-                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin)
-                 SELECT 'boss-ai', 'tests', permissions, decide_max, 'normal', 0 FROM role_def WHERE name='admin'",
+                "INSERT OR IGNORE INTO role_def (name, description, permissions, run_max, builtin)
+                 SELECT 'boss-ai', 'tests', permissions, 'normal', 0 FROM role_def WHERE name='admin'",
                 [],
             )
             .unwrap();
@@ -2362,6 +2362,56 @@ CREATE TABLE IF NOT EXISTS incident_state (
         (admin, 1_800_000_000_000i64)
     }
 
+    #[test]
+    fn a_flow_action_on_a_host_outside_any_group_is_judged_with_the_defaults_too() {
+        let s = State::for_test();
+        s.store.create_user("boss", "x", "admin", 0).unwrap();
+        let r = crate::perms::Role {
+            name: "ai-x".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into()],
+            run_max: "minor".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        s.store.add_mcp_token("tx", "h-tx", "ai-x", "boss", 0).unwrap();
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute("INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('ai-x','web','critical','boss',0)", []).unwrap();
+            for (id, g) in [("h-web", "web"), ("h-free", "")] {
+                db.execute(
+                    "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                     VALUES (?1, ?1, 'linux', '', '', '', '', ?2, 'accepted', 0, 'ok')",
+                    rusqlite::params![id, g],
+                )
+                .unwrap();
+            }
+        }
+        let flow = "/**\n * @description = test\n * @param = hosts: hosts, required, \"Hosts\"\n */\nACTION \"F\" {\n  STEP \"s\" {\n    ok();\n  }\n}\n";
+        let nb = crate::repo::NewBook {
+            kind: "flow",
+            name: "fx",
+            content: flow,
+            sha256: "fx",
+            title: "fx",
+            description: "",
+            severity: "normal",
+            valid: true,
+            last_error: "",
+            by: "boss",
+        };
+        s.store.add_book(&nb, 0).unwrap();
+        let act = run_as::Act {
+            kind: "flow",
+            subject: "fx".into(),
+            run_as: "mcp:tx".into(),
+            params: [("hosts".to_string(), "h-web,h-free".to_string())].into_iter().collect(),
+        };
+        // The ungrouped host counts: the strictest of web (critical) and the default (minor).
+        assert_eq!(run_as::groups(&s, &act), vec!["".to_string(), "web".to_string()]);
+        assert_eq!(run_as::run_max(&s, &act), Some(actionbook::Severity::Minor));
+    }
+
     /// A rule editor with every admin permission but level normal: it cannot set a Run as above that.
     fn editor(s: &State) -> Principal {
         s.store
@@ -2369,8 +2419,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .lock()
             .unwrap()
             .execute(
-                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin)
-                 SELECT 'rules-ed', 'tests', permissions, 'normal', 'normal', 0 FROM role_def WHERE name='admin'",
+                "INSERT OR IGNORE INTO role_def (name, description, permissions, run_max, builtin)
+                 SELECT 'rules-ed', 'tests', permissions, 'normal', 0 FROM role_def WHERE name='admin'",
                 [],
             )
             .unwrap();

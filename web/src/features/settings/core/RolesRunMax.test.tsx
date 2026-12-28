@@ -5,19 +5,19 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MeResponse } from "../../../api/types";
 import { ToastProvider } from "../../../components/ui/Toast";
-import { capabilities } from "../../schedules/AiRunFields";
+import { capabilities } from "../../schedules/RunAsFields";
 import type { RolesResponse } from "../../users/ApproverDialog";
 import { RolesPage } from "./RolesPage";
 
 const me: MeResponse = {
-  username: "ada", role: "admin", roles: ["admin"], permissions: ["roles.manage"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "ada", role: "admin", roles: ["admin"], permissions: ["roles.manage"], level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 const roles: RolesResponse = {
   roles: [
-    { name: "ai-operator", description: "AI", permissions: ["view", "run.execute", "incident.resolve"], decide_max: "", run_max: "minor", builtin: true, holders: [] },
-    { name: "viewer", description: "Looks", permissions: ["view"], decide_max: "", run_max: "", builtin: true, holders: [] },
-    { name: "ops", description: "Ops", permissions: ["view", "run.execute"], decide_max: "critical", run_max: "critical", builtin: false, holders: [],
+    { name: "ai-operator", description: "AI", permissions: ["view", "run.execute", "incident.resolve"], run_max: "minor", builtin: true, holders: [] },
+    { name: "viewer", description: "Looks", permissions: ["view"], run_max: "", builtin: true, holders: [] },
+    { name: "ops", description: "Ops", permissions: ["view", "run.execute"], run_max: "critical", builtin: false, holders: [],
       group_limits: [{ action_group: "prod", level: "normal" }] },
   ],
   permissions: [{ key: "view", area: "Look", description: "", ceiling: false, web_only: false }],
@@ -39,10 +39,12 @@ describe("role level", () => {
     );
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
     render(<QueryClientProvider client={qc}><ToastProvider><RolesPage me={me} /></ToastProvider></QueryClientProvider>);
-    expect((await screen.findAllByText("Level:")).length).toBe(3);
-    expect(screen.getByText(/· prod:/)).toBeInTheDocument();
+    await screen.findByTestId("role-level-ops");
+    // The card reads in the order it applies: group levels first, then everywhere else.
+    expect(screen.getByTestId("role-level-ops")).toHaveTextContent(/^Level:prod normal·everywhere else critical$/);
+    expect(screen.getByTestId("role-level-ai-operator")).toHaveTextContent(/^Level:minor$/);
     fireEvent.click(screen.getAllByRole("button", { name: /Edit/ }).at(-1)!);
-    const select = screen.getByLabelText("Level");
+    const select = screen.getByLabelText("Level everywhere else");
     expect(select).toHaveValue("critical");
     fireEvent.change(select, { target: { value: "warning" } });
     fireEvent.click(screen.getByRole("button", { name: "Add a group level" }));
@@ -58,6 +60,60 @@ describe("role level", () => {
     expect(JSON.parse(String((puts[1][1] as RequestInit).body))).toEqual({
       limits: [{ action_group: "prod", level: "normal" }, { action_group: "dev", level: "major" }],
     });
+  });
+
+  it("lists group levels first, then the default last, with arrows against the default", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input).includes("/api/groups")
+        ? Response.json({ groups: [{ name: "prod", os: "linux" }, { name: "dev", os: "linux" }] })
+        : Response.json(roles),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><RolesPage me={me} /></ToastProvider></QueryClientProvider>);
+    await screen.findByTestId("role-level-ops");
+    fireEvent.click(screen.getAllByRole("button", { name: /Edit/ }).at(-1)!);
+    const table = screen.getByTestId("role-level-table");
+    expect(table).toHaveTextContent("The first row that matches applies");
+    const rows = Array.from(table.querySelectorAll("tr[data-testid^='level-row']")).map((r) => r.getAttribute("data-testid"));
+    expect(rows).toEqual(["level-row-0", "level-row-default"]);
+    expect(screen.getByTestId("level-row-default")).toHaveTextContent("Everywhere else (default)");
+    expect(screen.getByTestId("level-row-default")).toHaveTextContent("including hosts outside any group");
+    expect(screen.queryByRole("button", { name: /Remove.*default/ })).toBeNull();
+    // prod normal is below the default (critical).
+    expect(screen.getByTestId("level-dir-0")).toContainElement(screen.getByLabelText("below the default"));
+    // Lower the default to minor (prod normal stays below: normal ranks lowest); dev major is above it.
+    fireEvent.change(screen.getByLabelText("Level everywhere else"), { target: { value: "minor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a group level" }));
+    fireEvent.change(screen.getByLabelText("Action group 2"), { target: { value: "dev" } });
+    fireEvent.change(screen.getByLabelText("Level for group 2"), { target: { value: "major" } });
+    expect(screen.getByTestId("level-dir-1")).toHaveTextContent("↑");
+    const order = Array.from(table.querySelectorAll("tr[data-testid^='level-row']")).map((r) => r.getAttribute("data-testid"));
+    expect(order).toEqual(["level-row-0", "level-row-1", "level-row-default"]);
+  });
+
+  it("warns on a group row when a holder also holds another role with a higher level there", async () => {
+    const shared: RolesResponse = {
+      ...roles,
+      roles: [
+        ...roles.roles.map((r) => (r.name === "ops" ? { ...r, holders: ["superman"] } : r)),
+        { name: "supervisor", description: "", permissions: ["view"], run_max: "major", builtin: true, holders: ["superman"] },
+        { name: "sleepy", description: "", permissions: ["view"], run_max: "critical", builtin: false, holders: ["superman"], enabled: false, off: true },
+      ],
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      String(input).includes("/api/groups")
+        ? Response.json({ groups: [{ name: "prod", os: "linux" }] })
+        : Response.json(shared),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(<QueryClientProvider client={qc}><ToastProvider><RolesPage me={me} /></ToastProvider></QueryClientProvider>);
+    await screen.findByTestId("role-level-ops");
+    fireEvent.click(screen.getAllByRole("button", { name: /Edit/ })[2]);
+    // A turned-off role does not count.
+    expect(screen.getByTestId("level-warn-0")).toHaveTextContent(/^superman also holds supervisor: major applies on prod$/);
+    // Raised to critical on prod, nothing higher applies: no warning.
+    fireEvent.change(screen.getByLabelText("Level for group 1"), { target: { value: "critical" } });
+    expect(screen.queryByTestId("level-warn-0")).toBeNull();
   });
 
   it("turns a role off, shows Off, and turns it on again", async () => {

@@ -100,7 +100,7 @@ function RuleEditor({
         {(
           [
             ["min_severity", "Severity at least"],
-            ["decide_max", "Decides up to"],
+            ["decide_max", "Decide in Slack up to"],
           ] as const
         ).map(([field, label]) => (
           <div key={field}>

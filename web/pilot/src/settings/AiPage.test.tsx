@@ -9,7 +9,7 @@ import { ModelCombobox } from "./ModelCombobox";
 
 const me = {
   username: "kim", role: "admin", roles: ["admin"], permissions: ["settings.manage", "view"],
-  decide_max: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
+  level: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
 };
 const provider_defaults = {
   anthropic: { model: "claude", base_url: "https://anthropic.example" },

@@ -18,7 +18,6 @@ main:
       name: {"kind": "text", "label": "Name"}
       description: {"kind": "multiline", "label": "Description"}
       permissions: {"kind": "json", "label": "Permissions"}
-      decide_max: {"kind": "text", "label": "Decide max", "description": "unused: the level is run_max"}
       run_max: {"kind": "text", "label": "Level", "description": "runs without approval and decides up to it; '' = none"}
       builtin: {"kind": "bool", "label": "Builtin"}
       enabled: {"kind": "bool", "label": "Enabled", "description": "0 = turned off: grants nothing to its holders"}
@@ -79,7 +78,7 @@ main:
       error: {"kind": "multiline", "label": "Error"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
   config_history:
-    description: "History of notification and approval-line config changes (revertible)"
+    description: "History of notification and approver config changes (revertible)"
     group: "System"
     screens: ["#settings/general"]
     columns:
@@ -327,7 +326,7 @@ main:
     screens: ["#settings/proposals"]
     columns:
       id: {"kind": "id", "label": "Id"}
-      kind: {"kind": "enum", "label": "Kind", "description": "settings | approval_lines | default_approvers | upper_approver | invite_user | change_user", "values": ["settings", "approval_lines", "default_approvers", "upper_approver", "invite_user", "change_user"]}
+      kind: {"kind": "enum", "label": "Kind", "description": "settings | default_approvers | upper_approver | invite_user | change_user", "values": ["settings", "default_approvers", "upper_approver", "invite_user", "change_user"]}
       payload: {"kind": "json", "label": "Payload"}
       summary: {"kind": "multiline", "label": "Summary"}
       reason: {"kind": "multiline", "label": "Reason"}

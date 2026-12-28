@@ -160,7 +160,8 @@ pub struct Transfer {
     /// Schedules to stop instead of moving.
     #[serde(default)]
     pub stop_schedules: Vec<String>,
-    /// Pass pending run approvals waiting for this account on up the chain.
+    /// Pass pending run approvals, deploy requests and flow reviews waiting for this account on up
+    /// the chain.
     #[serde(default)]
     pub pass_on_pending: bool,
     /// End delegations to and from this user.
@@ -192,6 +193,20 @@ fn move_common(s: &State, p: &Principal, who: &str, b: &Transfer, out: &mut Vec<
                 )
                 .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
                 out.push(json!({"passed_on": a.id, "to": to}));
+            }
+        }
+        let reason = format!("{who} is being deactivated");
+        for d in s.store.deploy_requests()?.into_iter().filter(|d| d.status == "pending") {
+            if d.assignees.iter().any(|x| x == who) {
+                let to = crate::approvers::pass_on_deploy(s, &d, who, &p.who(), "deactivating")
+                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                out.push(json!({"passed_on": d.id, "to": to}));
+            }
+        }
+        for r in crate::flow_reviews::pending(s) {
+            if r.assignees.iter().any(|x| x == who) {
+                let to = crate::flow_reviews::pass_on(s, &r.id, who, &reason, &p.who());
+                out.push(json!({"passed_on": r.id, "to": to}));
             }
         }
     }
@@ -255,8 +270,8 @@ pub fn transfer_token(s: &State, p: &Principal, id: i64, b: &Transfer) -> ApiRes
     move_common(s, p, &me, b, &mut done)?;
     move_schedules(s, p, &me, b, &mut done)?;
     if !b.run_as.is_empty() && !crate::incidents::rules_running_as(&t.name).is_empty() {
-        let v = crate::incidents::move_run_as(s, p, &t.name, &b.run_as)?;
-        done.push(json!({"rules_run_as": b.run_as, "approvals_requested": v["approvals_requested"]}));
+        crate::incidents::move_run_as(s, p, &t.name, &b.run_as)?;
+        done.push(json!({"rules_run_as": b.run_as}));
     }
     if b.ai_approver_off && crate::ai_approver::is_on(s, &t.name) {
         crate::ai_approver::set_token(s, p, &t.name, &crate::ai_approver::TokenBody { enabled: false })?;

@@ -8,7 +8,7 @@ import { ToastProvider } from "../../../components/ui/Toast";
 import { VpilotsPage, type VpilotsResponse } from "./VpilotsPage";
 
 const me = (permissions: string[]): MeResponse => ({
-  username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "ada", role: "admin", roles: ["admin"], permissions, level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 });
 
 const data = (on = true): VpilotsResponse => ({

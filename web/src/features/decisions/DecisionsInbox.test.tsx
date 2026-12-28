@@ -28,7 +28,7 @@ const ADMIN_ME: MeResponse = {
     "settings.manage",
     "users.manage",
   ],
-  decide_max: "critical",
+  level: "critical",
   csrf: "csrf-test",
   welcome_seen: true, vgent_port: 7800,
 };
@@ -704,7 +704,7 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     expect(applied).toEqual({ note: "", password: "another-test-only" });
   });
 
-  it("shows a read-only approval_lines proposal when the server denies a decision", async () => {
+  it("shows a read-only default_approvers proposal when the server denies a decision", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
@@ -714,10 +714,10 @@ describe("DecisionsInboxPage & Detail Panes", () => {
                 proposals: [
                   {
                     ...SAMPLE_PROPOSAL,
-                    kind: "approval_lines",
-                    needs: "lines.manage",
+                    kind: "default_approvers",
+                    needs: "approvers.manage",
                     can_decide: false,
-                    payload: { lines: { default_steps: ["next"] } },
+                    payload: { default_approvers: ["kim"] },
                   },
                 ],
               }
@@ -727,8 +727,8 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     );
     renderWithProviders(<DecisionsInboxPage me={ADMIN_ME} route={parseHash("#decisions/proposals")} />);
     const pane = within(await screen.findByTestId("proposal-detail-pane"));
-    expect(pane.getByText(/default_steps/)).toBeInTheDocument();
-    expect(pane.getAllByText("lines.manage").length).toBeGreaterThan(0);
+    expect(pane.getByText(/"kim"/)).toBeInTheDocument();
+    expect(pane.getAllByText("approvers.manage").length).toBeGreaterThan(0);
     expect(pane.queryByText("Apply")).toBeNull();
     expect(pane.queryByText("Reject")).toBeNull();
   });

@@ -4,7 +4,7 @@
 //! waits for one approver.
 //!
 //! Who decides is fixed when the request is made (see `routing`): the first principal up the
-//! requester's Approver chain whose "Decides up to" for those groups covers the severity, else the
+//! requester's Approver chain whose level for those groups covers the severity, else the
 //! default approvers. One of them (or their delegate) approves, which starts the run, or rejects.
 //! Deciding one's own request needs `self.decide` and is recorded as `self_approved`.
 
@@ -157,7 +157,7 @@ fn may_decide(s: &State, p: &Principal, a: &crate::repo::Approval) -> bool {
 /// severity; their own request only with `self.decide`.
 pub(crate) fn can_approve(s: &State, p: &Principal, a: &crate::repo::Approval) -> ApiResult<()> {
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
-    let decide = crate::limits::effective(s, &p.perms.roles, &groups_of(s, a)).decide;
+    let decide = crate::limits::effective(s, &p.perms.roles, &groups_of(s, a)).run;
     if !p.has("run.approve") || decide.is_none_or(|m| m < sev) {
         return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
     }
@@ -175,19 +175,83 @@ pub(crate) fn can_approve(s: &State, p: &Principal, a: &crate::repo::Approval) -
     }
 }
 
+/// Records `p`'s decision (`status`: approved or rejected) on a pending request in ONE transaction:
+/// it reads the request again, checks with the roles `p` holds now that `p` may still decide it (an
+/// assignee or their delegate whose level on `groups` covers it; their own request only with
+/// self.decide), names `p` on the current step and moves the request. Someone passed over, or whose
+/// role or level changed, since the request was first read is refused and nothing is written.
+pub(crate) fn record_decision(
+    s: &State,
+    p: &Principal,
+    id: &str,
+    status: &str,
+    note: &str,
+    groups: &[String],
+) -> ApiResult<crate::repo::Approval> {
+    let who = p.who();
+    let now = now_ms();
+    s.store.decision(|db| {
+        let a =
+            crate::repo::approval_in(db, id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such approval request"))?;
+        if a.status != "pending" {
+            return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
+        }
+        let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
+        // What this call was given (a token's or a run's permissions may be fewer than its roles').
+        if !p.has("run.approve") {
+            return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
+        }
+        let own = a.requester == who;
+        let held_self = crate::approvers::principal_perms_in(db, &who, now).is_some_and(|h| h.has("self.decide"));
+        if own && !(p.has("self.decide") && held_self) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "self_decision: your own request needs someone else (or the self.decide permission)",
+            ));
+        }
+        if !crate::approvers::may_decide_on_in(
+            db,
+            &who,
+            sev,
+            &a.assignees,
+            crate::approvers::Decision::Run,
+            groups,
+            now,
+        ) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "not_assigned: this request is for {} and needs a level that covers {}",
+                    if a.assignees.is_empty() { "admins".into() } else { a.assignees.join(", ") },
+                    a.severity
+                ),
+            ));
+        }
+        let mut stages = a.stages.clone();
+        if let Some(step) = stages.get_mut(a.stage) {
+            step.approver = who.clone();
+            step.decided_ms = now;
+        }
+        let stages_json =
+            serde_json::to_string(&stages).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let n = db.execute(
+            "UPDATE approval SET status=?2, approver=?3, self_approved=?4, note=?5, decided_ms=?6, stages=?7
+             WHERE id=?1 AND status='pending'",
+            rusqlite::params![id, status, who, own as i64, note, now, stages_json],
+        )?;
+        if n != 1 {
+            return Err(err(StatusCode::CONFLICT, "request is no longer pending"));
+        }
+        Ok(a)
+    })
+}
+
 pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> ApiResult<Value> {
     let a = s.store.approval(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such approval request"))?;
     can_approve(s, p, &a)?;
     let who = p.who();
     let self_approved = a.requester == who;
-    if let Some(last) = a.stages.get(a.stage) {
-        let mut stages = a.stages.clone();
-        stages[a.stage] = crate::routing::Stage { approver: who.clone(), decided_ms: now_ms(), ..last.clone() };
-        s.store.set_stages(id, &stages, a.stage, &a.assignees)?;
-    }
-    if !s.store.decide_approval(id, "approved", &who, self_approved, note, now_ms())? {
-        return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
-    }
+    let a = record_decision(s, p, id, "approved", note, &groups_of(s, &a))?;
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
     crate::ai_approver::note_human(s, id, "approved", &who);
     let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
@@ -316,9 +380,7 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
         return Err(err(StatusCode::BAD_REQUEST, "a reason is required to reject"));
     }
     let who = p.who();
-    if !s.store.decide_approval(id, "rejected", &who, a.requester == who, note, now_ms())? {
-        return Err(err(StatusCode::CONFLICT, format!("request is already {}", a.status)));
-    }
+    let a = record_decision(s, p, id, "rejected", note, &groups_of(s, &a))?;
     let detail = if a.requester == who { format!("self_rejected: {note}") } else { note.to_string() };
     s.store.audit(&who, "approval.reject", id, &detail, now_ms());
     crate::ai_approver::note_human(s, id, "rejected", &who);
@@ -734,7 +796,7 @@ mod line_tests {
         let sup = Principal::for_test(&st, "ai_sup", "ai-supervisor", true);
         let kim = Principal::for_test(&st, "kim", "operator,supervisor", false);
 
-        // One step: the first one up the chain whose Decides up to covers major (ai-supervisor).
+        // One step: the first one up the chain whose level covers major (ai-supervisor).
         let sev = crate::flow::live_severity(&st, &book);
         let r = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "test"));
         let id = r["approval_id"].as_str().unwrap().to_string();
@@ -766,6 +828,81 @@ mod line_tests {
         let r = u(request(&st, &op, "flow", &book, crit, "", &BTreeMap::new(), "critical"));
         assert_eq!(r["assignees"], json!(["boss"]), "{r}");
         assert!(r["assign_reason"].as_str().unwrap().contains("mcp:ai_sup cannot decide critical"), "{r}");
+    }
+
+    fn flow_env() -> (Arc<State>, Principal, crate::repo::Book) {
+        let st = Arc::new(State::for_test());
+        st.store.create_user("boss", "x", "admin", 0).unwrap();
+        st.store.create_user("kim", "x", "supervisor", 0).unwrap();
+        st.store.create_user("lee", "x", "supervisor", 0).unwrap();
+        st.store.add_mcp_token("ai_op", "h1", "operator", "boss", 0).unwrap();
+        st.store.set_approvers("mcp:ai_op", &["kim".into()], "boss", 0).unwrap();
+        st.store.set_approvers("kim", &["lee".into()], "boss", 0).unwrap();
+        let nb = crate::repo::NewBook {
+            kind: "flow",
+            name: "f1",
+            content: FLOW,
+            sha256: "s1",
+            title: "F1",
+            description: "",
+            severity: "major",
+            valid: true,
+            last_error: "",
+            by: "mcp:ai_op",
+        };
+        st.store.add_book(&nb, 0).unwrap();
+        let book = st.store.book("flow", "f1", None).unwrap().unwrap();
+        let op = Principal::for_test(&st, "ai_op", "operator", true);
+        (st, op, book)
+    }
+
+    #[tokio::test]
+    async fn a_decision_is_checked_again_and_recorded_in_one_transaction() {
+        let (st, op, book) = flow_env();
+        st.store.add_flow_review("f1", &book.sha256, "boss", "", 0).unwrap();
+        let kim = Principal::for_test(&st, "kim", "supervisor", false);
+        let lee = Principal::for_test(&st, "lee", "supervisor", false);
+        let sev = crate::content::LiveSeverity::for_test(Severity::Major);
+        let id = u(request(&st, &op, "flow", &book, sev, "", &BTreeMap::new(), "t"))["approval_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // kim's first check passes; kim is passed over before the decision is written.
+        let seen = st.store.approval(&id).unwrap().unwrap();
+        assert!(can_approve(&st, &kim, &seen).is_ok());
+        crate::approvers::pass_on(&st, &id, &["kim".to_string()], "test", "boss").unwrap();
+        for status in ["approved", "rejected"] {
+            let e = record_decision(&st, &kim, &id, status, "late", &groups_of(&st, &seen)).unwrap_err();
+            assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        }
+        let a = st.store.approval(&id).unwrap().unwrap();
+        assert_eq!((a.status.as_str(), a.approver.as_str()), ("pending", ""), "nothing was written");
+        // lee's role level drops below major between the check and the write: refused as well.
+        assert_eq!(a.assignees, ["lee"]);
+        st.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='minor' WHERE name='supervisor'", []).unwrap();
+        assert_eq!(record_decision(&st, &lee, &id, "approved", "", &[]).unwrap_err().0, StatusCode::FORBIDDEN);
+        st.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='supervisor'", []).unwrap();
+        // lee decides: the step names lee, the decider.
+        u(approve(&st, &lee, &id, "ok").await);
+        let a = st.store.approval(&id).unwrap().unwrap();
+        assert_eq!((a.status.as_str(), a.approver.as_str()), ("approved", "lee"));
+        assert_eq!(a.stages[a.stage].approver, "lee");
+    }
+
+    #[test]
+    fn an_unreviewed_or_invalid_flow_is_refused_before_anything_is_asked_or_started() {
+        let (st, op, _) = flow_env();
+        let e = crate::api_ops::run_flow(&st, &op, "f1", BTreeMap::new(), "t").unwrap_err();
+        assert!(e.1.starts_with("flow_not_reviewed"), "{}", e.1);
+        st.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE book SET valid=0, last_error='broken' WHERE name='f1'", [])
+            .unwrap();
+        let e = crate::api_ops::run_flow(&st, &op, "f1", BTreeMap::new(), "t").unwrap_err();
+        assert!(e.1.starts_with("invalid"), "{}", e.1);
+        assert!(st.store.approvals(false, 10).unwrap().is_empty(), "no approval was requested");
     }
 }
 

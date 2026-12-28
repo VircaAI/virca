@@ -10,16 +10,16 @@ import { normalizeDecisionItems } from "../../decisions/DecisionsInboxPage";
 import { AiApproverPage, hasSupervisorRole, type AiApproverResponse } from "./AiApproverPage";
 
 const me: MeResponse = {
-  username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 const row = (name: string, enabled: boolean, policy_version: number) => ({
-  name, role: "ai-supervisor", enabled, decide_max: "major", policy_version, upper: "kim", week: { approved: 2, rejected: 1, escalated: 1 },
+  name, role: "ai-supervisor", enabled, level: "major", policy_version, upper: "kim", week: { approved: 2, rejected: 1, escalated: 1 },
 });
 const data = (enabled = false): AiApproverResponse => ({
   tokens: [row("boss_ai", enabled, 1), row("web_ai", false, 2), { ...row("ops_ai", false, 0), role: "ai-operator" }],
   status: { queue_depth: 0, queue_capacity: 256, ai_enabled: true, consumer: { last_run_ms: 0, runs: 3, restarts: 0, last_error: "" } },
-  recent: [{ approval_id: "abcdef123456", state: "escalated", reason: "critical is above the AI approver's decide_max (major)", updated_ms: 1, trace: "pilot/#traces?ref=abcdef123456", token: "boss_ai" }],
+  recent: [{ approval_id: "abcdef123456", state: "escalated", reason: "critical is above the AI approver's level (major)", updated_ms: 1, trace: "pilot/#traces?ref=abcdef123456", token: "boss_ai" }],
   can_edit: true,
 });
 
@@ -106,7 +106,7 @@ describe("AI approver page", () => {
         id: "a1", kind: "book", name: "fix_disk", version: 1, host: "web1", params: {}, severity: "critical", requester: "mcp:ops_ai",
         via: "mcp", status: "pending", created_ms: 1, approver: "", self_approved: false, decided_ms: 0, note: "", target: "",
         assignees: ["kim"], assign_reason: "", deps: {}, purpose: "", stages: [], stage: 0,
-        ai_approver: { state: "escalated", reason: "critical is above the AI approver's decide_max (major)", token: "boss_ai" },
+        ai_approver: { state: "escalated", reason: "critical is above the AI approver's level (major)", token: "boss_ai" },
       }],
     });
     expect(item.subtitle).toContain("Escalated by AI approver boss_ai: critical is above");

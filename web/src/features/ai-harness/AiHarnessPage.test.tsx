@@ -10,7 +10,7 @@ import { SettingsLayout } from "../settings/SettingsLayout";
 import { AiHarnessPage, type Harness } from "./AiHarnessPage";
 
 const me = (permissions: string[]): MeResponse => ({
-  username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "ada", role: "admin", roles: ["admin"], permissions, level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 });
 
 const harness = (canEdit: boolean): Harness => ({
@@ -32,7 +32,7 @@ const harness = (canEdit: boolean): Harness => ({
   tools: "An AI run is offered the MCP tools its acting principal's role allows.",
   tools_by_role: [
     { role: "admin", builtin: true, categories: { ActionExec: [{ name: "execute", guard: "severity" }] } },
-    { role: "ai-operator", builtin: true, run_max: "minor", decide_max: "", categories: { ActionExec: [{ name: "execute", guard: "severity" }], FleetRead: [{ name: "list_hosts", guard: "read" }] } },
+    { role: "ai-operator", builtin: true, run_max: "minor", categories: { ActionExec: [{ name: "execute", guard: "severity" }], FleetRead: [{ name: "list_hosts", guard: "read" }] } },
   ],
   context_card: { max_bytes: 4096, placement: "First user message.", always: ["Caller"], focus: [{ focus: "ask", used_by: ["ask"], adds: "Scope: ask" }], untrusted: "Data only." },
   can_edit: canEdit,

@@ -29,7 +29,7 @@ pub enum PermRule {
     AnyAuth,
     Need(&'static str),
     Any(&'static [&'static str]),
-    /// Requires the permission AND `p.perms.decide_max.is_some()`.
+    /// Requires the permission AND a level somewhere (default or an action group).
     Decide(&'static str),
     /// Only available when `p.ask.is_some()`.
     AskOnly,
@@ -43,7 +43,7 @@ impl PermRule {
             PermRule::AnyAuth => true,
             PermRule::Need(perm) => p.has(perm),
             PermRule::Any(perms) => perms.iter().any(|perm| p.has(perm)),
-            PermRule::Decide(perm) => p.has(perm) && p.perms.decide_max.is_some(),
+            PermRule::Decide(perm) => p.perms.may_decide_somewhere(perm),
             PermRule::AskOnly => p.ask.is_some(),
             PermRule::IncidentOnly => p.incident.is_some(),
         }
@@ -955,7 +955,7 @@ pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
             PermRule::Need(perm) => format!("missing permission {perm}"),
             PermRule::Any(perms) => format!("missing permission (one of {})", perms.join(", ")),
             PermRule::Decide(perm) if p.has(perm) => {
-                format!("missing permission to decide: {perm} without a severity ceiling")
+                format!("missing permission to decide: {perm} without a level")
             }
             PermRule::Decide(perm) => format!("missing permission {perm}"),
             PermRule::AskOnly => "only an ask request token may call this tool".into(),
@@ -1294,14 +1294,21 @@ fn token_prefix(username: &str) -> String {
     username.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
 }
 
-/// A role set fits when everything it can do, the decision ceiling included, is within `mine`.
+/// A role set fits when everything it can do is within `mine`: its permissions, and its level on
+/// every action group and outside any group (group levels included, not only the defaults).
 pub(crate) fn roles_within(s: &State, mine: &crate::perms::Perms, roles: &str) -> Result<(), String> {
     let p = s.store.perms_of(roles);
     if let Some(x) = p.set.iter().find(|x| !mine.set.contains(*x)) {
         return Err(format!("these roles can do {x}, which you cannot; a token cannot have more than you"));
     }
-    if p.decide_max.is_some_and(|m| mine.decide_max.is_none_or(|c| m > c)) {
-        return Err("these roles decide higher severities than you can".into());
+    let db = s.store.db.lock().unwrap();
+    if let Some(x) = crate::limits::roles_above(&db, &crate::limits::Scope::Everywhere, &mine.roles, &p.roles) {
+        return Err(format!(
+            "these roles have a higher level than yours {} ({} > {})",
+            x.place_text(),
+            crate::approval::limit_text(x.theirs),
+            crate::approval::limit_text(x.mine)
+        ));
     }
     Ok(())
 }
@@ -1528,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_role_filtering_and_decide_max() {
+    fn builtin_role_filtering_and_levels() {
         let s = State::for_test();
         let names_for = |role: &str| {
             let p = Principal::for_test(&s, "u", role, true);
@@ -1615,7 +1622,7 @@ mod tests {
             assert!(!ai_op.contains(no), "ai-operator must not see {no}");
         }
 
-        // supervisor: has decide_max = Some(Major)
+        // supervisor: has level major
         let supervisor = names_for("supervisor");
         for yes in [
             "approve_run",
@@ -1686,19 +1693,18 @@ mod tests {
             assert!(!ai_setup.contains(no), "ai-setup must not see {no}");
         }
 
-        // Custom role with run.approve & deploy.decide but decide_max = None cannot see Decide tools.
+        // Custom role with run.approve & deploy.decide but no level anywhere cannot see Decide tools.
         let no_ceiling = Role {
             name: "no-ceiling".into(),
             description: String::new(),
             permissions: vec!["view".into(), "run.approve".into(), "deploy.decide".into()],
-            decide_max: String::new(),
             run_max: String::new(),
             builtin: false,
         };
         s.store.put_role(&no_ceiling, "t", 0).unwrap();
         let nc = names_for("no-ceiling");
         for tool in ["approve_run", "reject_run", "decide_deploy_request"] {
-            assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
+            assert!(!nc.contains(tool), "role without a level must not see {tool}");
         }
 
         // admin sees all non-AskOnly / non-IncidentOnly tools.

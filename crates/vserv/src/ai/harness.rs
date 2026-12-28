@@ -229,7 +229,7 @@ pub fn tools_by_role(s: &State) -> Vec<Value> {
                     .or_default()
                     .push(json!({"name": m.name, "guard": guard(m.name, m.read_only, m.rule)}));
             }
-            json!({"role": r.name, "builtin": r.builtin, "run_max": r.run_max, "decide_max": r.decide_max, "categories": by})
+            json!({"role": r.name, "builtin": r.builtin, "run_max": r.run_max, "categories": by})
         })
         .collect()
 }

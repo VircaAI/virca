@@ -12,7 +12,7 @@ import { FlowReviewPane, type FlowReviewStep } from "./FlowReviewPane";
 
 const ME: MeResponse = {
   username: "kim", role: "supervisor", roles: ["supervisor"], permissions: ["view", "flow.review", "run.approve"],
-  decide_max: "major", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  level: "major", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 const STEP: FlowReviewStep = {

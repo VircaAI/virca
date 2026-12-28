@@ -29,7 +29,7 @@ function shell(hash: string) {
   window.history.replaceState(null, "", hash);
   const me = {
     username: "admin", role: "admin", roles: ["admin"], permissions: [...UI_CONTRACT.permissions],
-    decide_max: "critical", csrf: "tok", welcome_seen: true, vgent_port: 7800,
+    level: "critical", csrf: "tok", welcome_seen: true, vgent_port: 7800,
   };
   render(
     <QueryClientProvider client={new QueryClient()}>

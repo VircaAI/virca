@@ -18,6 +18,7 @@ import {
   ApproverCell,
   ApproverDialog,
   computeApproverChoices,
+  roleCanDecide,
   type ApproverPrincipal,
   type ApproversOverview,
   type McpTokenRecord,
@@ -78,7 +79,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
 
   const decidingHolders = useMemo(() => {
     const decRoles = roles
-      .filter((r) => r.permissions.includes("run.approve") && r.decide_max)
+      .filter(roleCanDecide)
       .map((r) => r.name);
     return decRoles.map((r) => {
       const holders = (ov?.principals ?? []).filter((p) => (p.roles || []).includes(r));

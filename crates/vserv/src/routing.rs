@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Who decides a request: one step, the first principal up the requester's Approver chain whose
-//! "Decides up to" for the target groups covers the severity (passing over inactive principals and
+//! level for the target groups covers the severity (passing over inactive principals and
 //! those whose limit is too low), else the default approvers, else admins. One decision ends it.
 
 use std::collections::BTreeSet;

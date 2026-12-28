@@ -507,6 +507,9 @@ async fn handoff_next(s: &State, br_exid: &str) -> Result<serde_json::Value, Str
     // The requester's own limits decide, on the host's group; above them the handoff asks for approval.
     let p = crate::api_ops::Principal::load(s, &e.requester)
         .map_err(|why| format!("{target}: the requester cannot run it: {why}"))?;
+    if !p.has("run.execute") {
+        return Err(format!("{target}: the requester cannot run it: missing permission run.execute"));
+    }
     let groups = vec![host.action_group.clone()];
     let gate = if b.valid {
         p.run_gate(s, &target, sev, &groups).map_err(|e| e.1)?
@@ -804,6 +807,32 @@ mod handoff_tests {
         let next = &s.store.execution("e3").unwrap().unwrap().result["handoff"]["next"];
         assert!(next["error"].as_str().unwrap().contains("no ActionBook fix"), "{next}");
         assert!(s.store.audit_recent(20).unwrap().iter().any(|a| a.action == "exec.handoff" && a.target == "e3"));
+    }
+
+    #[tokio::test]
+    async fn a_handoff_whose_requester_lacks_run_execute_is_refused() {
+        let s = Arc::new(State::for_test());
+        s.store.create_user("looker", "x", "viewer", 0).unwrap();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                 VALUES ('h1', 'web-01', 'linux', '', '', '', '', '', 'accepted', 0, 'ok')",
+                [],
+            )
+            .unwrap();
+        let parent = book(&s, "triage", "/**\n * @children = fix: \"repair\"\n */\nACTION \"T\" { handoff(\"fix\"); }");
+        book(&s, "fix", "ACTION \"F\" { ok(); }");
+        s.store
+            .add_execution("e1", &parent, "h1", "web-01", "", &serde_json::json!({}), "looker", "sent", now_ms())
+            .unwrap();
+        s.store.set_execution_result("e1", &serde_json::json!({"handoff": {"book": "fix", "params": {}}})).unwrap();
+        follow_handoff(s.clone(), "e1".into()).await;
+        let next = &s.store.execution("e1").unwrap().unwrap().result["handoff"]["next"];
+        assert!(next["error"].as_str().unwrap_or("").contains("run.execute"), "{next}");
+        assert!(s.store.approvals(false, 10).unwrap().is_empty(), "no approval is requested for it");
     }
 
     #[tokio::test]

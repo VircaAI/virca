@@ -10,7 +10,7 @@ import { parseHash } from "../../router/hashRouter";
 import { McpPage } from "./McpPage";
 
 const me: MeResponse = {
-  username: "admin", role: "admin", roles: ["admin"], permissions: ["tokens.manage", "settings.manage", "view"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "admin", role: "admin", roles: ["admin"], permissions: ["tokens.manage", "settings.manage", "view"], level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 afterEach(() => {
