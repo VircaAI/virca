@@ -3,7 +3,7 @@
 //! Deleting a user account. Only a disabled account can be deleted, never the built-in `admin`,
 //! the last admin or yourself. Whatever still depends on the person (pending steps they decide or
 //! asked for, being someone else's upper approver or delegate, approval lines, default approvers,
-//! live tokens they own, enabled schedules they made) blocks the delete and is listed with a link,
+//! live tokens they own, schedules that run as them) blocks the delete and is listed with a link,
 //! so it can be reassigned first. History (audit, runs, authors, decided approvals) keeps the name
 //! as text. Their own upline, sessions, invites, personal settings, Slack links and notification
 //! preferences go with the account.
@@ -83,8 +83,10 @@ pub fn blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
         }
     }
     for sch in s.store.schedules()? {
-        if sch.enabled && sch.created_by == name {
-            out.push(r(format!("enabled schedule {}", sch.name), "#schedules"));
+        // Who made it is history. What matters is whose name it runs in, enabled or not: a later
+        // account of the same name must not become its Run as.
+        if sch.run_as == name {
+            out.push(r(format!("schedule {} runs as them", sch.name), "#schedules"));
         }
     }
     Ok(out)
@@ -125,7 +127,10 @@ pub fn delete(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
     }
     let role = s.store.user(name)?.map(|u| u.role).unwrap_or_default();
     {
-        let db = s.store.db.lock().unwrap();
+        // One transaction: an error midway leaves the account whole, and an account enabled again
+        // since the check above is not deleted.
+        let mut db = s.store.db.lock().unwrap();
+        let db = db.transaction()?;
         db.execute("DELETE FROM user_session WHERE username=?1", [name])?;
         db.execute("DELETE FROM password_invite WHERE username=?1", [name])?;
         db.execute("DELETE FROM principal_approver WHERE principal=?1", [name])?;
@@ -133,7 +138,10 @@ pub fn delete(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
         db.execute("DELETE FROM chat_link WHERE username=?1", [name])?;
         db.execute("DELETE FROM chat_link_code WHERE username=?1", [name])?;
         db.execute("DELETE FROM notify_sub WHERE principal=?1", [name])?;
-        db.execute("DELETE FROM user WHERE username=?1", [name])?;
+        if db.execute("DELETE FROM user WHERE username=?1 AND disabled=1", [name])? != 1 {
+            return Err(err(StatusCode::CONFLICT, "the account changed; reload"));
+        }
+        db.commit()?;
     }
     s.store.delete_user_setting(&format!("welcome.seen.{name}"))?;
     s.store.audit_change(
@@ -220,6 +228,30 @@ mod tests {
             .execute("UPDATE mcp_token SET revoked=1, revoked_ms=1 WHERE name='mine'", [])
             .unwrap();
         delete(&s, &admin, "tok_owner").unwrap();
+    }
+
+    #[test]
+    fn a_schedule_that_runs_as_the_user_blocks_enabled_or_not_and_one_they_only_made_does_not() {
+        let (s, admin) = setup();
+        s.store.create_user("temp", "x", "operator", 0).unwrap();
+        disable(&s, "temp");
+        let sch = |name: &str, created_by: &str, run_as: &str| crate::schedules::Schedule {
+            id: name.into(),
+            name: name.into(),
+            kind: "book".into(),
+            created_by: created_by.into(),
+            run_as: run_as.into(),
+            enabled: false,
+            ..crate::schedules::blank()
+        };
+        // Made by them, handed to someone else: history only.
+        s.store.put_schedule(&sch("handed", "temp", "admin"), true).unwrap();
+        assert!(delete_check(&s, &admin, "temp").unwrap()["blockers"].as_array().unwrap().is_empty());
+        // Runs as them, even disabled: a later account of the same name would become its Run as.
+        s.store.put_schedule(&sch("nightly", "admin", "temp"), true).unwrap();
+        let e = delete(&s, &admin, "temp").unwrap_err();
+        assert!(e.1.contains("schedule nightly runs as them"), "{}", e.1);
+        assert!(s.store.user("temp").unwrap().is_some());
     }
 
     #[test]

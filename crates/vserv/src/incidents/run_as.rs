@@ -69,17 +69,18 @@ pub(crate) fn refused_now(s: &State, a: &Act) -> Option<String> {
 }
 
 /// Before rules are saved by `p`: every Run-as token is one `p` may choose, and `p`'s own level on
-/// each action's targets covers the token's (no escalation). Actions whose Run as did not change
-/// are not checked again.
+/// each action's targets covers the token's (no escalation). A rule saved exactly as it was is
+/// not checked again; any change to it (its conditions, a flow or its params, an AI guide) puts
+/// other work under its Run as, so its actions are checked like new ones.
 pub(crate) fn check_actions(s: &State, p: &Principal, parsed: &[rules::Rule], before: &[rules::Rule]) -> ApiResult<()> {
-    let old: Vec<(String, String)> =
-        before.iter().flat_map(|r| Act::of_rule(r).into_iter().map(|a| (r.name.clone(), a.run_as))).collect();
+    let as_json = |r: &rules::Rule| serde_json::to_value(r).ok();
+    let old: Vec<Value> = before.iter().filter_map(as_json).collect();
     for r in parsed {
+        if as_json(r).is_some_and(|v| old.contains(&v)) {
+            continue;
+        }
         for a in Act::of_rule(r) {
             if a.run_as.is_empty() {
-                continue;
-            }
-            if old.iter().any(|(n, ra)| n == &r.name && ra == &a.run_as) {
                 continue;
             }
             crate::schedules::check_run_as(s, p, &a.run_as, &groups(s, &a))

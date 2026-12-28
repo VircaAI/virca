@@ -2416,6 +2416,11 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .unwrap()
             .iter()
             .any(|a| a.action == "incident.run_as" && a.detail.contains("inc_ai")));
+        // Saved as it was, the rule is not checked again; changing what it does is, like a new one.
+        put_rules(&s, &editor(&s), &rule("inc_ai"), "").unwrap();
+        let other = rule("inc_ai").replace("fix disk", "wipe disk");
+        let e = put_rules(&s, &editor(&s), &other, "").unwrap_err();
+        assert!(e.1.contains("above your own level"), "{}", e.1);
         let st = STORE.get().unwrap();
         let spec = r#"{"guide":"fix disk","run_as":"inc_ai"}"#;
         st.db

@@ -1491,10 +1491,33 @@ fn outcome_in(db: &rusqlite::Connection, d: &DeployRequest, approve: bool, rejec
     let f = crate::repo::function_file_in(db, &d.name, &d.os, Some(d.version))?
         .ok_or_else(|| not_found("function file version is gone"))?;
     let requested = is_requested_file(d, &f);
-    if !approve {
-        return Ok(Outcome::Reject { mark_file: requested && reject_file });
-    }
     let file = format!("{}/{} v{}", d.os, d.name, d.version);
+    if !approve {
+        let mark_file = requested && reject_file;
+        if mark_file {
+            // The file state is about the content, for every group: a version some group runs is
+            // not called wrong while it stays deployed there.
+            let running: Vec<String> = db
+                .prepare(
+                    "SELECT action_group FROM deployment WHERE name=?1 AND os=?2 AND version=?3 ORDER BY action_group",
+                )?
+                .query_map(params![d.name, d.os, d.version], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            if !running.is_empty() {
+                return Err(conflict(format!(
+                    "{file} is deployed to {}: reject this request for its group only, or undeploy the file there first",
+                    running.join(", ")
+                )));
+            }
+        }
+        return Ok(Outcome::Reject { mark_file });
+    }
+    // A version rejected as content deploys nowhere until it is requested again (back in review).
+    if f.state == "rejected" {
+        return Err(conflict(format!(
+            "{file} was rejected as content; reject this request, or have the deploy requested again"
+        )));
+    }
     // What is deployed is the content: it must be what its SHA-256 and the request say.
     if !intact(&f) {
         return Err(conflict(format!("{file} no longer has the content its SHA-256 records; nothing was deployed")));
@@ -1549,6 +1572,7 @@ fn record_in(
     match o {
         Outcome::Reject { mark_file } => {
             if *mark_file {
+                // Not deployed anywhere (checked with the outcome), so an approved one moves too.
                 let from = ["draft", "review", "approved"];
                 crate::repo::set_function_state_in(db, file, &from, "rejected", who, note, now)?;
             }
@@ -1557,7 +1581,7 @@ fn record_in(
         Outcome::Stale { .. } => {}
         Outcome::Deploy { approve_file } => {
             if *approve_file {
-                let from = ["draft", "review", "rejected"];
+                let from = ["draft", "review"];
                 crate::repo::set_function_state_in(db, file, &from, "approved", who, note, now)?;
             }
             // The group moves to this version only from the version the request was based on.
@@ -2204,6 +2228,44 @@ mod tests {
         let id2 = request(&s, &op, "a", "");
         assert_eq!(decide_as(&s, &boss, &id2, false, "the parser is wrong", true).await.unwrap()["status"], "rejected");
         assert_eq!(file_state(&s, "a", 1), "rejected", "the content itself was rejected");
+    }
+
+    #[tokio::test]
+    async fn a_deployed_version_is_not_rejected_as_content_and_a_rejected_one_deploys_nowhere() {
+        let (s, boss, op) = deploy_setup(&["a", "b"]);
+        let g = crate::groups::GroupBody {
+            name: "db".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+        };
+        crate::groups::create(&s, &boss, &g).unwrap();
+        let to_db = |name: &str| {
+            let b = NewDeployRequest {
+                name: name.into(),
+                os: "linux".into(),
+                version: 1,
+                action_group: "db".into(),
+                purpose: "install".into(),
+                ..Default::default()
+            };
+            request_deploy(&s, &op, &b).unwrap()["id"].as_str().unwrap().to_string()
+        };
+        // web runs a v1: db's request can be refused for db, but not by calling the content wrong.
+        let web = request(&s, &op, "a", "");
+        decide(&s, &boss, &web, true, "").await.unwrap();
+        let db = to_db("a");
+        let e = decide_as(&s, &boss, &db, false, "wrong", true).await.unwrap_err();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("linux/a v1 is deployed to web"), "{e:?}");
+        assert_eq!((status(&s, &db), file_state(&s, "a", 1)), ("pending".into(), "approved".into()));
+        decide(&s, &boss, &db, false, "not for db").await.unwrap();
+        assert_eq!(file_state(&s, "a", 1), "approved");
+        // b v1 waits for both groups: rejected as content for web, it does not deploy to db.
+        let (web, db) = (request(&s, &op, "b", ""), to_db("b"));
+        decide_as(&s, &boss, &web, false, "the parser is wrong", true).await.unwrap();
+        let e = decide(&s, &boss, &db, true, "").await.unwrap_err();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("linux/b v1 was rejected as content"), "{e:?}");
+        assert_eq!((status(&s, &db), file_state(&s, "b", 1)), ("pending".into(), "rejected".into()));
     }
 
     #[tokio::test]
