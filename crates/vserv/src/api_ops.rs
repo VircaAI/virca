@@ -217,9 +217,8 @@ impl Principal {
 
     /// Whether a run of `sev` on `groups` starts now or waits for approval, by the principal's
     /// "Runs up to" for those groups (people and AI alike; run.execute is checked by the caller).
-    /// An AI schedule's or incident rule's run (approved once by a person) starts within that
-    /// limit, with the rule to record, and is refused above it: unattended runs never queue
-    /// approvals.
+    /// An unattended run (a schedule or incident action, see [`Trigger`]) starts within that limit,
+    /// with the rule to record, and is refused above it: unattended runs never queue approvals.
     pub fn run_gate(
         &self,
         s: &State,
