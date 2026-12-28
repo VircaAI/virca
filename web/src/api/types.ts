@@ -2,21 +2,16 @@
 
 // Response types generated from the Rust handlers (see ./generated/index.ts).
 export type {
-  FamiliarCfg,
   FlowRunStarted,
-  GroupPolicy,
   GroupRunStarted,
   IncidentList,
   IncidentSummary,
-  Lines,
-  LinesView,
   LogHit,
   LogSearch,
   ServerLogLine,
   ServerLogPage,
   MeResponse,
   PendingApproval,
-  Rule,
   SetupStatusResponse,
   StartResult,
   SyntaxFunction,
@@ -92,7 +87,8 @@ export interface OverviewResponse {
   ai_configured: boolean;
   /** The one AI switch (Settings → VPILOT instances). */
   ai_enabled?: boolean;
-  approval_free_max: string;
+  /** What the caller runs without approval by role default (action groups may differ); "nothing" when none. */
+  run_limit: string;
   me: {
     name: string;
     role: string;
@@ -129,4 +125,6 @@ export interface ActionGroupRecord {
   updated_ms: number;
   hosts: GroupHostEntry[];
   functions: GroupFunctionEntry[];
+  /** Roles with their own level for this group (edited on Roles and permissions). */
+  role_limits?: { role: string; level: string }[];
 }

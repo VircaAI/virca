@@ -2,7 +2,7 @@
 
 //! Starter accounts: the default people and MCP tokens an admin can create in one step (nothing
 //! is created at first start). Idempotent per name: an existing account is skipped and reported.
-//! People get the approval line operman -> superman -> admin through the approver chain; the
+//! People get the approver chain operman -> superman -> admin through the approver chain; the
 //! ai-supervisor token is listed as an AI approver with its switch off.
 
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, CheckCircle2, Pencil, Power, Trash2 } from "lucide-react";
+import { ArrowLeft, Pencil, Power, Trash2, UserCog } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
@@ -9,21 +9,13 @@ import type { MeResponse } from "../../api/types";
 import { Badge, SeverityPill, type BadgeTone } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
-import { ConfirmDialog } from "../../components/ui/Dialog";
-import { FieldError } from "../../components/ui/Input";
+import { ConfirmDialog, Dialog } from "../../components/ui/Dialog";
+import { FieldError, Input, Label } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { canOpenPilot, pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 import { AiOffHint, TextOrAiOff } from "../../components/ai/AiOffHint";
-
-export interface ScheduleStage {
-  step: string;
-  assignees: string[];
-  why: string;
-  approver: string;
-  decided_ms: number;
-}
 
 export interface ScheduleRecord {
   id: string;
@@ -31,8 +23,12 @@ export interface ScheduleRecord {
   kind: "book" | "flow" | "ask";
   prompt: string;
   run_as: string;
-  /** AI schedules: the Run-as role's run ceiling now ("" = it only inspects). */
+  /** What Run as runs on the schedule's targets now ("" = nothing: its runs are refused). */
   run_max?: string;
+  /** Whether what the schedule runs is within what Run as runs there (a run above it is refused). */
+  within_run_as?: boolean;
+  /** Why its runs would be refused now, e.g. "would be refused now (major > minor)". */
+  refused_now?: string;
   ai_limits: { max_turns?: number; max_tokens?: number; max_cost_micros?: number };
   target: string;
   group: string;
@@ -46,22 +42,13 @@ export interface ScheduleRecord {
   last_status: string;
   last_ref: string;
   last_detail: string;
-  approval_state: string;
-  assignees: string[];
-  approved_by: string;
-  approved_ms: number;
-  approved_sha256: string;
-  approved_severity: string;
+  /** Who made it (history only). */
   created_by: string;
   created_ms: number;
   updated_by: string;
   updated_ms: number;
-  stages?: ScheduleStage[];
-  stage?: number;
   severity?: string;
   reviewed?: boolean;
-  approval_valid?: boolean;
-  can_decide?: boolean;
   problem?: string;
 }
 
@@ -176,30 +163,25 @@ export function ScheduleStatusPill({ status, isAsk }: { status?: string; isAsk?:
   const tone: BadgeTone =
     status === "started"
       ? "ok"
-      : ["failed", "approval_expired", "role_exceeded", "owner_inactive", "ai_disabled"].includes(status)
+      : ["failed", "role_exceeded", "owner_inactive", "ai_disabled"].includes(status)
         ? "danger"
         : "warn";
   return <Badge tone={tone}>{status.replace(/_/g, " ")}</Badge>;
 }
 
-export function ScheduleApprovalPill({ schedule }: { schedule: ScheduleRecord }) {
-  if (
-    schedule.approval_state === "not_needed" ||
-    (schedule.severity && schedule.approval_valid && schedule.approval_state !== "approved")
-  ) {
-    return <span className="text-xs text-[var(--text-muted)]">not needed</span>;
-  }
-  const tone: BadgeTone =
-    schedule.approval_state === "approved" && schedule.approval_valid
-      ? "ok"
-      : schedule.approval_state === "pending"
-        ? "warn"
-        : "danger";
-  const label =
-    schedule.approval_state === "approved" && !schedule.approval_valid
-      ? "expired"
-      : schedule.approval_state;
-  return <Badge tone={tone}>{label}</Badge>;
+/** Whose name a schedule runs in, and whether what it runs fits that level (above it, runs are refused). */
+export function ScheduleRunAsPill({ schedule }: { schedule: ScheduleRecord }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span className="font-mono text-xs">{schedule.run_as || "—"}</span>
+      {schedule.run_max ? <SeverityPill severity={schedule.run_max} /> : <Badge tone="danger">runs nothing</Badge>}
+      {schedule.refused_now && (
+        <span data-testid={`refused-now-${schedule.name}`}>
+          <Badge tone="danger">{schedule.refused_now}</Badge>
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function useRunnerWarning(enabled: boolean) {
@@ -291,7 +273,9 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
   const canView = me.permissions.includes("view");
   const canManage = me.permissions.includes("schedule.manage");
 
-  const [approveOpen, setApproveOpen] = useState(false);
+  const [runAsOpen, setRunAsOpen] = useState(false);
+  const [runAsTo, setRunAsTo] = useState("");
+  const [runAsWhy, setRunAsWhy] = useState("");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -340,26 +324,19 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
   }
 
   const isAsk = x.kind === "ask";
-  const approvalTarget = isAsk ? `Ask as ${x.run_as} (${severityCapLabel(x.run_max)})` : x.target;
-  const needsApproval =
-    x.approval_state !== "not_needed" && !(x.approval_state === "approved" && x.approval_valid);
-  const canApprove = x.can_decide ?? me.permissions.includes("run.approve");
-  const stages = x.stages ?? [];
-  const currentStage = x.stage ?? 0;
-  const hasMoreStages = stages.length > currentStage + 1;
   const paramEntries = Object.entries(x.params || {});
 
-  async function handleApprove() {
+  async function handleRunAs() {
     if (!x) return;
     setBusy(true);
     setActionErr(null);
     try {
-      await api.post(`/api/schedules/${encodeURIComponent(x.id)}/approve`);
-      setApproveOpen(false);
-      toast.push("Schedule approved", "ok");
+      await api.post(`/api/schedules/${encodeURIComponent(x.id)}/run-as`, { run_as: runAsTo.trim(), reason: runAsWhy.trim() });
+      setRunAsOpen(false);
+      toast.push(`Runs as ${runAsTo.trim()} now`, "ok");
       await qc.invalidateQueries({ queryKey: ["schedules"] });
     } catch (e) {
-      setActionErr(e instanceof Error ? e.message : "Failed to approve schedule");
+      setActionErr(e instanceof Error ? e.message : "Failed to change Run as");
     } finally {
       setBusy(false);
     }
@@ -434,7 +411,6 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2">
                 <dt>Prompt</dt>
                 <dd className="whitespace-pre-wrap break-words min-w-0">{x.prompt}</dd>
-                <dt>Run as</dt><dd>{x.run_as}</dd>
                 <dt>Run-as role runs</dt><dd>{severityCapLabel(x.run_max)}</dd>
                 <dt>AI limits</dt>
                 <dd>
@@ -461,41 +437,13 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
                   <td>{x.severity ? <SeverityPill severity={x.severity} /> : "—"}</td>
                 </tr>
                 <tr>
-                  <td className="text-xs font-medium text-[var(--text-secondary)]">Approval</td>
-                  <td className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ScheduleApprovalPill schedule={x} />
-                      {x.approved_by && (
-                        <span className="text-xs text-[var(--text-muted)]">
-                          by <strong>{x.approved_by}</strong> · {when(x.approved_ms)} · for {x.approved_severity}
-                        </span>
-                      )}
-                      {needsApproval && x.assignees.length > 0 && x.approval_state !== "approved" && (
-                        <span className="text-xs text-[var(--text-muted)]">
-                          for {x.assignees.join(", ")}
-                          {stages.length > 1 ? ` · step ${currentStage + 1}/${stages.length}` : ""}
-                        </span>
-                      )}
-                    </div>
-                    {stages.length > 1 && (
-                      <ol className="m-0 pl-4 space-y-1 text-xs text-[var(--text-secondary)]">
-                        {stages.map((st, idx) => (
-                          <li key={idx}>
-                            <span className="font-mono text-[var(--text-muted)]">{st.step}</span>{" "}
-                            <strong>{st.assignees.join(" or ") || "admins"}</strong>{" "}
-                            {st.approver ? (
-                              <span className="text-[var(--ok)]">
-                                approved by {st.approver} ({when(st.decided_ms)})
-                              </span>
-                            ) : idx === currentStage && x.approval_state !== "approved" ? (
-                              <span className="text-[var(--warn)]">waiting</span>
-                            ) : (
-                              <span className="text-[var(--text-muted)]">pending</span>
-                            )}
-                          </li>
-                        ))}
-                      </ol>
-                    )}
+                  <td className="text-xs font-medium text-[var(--text-secondary)]">Run as</td>
+                  <td className="space-y-1" data-testid="schedule-run-as">
+                    <ScheduleRunAsPill schedule={x} />
+                    <p className="m-0 text-xs text-[var(--text-muted)]">
+                      Every run is in this name: within its level on the targets it starts; above it, it is refused
+                      and stops (never sent for approval).
+                    </p>
                   </td>
                 </tr>
                 {x.kind === "flow" && (
@@ -551,10 +499,19 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
           <FieldError message={actionErr} />
 
           <div className="flex flex-wrap items-center gap-2">
-            {needsApproval && canApprove && x.reviewed !== false && !x.problem && (
-              <Button variant="primary" size="sm" onClick={() => setApproveOpen(true)} disabled={busy}>
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Approve schedule
+            {canManage && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setRunAsTo(x.run_as);
+                  setRunAsWhy("");
+                  setRunAsOpen(true);
+                }}
+                disabled={busy}
+              >
+                <UserCog className="h-3.5 w-3.5" />
+                Change run as
               </Button>
             )}
             {canManage && (
@@ -652,21 +609,37 @@ export function ScheduleDetailPage({ me, scheduleId }: { me: MeResponse; schedul
         </div>
       </Card>
 
-      <ConfirmDialog
-        open={approveOpen}
-        onOpenChange={setApproveOpen}
-        title={`Approve ${x.name}?`}
-        confirmLabel="Approve"
-        confirmVariant="primary"
-        busy={busy}
-        onConfirm={handleApprove}
+      <Dialog
+        open={runAsOpen}
+        onOpenChange={(v) => {
+          if (!busy) setRunAsOpen(v);
+        }}
+        title={`Run ${x.name} as`}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRunAsOpen(false)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void handleRunAs()} disabled={busy || !runAsTo.trim()}>
+              Change
+            </Button>
+          </>
+        }
       >
-        <p className="text-xs text-[var(--text-secondary)] m-0">
-          {hasMoreStages
-            ? `Approves step ${currentStage + 1} of ${stages.length} for ${approvalTarget} (${x.severity || "unknown"}) on ${x.cron}. It still waits for the remaining approval step(s) before it can run.`
-            : `It will run ${approvalTarget} (${x.severity || "unknown"}) on ${x.cron} without asking again, as long as its content and what it calls stay the same.`}
-        </p>
-      </ConfirmDialog>
+        <div className="space-y-2 text-xs">
+          <div>
+            <Label htmlFor="run-as-to">{isAsk ? "MCP token" : "User or mcp:<token>"}</Label>
+            <Input id="run-as-to" value={runAsTo} onChange={(e) => setRunAsTo(e.target.value)} />
+          </div>
+          <div>
+            <Label htmlFor="run-as-why">Reason (audited)</Label>
+            <Input id="run-as-why" value={runAsWhy} onChange={(e) => setRunAsWhy(e.target.value)} />
+          </div>
+          <p className="m-0 text-[var(--text-muted)]">
+            Your own level on its targets must cover the new Run as. Runs above its level are refused.
+          </p>
+        </div>
+      </Dialog>
 
       <ConfirmDialog
         open={deleteOpen}

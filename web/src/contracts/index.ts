@@ -11,6 +11,8 @@ export interface NavItemContract {
   group?: string;
   /** A routable view that has no sidebar link (opened from another page). */
   hidden?: boolean;
+  /** GETs the page makes on open, checked per permission by a server test. */
+  reads?: string[];
 }
 
 export interface PillarContract {
@@ -54,11 +56,9 @@ export const UI_CONTRACT: UiContract = contract as UiContract;
 
 export const BUTTON_LABELS = {
   APPROVE_AND_RUN: "Approve and run",
-  APPROVE_STEP_PREFIX: "Approve step ",
   REJECT: "Reject",
   DEPLOY: "Deploy",
   DEPLOY_ALL: "Deploy all",
-  MARK_FAMILIAR: "Mark familiar",
 } as const;
 
 export function hasAnyPermission(userPerms: readonly string[] | undefined, required: readonly string[]): boolean {

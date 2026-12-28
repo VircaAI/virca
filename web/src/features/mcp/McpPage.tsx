@@ -10,7 +10,7 @@ import { PageLayout } from "../../components/layout/PageLayout";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
-import { ConfirmDialog, Dialog } from "../../components/ui/Dialog";
+import { Dialog } from "../../components/ui/Dialog";
 import { FieldError, Input, Label, Select } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { ago, when } from "../../lib/format";
@@ -27,6 +27,7 @@ import {
   type RoleDef,
   type RolesResponse,
 } from "../users/ApproverDialog";
+import { DeactivateDialog } from "../users/DeactivateDialog";
 
 interface CreatedTokenBanner {
   name: string;
@@ -66,7 +67,6 @@ export function McpPage({ me }: RoutePageProps) {
 
   // Revoke confirm dialog
   const [revokeTarget, setRevokeTarget] = useState<McpTokenRecord | null>(null);
-  const [revokeBusy, setRevokeBusy] = useState(false);
   // Revoked tokens are hidden unless asked for; a revoked one can be deleted when nothing refers to it.
   const [showRevoked, setShowRevoked] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<McpTokenRecord | null>(null);
@@ -99,6 +99,7 @@ export function McpPage({ me }: RoutePageProps) {
 
   const tokens = tokensQ.data?.tokens ?? [];
   const roles = rolesQ.data?.roles ?? [];
+  const offRoles = new Set(roles.filter((r) => r.off).map((r) => r.name));
 
   const byPrincipal = useMemo(() => {
     const map = new Map<string, ApproverPrincipal>();
@@ -243,17 +244,10 @@ export function McpPage({ me }: RoutePageProps) {
 
   async function handleConfirmRevoke() {
     if (!revokeTarget) return;
-    setRevokeBusy(true);
-    try {
-      await api.post(`/api/mcp-tokens/${revokeTarget.id}/revoke`);
-      toast.push(`Token ${revokeTarget.name} revoked.`, "ok");
-      setRevokeTarget(null);
-      refreshAll();
-    } catch (e) {
-      toast.push(e instanceof Error ? e.message : "Failed to revoke token", "error");
-    } finally {
-      setRevokeBusy(false);
-    }
+    await api.post(`/api/mcp-tokens/${revokeTarget.id}/revoke`);
+    toast.push(`Token ${revokeTarget.name} revoked.`, "ok");
+    setRevokeTarget(null);
+    refreshAll();
   }
 
   const now = Date.now();
@@ -314,7 +308,7 @@ export function McpPage({ me }: RoutePageProps) {
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
               AI tools connect here with a token. An operator token writes functions, ActionBooks,
               and ActionFlows and requests runs; a supervisor or ai-supervisor token decides others'
-              requests when on their approval line.{" "}
+              requests routed to them by the approver chain.{" "}
               <a className="text-[var(--accent)] hover:underline" href="#users">Starter tokens</a> (ai_superman, ai_operman, ai_setman) are created
               with the starter accounts on the Users page.
             </p>
@@ -432,7 +426,9 @@ export function McpPage({ me }: RoutePageProps) {
                         <td>
                           <div className="flex flex-wrap gap-1">
                             {tokenRoles.map((r) => (
-                              <Badge key={r}>{r}</Badge>
+                              <Badge key={r} tone={offRoles.has(r) ? "danger" : undefined}>
+                                {offRoles.has(r) ? `${r} (off)` : r}
+                              </Badge>
                             ))}
                           </div>
                         </td>
@@ -458,13 +454,14 @@ export function McpPage({ me }: RoutePageProps) {
                           <div className="flex flex-wrap items-center gap-1">
                             {t.revoked ? (
                               <Badge tone="danger">revoked</Badge>
-                            ) : t.owner_inactive ? (
-                              <span title={`${t.owner} is disabled or past their end date; the token is refused until they are active again`}>
-                                <Badge tone="warn">owner inactive</Badge>
-                              </span>
                             ) : !isExpired ? (
                               <Badge tone="ok">active</Badge>
                             ) : null}
+                            {!t.revoked && t.owner_inactive && (
+                              <span title={`${t.owner} is disabled or past their end date. The token is its own account and keeps working.`}>
+                                <Badge>created by: inactive</Badge>
+                              </span>
+                            )}
                             {!t.revoked && <ExpiryBadge expiresMs={t.expires_ms} />}
                           </div>
                         </td>
@@ -732,18 +729,18 @@ export function McpPage({ me }: RoutePageProps) {
         <FieldError message={deleteErr} />
       </Dialog>
 
-      {/* Revoke Confirm Dialog */}
-      <ConfirmDialog
+      {/* Revoke: what depends on the token is moved first */}
+      <DeactivateDialog
         open={Boolean(revokeTarget)}
-        onOpenChange={(v) => {
-          if (!v && !revokeBusy) setRevokeTarget(null);
-        }}
-        title={revokeTarget ? `Revoke token ${revokeTarget.name}?` : "Revoke token?"}
-        description="The AI tool using this token stops working immediately, its pending requests are canceled, and requests assigned only to it are reassigned. This cannot be undone."
-        confirmLabel="Revoke token"
-        confirmVariant="danger"
-        busy={revokeBusy}
+        kind="token"
+        name={revokeTarget?.name ?? ""}
+        checkUrl={`/api/mcp-tokens/${revokeTarget?.id ?? 0}/revoke-check`}
+        transferUrl={`/api/mcp-tokens/${revokeTarget?.id ?? 0}/transfer`}
+        approverChoices={(approversQ.data?.principals ?? []).map((p) => p.principal)}
+        ownerChoices={tokens.filter((t) => !t.revoked && t.id !== revokeTarget?.id).map((t) => t.name)}
+        actionLabel="Revoke"
         onConfirm={handleConfirmRevoke}
+        onClose={() => setRevokeTarget(null)}
       />
 
       {/* Upper Approver Dialog */}

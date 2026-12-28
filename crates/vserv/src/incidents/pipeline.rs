@@ -29,19 +29,18 @@ pub(crate) fn harness(s: &State, p: &Principal) -> ApiResult<Value> {
                 .map(|a| {
                     let act = a
                         .ai_action()
-                        .map(|x| action_approval::Act::ai(&x))
-                        .or_else(|| a.flow_action().map(|f| action_approval::Act::flow(&f)));
+                        .map(|x| run_as::Act::ai(&x))
+                        .or_else(|| a.flow_action().map(|f| run_as::Act::flow(&f)));
                     match act {
                         Some(act) => {
-                            let max = action_approval::run_max(s, &act);
+                            let max = run_as::run_max(s, &act);
                             let role = Principal::load(s, &act.run_as).map(|p| p.role).unwrap_or_default();
-                            let approval = match action_approval::missing(s, &db, &r.name, &act) {
-                                None if action_approval::needs_approval(s, &act) => "approved".to_string(),
-                                None => "not needed".to_string(),
-                                Some(why) => why,
-                            };
-                            json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as, "role": role,
-                                   "run_max": max.map(|m| m.as_str()).unwrap_or(""), "approval": approval})
+                            let mut v = json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as,
+                                   "role": role, "run_max": max.map(|m| m.as_str()).unwrap_or("")});
+                            if let Some(why) = run_as::refused_now(s, &act) {
+                                v["refused_now"] = json!(why);
+                            }
+                            v
                         }
                         None => json!({"kind": a.kind()}),
                     }

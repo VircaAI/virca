@@ -10,7 +10,6 @@ import { api } from "../../api/client";
 import type { MeResponse } from "../../api/types";
 import {
   type ApprovalStage,
-  type FamiliarityFacts,
   type ReviewAnalysis,
   type ReviewCall,
   type ReviewFunction,
@@ -67,8 +66,10 @@ export interface ApprovalDetailResponse {
   targets: ApprovalTargetHost[];
   can_decide: boolean;
   review?: ReviewAnalysis;
-  familiarity?: FamiliarityFacts;
-  can_trust?: boolean;
+  /** The target hosts' action groups, whose levels applied. */
+  groups?: string[];
+  /** What the requester runs without approval on these targets ("nothing" when none). */
+  requester_run_limit?: string;
   ai_approver?: AiApproverState | null;
 }
 
@@ -228,13 +229,10 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
     );
   }
 
-  const { approval: a, targets, can_decide, review, familiarity, can_trust } = query.data;
+  const { approval: a, targets, can_decide, review, requester_run_limit } = query.data;
   const isMine = a.requester === me.username;
   const canCancel = isMine || me.permissions.includes("users.manage");
-  const hasMoreSteps = Boolean(a.stages && a.stage + 1 < a.stages.length);
-  const approveLabel = hasMoreSteps
-    ? `${BUTTON_LABELS.APPROVE_STEP_PREFIX}${a.stage + 1} of ${a.stages.length}`
-    : BUTTON_LABELS.APPROVE_AND_RUN;
+  const approveLabel = BUTTON_LABELS.APPROVE_AND_RUN;
 
   const targetVids = new Set(targets.map((t) => t.vid));
   const displayParams = Object.entries(a.params || {}).filter(
@@ -264,19 +262,13 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
         approved?: boolean;
         fw_exid?: string;
         start?: { br_exid: string } | null;
-        step_approved?: number;
-        steps?: number;
       }>(`/api/approvals/${encodeURIComponent(id)}/approve`, { note: note.trim() });
       setNote("");
       await refresh();
-      if (res.approved === false) {
-        toast.push(`Approved step ${res.step_approved ?? a.stage + 1} of ${res.steps ?? a.stages.length}`, "ok");
-      } else {
-        toast.push("Approved and started run", "ok");
-        if (res.fw_exid) navigate(`runs/flow/${encodeURIComponent(res.fw_exid)}`);
-        else if (res.start?.br_exid) navigate(`runs/exec/${encodeURIComponent(res.start.br_exid)}`);
-        else navigate(`approvals/${encodeURIComponent(id)}`);
-      }
+      toast.push("Approved and started run", "ok");
+      if (res.fw_exid) navigate(`runs/flow/${encodeURIComponent(res.fw_exid)}`);
+      else if (res.start?.br_exid) navigate(`runs/exec/${encodeURIComponent(res.start.br_exid)}`);
+      else navigate(`approvals/${encodeURIComponent(id)}`);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Approval failed");
     } finally {
@@ -446,22 +438,15 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
             value: uniqueGroups.length > 0 ? uniqueGroups.join(", ") : "—",
           },
           {
-            label: "Approval Policy",
-            value:
-              a.stages && a.stages.length > 0
-                ? `${a.stages.length}-step chain (step ${Math.min(a.stage + 1, a.stages.length)}/${a.stages.length})`
-                : a.assignees.length > 0
-                  ? `${a.assignees.join(", ")}`
-                  : "Standard",
+            label: "Requester's level",
+            value: requester_run_limit ? `${requester_run_limit} (above it: one approver)` : "—",
           },
           {
             label: "Rollback / Scope",
             value: hasRollback
               ? "Auto-rollback defined"
-              : familiarity?.label
-                ? familiarity.label.replace("_", " ")
-                : `${review?.steps?.length ?? 0} step(s)`,
-            tone: hasRollback ? "ok" : familiarity?.label === "new_target" ? "warn" : "default",
+              : `${review?.steps?.length ?? 0} step(s)`,
+            tone: hasRollback ? "ok" : "default",
           },
         ]}
       />
@@ -470,14 +455,11 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
       <RiskSummary
         severity={a.severity}
         review={review}
-        familiarity={familiarity}
-        canTrust={Boolean(can_trust)}
         stages={a.stages}
         currentStage={a.stage}
         stagesDone={a.status !== "pending"}
         assignReason={a.assign_reason}
         assignees={a.assignees}
-        onTrustMarked={() => void refresh()}
       />
 
       {/* Requester Explanation & Parameters */}

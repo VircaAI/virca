@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { MeResponse } from "../../api/types";
 import { ROUTE_ARCHETYPES, ROUTE_COMPONENTS } from "../../router/routes";
@@ -99,6 +99,34 @@ describe("Sidebar & Topbar", () => {
     expect(link).toHaveAttribute("target", "vpilot");
   });
 
+  it("lists Approver chain as a plain Admin item, by permission", () => {
+    const { rerender } = render(
+      <Sidebar me={makeMe("admin", ["view", "approvers.manage"])} activeView="chain" pendingApprovals={0} pendingRequests={0} />,
+    );
+    expect(screen.getByRole("link", { name: "Approver chain" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("link", { name: "Approval lines" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approvals setup" })).toBeNull();
+    rerender(<Sidebar me={makeMe("custom", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByRole("link", { name: "Approver chain" })).toBeNull();
+  });
+
+  it("keeps the footer on one compact row of labelled icon links and the account", () => {
+    render(<Sidebar me={makeMe("admin", ["view", "pilot.view"])} activeView="help" pendingApprovals={0} pendingRequests={0} />);
+    const footer = screen.getByTestId("sidebar-footer");
+    expect(within(footer).getByRole("link", { name: "VPILOT console (opens in a new tab)" })).toBeInTheDocument();
+    expect(within(footer).getByRole("link", { name: "Help" })).toHaveAttribute("aria-current", "page");
+    expect(within(footer).getByRole("link", { name: "About" })).toHaveAttribute("href", "#about");
+    expect(within(footer).getByRole("button", { name: /^Account: / })).toBeInTheDocument();
+    // One row: no separate VPILOT block or Help/About bar above it.
+    expect(footer.children).toHaveLength(4);
+    // Each icon link has a visible tooltip (shown on hover and focus) with the same label.
+    expect(within(footer).getAllByRole("tooltip", { hidden: true }).map((t) => t.textContent)).toEqual([
+      "VPILOT console (opens in a new tab)",
+      "Help",
+      "About",
+    ]);
+  });
+
   it("folds a section and opens it again for a page inside it", () => {
     window.localStorage.clear();
     const me = makeMe("admin", ["view", "log.read"]);
@@ -164,12 +192,12 @@ describe("Sidebar & Topbar", () => {
     expect(screen.queryByText("Admin")).toBeNull();
   });
 
-  it("shows Approvals and Settings for a line manager and replaces denied deep links", async () => {
+  it("shows Approvals and Settings for a chain manager and replaces denied deep links", async () => {
     window.history.replaceState(null, "", "#users");
     const before = window.history.length;
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <AppShell me={makeMe("manager", ["lines.manage"])} onLogout={async () => {}} />
+        <AppShell me={makeMe("manager", ["approvers.manage", "settings.propose"])} onLogout={async () => {}} />
       </QueryClientProvider>,
     );
     expect(screen.getByText("Approvals")).toBeInTheDocument();

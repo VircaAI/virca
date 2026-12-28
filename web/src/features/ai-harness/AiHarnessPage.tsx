@@ -608,7 +608,7 @@ function ToolsByRoleTab({ h }: { h: Harness }) {
           </div>
           {row && (
             <p className="m-0 text-xs" data-testid="role-ceilings">
-              Runs up to <strong>{row.run_max || "nothing"}</strong> · decides up to <strong>{row.decide_max || "nothing"}</strong>
+              Level <strong>{row.run_max || "none"}</strong> (runs without approval and decides up to it; action groups may differ)
             </p>
           )}
           {row &&

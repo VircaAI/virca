@@ -298,6 +298,9 @@ struct FlowHost {
     started: Mutex<HashSet<String>>,
     /// ActionBook versions fixed by an approval; `None` when the run needed no approval.
     pins: Option<BTreeMap<String, i64>>,
+    /// The hosts the run was decided (and approved) for: its `hosts` params, as vids and
+    /// hostnames. book_start/book_run on any other host is refused. `None`: unrestricted (tests).
+    allowed: Option<std::collections::BTreeSet<String>>,
     /// `report(...)` calls of the flow, in order: the run's structured result.
     reports: Mutex<Vec<serde_json::Value>>,
     meter: Mutex<virca_proto::limits::LogMeter>,
@@ -336,6 +339,7 @@ impl FlowHost {
         params: BTreeMap<String, String>,
         cancel: Arc<AtomicBool>,
         pins: Option<BTreeMap<String, i64>>,
+        allowed: Option<std::collections::BTreeSet<String>>,
         limits: virca_proto::limits::LogLimits,
         log: Option<Box<dyn crate::runlog::LineSink>>,
         journal: Journal,
@@ -349,6 +353,7 @@ impl FlowHost {
             cancel,
             started: Mutex::new(HashSet::new()),
             pins,
+            allowed,
             reports: Mutex::new(Vec::new()),
             meter: Mutex::new(virca_proto::limits::LogMeter::new(limits)),
             log: Mutex::new(log),
@@ -411,6 +416,13 @@ impl FlowHost {
         }
         if self.started.lock().unwrap().len() >= MAX_BOOKS_PER_RUN {
             return Err(format!("more than {MAX_BOOKS_PER_RUN} books in one run"));
+        }
+        if let Some(allowed) = &self.allowed {
+            if !allowed.contains(&host) {
+                return Err(format!(
+                    "{host} is not among the hosts this run was started for (its hosts params); a flow may only run books on those"
+                ));
+            }
         }
         let params = book_params(args.get(2))?;
         let version = match &self.pins {
@@ -806,6 +818,28 @@ pub fn host_params(flow: &Book) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The hosts a run's `hosts` params name (vids, as normalized when it was requested).
+pub fn param_hosts(flow: &Book, params: &BTreeMap<String, String>) -> Vec<String> {
+    host_params(flow)
+        .iter()
+        .filter_map(|n| params.get(n))
+        .flat_map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>())
+        .collect()
+}
+
+/// [`param_hosts`] as both vids and hostnames, for checking book_start's host argument.
+fn allowed_hosts(state: &State, flow: &Book, params: &BTreeMap<String, String>) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    for v in param_hosts(flow, params) {
+        if let Ok(Some(h)) = crate::exec::resolve_host(state, &v) {
+            out.insert(h.hostname.clone());
+            out.insert(h.virca_id.clone());
+        }
+        out.insert(v);
+    }
+    out
+}
+
 /// Rewrites every `hosts` param (including declared defaults when omitted) to virca ids (vid).
 /// Entries may be a vid, a hostname or a condition such as `group:web&tag:prod`; they are fixed
 /// when the run is requested, so an approver sees the exact hosts. Unknown hosts and empty matches are refused.
@@ -879,12 +913,14 @@ pub fn start(
         fw_exid: fw_exid.clone(),
         requester: requester.to_string(),
     });
+    let allowed = Some(allowed_hosts(&state, &flow, &params));
     let host = FlowHost::new(
         ext,
         &fw_exid,
         params,
         cancel,
         pins,
+        allowed,
         crate::action_logs::limits(&state),
         log,
         journal,
@@ -1007,12 +1043,15 @@ fn resume_with(
     let log = crate::runlog::sink(state.clone(), crate::runlog::RunKind::Flow, &fr.fw_exid);
     let params: BTreeMap<String, String> = serde_json::from_value(fr.params.clone()).unwrap_or_default();
     let recorded = journal.recorded();
+    let allowed =
+        state.store.book("flow", &fr.name, Some(fr.version)).ok().flatten().map(|f| allowed_hosts(&state, &f, &params));
     let host = FlowHost::new(
         ext,
         &fr.fw_exid,
         params,
         cancel,
         pins,
+        allowed,
         crate::action_logs::limits(&state),
         log,
         journal,
@@ -1109,6 +1148,7 @@ mod host_builtin_tests {
             "t",
             BTreeMap::new(),
             Arc::default(),
+            None,
             None,
             Default::default(),
             None,
@@ -1252,6 +1292,7 @@ mod durable_tests {
                 "f",
                 BTreeMap::new(),
                 Arc::default(),
+                None,
                 None,
                 Default::default(),
                 log,
@@ -1562,6 +1603,7 @@ mod durable_tests {
             "f",
             BTreeMap::new(),
             Arc::default(),
+            None,
             None,
             Default::default(),
             log,

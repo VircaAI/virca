@@ -3,15 +3,8 @@
 import { ApprovalStepper, controlPlaneStyles } from "@virca/ui/components";
 import { isHighRiskSeverity, SeverityGlyph } from "@virca/ui/icons";
 import { ShieldCheck } from "lucide-react";
-import { useState } from "react";
-import { api } from "../../api/client";
-import { BUTTON_LABELS } from "../../contracts";
 import { cn, when } from "../../lib/format";
 import { Badge, type BadgeTone, SeverityPill } from "../ui/Badge";
-import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
-import { FieldError, Input, Label } from "../ui/Input";
-import { useToast } from "../ui/Toast";
 
 export interface ReviewCall {
   name: string;
@@ -84,39 +77,7 @@ export interface ReviewAnalysis {
   timeout_sec?: number;
 }
 
-export interface HostFact {
-  vid: string;
-  hostname: string;
-  group: string;
-  days: number;
-  new: boolean;
-  known_by: string;
-}
 
-export interface ScopeFact {
-  group: string;
-  runs: number;
-  ok: number;
-  failed: number;
-  mark: string;
-  mark_by: string;
-  label: string;
-}
-
-export interface FamiliarityFacts {
-  kind: "book" | "flow" | string;
-  name: string;
-  version: number;
-  label: "new_target" | "familiar" | "normal" | string;
-  why: string;
-  hosts: HostFact[];
-  scopes: ScopeFact[];
-  familiar: {
-    new_host_days: number;
-    window_days: number;
-    min_success: number;
-  };
-}
 
 export interface ApprovalStage {
   step: string;
@@ -148,8 +109,6 @@ export interface DeployImpact {
 export interface RiskSummaryProps {
   severity?: string | null;
   review?: ReviewAnalysis | null;
-  familiarity?: FamiliarityFacts | null;
-  canTrust?: boolean;
   stages?: ApprovalStage[];
   currentStage?: number;
   stagesDone?: boolean;
@@ -157,17 +116,7 @@ export interface RiskSummaryProps {
   assignees?: string[];
   impact?: DeployImpact | null;
   findings?: string[];
-  onTrustMarked?: () => void;
   className?: string;
-}
-
-interface PendingTrustAction {
-  kind: string;
-  name: string;
-  version: number;
-  group: string;
-  level: "known" | "familiar";
-  description: string;
 }
 
 export function severityTone(sev?: string | null): BadgeTone {
@@ -176,12 +125,6 @@ export function severityTone(sev?: string | null): BadgeTone {
   if (s === "warning" || s === "medium" || s === "change") return "warn";
   if (s === "minor") return "accent";
   if (s === "normal" || s === "low" || s === "info" || s === "read") return "ok";
-  return "neutral";
-}
-
-export function familiarityTone(label?: string | null): BadgeTone {
-  if (label === "familiar") return "ok";
-  if (label === "new_target") return "warn";
   return "neutral";
 }
 
@@ -209,8 +152,6 @@ function stepLabel(step: string): string {
 export function RiskSummary({
   severity,
   review,
-  familiarity,
-  canTrust = false,
   stages,
   currentStage = 0,
   stagesDone = false,
@@ -218,14 +159,8 @@ export function RiskSummary({
   assignees,
   impact,
   findings,
-  onTrustMarked,
   className,
 }: RiskSummaryProps) {
-  const toast = useToast();
-  const [trustModal, setTrustModal] = useState<PendingTrustAction | null>(null);
-  const [trustNote, setTrustNote] = useState("");
-  const [trustBusy, setTrustBusy] = useState(false);
-  const [trustErr, setTrustErr] = useState<string | null>(null);
 
   const highRisk = Boolean(impact?.blocked) || isHighRiskSeverity(severity);
   const tone = impact?.blocked ? "danger" : severityTone(severity);
@@ -251,29 +186,6 @@ export function RiskSummary({
     };
   });
 
-  async function submitTrust() {
-    if (!trustModal) return;
-    setTrustBusy(true);
-    setTrustErr(null);
-    try {
-      await api.post("/api/trust", {
-        kind: trustModal.kind,
-        name: trustModal.name,
-        version: trustModal.version,
-        group: trustModal.group,
-        level: trustModal.level,
-        note: trustNote.trim(),
-      });
-      toast.push(`Marked ${trustModal.level}`, "ok");
-      setTrustModal(null);
-      setTrustNote("");
-      onTrustMarked?.();
-    } catch (e) {
-      setTrustErr(e instanceof Error ? e.message : "Failed to save trust mark");
-    } finally {
-      setTrustBusy(false);
-    }
-  }
 
   return (
     <div className={cn("p-3.5 virca-stack virca-prose", containerClass, className)} data-testid="risk-summary">
@@ -291,11 +203,6 @@ export function RiskSummary({
           )}
           <span className="text-[length:var(--fs-title)] font-semibold text-[var(--ink-1)]">Risk &amp; Review Rationale</span>
           {severity && <SeverityPill severity={severity} />}
-          {familiarity && (
-            <Badge tone={familiarityTone(familiarity.label)} data-testid="familiarity-badge">
-              {familiarity.label.replace("_", " ")}
-            </Badge>
-          )}
           {impact && (
             <Badge tone={impact.blocked ? "danger" : impact.kind === "add" || impact.kind === "same" ? "ok" : "warn"}>
               {impact.blocked ? "blocked" : `change: ${impact.kind}`}
@@ -409,174 +316,6 @@ export function RiskSummary({
         </div>
       ) : null}
 
-      {/* Familiarity details & trust controls */}
-      {familiarity && (
-        <div className="space-y-2 border-t border-[var(--line-subtle)] pt-2.5" data-testid="familiarity-section">
-          <p className="text-xs text-[var(--ink-2)]">
-            <span className="font-medium text-[var(--ink-1)]">Familiarity:</span> {familiarity.why}.{" "}
-            <span className="text-[var(--ink-3)]">
-              (Familiar = {familiarity.familiar.min_success}+ successful runs of v{familiarity.version} in{" "}
-              {familiarity.familiar.window_days}d with 0 failures, or marked by a person.)
-            </span>
-          </p>
-
-          {familiarity.hosts.length > 0 && (
-            <div className="space-y-1">
-              {familiarity.hosts.map((h) => (
-                <div key={h.vid} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span>
-                    <strong className="text-[var(--ink-1)]">{h.hostname}</strong>{" "}
-                    <span className="text-[var(--ink-3)]">
-                      ({h.group || "no group"} · registered{" "}
-                      {h.days === 0 ? "today" : h.days === 1 ? "1 day ago" : `${h.days} days ago`})
-                    </span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    {h.new ? (
-                      <>
-                        <Badge tone="warn">new host</Badge>
-                        {canTrust && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setTrustErr(null);
-                              setTrustNote("");
-                              setTrustModal({
-                                kind: "host",
-                                name: h.vid,
-                                version: 0,
-                                group: "",
-                                level: "known",
-                                description: `Host ${h.hostname} is known: it no longer counts as new.`,
-                              });
-                            }}
-                          >
-                            Mark host known
-                          </Button>
-                        )}
-                      </>
-                    ) : h.known_by ? (
-                      <span className="text-xs text-[var(--ink-3)]">marked known by {h.known_by}</span>
-                    ) : (
-                      <span className="text-xs text-[var(--ink-3)]">
-                        older than {familiarity.familiar.new_host_days}d
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {familiarity.scopes.length > 0 && (
-            <div className="space-y-1.5">
-              {familiarity.scopes.map((sc) => {
-                const where = familiarity.kind === "flow" ? "this ActionFlow" : `group ${sc.group || "(none)"}`;
-                return (
-                  <div
-                    key={sc.group || "flow"}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-md)] bg-[var(--bg-surface)] border border-[var(--line-default)] px-2.5 py-1.5 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-[var(--ink-1)]">{where}</span>
-                      <span className="text-[var(--ink-3)]">
-                        {sc.runs > 0
-                          ? `${sc.ok} ok, ${sc.failed} failed in ${familiarity.familiar.window_days}d (${sc.runs} total)`
-                          : "never ran"}
-                      </span>
-                      <Badge tone={familiarityTone(sc.label)}>{sc.label.replace("_", " ")}</Badge>
-                      {sc.mark && (
-                        <span className="text-xs text-[var(--ink-3)]">
-                          marked {sc.mark} by {sc.mark_by}
-                        </span>
-                      )}
-                    </div>
-                    {canTrust && (
-                      <div className="flex items-center gap-1.5">
-                        {sc.mark !== "familiar" && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setTrustErr(null);
-                              setTrustNote("");
-                              setTrustModal({
-                                kind: familiarity.kind,
-                                name: familiarity.name,
-                                version: familiarity.version,
-                                group: sc.group,
-                                level: "familiar",
-                                description: `${familiarity.name} v${familiarity.version} in ${where} is familiar: approval lines treat it as familiar from now on.`,
-                              });
-                            }}
-                          >
-                            {BUTTON_LABELS.MARK_FAMILIAR}
-                          </Button>
-                        )}
-                        {!sc.mark && sc.runs === 0 && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setTrustErr(null);
-                              setTrustNote("");
-                              setTrustModal({
-                                kind: familiarity.kind,
-                                name: familiarity.name,
-                                version: familiarity.version,
-                                group: sc.group,
-                                level: "known",
-                                description: `${familiarity.name} v${familiarity.version} in ${where} is known: no longer a new target.`,
-                              });
-                            }}
-                          >
-                            Mark known
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Trust mark dialog */}
-      <Dialog
-        open={Boolean(trustModal)}
-        onOpenChange={(open) => {
-          if (!open) setTrustModal(null);
-        }}
-        title={trustModal?.level === "familiar" ? BUTTON_LABELS.MARK_FAMILIAR : "Mark known"}
-        description="Applies to future requests. This request keeps its existing approval line."
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setTrustModal(null)} disabled={trustBusy}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => void submitTrust()} disabled={trustBusy}>
-              {trustBusy ? "Saving..." : trustModal?.level === "familiar" ? BUTTON_LABELS.MARK_FAMILIAR : "Mark known"}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          {trustModal && <p className="text-xs text-[var(--ink-2)] m-0">{trustModal.description}</p>}
-          <div>
-            <Label htmlFor="trust-note">Why (optional)</Label>
-            <Input
-              id="trust-note"
-              value={trustNote}
-              onChange={(e) => setTrustNote(e.target.value)}
-              placeholder="e.g. Verified in staging and safe to run"
-            />
-          </div>
-          <FieldError message={trustErr} />
-        </div>
-      </Dialog>
     </div>
   );
 }

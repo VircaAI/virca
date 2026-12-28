@@ -71,6 +71,8 @@ export function DeployActions({
     : { target: encodeURIComponent(items[0].id) };
   // What the reject dialog decides, fixed when it opened, so a list read again meanwhile cannot change it.
   const [rejecting, setRejecting] = useState<Scope | null>(null);
+  // Default: refuse only this action group. Checked: the file content itself is wrong.
+  const [rejectFile, setRejectFile] = useState(false);
   const changed = rejecting !== null && !sameScope(rejecting, shown);
   const mutationKey = ["deploy-decision", items[0].bundle || items[0].id];
   const busy = useIsMutating({ mutationKey }) > 0;
@@ -91,6 +93,7 @@ export function DeployActions({
       return api.post<Result>(`/api/deploy-requests/${target}/decide`, {
         approve,
         note: approve ? "" : note.trim(),
+        ...(!approve && rejectFile ? { reject_file: true } : {}),
         ...named,
       });
     },
@@ -144,6 +147,7 @@ export function DeployActions({
           onClick={() => {
             decision.reset();
             setNote("");
+            setRejectFile(false);
             setRejecting(shown);
           }}
         >
@@ -175,6 +179,14 @@ export function DeployActions({
       >
         <Label htmlFor={reasonId}>Reason (sent to the requester)</Label>
         <Textarea id={reasonId} value={note} onChange={(e) => setNote(e.target.value)} required />
+        <p className="m-0 text-xs text-[var(--ink-3)]">
+          This refuses the deploy to {bundle ? "these action groups" : items[0].action_group} only; the file version keeps its state and can be
+          deployed to other groups.
+        </p>
+        <label className="inline-flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={rejectFile} onChange={(e) => setRejectFile(e.target.checked)} />
+          The content itself is wrong: reject this file version
+        </label>
         <FieldError
           message={changed ? "This bundle changed while this dialog was open. Cancel and review it again." : error}
         />

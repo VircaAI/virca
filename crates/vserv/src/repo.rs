@@ -186,7 +186,6 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::groups::SCHEMA)?;
     db.execute_batch(crate::schedules::SCHEMA)?;
     db.execute_batch(crate::watch::SCHEMA)?;
-    db.execute_batch(crate::lines::SCHEMA)?;
     db.execute_batch(crate::proposals::SCHEMA)?;
     db.execute_batch(crate::chat::SCHEMA)?;
     db.execute_batch(crate::notify::SCHEMA)?;
@@ -200,6 +199,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::flow_reviews::SCHEMA)?;
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
+    db.execute_batch(crate::limits::SCHEMA)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
     for sql in [
         "ALTER TABLE host ADD COLUMN lib_digest TEXT NOT NULL DEFAULT ''",
@@ -213,13 +213,11 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE approval ADD COLUMN purpose TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE approval ADD COLUMN stages TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE approval ADD COLUMN stage INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE schedule ADD COLUMN stages TEXT NOT NULL DEFAULT '[]'",
         "ALTER TABLE schedule ADD COLUMN prompt TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE schedule ADD COLUMN run_as TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE schedule ADD COLUMN ai_limits TEXT NOT NULL DEFAULT '{}'",
         "ALTER TABLE mcp_token ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE user ADD COLUMN expires_ms INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE schedule ADD COLUMN stage INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE execution ADD COLUMN handoff_from TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE chat_link ADD COLUMN team_id TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE chat_link ADD COLUMN display_name TEXT NOT NULL DEFAULT ''",
@@ -560,9 +558,9 @@ pub(crate) fn live_token_in(db: &Connection, name: &str, now: i64) -> rusqlite::
     Ok(t.filter(|t| token_live_in(db, t, now)))
 }
 
-fn token_live_in(db: &Connection, t: &McpToken, now: i64) -> bool {
+/// A token is its own account: live while not revoked or expired, whatever happened to who made it.
+fn token_live_in(_db: &Connection, t: &McpToken, now: i64) -> bool {
     t.live(now)
-        && (t.owner.is_empty() || crate::store::user_in(db, &t.owner).ok().flatten().is_some_and(|u| u.live(now)))
 }
 
 const BOOK_COLS: &str =
@@ -636,7 +634,7 @@ pub struct Approval {
     /// Why the requester wants this run and what it should do, in their own words.
     pub purpose: String,
     /// The approval line: one entry per step, fixed when the request is made.
-    pub stages: Vec<crate::lines::Stage>,
+    pub stages: Vec<crate::routing::Stage>,
     /// Index of the step waiting for a decision.
     pub stage: usize,
 }
@@ -1231,6 +1229,14 @@ impl Store {
         db.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional().map_err(Into::into)
     }
 
+    /// Removes a per-user flag (such as `welcome.seen.<user>`) when the user is deleted. Not a
+    /// configuration change, so it is not in Settings history; the delete itself is audited.
+    pub fn delete_user_setting(&self, key: &str) -> anyhow::Result<()> {
+        let db = self.db.lock().unwrap();
+        db.execute("DELETE FROM setting WHERE key=?1 /* user flag */", [key])?;
+        Ok(())
+    }
+
     /// Every setting write goes through here or [`Self::set_settings`], which audit the change with
     /// its old and new value in the same transaction (see [`record_setting_change`]).
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
@@ -1329,7 +1335,7 @@ impl Store {
     pub fn set_stages(
         &self,
         id: &str,
-        stages: &[crate::lines::Stage],
+        stages: &[crate::routing::Stage],
         stage: usize,
         assignees: &[String],
     ) -> anyhow::Result<()> {
@@ -1339,17 +1345,6 @@ impl Store {
             params![id, serde_json::to_string(stages)?, stage as i64, serde_json::to_string(assignees)?],
         )?;
         Ok(())
-    }
-
-    /// Moves a pending request from step `from` to the next one. False when someone else moved it.
-    pub fn advance_stage(&self, id: &str, from: usize, stages: &[crate::lines::Stage]) -> anyhow::Result<bool> {
-        let next = stages.get(from + 1).map(|s| s.assignees.clone()).unwrap_or_default();
-        let db = self.db.lock().unwrap();
-        let n = db.execute(
-            "UPDATE approval SET stages=?3, stage=?2+1, assignees=?4 WHERE id=?1 AND stage=?2 AND status='pending'",
-            params![id, from as i64, serde_json::to_string(stages)?, serde_json::to_string(&next)?],
-        )?;
-        Ok(n == 1)
     }
 
     // ---- approvers -----------------------------------------------------------
@@ -1778,17 +1773,17 @@ mod tests {
             )
             .unwrap();
         let st = Store::open(&path).unwrap();
-        st.set_setting(crate::approval::FREE_MAX_KEY, "minor", "boss", 1).unwrap();
+        st.set_setting(crate::approvers::STEP_TIMEOUT_KEY, "30", "boss", 1).unwrap();
         let (old, new): (Option<String>, Option<String>) = st
             .db
             .lock()
             .unwrap()
             .query_row(
                 "SELECT old_value, new_value FROM audit_log WHERE target=?1",
-                [crate::approval::FREE_MAX_KEY],
+                [crate::approvers::STEP_TIMEOUT_KEY],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!((old, new.as_deref()), (None, Some("minor")));
+        assert_eq!((old, new.as_deref()), (None, Some("30")));
     }
 }

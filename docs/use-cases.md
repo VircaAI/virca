@@ -28,14 +28,14 @@ In our end-to-end test this took about 40 seconds from webhook to summary. Nothi
 
 1. An operator types `/virca ask restart the order worker on app-02, it stopped consuming`.
 2. The VPILOT checks the worker with read-only functions, then calls the `restart_worker` ActionBook (`major`).
-3. `major` is above the no-approval limit, so VIRCA posts an approval card to `#ops` naming the decider: "waiting for kim to approve ActionBook restart_worker v3 on app-02".
+3. `major` is above the requester's level (`minor`), so VIRCA posts an approval card to `#ops` naming the decider: "waiting for kim to approve ActionBook restart_worker v3 on app-02".
 4. Kim taps **Approve** in Slack. VIRCA Action Server (VSERV) runs it and posts the result in the same thread.
 
 The operator could not approve their own request without `self.decide`. Slack only narrows what a person can do; it never grants more.
 
 ## 3. Nightly checks without a cron zoo
 
-Create a schedule for a `disk_report` ActionBook on the `prod-web` group at `0 2 * * *`. A read-only book needs no approval; a riskier one is approved **once** at registration and bound to that exact content. If someone edits the book later, the schedule stops with `approval_expired` until it is approved again. Failures and skipped runs become notifications.
+Create a schedule for a `disk_report` ActionBook on the `prod-web` group at `0 2 * * *`. It runs as you (its Run as): runs within your level on `prod-web` start, anything above it is refused and stops, never sent for approval. To let it do more, a higher-level person sets a higher-level Run as. Failures and skipped runs become notifications.
 
 ![Schedules page](images/schedules.png)
 
@@ -64,14 +64,14 @@ An operator asks for a check that does not exist yet ("list MySQL replication la
 | 1 | Action Groups | Keep development and production hosts in separate action groups, e.g. `dev-api`, `dev-web` and `prod-api`, `prod-db`. |
 | 2 | Host Functions | DevOps deploys the functions developers may use: logs, status, restart, cache flush, deploy checks. Arguments are typed (paths only under `basedir`), and each function has a severity. |
 | 3 | Users | Each developer gets an account with the `operator` role; their upper approver is a DevOps engineer. |
-| 4 | Settings → Approval lines | Add a group policy "Development servers" with the development action groups and one rule: severity up to `major`, result **Start right away**. Keep the common rules as they are. |
+| 4 | Admin → Roles and permissions | Edit `operator`: keep its level `minor`, and add a level `major` for each development action group (`dev-api`, `dev-web`). Production keeps the default. |
 | 5 | Each developer | Account → My AI tokens: create an operator token and add it to Claude Code or Codex. |
 
 **What happens**
 
 - **No credentials leave DevOps.** Servers run VGENT, which connects out to VSERV. Developers never get a server account; their AI works only through VIRCA's tools and only with the deployed functions. Revoking a token ends access at once.
-- **Development servers are self-service.** "Restart the API on dev-api-02" runs immediately: the restart is `major`, the host is in a development group, and that group policy lets it start. Audit records the run and the policy that allowed it.
-- **Production stays reviewed.** The same restart on `prod-api-01` is outside the group policy, so it goes to the developer's upper approver as an approval card in Slack. A DevOps engineer taps **Approve**, and the result appears in the same thread.
+- **Development servers are self-service.** "Restart the API on dev-api-02" runs immediately: the restart is `major`, the host is in a development group, and the operator role's level there is `major`. Audit records the run.
+- **Production stays reviewed.** The same restart on `prod-api-01` is above the operator level for production (`minor`), so it goes to the developer's upper approver as an approval card in Slack. A DevOps engineer taps **Approve**, and the result appears in the same thread.
 - **Dangerous work never skips review.** Anything `critical` (deleting data, restoring a database) needs approval everywhere, including development.
 - **Missing tools become requests, not workarounds.** When a developer's AI needs something that is not deployed, it files a function request. DevOps reviews and deploys it once, and every developer can use it from then on.
 

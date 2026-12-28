@@ -183,10 +183,71 @@ pub fn list(s: &State, p: &Principal) -> ApiResult<Value> {
             let mut v = serde_json::to_value(&g).unwrap_or_default();
             v["hosts"] = json!(hs);
             v["functions"] = json!(deployed.iter().filter(|d| d.action_group == g.name).collect::<Vec<_>>());
+            // Read-only summary of the role limits set for this group (edited on the Roles page).
+            v["role_limits"] = json!(crate::limits::for_group(s, &g.name).unwrap_or_default());
             v
         })
         .collect();
     Ok(json!({ "groups": groups }))
+}
+
+/// The hosts side of a group's deploys: each accepted host's lib/ is synced to the group's deployed
+/// files as a whole (not per file), and `lib_state` is the last outcome (`ok`, `syncing`, `error`,
+/// `mismatch`, `invalid`, or empty before the first sync). No sync time or error text is kept.
+pub fn sync_status(s: &State, p: &Principal, group: &str) -> ApiResult<Value> {
+    p.need("view")?;
+    let g = s.store.group(group)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no action group {group}")))?;
+    let hosts: Vec<Value> = s
+        .store
+        .list()?
+        .into_iter()
+        .filter(|h| h.action_group == g.name && h.state == "accepted")
+        .map(|h| {
+            json!({"id": h.virca_id, "hostname": h.hostname, "online": s.sender(&h.virca_id).is_some(),
+                   "lib_state": h.lib_state, "last_seen_ms": h.last_seen_ms})
+        })
+        .collect();
+    let count = |st: &str| hosts.iter().filter(|h| h["lib_state"] == st).count();
+    let failed =
+        hosts.iter().filter(|h| matches!(h["lib_state"].as_str(), Some("error" | "mismatch" | "invalid"))).count();
+    Ok(json!({
+        "group": g.name, "os": g.os, "total": hosts.len(), "in_sync": count("ok"), "syncing": count("syncing"),
+        "failed": failed, "offline": hosts.iter().filter(|h| h["online"] == false).count(), "hosts": hosts,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct ResyncBody {
+    /// One host's id; empty = every host of the group.
+    #[serde(default)]
+    pub host: String,
+}
+
+/// Sends the group's deployed files again to its connected hosts (or one of them), even when the
+/// last sync said ok. Needs `deploy.decide`, as deciding what the group's hosts have; audited.
+pub async fn resync(s: &State, p: &Principal, group: &str, b: &ResyncBody) -> ApiResult<Value> {
+    p.need("deploy.decide")?;
+    s.store.group(group)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no action group {group}")))?;
+    let mut sent = vec![];
+    let mut skipped = vec![];
+    for h in s.store.list()?.into_iter().filter(|h| h.action_group == group && h.state == "accepted") {
+        if !b.host.is_empty() && h.virca_id != b.host {
+            continue;
+        }
+        if s.sender(&h.virca_id).is_none() {
+            skipped.push(json!({"hostname": h.hostname, "reason": "offline"}));
+            continue;
+        }
+        // Forget the last outcome so the push is not skipped as already in sync.
+        s.store.set_lib_state(&h.virca_id, "", None)?;
+        match crate::deploy::push(s, &h.virca_id).await {
+            Ok(()) => sent.push(h.hostname.clone()),
+            Err(e) => skipped.push(json!({"hostname": h.hostname, "reason": e.to_string()})),
+        }
+    }
+    let target = if b.host.is_empty() { group.to_string() } else { format!("{group}/{}", b.host) };
+    s.store.audit(&p.who(), "deploy.resync", &target, &format!("sent {}", sent.join(", ")), now_ms());
+    Ok(json!({"sent": sent, "skipped": skipped}))
 }
 
 #[derive(Deserialize)]
@@ -294,18 +355,14 @@ pub fn delete(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
     if hosts + deploys > 0 {
         return Err(err(StatusCode::CONFLICT, format!("group still has {hosts} hosts and {deploys} deployed files")));
     }
-    let policies = crate::lines::policies_using_group(s, name);
-    if !policies.is_empty() {
-        return Err(err(
-            StatusCode::CONFLICT,
-            format!("approval lines use this group ({}); remove it there first", policies.join(", ")),
-        ));
-    }
     if !s.store.delete_group(name)? {
         return Err(err(StatusCode::NOT_FOUND, "no such group"));
     }
-    s.store.audit(&p.who(), "group.delete", name, "", now_ms());
-    Ok(json!({"deleted": true}))
+    // Role limits set for this group go with it.
+    let limits = crate::limits::delete_group(s, name)?;
+    let detail = if limits > 0 { format!("and {limits} role limit override(s)") } else { String::new() };
+    s.store.audit(&p.who(), "group.delete", name, &detail, now_ms());
+    Ok(json!({"deleted": true, "role_limits_removed": limits}))
 }
 
 type S = AxState<Arc<State>>;
@@ -327,6 +384,16 @@ pub fn routes() -> Router<Arc<State>> {
             })
             .delete(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
                 delete(&s, &(&a).into(), &n).map(Json)
+            }),
+        )
+        .route(
+            "/api/action-groups/:name/sync",
+            get(|AxState(s): S, a: Auth, Path(n): Path<String>| async move { sync_status(&s, &(&a).into(), &n).map(Json) }),
+        )
+        .route(
+            "/api/action-groups/:name/resync",
+            axum::routing::post(|AxState(s): S, a: Auth, Path(n): Path<String>, Json(b): Json<ResyncBody>| async move {
+                resync(&s, &(&a).into(), &n, &b).await.map(Json)
             }),
         )
 }
@@ -354,5 +421,54 @@ mod tests {
             assert!(t(&[bad]).is_err(), "{bad:?}");
         }
         assert_eq!(t(&[&"x".repeat(64)]).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn group_sync_counts_accepted_hosts_by_lib_state_and_resync_needs_deploy_decide() {
+        let s = State::for_test();
+        s.store.create_user("boss", "x", "admin", 0).unwrap();
+        s.store.create_user("op", "x", "operator", 0).unwrap();
+        let boss = Principal::for_test(&s, "boss", "admin", false);
+        let op = Principal::for_test(&s, "op", "operator", false);
+        create(
+            &s,
+            &boss,
+            &GroupBody { name: "web".into(), os: "linux".into(), description: String::new(), tags: vec![] },
+        )
+        .unwrap();
+        create(
+            &s,
+            &boss,
+            &GroupBody { name: "empty".into(), os: "linux".into(), description: String::new(), tags: vec![] },
+        )
+        .unwrap();
+        for (id, state, lib) in [
+            ("h1", "accepted", "ok"),
+            ("h2", "accepted", "error"),
+            ("h3", "accepted", "syncing"),
+            ("h4", "pending", ""),
+        ] {
+            s.store
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                     VALUES (?1, ?1, 'linux', '', '', '', '', 'web', ?2, 0, ?3)",
+                    params![id, state, lib],
+                )
+                .unwrap();
+        }
+        let v = sync_status(&s, &op, "web").unwrap();
+        assert_eq!(
+            (v["total"].as_u64(), v["in_sync"].as_u64(), v["syncing"].as_u64(), v["failed"].as_u64()),
+            (Some(3), Some(1), Some(1), Some(1))
+        );
+        assert_eq!(v["offline"], 3, "none is connected in a test");
+        assert_eq!(sync_status(&s, &op, "empty").unwrap()["total"], 0);
+        assert!(resync(&s, &op, "web", &ResyncBody::default()).await.is_err(), "needs deploy.decide");
+        let r = resync(&s, &boss, "web", &ResyncBody::default()).await.unwrap();
+        assert_eq!(r["skipped"].as_array().unwrap().len(), 3, "offline hosts are skipped");
+        assert!(s.store.audit_recent(5).unwrap().iter().any(|e| e.action == "deploy.resync" && e.target == "web"));
     }
 }

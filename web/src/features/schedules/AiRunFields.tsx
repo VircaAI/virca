@@ -15,7 +15,7 @@ const LEVELS = ["normal", "minor", "warning", "major", "critical"];
 
 /** A token that has not been revoked, is not past its end, and whose owner can still act. */
 export function tokenLive(t: McpTokenRecord, now: number): boolean {
-  return !t.revoked && !t.owner_inactive && (t.expires_ms === 0 || now < t.expires_ms);
+  return !t.revoked && (t.expires_ms === 0 || now < t.expires_ms);
 }
 
 /** What a role (or roles, comma separated) lets an AI do, in a few words. */
@@ -35,14 +35,14 @@ export function capabilities(
   const has = (...ps: string[]) => ps.some((p) => perms.has(p));
   const mark = (ok: boolean) => (ok ? "✓" : "✗");
   const canRun = has("run.execute") && runMax !== "";
-  const free = roles.approval_free_max ?? "normal";
   return {
-    text: `${role} · ${canRun ? `runs up to ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
+    text: `${role} · ${canRun ? `level ${runMax}` : "runs ✗"} · authoring ${mark(has("book.write", "function.write"))} · approvals ${mark(
       has("run.approve", "deploy.decide", "flow.review"),
     )} · incident close ${mark(has("incident.resolve"))}`,
     canRun,
     runMax,
-    needsApproval: canRun && LEVELS.indexOf(runMax) > LEVELS.indexOf(free),
+    // Nothing is approved: the Run-as level is the only authority (runs above it are refused).
+    needsApproval: false,
   };
 }
 
@@ -77,7 +77,7 @@ export function useRunAsTokens(me: MeResponse) {
   return { tokens, canManageTokens };
 }
 
-export function RunAsField({ id, value, onChange, tokens, canManageTokens, what }: {
+export function RunAsField({ id, value, onChange, tokens, canManageTokens }: {
   id: string;
   value: string;
   onChange: (v: string) => void;
@@ -117,11 +117,8 @@ export function RunAsField({ id, value, onChange, tokens, canManageTokens, what 
       )}
       {caps && caps.canRun && (
         <p className="mt-1 text-xs text-[var(--text-muted)] m-0" role="status">
-          Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's run ceiling) without asking each time;
-          anything above is refused.{" "}
-          {caps.needsApproval
-            ? `This is above the approval-free level, so the ${what} needs approval once.`
-            : `No approval needed: within the approval-free level.`}
+          Runs existing ActionBooks/ActionFlows up to {caps.runMax} (the role's level) without asking each time;
+          anything above is refused, never sent for approval. You may choose only a Run as whose level you cover.
         </p>
       )}
       <p className="mt-1 text-xs text-[var(--text-muted)] m-0">

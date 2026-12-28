@@ -29,10 +29,10 @@ describe("ui-contract completeness lock (PR9)", () => {
     }
   });
 
-  it("maps all 12 settings pages across 5 groups to real SettingsLayout page components", () => {
-    expect(UI_CONTRACT.settingsPages).toHaveLength(5);
+  it("maps all 11 settings pages across 4 groups to real SettingsLayout page components", () => {
+    expect(UI_CONTRACT.settingsPages).toHaveLength(4);
     const keys = UI_CONTRACT.settingsPages.flatMap((g) => g.items.map((i) => i.key));
-    expect(keys).toHaveLength(12);
+    expect(keys).toHaveLength(11);
     for (const key of keys) {
       expect(ALL_SETTINGS_PAGES[key], `Missing SettingsLayout component for settings page "${key}"`).toBeDefined();
     }
@@ -82,15 +82,12 @@ describe("ui-contract completeness lock (PR9)", () => {
   it("keeps Connections scoped to permitted children and exposes line proposals in Decisions", () => {
     const connections = getVisibleSettingsPages(["settings.manage"]).find((g) => g.group === "Connections");
     expect(connections?.items.map((i) => i.key)).toEqual(["chat"]);
-    expect(getVisibleSettingsPages(["lines.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual([
-      "lines",
-      "proposals",
-    ]);
-    expect(getVisiblePillars(["lines.manage"]).flatMap((p) => p.items.map((i) => i.view))).toEqual(
-      expect.arrayContaining(["approvals", "settings"]),
+    expect(getVisibleSettingsPages(["roles.manage"]).flatMap((g) => g.items.map((i) => i.key))).toEqual(["proposals"]);
+    expect(getVisiblePillars(["roles.manage"]).flatMap((p) => p.items.map((i) => i.view))).toEqual(
+      expect.arrayContaining(["roles", "settings"]),
     );
-    expect(isRouteAllowed("decisions", ["lines.manage"])).toBe(true);
-    expect(isRouteAllowed("requests", ["lines.manage"])).toBe(false);
+    expect(isRouteAllowed("decisions", ["approvers.manage"])).toBe(true);
+    expect(isRouteAllowed("requests", ["approvers.manage"])).toBe(false);
     expect(isRouteAllowed("decisions", ["deploy.request"])).toBe(true);
     expect(isRouteAllowed("approvals", ["deploy.request"])).toBe(false);
     // ai-supervisor (view + run.approve) decides run approvals only: no Requests screen.
@@ -108,7 +105,7 @@ describe("ui-contract completeness lock (PR9)", () => {
     navigate("#help");
     navigate("help/start", true);
     expect(window.history.length).toBe(length + 1);
-    for (const target of ["help/approval", "account/password", "settings/lines", "settings/limits"]) navigate(target);
+    for (const target of ["help/approval", "account/password", "settings/proposals", "settings/limits"]) navigate(target);
     expect(window.history.length).toBe(length + 5);
   });
 

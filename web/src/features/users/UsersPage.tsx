@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, LockOpen, Plus, Search, ShieldCheck, UserCog } from "lucide-react";
+import { LockOpen, Plus, Search, ShieldCheck, Trash2, UserCog } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
@@ -30,12 +30,9 @@ import {
 
 import { SlackMapping } from "./SlackMapping";
 import { StarterAccountsCard } from "./StarterAccountsCard";
+import { DeleteUserDialog } from "./DeleteUserDialog";
+import { DeactivateDialog } from "./DeactivateDialog";
 import type { IssuedInvite, OneTimeResult } from "./InviteBanner";
-
-interface ApproverOfEntry {
-  principal: string;
-  sole: boolean;
-}
 
 interface PendingDisableAction {
   username: string;
@@ -45,7 +42,6 @@ interface PendingDisableAction {
     password?: string;
     expires_hours?: number;
   };
-  affected: ApproverOfEntry[];
 }
 
 export function UsersPage(props: RoutePageProps) {
@@ -111,9 +107,7 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   // Deactivation / approval-reassignment confirmation dialog state
   const [disablePending, setDisablePending] = useState<PendingDisableAction | null>(null);
-  const [replaceWith, setReplaceWith] = useState("");
-  const [disableBusy, setDisableBusy] = useState(false);
-  const [disableErr, setDisableErr] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   // Upper approver dialog state
   const [approverTarget, setApproverTarget] = useState<string | null>(null);
@@ -145,6 +139,7 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   const users = usersQ.data ?? [];
   const roles = rolesQ.data?.roles ?? [];
+  const offRoles = new Set(roles.filter((r) => r.off).map((r) => r.name));
   const overview = approversQ.data;
 
   const byPrincipal = useMemo(() => {
@@ -167,6 +162,10 @@ function UserManagement({ me, route }: RoutePageProps) {
       (c) => c.name !== disablePending.username,
     );
   }, [disablePending, users, tokensQ.data, roles]);
+  const ownerChoices = useMemo(
+    () => users.filter((u) => !u.disabled && u.username !== disablePending?.username).map((u) => u.username),
+    [users, disablePending],
+  );
 
   function refreshAll() {
     void qc.invalidateQueries({ queryKey: ["governance", "users"] });
@@ -232,25 +231,10 @@ function UserManagement({ me, route }: RoutePageProps) {
     if (editPassword) payload.password = editPassword;
     if (editExpiry !== "") payload.expires_hours = Number(editExpiry);
 
-    // If disabling a currently active user, check who they approve for and require confirmation.
+    // Disabling a currently active user: what depends on them is listed and moved first.
     if (payload.disabled && !editing.disabled) {
-      setEditBusy(true);
-      setEditErr(null);
-      try {
-        const res = await api
-          .get<{ principals: ApproverOfEntry[] }>(`/api/approvers/of/${encodeURIComponent(editing.username)}`)
-          .catch(() => ({ principals: [] as ApproverOfEntry[] }));
-        setDisablePending({
-          username: editing.username,
-          payload,
-          affected: res.principals ?? [],
-        });
-        setReplaceWith("");
-        setDisableErr(null);
-        setEditing(null);
-      } finally {
-        setEditBusy(false);
-      }
+      setDisablePending({ username: editing.username, payload });
+      setEditing(null);
       return;
     }
 
@@ -270,34 +254,17 @@ function UserManagement({ me, route }: RoutePageProps) {
 
   async function handleConfirmDisable() {
     if (!disablePending) return;
-    setDisableBusy(true);
-    setDisableErr(null);
-    setPageError(null);
-    try {
-      if (disablePending.affected.length > 0 && canApprovers) {
-        await api.post("/api/approvers/replace", {
-          from: disablePending.username,
-          to: replaceWith,
-        });
-      }
-      await api.put(`/api/users/${encodeURIComponent(disablePending.username)}`, disablePending.payload);
-      toast.push(`User ${disablePending.username} disabled.`, "ok");
-      setDisablePending(null);
-      refreshAll();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to disable user";
-      setDisableErr(msg);
-      setPageError(msg);
-    } finally {
-      setDisableBusy(false);
-    }
+    await api.put(`/api/users/${encodeURIComponent(disablePending.username)}`, disablePending.payload);
+    toast.push(`User ${disablePending.username} disabled.`, "ok");
+    setDisablePending(null);
+    refreshAll();
   }
 
   const now = Date.now();
-  const soleCount = disablePending?.affected.filter((p) => p.sole).length ?? 0;
 
   return (
     <div className="space-y-4">
+      <DeleteUserDialog username={deleteTarget} onClose={() => setDeleteTarget(null)} />
       {me.roles.includes("admin") && <StarterAccountsCard />}
       <Card>
         <CardHeader>
@@ -371,7 +338,9 @@ function UserManagement({ me, route }: RoutePageProps) {
                         <td>
                           <div className="flex flex-wrap gap-1">
                             {splitRoles(u.role).map((r) => (
-                              <Badge key={r}>{r}</Badge>
+                              <Badge key={r} tone={offRoles.has(r) ? "danger" : undefined}>
+                                {offRoles.has(r) ? `${r} (off)` : r}
+                              </Badge>
                             ))}
                           </div>
                         </td>
@@ -433,6 +402,12 @@ function UserManagement({ me, route }: RoutePageProps) {
                               <UserCog className="h-3.5 w-3.5" />
                               Edit
                             </Button>
+                            {u.disabled && u.username !== "admin" && u.username !== me.username && (
+                              <Button size="sm" variant="danger" onClick={() => setDeleteTarget(u.username)}>
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete…
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -608,88 +583,19 @@ function UserManagement({ me, route }: RoutePageProps) {
         )}
       </Dialog>
 
-      {/* Disable Confirmation + Approval Reassignment Warning Dialog */}
-      <Dialog
+      {/* Disable: what depends on the user is moved first */}
+      <DeactivateDialog
         open={Boolean(disablePending)}
-        onOpenChange={(v) => {
-          if (!v && !disableBusy) setDisablePending(null);
-        }}
-        title={disablePending ? `Disable ${disablePending.username}` : "Disable user"}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setDisablePending(null)} disabled={disableBusy}>
-              Cancel
-            </Button>
-            <Button variant="danger" onClick={() => void handleConfirmDisable()} disabled={disableBusy}>
-              {disableBusy ? "Disabling..." : "Disable user"}
-            </Button>
-          </>
-        }
-      >
-        {disablePending && (
-          <div className="space-y-3 text-xs">
-            <div className="flex items-start gap-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-3 text-[var(--text-primary)]">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--warn)] mt-0.5" />
-              <div className="space-y-1">
-                {disablePending.affected.length > 0 ? (
-                  <>
-                    <p className="m-0 font-medium">
-                      {disablePending.username} is an approver for {disablePending.affected.length} user(s) or token(s)
-                      {soleCount > 0 ? `, and the only available approver for ${soleCount} of them` : ""}.
-                    </p>
-                    <p className="m-0 text-[var(--text-secondary)]">
-                      Pending requests that only {disablePending.username} could approve will be reassigned
-                      automatically, and their pending requests and delegations will be cleared.
-                    </p>
-                  </>
-                ) : (
-                  <p className="m-0">
-                    Disabling <strong>{disablePending.username}</strong> revokes sign-in access, cancels pending
-                    requests they made, clears delegations, and reassigns any pending approvals assigned only to them.
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {disablePending.affected.length > 0 && (
-              <>
-                <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2.5">
-                  <div className="text-[11px] font-medium text-[var(--text-muted)] mb-1">Affected principals</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {disablePending.affected.map((p) => (
-                      <Badge key={p.principal} tone={p.sole ? "warn" : "neutral"}>
-                        {p.principal}
-                        {p.sole ? " (only approver)" : ""}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-
-                {canApprovers && (
-                  <div>
-                    <Label htmlFor="replace-approver-select">Replace {disablePending.username} with</Label>
-                    <Select
-                      id="replace-approver-select"
-                      value={replaceWith}
-                      onChange={(e) => setReplaceWith(e.target.value)}
-                      disabled={disableBusy}
-                    >
-                      <option value="">Nobody (remove only)</option>
-                      {replacementChoices.map((c) => (
-                        <option key={c.name} value={c.name}>
-                          {c.name} · {c.roles}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                )}
-              </>
-            )}
-
-            <FieldError message={disableErr} />
-          </div>
-        )}
-      </Dialog>
+        kind="user"
+        name={disablePending?.username ?? ""}
+        checkUrl={`/api/users/${encodeURIComponent(disablePending?.username ?? "")}/disable-check`}
+        transferUrl={`/api/users/${encodeURIComponent(disablePending?.username ?? "")}/transfer`}
+        approverChoices={replacementChoices.map((c) => c.name)}
+        ownerChoices={ownerChoices}
+        actionLabel="Disable"
+        onConfirm={handleConfirmDisable}
+        onClose={() => setDisablePending(null)}
+      />
 
       {/* Upper Approver Dialog */}
       <ApproverDialog

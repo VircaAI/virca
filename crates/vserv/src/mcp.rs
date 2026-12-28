@@ -177,7 +177,6 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("reject_run", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("update_schedule", PermRule::Need("schedule.manage"), ToolCategory::ScheduleAdmin),
     ro("preview_schedule", PermRule::Need("view"), ToolCategory::FleetRead),
-    rw("approve_schedule", PermRule::Decide("run.approve"), ToolCategory::Governance),
     rw("undeploy_function", PermRule::Need("function.undeploy"), ToolCategory::Governance),
     rw("delete_function_file", PermRule::Need("function.delete"), ToolCategory::Governance),
     rw("create_action_group", PermRule::Need("group.manage"), ToolCategory::SystemAdmin),
@@ -191,12 +190,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("propose_change", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
     ro("list_people", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
     ro("list_proposals", PermRule::Need("view"), ToolCategory::SystemAdmin),
-    ro("get_approval_lines", PermRule::Need("view"), ToolCategory::Governance),
-    rw("set_approval_lines", PermRule::Need("lines.manage"), ToolCategory::Governance),
-    ro("preview_approval_line", PermRule::Need("view"), ToolCategory::Governance),
-    ro("list_trust", PermRule::Need("view"), ToolCategory::Governance),
-    rw("mark_trust", PermRule::Need("approval.trust"), ToolCategory::Governance),
-    rw("unmark_trust", PermRule::Need("approval.trust"), ToolCategory::Governance),
+    ro("get_role_limits", PermRule::Need("view"), ToolCategory::Governance),
     rw("cancel_approval", PermRule::Any(&["run.execute", "users.manage"]), ToolCategory::ActionExec),
     // Notification tools (14)
     ro("list_notification_feed", PermRule::AnyAuth, ToolCategory::NotifyAdmin),
@@ -204,16 +198,8 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("preview_notify_rule", PermRule::Need("notify.manage"), ToolCategory::NotifyAdmin),
     rw("put_notify_rule", PermRule::Need("notify.manage"), ToolCategory::NotifyAdmin),
     rw("delete_notify_rule", PermRule::Need("notify.manage"), ToolCategory::NotifyAdmin),
-    ro(
-        "notify_history",
-        PermRule::Any(&["notify.manage", "lines.manage", "settings.manage"]),
-        ToolCategory::NotifyAdmin,
-    ),
-    rw(
-        "revert_notify_rules",
-        PermRule::Any(&["notify.manage", "lines.manage", "settings.manage"]),
-        ToolCategory::NotifyAdmin,
-    ),
+    ro("notify_history", PermRule::Any(&["notify.manage", "settings.manage"]), ToolCategory::NotifyAdmin),
+    rw("revert_notify_rules", PermRule::Any(&["notify.manage", "settings.manage"]), ToolCategory::NotifyAdmin),
     ro("list_silences", PermRule::Need("view"), ToolCategory::NotifyAdmin),
     rw("silence", PermRule::Any(&["notify.silence", "notify.self"]), ToolCategory::NotifyAdmin),
     rw("end_silence", PermRule::Any(&["notify.silence", "notify.self"]), ToolCategory::NotifyAdmin),
@@ -389,8 +375,8 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "decide_deploy_request",
-            "Supervisor tokens only: deploy (approve=true) or reject (note required) a pending deploy request. Not for requests or versions your token made.",
-            json!({"request_id": s, "approve": {"type": "boolean"}, "note": s}),
+            "Supervisor tokens only: deploy (approve=true) or reject (note required) a pending deploy request. A reject refuses only that action group; set reject_file=true when the file content itself is wrong, to reject the file version too. Not for requests or versions your token made.",
+            json!({"request_id": s, "approve": {"type": "boolean"}, "note": s, "reject_file": {"type": "boolean"}}),
             &["request_id", "approve"],
         ),
         tool(
@@ -468,7 +454,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool("list_schedules", "Scheduled runs (cron, server local time): what runs, next fire time, approval state, last result.", json!({}), &[]),
         tool("get_schedule", "One schedule with its next 5 fire times and recent fire history (started runs link to book run ids or a flow run id).", json!({"schedule": s}), &["schedule"]),
-        tool("create_schedule", "Create a repeating run. kind book: target ActionBook, group (action group), targets ('' or all, or vids/hostnames in the group). kind flow: target ActionFlow, params incl. its hosts param. cron: 5 fields (minute hour dom month dow), at least 5 min apart. A schedule above the approval-free severity waits for an approver (approve_schedule or the Web UI); the approval holds only while the content and what it calls stay the same.", json!({"name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s}), &["name", "kind", "target", "cron", "purpose"]),
+        tool("create_schedule", "Create a repeating run. kind book: target ActionBook, group (action group), targets ('' or all, or vids/hostnames in the group). kind flow: target ActionFlow, params incl. its hosts param. cron: 5 fields (minute hour dom month dow), at least 5 min apart. run_as: whose name every run is in (a user or mcp:<token>; default you); its level on the targets is the only authority: a run above it is refused, never sent for approval. You may set only a run_as whose level you cover.", json!({"name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "run_as": s}), &["name", "kind", "target", "cron", "purpose"]),
         tool("set_schedule_enabled", "Turn a schedule on or off.", json!({"schedule": s, "enabled": {"type": "boolean"}}), &["schedule", "enabled"]),
         tool("delete_schedule", "Delete a schedule and its history (past runs stay in Runs).", json!({"schedule": s}), &["schedule"]),
         tool("search_action_logs", "Search log lines, steps and reports across ActionBook, ActionFlow and ActionPage (report) runs (newest first, bounded). No q and no kind = the newest lines. q: text (2+ chars); kind: problems|alerts|runtime|outcome|log|info|warn|fatal|step|report; book/host: name contains; days: 1-30 (default 7); limit up to 1000; cursor: pass next_cursor from the previous answer for the next (older) page; it is set while has_more is true.", json!({"q": s, "kind": s, "book": s, "host": s, "days": {"type": "integer"}, "limit": {"type": "integer"}, "cursor": s}), &[]),
@@ -482,11 +468,10 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("cancel_execution", "Stop a running ActionBook run (book run id).", json!({"br_exid": s}), &["br_exid"]),
         tool("cancel_flow_run", "Stop a running ActionFlow run and the ActionBook runs it started.", json!({"fw_exid": s}), &["fw_exid"]),
         tool("review_actionflow", "Review the current content of an ActionFlow so it can run (flow.review; your own flow needs self.decide). sha256 from get_actionflow guards against reviewing a changed flow.", json!({"name": s, "sha256": s, "note": s}), &["name", "sha256", "note"]),
-        tool("approve_run", "Approve the current step of a pending run approval (get_approval / list_approvals show its approval line: stages and the current stage). Needs run.approve with a ceiling that covers the severity and being an assignee of the current step; your own request needs self.decide. The run starts when the last step is approved; earlier steps return approved=false with next_assignees.", json!({"approval_id": s, "note": s}), &["approval_id"]),
+        tool("approve_run", "Approve a pending run approval (get_approval / list_approvals show who decides it and why). Needs run.approve, a level for the run's action groups that covers the severity, and being an assignee; your own request needs self.decide. One decision ends it: the run starts when approved.", json!({"approval_id": s, "note": s}), &["approval_id"]),
         tool("reject_run", "Reject a pending run approval with a reason (same rules as approve_run; not your own request; withdraw it with cancel_approval).", json!({"approval_id": s, "note": s}), &["approval_id", "note"]),
-        tool("update_schedule", "Change a schedule (all fields as in create_schedule; enabled optional). Changing what runs (target, group, targets, params) resets the approval.", json!({"schedule": s, "name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "enabled": {"type": "boolean"}}), &["schedule", "name", "kind", "target", "cron"]),
-        tool("preview_schedule", "Check a schedule before saving: next 5 fire times, severity, whether it needs approval, host count.", json!({"kind": s, "target": s, "group": s, "targets": s, "cron": s}), &["kind", "target", "cron"]),
-        tool("approve_schedule", "Approve the current step of a risky schedule's approval line for its current content (run.approve covering the severity, assignee of the current step; a schedule you set up needs self.decide). The schedule is approved when the last step is.", json!({"schedule": s}), &["schedule"]),
+        tool("update_schedule", "Change a schedule (all fields as in create_schedule; enabled optional). Changing run_as (or the targets) is checked again: your level must cover the new run_as.", json!({"schedule": s, "name": s, "kind": s, "target": s, "group": s, "targets": s, "params": {"type": "object"}, "cron": s, "purpose": s, "run_as": s, "enabled": {"type": "boolean"}}), &["schedule", "name", "kind", "target", "cron"]),
+        tool("preview_schedule", "Check a schedule before saving: next 5 fire times, severity, what run_as runs there (within_run_as), host count.", json!({"kind": s, "target": s, "group": s, "targets": s, "cron": s}), &["kind", "target", "cron"]),
         tool("delete_function_file", "Delete a function file and all its versions from VSERV (supervisor or admin). Only when no group has it (undeploy first) and no deploy request waits. Refused while ActionBooks import it unless force is true; ask the person first.", json!({"name": s, "os": s, "force": {"type": "boolean"}}), &["name", "os"]),
         tool("undeploy_function", "Remove a deployed function file from an action group (supervisor or admin). Refused while ActionBooks still import it, unless force is true: then those books fail on that group's hosts, so ask the person first.", json!({"name": s, "os": s, "action_group": s, "force": {"type": "boolean"}}), &["name", "os", "action_group"]),
         tool("create_action_group", "Create an action group (group.manage: supervisor, ai-setup, admin): OS + business, named from what its hosts do (order-api-linux), not from software. It also asks to deploy base (OS, processes, disks, network) when the creator may write functions; add software with install_library(addon, group). os: linux | darwin | windows; tags like env=prod.", json!({"name": s, "os": s, "description": s, "tags": {"type": "array", "items": s}}), &["name", "os"]),
@@ -505,17 +490,12 @@ fn tools(language_rule: &str) -> Vec<Value> {
             json!({"approval_id": s}),
             &["approval_id"],
         ),
-        tool("list_approvals", "Pending run approval requests and the approval-free severity.", json!({}), &[]),
+        tool("list_approvals", "Pending run approval requests.", json!({}), &[]),
+        tool("get_role_limits", "Every role's level, a default plus overrides per action group: at or below it a holder's own run starts without approval (above it the run is sent for approval), and as an upper approver with run.approve it decides requests at or below it (above it the request goes further up the chain). A run on several groups uses the strictest group; a holder of several roles the most permissive role. Raising what runs without approval is a person's decision: propose it with propose_change kind role_limits.", json!({}), &[]),
         tool("get_setup_status", "The setup checklist from the live state: each step's state (done, partial, todo), facts, what to do next, the tools to use, what a person does in the Web UI, and whether you may do it. Call it first while setting up, and again after each step.", json!({}), &[]),
-        tool("propose_change", "Propose a settings change for a person to confirm in Settings -> Proposals (needs settings.propose). kind and payload: settings {approval_free_max?, language?, host_auto_remove_hours?, run_keep_days?, audit_keep_days?} (days, 0..3650, 0 = keep forever); approval_lines {lines?: {rules, default_steps}, familiar?: {new_host_days, window_days, min_success}}; default_approvers {default_approvers: [..]}; upper_approver {principal, approver}; invite_user {username, roles, expires_hours?} (the person sets the password); change_user {username, roles?, disabled?, expires_hours?} (roles, disable/enable, end date; never passwords). reason: why.", json!({"kind": s, "payload": {"type": "object"}, "reason": s}), &["kind", "payload"]),
+        tool("propose_change", "Propose a settings change for a person to confirm in Settings -> Proposals (needs settings.propose). kind and payload: settings {language?, host_auto_remove_hours?, run_keep_days?, audit_keep_days?} (days, 0..3650, 0 = keep forever); role_limits {role, limits: [{action_group, level}]} (the role's whole list of group levels; level a severity or an empty string for none); default_approvers {default_approvers: [..]}; upper_approver {principal, approver}; invite_user {username, roles, expires_hours?} (the person sets the password); change_user {username, roles?, disabled?, expires_hours?} (roles, disable/enable, end date; never passwords). reason: why.", json!({"kind": s, "payload": {"type": "object"}, "reason": s}), &["kind", "payload"]),
         tool("list_people", "Everyone who can act: people and AI tokens with roles, upper approver, approval chain and gaps (no approver), plus each person's end date and each token's owner, end date and last use. For reviewing access as the team grows.", json!({}), &[]),
         tool("list_proposals", "Change proposals and their status (pending, applied, rejected, failed).", json!({}), &[]),
-        tool("get_approval_lines", "Approval lines: group policies and common rules (severity, familiarity -> steps), the default steps, how each rule reads, and the familiarity settings.", json!({}), &[]),
-        tool("set_approval_lines", "Change approval lines and/or familiarity directly (needs lines.manage). lines: {group_policies: [{name, groups: [action group names], rules: [...]}], rules: [{min_severity?, max_severity?, familiarity?: new_target|familiar, steps: [next | role:<name>] or [none]}], default_steps}. A run whose target hosts all belong to a group policy's groups uses that policy's rules first, then the common rules, then default_steps; a group belongs to one policy. steps [none] (start right away) only in a group policy, with max_severity up to major; never for workflows or critical. A token cannot add or change a policy that has a [none] rule (a person decides what runs without approval): send it with propose_change kind approval_lines; removing one is allowed. familiar: {new_host_days, window_days, min_success}; a token cannot change it while a [none] policy reads familiarity (propose it instead). Check with preview_approval_line first. Every change is kept in history (notify_history key approval.lines) and can be reverted (revert_notify_rules).", json!({"lines": {"type": "object"}, "familiar": {"type": "object"}}), &[]),
-        tool("preview_approval_line", "Who would approve a request: requester (user or mcp:<token>), kind book|flow, name, hosts or group.", json!({"requester": s, "kind": s, "name": s, "hosts": {"type": "array", "items": s}, "group": s}), &["requester", "name"]),
-        tool("list_trust", "Trust marks used by approval lines: hosts marked known, and ActionBook / ActionFlow versions marked known or familiar in a group.", json!({}), &[]),
-        tool("mark_trust", "Mark a host as known (kind host, name vid or hostname), or an ActionBook / ActionFlow version as known or familiar in an action group (kind book|flow, name, version, group for a book, level known|familiar). Needs approval.trust. Applies to new requests; content changes make a new version that needs judging again. note: why.", json!({"kind": s, "name": s, "version": {"type": "integer"}, "group": s, "level": s, "note": s}), &["kind", "name"]),
-        tool("unmark_trust", "Remove a trust mark by id (list_trust). Needs approval.trust.", json!({"id": {"type": "integer"}}), &["id"]),
         tool("cancel_approval", "Withdraw your own pending approval request.", json!({"approval_id": s}), &["approval_id"]),
     ];
     v.extend(crate::notify::mcp_tools());
@@ -668,7 +648,8 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         "list_deploy_requests" => crate::requests::list_deploy_requests(s, p, str_arg(a, "scope")),
         "decide_deploy_request" => {
             let approve = a.get("approve").and_then(Value::as_bool).unwrap_or(false);
-            crate::requests::decide(s, p, str_arg(a, "request_id"), approve, str_arg(a, "note")).await
+            let reject_file = a.get("reject_file").and_then(Value::as_bool).unwrap_or(false);
+            crate::requests::decide_as(s, p, str_arg(a, "request_id"), approve, str_arg(a, "note"), reject_file).await
         }
         "get_reference" => {
             p.need("view")?;
@@ -776,7 +757,6 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
             crate::schedules::preview(s, p, &b)
         }
-        "approve_schedule" => crate::schedules::approve(s, p, str_arg(a, "schedule")),
         "get_setup_status" => crate::setup::status(s, p),
         "propose_change" => {
             let b: crate::proposals::ProposeBody =
@@ -787,16 +767,20 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
             p.need("view")?;
             Ok(json!({ "proposals": crate::proposals::list(s, false)? }))
         }
-        "get_approval_lines" => crate::lines::view(s, p).map(|v| json!(v)),
-        "set_approval_lines" => {
-            let b: crate::lines::PutBody =
-                serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-            crate::lines::put(s, p, &b).map(|v| json!(v))
-        }
-        "preview_approval_line" => {
-            let b: crate::lines::PreviewBody =
-                serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-            crate::lines::preview(s, p, &b)
+        "get_role_limits" => {
+            p.need("view")?;
+            let all = s.store.roles()?;
+            let db = s.store.db.lock().unwrap();
+            let roles: Vec<Value> = all
+                .into_iter()
+                .map(|r| {
+                    let o = crate::limits::overrides_in(&db, &r.name).unwrap_or_default();
+                    json!({"role": r.name, "level": r.run_max, "group_levels": o})
+                })
+                .collect();
+            Ok(
+                json!({"roles": roles, "note": "an empty level means none: every run needs approval and it decides nothing"}),
+            )
         }
         "list_people" => {
             p.need("settings.propose")?;
@@ -821,16 +805,6 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
                 json!(users.iter().filter(|u| u.is_disabled_flag()).map(|u| u.username.clone()).collect::<Vec<_>>());
             Ok(v)
         }
-        "list_trust" => {
-            p.need("view")?;
-            Ok(json!({ "marks": crate::lines::marks(s)? }))
-        }
-        "mark_trust" => {
-            let b: crate::lines::MarkBody =
-                serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-            crate::lines::mark(s, p, &b)
-        }
-        "unmark_trust" => crate::lines::unmark(s, p, a["id"].as_i64().unwrap_or(0)),
         "delete_function_file" => ops::delete_function(
             s,
             p,
@@ -911,11 +885,7 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         ),
         "get_approval" => crate::approval::get_one(s, p, str_arg(a, "approval_id")),
         "get_approval_breakdown" => crate::breakdown::get(s, p, str_arg(a, "approval_id")),
-        "list_approvals" => {
-            let mut v = crate::approval::list(s, p, true, false)?;
-            v["approval_free_max"] = json!(crate::approval::free_max(s).as_str());
-            Ok(v)
-        }
+        "list_approvals" => crate::approval::list(s, p, true, false),
         "cancel_approval" => crate::approval::cancel(s, p, str_arg(a, "approval_id")),
         n if n.ends_with("_ask") => crate::ask::mcp_call(s, p, n, a),
         "report_observation" => crate::watch::mcp_call(s, p, a),
@@ -966,11 +936,11 @@ pub(crate) fn token_principal(s: &State, token: &str) -> Result<Principal, Strin
     if !t.live(now) {
         return Err(format!("token {} expired; an admin extends it or issues a new one", t.name));
     }
-    if !s.store.token_live(&t, now) {
-        return Err(format!("token {} belongs to {}, who is disabled or past their end date", t.name, t.owner));
+    let perms = s.store.perms_of(&t.role);
+    if let Some(why) = perms.turned_off() {
+        return Err(format!("token {}: {why}", t.name));
     }
     let _ = s.store.touch_mcp_token(t.id, now);
-    let perms = s.store.perms_of(&t.role);
     Ok(Principal::mcp_token(t.name, t.role, perms))
 }
 
@@ -1170,15 +1140,15 @@ struct ExpiryBody {
 
 async fn list_tokens(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json<Value>> {
     a.need("tokens.manage")?;
-    // `owner_inactive`: a personal token whose owner is disabled or past their end date; it is
-    // refused although its own row is neither revoked nor expired.
+    // `owner_inactive`: information only. A token is its own account; who created it does not
+    // decide whether it works.
     let now = now_ms();
     let tokens: Vec<Value> = s
         .store
         .mcp_tokens()?
         .into_iter()
         .map(|t| {
-            let stopped = t.live(now) && !s.store.token_live(&t, now);
+            let stopped = !t.owner.is_empty() && !s.store.user(&t.owner).ok().flatten().is_some_and(|u| u.live(now));
             let revoked = t.is_revoked();
             let mut v = json!(t);
             v["owner_inactive"] = json!(stopped);
@@ -1304,6 +1274,9 @@ async fn revoke_token(
 ) -> ApiResult<Json<Value>> {
     a.need("tokens.manage")?;
     let name = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.name);
+    if let Some(n) = &name {
+        crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(&s, n)?, n)?;
+    }
     if !s.store.revoke_mcp_token(id)? {
         return Err(err(StatusCode::NOT_FOUND, "no active token with that id"));
     }
@@ -1402,6 +1375,7 @@ async fn revoke_my_token(
         .into_iter()
         .find(|t| t.id == id && &t.owner == me)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no token of yours with that id"))?;
+    crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(&s, &t.name)?, &t.name)?;
     if !s.store.revoke_mcp_token(id)? {
         return Err(err(StatusCode::NOT_FOUND, "already revoked"));
     }
@@ -1530,7 +1504,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 123);
+        assert_eq!(TOOL_META.len(), 117);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1606,19 +1580,20 @@ mod tests {
         for no in [
             "approve_run",
             "reject_run",
-            "approve_schedule",
             "decide_deploy_request",
-            "review_actionflow",
             "undeploy_function",
             "create_action_group",
             "list_incidents",
         ] {
             assert!(!operator.contains(no), "operator must not see {no}");
         }
+        assert!(operator.contains("review_actionflow"), "operator reviews others' flows up to its level");
 
         // ai-operator: least privilege for an unattended AI: look, inspect, run (capped), close incidents.
         let ai_op = names_for("ai-operator");
-        for yes in ["execute", "inspect_host", "list_incidents", "resolve_incident", "cancel_execution"] {
+        for yes in
+            ["execute", "inspect_host", "list_incidents", "resolve_incident", "cancel_execution", "review_actionflow"]
+        {
             assert!(ai_op.contains(yes), "ai-operator should see {yes}");
         }
         for no in [
@@ -1635,7 +1610,6 @@ mod tests {
             "create_event_source",
             "put_incident_rules",
             "approve_run",
-            "mark_trust",
             "undeploy_function",
         ] {
             assert!(!ai_op.contains(no), "ai-operator must not see {no}");
@@ -1646,13 +1620,10 @@ mod tests {
         for yes in [
             "approve_run",
             "reject_run",
-            "approve_schedule",
             "decide_deploy_request",
             "review_actionflow",
             "undeploy_function",
             "create_action_group",
-            "mark_trust",
-            "unmark_trust",
             "put_notify_rule",
             "set_notify_connection",
             "send_test_notification",
@@ -1662,7 +1633,7 @@ mod tests {
         ] {
             assert!(supervisor.contains(yes), "supervisor should see {yes}");
         }
-        for no in ["execute", "create_actionbook", "create_function", "set_approval_lines", "propose_change"] {
+        for no in ["create_actionbook", "create_function", "propose_change"] {
             assert!(!supervisor.contains(no), "supervisor must not see {no}");
         }
 
@@ -1676,10 +1647,7 @@ mod tests {
             "decide_deploy_request",
             "decline_function_request",
             "inspect_host",
-            "mark_trust",
-            "unmark_trust",
             "list_incidents",
-            "execute",
             "create_action_group",
             "put_notify_rule",
             "undeploy_function",
@@ -1708,8 +1676,6 @@ mod tests {
             "review_actionflow",
             "undeploy_function",
             "delete_function_file",
-            "mark_trust",
-            "set_approval_lines",
             "create_event_source",
             "put_incident_rules",
             "set_incident_processor",
@@ -1731,11 +1697,11 @@ mod tests {
         };
         s.store.put_role(&no_ceiling, "t", 0).unwrap();
         let nc = names_for("no-ceiling");
-        for tool in ["approve_run", "reject_run", "approve_schedule", "decide_deploy_request"] {
+        for tool in ["approve_run", "reject_run", "decide_deploy_request"] {
             assert!(!nc.contains(tool), "role without decide_max must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools (122 - 5 - 3 = 114).
+        // admin sees all non-AskOnly / non-IncidentOnly tools.
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
@@ -1745,7 +1711,7 @@ mod tests {
         assert_eq!(admin, expected_admin);
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (47, 72, 63, 83, 48, 85, 115)
+            (45, 71, 62, 82, 49, 83, 109)
         );
     }
 
@@ -1889,7 +1855,7 @@ mod tests {
         // Read-only tools are not audited when dispatched; writes are.
         let s2 = Arc::new(State::for_test());
         let p2 = Principal::for_test(&s2, "bot", "admin", true);
-        for name in ["list_hosts", "preview_approval_line", "preview_notify_rule", "notify_history"] {
+        for name in ["list_hosts", "get_role_limits", "preview_notify_rule", "notify_history"] {
             let m = tool_meta(name).unwrap();
             assert!(m.read_only && !m.audit_call, "{name} must be read-only and unaudited");
         }

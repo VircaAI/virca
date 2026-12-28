@@ -52,7 +52,7 @@ export function hasSupervisorRole(roles: string): boolean {
 
 /**
  * The AI approver: every MCP token with the ai-supervisor role can decide the run approvals the
- * approval line routes to it, each switched on by itself and with its own Approval policy.
+ * approver chain routes to it, each switched on by itself and with its own Approval policy.
  */
 export function AiApproverPage(_props: SettingsSubPageProps) {
   const qc = useQueryClient();
@@ -105,13 +105,13 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
             <CardTitle>AI approver tokens</CardTitle>
             <p className="mt-1 mb-0 text-xs text-[var(--text-muted)]">
               Every MCP token with the ai-supervisor role can decide run approvals in place of a person, under the same
-              rules, on the steps where the approval line names it (for example as the upper approver of an AI token,
-              mcp:ai_op → mcp:ai_sup, set in <a className="text-[var(--accent)] hover:underline" href="#chain">Approver chain</a>{" "}
-              and <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>). Each token is
+              rules, on the requests the chain gives it (for example as the upper approver of an AI token,
+              mcp:ai_op → mcp:ai_sup, set in <a className="text-[var(--accent)] hover:underline" href="#chain">Approver chain</a>,
+              within its role&apos;s level on <a className="text-[var(--accent)] hover:underline" href="#roles">Roles and permissions</a>). Each token is
               switched on by itself and decides by its own Approval policy, with one AI call on a VPILOT (prompt
               approve_work), quoting the policy line it relied on; with no policy, or when the policy does not clearly cover
-              a request, it defers. It never decides its own request. Above its decide_max, when it defers or fails, or when
-              AI is off, the step passes on to its upper approver; a step that waits too long is passed on by the step
+              a request, it defers. It never decides its own request. Above its level, when it defers or fails, or when
+              AI is off, the request passes on to its upper approver; a request that waits too long is passed on by the step
               timeout like anyone's. A token that is off leaves its steps to people. Only people change the policies.
             </p>
           </div>
@@ -135,7 +135,7 @@ export function AiApproverPage(_props: SettingsSubPageProps) {
                 <tbody>
                   {choices.map((t) => (
                     <tr key={t.name} className={t.name === selected ? "bg-[var(--bg-subtle)]" : undefined}>
-                      <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">decides up to {t.decide_max ?? "nothing"}</div></td>
+                      <td className="font-mono text-xs">{t.name}<div className="font-sans text-[var(--text-muted)]">level {t.decide_max ?? "none"}</div></td>
                       <td><Switch label={`${t.name} AI approver`} checked={t.enabled} disabled={!d.can_edit || busy} onChange={(on) => void toggle(t, on)} /></td>
                       <td className="text-xs">{t.policy_version ? `v${t.policy_version} · ${t.policy_items ?? 0} item(s)` : <span className="text-[var(--warn-ink)]">none (passes all on)</span>}</td>
                       <td className="text-xs">

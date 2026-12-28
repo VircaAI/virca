@@ -230,7 +230,8 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
         return jsonResponse({
           upcoming: [t1, t2],
           severity: "major",
-          needs_approval: true,
+          run_max: "minor",
+          within_run_as: false,
           reviewed: true,
           hosts: 4,
         });
@@ -260,7 +261,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
     const previewBox = screen.getByTestId("schedule-preview");
     await waitFor(() => {
-      expect(previewBox.textContent).toContain("needs approval once saved");
+      expect(previewBox.textContent).toContain("above Run as level (minor): runs will be refused");
       expect(previewBox.textContent).toContain("4 host(s) now");
       expect(previewBox.textContent).toContain("Next runs:");
     });
@@ -269,9 +270,22 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
   const aiSchedule = {
     id: "s1", name: "daily", kind: "ask", prompt: "Check disk space", run_as: "mcp:kim_ai",
     run_max: "minor", ai_limits: { max_turns: 4, max_tokens: 550, max_cost_micros: 125000 },
-    last_status: "failed", last_ref: "ask:12", approval_state: "not_needed",
+    last_status: "failed", last_ref: "ask:12",
     enabled: true, cron: "0 9 * * *", created_by: "kim",
   };
+
+  it("lists each schedule's Run as and warns when its runs would be refused now", async () => {
+    const book = {
+      id: "s2", name: "nightly", kind: "book", target: "restart", group: "macos", targets: "all", run_as: "operman",
+      run_max: "", within_run_as: false, refused_now: "would be refused now (normal > nothing)", severity: "normal",
+      enabled: true, cron: "0 3 * * *", created_by: "admin", last_status: "role_exceeded", last_ref: "",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedules: [book] }));
+    renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules")} />);
+    expect(await screen.findByTestId("refused-now-nightly")).toHaveTextContent("would be refused now (normal > nothing)");
+    expect(screen.getByRole("columnheader", { name: "Run as" })).toBeInTheDocument();
+    expect(screen.getByText("operman")).toBeInTheDocument();
+  });
 
   it("lists scheduled Ask requests separately and links the last Ask", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedules: [aiSchedule] }));
@@ -284,14 +298,21 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(toggle).toBeChecked();
   });
 
-  it.each([true, false])("allows management and editing of pending AI schedules (enabled=%s)", async (enabled) => {
-    const schedule = {
-      ...aiSchedule, enabled, run_max: "major", approval_state: "pending", approval_valid: false,
-      reviewed: true, can_decide: true, assignees: ["kim"],
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedule, runs: [] }));
+  it.each([true, false])("allows management, editing and changing Run as of AI schedules (enabled=%s)", async (enabled) => {
+    const schedule = { ...aiSchedule, enabled, run_max: "major", reviewed: true };
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ schedule, runs: [] }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/s1")} />);
-    expect(await screen.findByRole("button", { name: "Approve schedule" })).toBeEnabled();
+    expect(await screen.findByTestId("schedule-run-as")).toHaveTextContent("mcp:kim_ai");
+    expect(screen.queryByRole("button", { name: "Approve schedule" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change run as" }));
+    fireEvent.change(screen.getByLabelText("MCP token"), { target: { value: "ops_ai" } });
+    fireEvent.change(screen.getByLabelText("Reason (audited)"), { target: { value: "kim left" } });
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    await waitFor(() =>
+      expect(fetch.mock.calls.some((c) => String(c[0]) === "/api/schedules/s1/run-as")).toBe(true),
+    );
+    const call = fetch.mock.calls.find((c) => String(c[0]) === "/api/schedules/s1/run-as")!;
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ run_as: "ops_ai", reason: "kim left" });
     expect(screen.getByRole("button", { name: enabled ? "Turn off" : "Turn on" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
@@ -303,13 +324,13 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
       runs: [
         { planned_ms: 1000, ref: "ask:11", status: "started" },
         { planned_ms: 2000, ref: "", status: "owner_inactive" },
-        { planned_ms: 3000, ref: "", status: "approval_expired" },
+        { planned_ms: 3000, ref: "", status: "role_exceeded" },
       ],
     }));
     renderWithProviders(<SchedulesPage me={ADMIN_ME} route={parseHash("#schedules/daily")} />);
     expect(await screen.findByText("Check disk space")).toBeInTheDocument();
     for (const label of ["Check disk space", "mcp:kim_ai", "Runs up to minor", "4 turns · 550 tokens · $0.125",
-      "owner inactive", "approval expired"]) {
+      "owner inactive", "role exceeded"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }
     for (const id of [11, 12]) {

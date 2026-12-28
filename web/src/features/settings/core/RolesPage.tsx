@@ -9,6 +9,7 @@ import { api } from "../../../api/client";
 import type { MeResponse } from "../../../api/types";
 import { Badge, SeverityPill } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
+import { Switch } from "../../../components/ui/Switch";
 import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
 import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
 import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
@@ -16,6 +17,7 @@ import { useToast } from "../../../components/ui/Toast";
 import { navigate } from "../../../router/hashRouter";
 import {
   SEVS,
+  type GroupLevel,
   type PermissionDef,
   type RoleDef,
   type RolesResponse,
@@ -30,9 +32,10 @@ export function RolesPage({ me }: { me: MeResponse }) {
   const [editingRole, setEditingRole] = useState<RoleDef | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [decideMax, setDecideMax] = useState("");
   const [runMax, setRunMax] = useState("");
+  const [groupLevels, setGroupLevels] = useState<GroupLevel[]>([]);
   const [perms, setPerms] = useState<string[]>([]);
+  const [enabled, setEnabled] = useState(true);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
@@ -44,6 +47,20 @@ export function RolesPage({ me }: { me: MeResponse }) {
     queryFn: () => api.get<RolesResponse>("/api/roles"),
   });
 
+  const groupsQ = useQuery({
+    queryKey: ["groups"],
+    queryFn: () => api.get<{ groups: { name: string; os: string }[] }>("/api/groups"),
+  });
+  const groups = groupsQ.data?.groups ?? [];
+  const turningOff = Boolean(editingRole && !editingRole.off && !enabled);
+  const impactQ = useQuery({
+    queryKey: ["governance", "role-off-impact", editingRole?.name],
+    queryFn: () =>
+      api.get<{ holders: string[]; schedules: { name: string; runs_as: string }[]; approvers: { approver: string; of: string }[] }>(
+        `/api/roles/${encodeURIComponent(editingRole?.name ?? "")}/off-impact`,
+      ),
+    enabled: turningOff,
+  });
   const roles = rolesQ.data?.roles ?? [];
   const permissions = rolesQ.data?.permissions ?? [];
 
@@ -62,9 +79,10 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setEditingRole(null);
     setName("");
     setDescription("");
-    setDecideMax("");
-    setRunMax("");
-    setPerms(["view"]);
+    setRunMax("minor");
+    setGroupLevels([]);
+    setPerms(["view", "run.execute"]);
+    setEnabled(true);
     setSaveErr(null);
     setDialogOpen(true);
   }
@@ -73,9 +91,10 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setEditingRole(r);
     setName(r.name);
     setDescription(r.description);
-    setDecideMax(r.decide_max || "");
     setRunMax(r.run_max || "");
+    setGroupLevels([...(r.group_limits ?? [])]);
     setPerms([...r.permissions]);
+    setEnabled(!r.off);
     setSaveErr(null);
     setDialogOpen(true);
   }
@@ -88,24 +107,21 @@ export function RolesPage({ me }: { me: MeResponse }) {
     setSaveBusy(true);
     setSaveErr(null);
     try {
+      const roleName = editingRole ? editingRole.name : name.trim();
       if (editingRole) {
-        await api.put(`/api/roles/${encodeURIComponent(editingRole.name)}`, {
-          description,
-          decide_max: decideMax,
-          run_max: runMax,
-          permissions: perms,
-        });
-        toast.push(`Role ${editingRole.name} updated.`, "ok");
+        await api.put(`/api/roles/${encodeURIComponent(roleName)}`, { description, run_max: runMax, permissions: perms });
       } else {
-        await api.post("/api/roles", {
-          name: name.trim(),
-          description,
-          decide_max: decideMax,
-          run_max: runMax,
-          permissions: perms,
-        });
-        toast.push(`Role ${name.trim()} created.`, "ok");
+        await api.post("/api/roles", { name: roleName, description, run_max: runMax, permissions: perms });
       }
+      const filled = groupLevels.filter((g) => g.action_group);
+      const before = JSON.stringify(editingRole?.group_limits ?? []);
+      if (JSON.stringify(filled) !== before) {
+        await api.put(`/api/roles/${encodeURIComponent(roleName)}/group-limits`, { limits: filled });
+      }
+      if (editingRole && enabled === !!editingRole.off) {
+        await api.put(`/api/roles/${encodeURIComponent(roleName)}/enabled`, { enabled });
+      }
+      toast.push(`Role ${roleName} ${editingRole ? "updated" : "created"}.`, "ok");
       setDialogOpen(false);
       void qc.invalidateQueries({ queryKey: ["governance", "roles"] });
     } catch (e) {
@@ -137,8 +153,10 @@ export function RolesPage({ me }: { me: MeResponse }) {
           <div>
             <CardTitle>Roles and permissions</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              A role is a set of permissions plus a decision ceiling. People and AI tokens hold one
-              or more roles and follow the same rules. See{" "}
+              A role is a set of permissions plus a level, with its own level for some action groups if needed:
+              holders&apos; own runs at or below the level for their targets start without approval (above it, one
+              approver up the chain decides), and as approvers (with run.approve) they decide requests at or below it.
+              People and AI tokens hold one or more roles and follow the same rules. See{" "}
               <button
                 type="button"
                 onClick={() => navigate("help/roles")}
@@ -181,6 +199,11 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 <div className="flex items-center gap-2">
                   <CardTitle>{r.name}</CardTitle>
                   {r.builtin ? <Badge>built-in</Badge> : <Badge tone="accent">custom</Badge>}
+                  {r.off && (
+                    <span data-testid={`role-off-${r.name}`}>
+                      <Badge tone="danger">Off</Badge>
+                    </span>
+                  )}
                 </div>
                 {r.description && (
                   <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">{r.description}</p>
@@ -210,23 +233,20 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1.5">
-                  Decides up to:{" "}
-                  {r.decide_max ? (
-                    <SeverityPill severity={r.decide_max} />
-                  ) : (
-                    <strong className="text-[var(--text-primary)]">nothing</strong>
-                  )}
-                </span>
-                <span>·</span>
-                <span className="inline-flex items-center gap-1.5">
-                  Runs up to:{" "}
+                <span className="inline-flex items-center gap-1.5" data-testid={`role-level-${r.name}`}>
+                  Level:{" "}
                   {r.run_max ? (
                     <SeverityPill severity={r.run_max} />
                   ) : (
-                    <strong className="text-[var(--text-primary)]">nothing</strong>
+                    <strong className="text-[var(--text-primary)]">none</strong>
                   )}
                 </span>
+                {(r.group_limits ?? []).map((g) => (
+                  <span key={g.action_group} className="inline-flex items-center gap-1">
+                    · {g.action_group}:{" "}
+                    {g.level ? <SeverityPill severity={g.level} /> : <strong className="text-[var(--text-primary)]">none</strong>}
+                  </span>
+                ))}
                 <span>·</span>
                 <span>
                   Held by:{" "}
@@ -257,6 +277,38 @@ export function RolesPage({ me }: { me: MeResponse }) {
         }
       >
         <div className="space-y-3">
+          {editingRole && (
+            <div className="space-y-1.5" data-testid="role-enabled">
+              <div className="flex items-center gap-2">
+                <Switch checked={enabled} onChange={setEnabled} label="Enabled" />
+                <span className="text-sm">{enabled ? "Enabled" : "Off"}</span>
+              </div>
+              {turningOff && impactQ.data && (
+                <div className="rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-2 text-xs space-y-1" data-testid="role-off-impact">
+                  <div>
+                    Holders: <strong>{impactQ.data.holders.join(", ") || "nobody"}</strong>
+                  </div>
+                  {impactQ.data.schedules.length > 0 && (
+                    <div>
+                      Enabled schedules that stop running:{" "}
+                      {impactQ.data.schedules.map((x) => `${x.name} (as ${x.runs_as})`).join(", ")}
+                    </div>
+                  )}
+                  {impactQ.data.approvers.length > 0 && (
+                    <div>
+                      Approvers passed over: {impactQ.data.approvers.map((x) => `${x.approver} for ${x.of}`).join(", ")}
+                    </div>
+                  )}
+                  <div>Admins are notified when it is turned off.</div>
+                </div>
+              )}
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                While off, the role grants nothing to the people and AI tokens holding it, until it is turned on again. A holder left with no role
+                that is on cannot sign in or use tokens; pending approvals they would decide pass on up the chain;
+                schedules and incident actions running as it are refused.
+              </p>
+            </div>
+          )}
           {!editingRole && (
             <div>
               <Label htmlFor="role-name">Name</Label>
@@ -279,24 +331,9 @@ export function RolesPage({ me }: { me: MeResponse }) {
             />
           </div>
           <div>
-            <Label htmlFor="role-ceiling">Decides up to (for permissions marked ★)</Label>
-            <Select
-              id="role-ceiling"
-              value={decideMax}
-              onChange={(e) => setDecideMax(e.target.value)}
-            >
-              <option value="">nothing</option>
-              {SEVS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div>
-            <Label htmlFor="role-run-max">Runs up to (ActionBooks and ActionFlows)</Label>
+            <Label htmlFor="role-run-max">Level</Label>
             <Select id="role-run-max" value={runMax} onChange={(e) => setRunMax(e.target.value)}>
-              <option value="">nothing</option>
+              <option value="">none</option>
               {SEVS.map((s) => (
                 <option key={s} value={s}>
                   {s}
@@ -304,8 +341,54 @@ export function RolesPage({ me }: { me: MeResponse }) {
               ))}
             </Select>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              For people and AI alike: a run above this is refused outright, never sent for approval. An AI schedule or
-              incident AI action acting as a token of this role runs within it without asking each time.
+              For people and AI alike: a holder&apos;s own run at or below this starts without approval; above it, it
+              goes to the first approver up their chain whose level covers it. As an approver (run.approve), a holder
+              decides requests at or below it. A schedule or incident action running as a holder of this role runs up to
+              it; above it, its runs are refused (never sent for approval).
+            </p>
+          </div>
+          <div className="space-y-1.5" data-testid="role-group-levels">
+            <Label>Level per action group</Label>
+            {groupLevels.map((g, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <Select
+                  aria-label={`Action group ${i + 1}`}
+                  value={g.action_group}
+                  onChange={(e) => setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, action_group: e.target.value } : x)))}
+                >
+                  <option value="">choose a group</option>
+                  {groups
+                    .filter((x) => x.name === g.action_group || !groupLevels.some((y) => y.action_group === x.name))
+                    .map((x) => (
+                      <option key={x.name} value={x.name}>
+                        {x.name} ({x.os})
+                      </option>
+                    ))}
+                </Select>
+                <Select
+                  aria-label={`Level for group ${i + 1}`}
+                  value={g.level}
+                  onChange={(e) => setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, level: e.target.value } : x)))}
+                >
+                  <option value="">none</option>
+                  {SEVS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </Select>
+                <Button size="sm" variant="ghost" aria-label={`Remove group ${i + 1}`} onClick={() => setGroupLevels(groupLevels.filter((_, k) => k !== i))}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            ))}
+            <Button size="sm" variant="secondary" onClick={() => setGroupLevels([...groupLevels, { action_group: "", level: runMax || "normal" }])}>
+              <Plus className="h-3.5 w-3.5" />
+              Add a group level
+            </Button>
+            <p className="m-0 text-xs text-[var(--text-muted)]">
+              Only the groups that differ: for example warning on development groups, normal on production. A run on
+              several groups uses the strictest one; a host outside any group uses the level above.
             </p>
           </div>
           <div>

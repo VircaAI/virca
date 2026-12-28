@@ -48,27 +48,21 @@ CREATE TABLE IF NOT EXISTS schedule (
   last_status       TEXT NOT NULL DEFAULT '',
   last_ref          TEXT NOT NULL DEFAULT '',   -- br_exid list (comma), a fw_exid, or ask:<id>
   last_detail       TEXT NOT NULL DEFAULT '',
-  approval_state    TEXT NOT NULL DEFAULT 'not_needed', -- not_needed | pending | approved | expired
-  assignees         TEXT NOT NULL DEFAULT '[]',
-  approved_by       TEXT NOT NULL DEFAULT '',
-  approved_ms       INTEGER NOT NULL DEFAULT 0,
-  approved_sha256   TEXT NOT NULL DEFAULT '',
-  approved_severity TEXT NOT NULL DEFAULT '',
-  approved_deps     TEXT NOT NULL DEFAULT '{}',
-  created_by        TEXT NOT NULL,
+  created_by        TEXT NOT NULL,              -- history only: who made it
+
   created_ms        INTEGER NOT NULL,
   updated_by        TEXT NOT NULL,
   updated_ms        INTEGER NOT NULL,
   prompt            TEXT NOT NULL DEFAULT '',
-  run_as            TEXT NOT NULL DEFAULT '',
+  run_as            TEXT NOT NULL DEFAULT '',  -- runs in the name of: a user or mcp:<token> (ask: a token)
   ai_limits         TEXT NOT NULL DEFAULT '{}',
-  delegated_by      TEXT NOT NULL DEFAULT ''   -- who last chose run_as (create/update), never a toggle
+  delegated_by      TEXT NOT NULL DEFAULT ''   -- who last set run_as
 );
 CREATE TABLE IF NOT EXISTS schedule_run (
   schedule_id TEXT NOT NULL,
   planned_ms  INTEGER NOT NULL,
   fired_ms    INTEGER NOT NULL,
-  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | approval_needed | approval_expired | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed
+  status      TEXT NOT NULL,    -- started | skipped_overlap | skipped_misfire | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed
   ref         TEXT NOT NULL DEFAULT '',
   detail      TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (schedule_id, planned_ms)
@@ -102,32 +96,22 @@ pub struct Schedule {
     pub last_status: String,
     pub last_ref: String,
     pub last_detail: String,
-    pub approval_state: String,
-    pub assignees: Vec<String>,
-    pub approved_by: String,
-    pub approved_ms: i64,
-    pub approved_sha256: String,
-    pub approved_severity: String,
-    #[serde(skip)]
-    pub approved_deps: Value,
+    /// Who made it (history only; runs act as `run_as`).
     pub created_by: String,
     pub created_ms: i64,
     pub updated_by: String,
     pub updated_ms: i64,
-    /// The approval line while approval is pending or once approved.
-    pub stages: Vec<crate::lines::Stage>,
-    pub stage: usize,
     pub prompt: String,
+    /// Whose name every run is in: a user or `mcp:<token>` (an AI schedule: a token). Its level for
+    /// the targets is the only authority; a run above it is refused, never sent for approval.
     pub run_as: String,
     pub ai_limits: Value,
-    /// Who last chose run_as through `create`/`update`, for the record. Enabling or disabling never
-    /// changes it.
+    /// Who last set run_as, for the record.
     pub delegated_by: String,
 }
 
 const COLS: &str = "id, name, kind, target, grp, targets, params, cron, purpose, enabled, next_fire_ms, last_fire_ms,
-  last_status, last_ref, last_detail, approval_state, assignees, approved_by, approved_ms, approved_sha256,
-  approved_severity, approved_deps, created_by, created_ms, updated_by, updated_ms, stages, stage,
+  last_status, last_ref, last_detail, created_by, created_ms, updated_by, updated_ms,
   prompt, run_as, ai_limits, delegated_by";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
@@ -147,23 +131,14 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Schedule> {
         last_status: r.get(12)?,
         last_ref: r.get(13)?,
         last_detail: r.get(14)?,
-        approval_state: r.get(15)?,
-        assignees: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
-        approved_by: r.get(17)?,
-        approved_ms: r.get(18)?,
-        approved_sha256: r.get(19)?,
-        approved_severity: r.get(20)?,
-        approved_deps: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or(Value::Null),
-        created_by: r.get(22)?,
-        created_ms: r.get(23)?,
-        updated_by: r.get(24)?,
-        updated_ms: r.get(25)?,
-        stages: serde_json::from_str(&r.get::<_, String>(26)?).unwrap_or_default(),
-        stage: r.get::<_, i64>(27)?.max(0) as usize,
-        prompt: r.get(28)?,
-        run_as: r.get(29)?,
-        ai_limits: serde_json::from_str(&r.get::<_, String>(30)?).unwrap_or_else(|_| json!({})),
-        delegated_by: r.get(31)?,
+        created_by: r.get(15)?,
+        created_ms: r.get(16)?,
+        updated_by: r.get(17)?,
+        updated_ms: r.get(18)?,
+        prompt: r.get(19)?,
+        run_as: r.get(20)?,
+        ai_limits: serde_json::from_str(&r.get::<_, String>(21)?).unwrap_or_else(|_| json!({})),
+        delegated_by: r.get(22)?,
     })
 }
 
@@ -210,19 +185,10 @@ impl Store {
             s.last_status,
             s.last_ref,
             s.last_detail,
-            s.approval_state,
-            serde_json::to_string(&s.assignees)?,
-            s.approved_by,
-            s.approved_ms,
-            s.approved_sha256,
-            s.approved_severity,
-            s.approved_deps.to_string(),
             s.created_by,
             s.created_ms,
             s.updated_by,
             s.updated_ms,
-            serde_json::to_string(&s.stages)?,
-            s.stage as i64,
             s.prompt,
             s.run_as,
             s.ai_limits.to_string(),
@@ -230,16 +196,15 @@ impl Store {
         ];
         let n = if create {
             db.execute(
-                &format!("INSERT OR IGNORE INTO schedule ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32)"),
+                &format!("INSERT OR IGNORE INTO schedule ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"),
                 p,
             )?
         } else {
             db.execute(
                 "UPDATE schedule SET name=?2, kind=?3, target=?4, grp=?5, targets=?6, params=?7, cron=?8, purpose=?9,
                  enabled=?10, next_fire_ms=?11, last_fire_ms=?12, last_status=?13, last_ref=?14, last_detail=?15,
-                 approval_state=?16, assignees=?17, approved_by=?18, approved_ms=?19, approved_sha256=?20,
-                 approved_severity=?21, approved_deps=?22, created_by=?23, created_ms=?24, updated_by=?25, updated_ms=?26, stages=?27, stage=?28,
-                 prompt=?29, run_as=?30, ai_limits=?31, delegated_by=?32
+                 created_by=?16, created_ms=?17, updated_by=?18, updated_ms=?19,
+                 prompt=?20, run_as=?21, ai_limits=?22, delegated_by=?23
                  WHERE id=?1",
                 p,
             )?
@@ -293,27 +258,43 @@ fn bad(m: impl Into<String>) -> ApiError {
     err(StatusCode::BAD_REQUEST, m.into())
 }
 
-/// What a schedule runs right now: content hash, live severity and what the content calls.
+/// What a schedule runs right now: its live severity, and whether a flow's content is reviewed.
 struct Live {
-    sha256: String,
     severity: crate::content::LiveSeverity,
-    deps: Value,
     reviewed: bool,
 }
 
-fn ask_schedule_sha256(prompt: &str, run_as: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(prompt.as_bytes());
-    h.update(b"\0");
-    h.update(run_as.as_bytes());
-    hex::encode(h.finalize())
+/// What `run_as` (a user or `mcp:<token>`) runs on `groups` (its default with no groups), read now;
+/// `None` when it runs nothing (no run.execute, no level, or it cannot act).
+pub(crate) fn role_run_max(s: &State, run_as: &str, groups: &[String]) -> Option<actionbook::Severity> {
+    let p = Principal::load(s, run_as).ok()?;
+    if !p.has("run.execute") {
+        return None;
+    }
+    crate::limits::effective(s, &p.perms.roles, groups).run
 }
 
-/// The run ceiling (`run_max`) of the role of the MCP token `run_as` (`mcp:<name>`), read now;
-/// `None` when the role cannot run ActionBooks/ActionFlows or the token is gone.
-pub(crate) fn role_run_max(s: &State, run_as: &str) -> Option<actionbook::Severity> {
-    Principal::load(s, run_as).ok().and_then(|p| p.perms.run_max)
+/// No escalation: `p` may set Run as to `run_as` only when `p`'s own level on `groups` covers what
+/// `run_as` runs there.
+pub(crate) fn check_level_covers(s: &State, p: &Principal, run_as: &str, groups: &[String]) -> ApiResult<()> {
+    let theirs = role_run_max(s, run_as, groups);
+    let mine = if p.has("run.execute") { crate::limits::effective(s, &p.perms.roles, groups).run } else { None };
+    if theirs.is_some_and(|t| mine.is_none_or(|m| t > m)) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!(
+                "Run as {run_as} runs up to {} here, above your own level ({}): a person whose level covers it sets it",
+                crate::approval::limit_text(theirs),
+                crate::approval::limit_text(mine)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The action groups whose limits apply to a schedule's runs.
+pub fn groups_of(s: &State, sch: &Schedule) -> Vec<String> {
+    target_of(s, sch).groups(s)
 }
 
 /// The per-run limits an AI schedule may set; a positive integer caps that limit, anything else
@@ -336,30 +317,12 @@ fn ai_bounds(limits: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Whether `new` lets an AI run do more than `old`: a cap raised or removed. Adding or lowering a
-/// cap is a tightening and does not count.
-fn ai_limits_expanded(old: &Value, new: &Value) -> bool {
-    let (old, new) = (ai_bounds(old), ai_bounds(new));
-    AI_LIMIT_KEYS.iter().any(|k| match (old.get(*k).and_then(Value::as_u64), new.get(*k).and_then(Value::as_u64)) {
-        (Some(o), Some(n)) => n > o,
-        (Some(_), None) => true,
-        (None, _) => false,
-    })
-}
-
 fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
     if sch.kind == "ask" {
-        // An AI schedule may start what its Run-as role's run ceiling allows: that is its severity.
-        // The approval records it (approved_severity): a raised ceiling expires it, a lowered one
-        // keeps it and the cap simply shrinks.
-        let run_max = role_run_max(s, &sch.run_as);
+        // An AI schedule may start what its Run-as role allows: that is its severity.
+        let run_max = role_run_max(s, &sch.run_as, &[]);
         let sev = crate::content::LiveSeverity::fixed(run_max.unwrap_or(actionbook::Severity::Normal));
-        return Ok(Live {
-            sha256: ask_schedule_sha256(&sch.prompt, &sch.run_as),
-            severity: sev,
-            deps: json!({ "run_as": sch.run_as, "run_max": run_max.map(|m| m.as_str()).unwrap_or(""), "ai_limits": ai_bounds(&sch.ai_limits) }),
-            reviewed: true,
-        });
+        return Ok(Live { severity: sev, reviewed: true });
     }
     if sch.kind == "flow" {
         let f = s
@@ -372,73 +335,20 @@ fn live(s: &State, sch: &Schedule) -> Result<Live, String> {
             return Err(format!("ActionFlow {} is invalid: {}", f.name, f.last_error));
         }
         let reviewed = s.store.flow_review(&f.name, &f.sha256).ok().flatten().is_some();
-        Ok(Live {
-            severity: crate::flow::live_severity(s, &f),
-            deps: crate::flow::full_dependencies(s, &f),
-            sha256: f.sha256,
-            reviewed,
-        })
+        Ok(Live { severity: crate::flow::live_severity(s, &f), reviewed })
     } else {
-        let (_, vids, b, severity) =
+        let (_, _, _, severity) =
             crate::api_ops::group_targets(s, &sch.group, &sch.targets, &sch.target).map_err(|e| e.1)?;
-        let first = vids.first().cloned().unwrap_or_default();
-        Ok(Live {
-            severity,
-            deps: json!(crate::requests::used_function_hashes(s, &b.content, &first)),
-            sha256: b.sha256,
-            reviewed: true,
-        })
+        Ok(Live { severity, reviewed: true })
     }
 }
 
-/// The approval line for a schedule, from its current content and targets.
-fn line_for(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> Vec<crate::lines::Stage> {
-    crate::lines::plan(s, &sch.created_by, sev.severity(), &target_of(s, sch)).stages
-}
-
-/// The no-approval rule of a group policy that let a book schedule run, with the targets it was
-/// judged on, as decided: recorded as it is, never looked up again.
-#[derive(Debug, Clone, PartialEq)]
-struct NoApprovalRule {
-    rule: String,
-    hosts: String,
-}
-
-/// Whether the schedule's content needs approval and, when a group policy's no-approval rule lets
-/// a book run without it, that rule. An AI (`ask`) schedule needs it when its Run-as role's run
-/// ceiling (`run_max`) is above the no-approval level. A book or flow needs it above the
-/// no-approval level, unless (book only) a no-approval rule of the group policy covers it.
-fn decide(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> (bool, Option<NoApprovalRule>) {
+/// What a schedule runs on. An AI schedule has no group or hosts.
+fn target_of(s: &State, sch: &Schedule) -> crate::routing::Target {
     if sch.kind == "ask" {
-        return (role_run_max(s, &sch.run_as).is_some_and(|m| m > crate::approval::free_max(s)), None);
-    }
-    if sch.kind == "flow" {
-        return (crate::approval::needs_approval(s, sev), None);
-    }
-    let t = target_of(s, sch);
-    let (need, rule) = crate::approval::needs_approval_for(s, sev, &t);
-    let hosts = if sch.group.is_empty() { t.vids.join(",") } else { format!("group {}", sch.group) };
-    (need, rule.map(|rule| NoApprovalRule { rule, hosts }))
-}
-
-/// Whether the schedule's content needs approval: see [`decide`].
-fn needs(s: &State, sch: &Schedule, sev: crate::content::LiveSeverity) -> bool {
-    decide(s, sch, sev).0
-}
-
-/// What a schedule runs on, for its approval line. An AI schedule has no group or hosts.
-fn target_of(s: &State, sch: &Schedule) -> crate::lines::Target {
-    if sch.kind == "ask" {
-        return crate::lines::Target {
-            kind: "ask".into(),
-            name: sch.name.clone(),
-            version: 1,
-            vids: vec![],
-            groups: vec![],
-        };
+        return crate::routing::Target::default();
     }
     let kind = if sch.kind == "flow" { "flow" } else { "book" };
-    let version = s.store.book(kind, &sch.target, None).ok().flatten().map(|b| b.version).unwrap_or(0);
     let vids = if kind == "book" {
         crate::api_ops::group_targets(s, &sch.group, &sch.targets, &sch.target)
             .map(|(_, v, _, _)| v)
@@ -457,43 +367,7 @@ fn target_of(s: &State, sch: &Schedule) -> crate::lines::Target {
     } else {
         vec![]
     };
-    crate::lines::Target {
-        kind: kind.into(),
-        name: sch.target.clone(),
-        version,
-        vids,
-        groups: if sch.group.is_empty() { vec![] } else { vec![sch.group.clone()] },
-    }
-}
-
-fn set_line(sch: &mut Schedule, stages: Vec<crate::lines::Stage>) {
-    sch.assignees = stages.first().map(|x| x.assignees.clone()).unwrap_or_default();
-    sch.stages = stages;
-    sch.stage = 0;
-}
-
-/// Current severity of what the schedule runs (None when it cannot be worked out).
-pub fn live_severity(s: &State, sch: &Schedule) -> Option<actionbook::Severity> {
-    live(s, sch).ok().map(|l| l.severity.severity())
-}
-
-/// Recomputes whether the schedule needs approval and resets any approval (content to run changed).
-fn reset_approval(s: &State, sch: &mut Schedule) -> Result<(), String> {
-    let l = live(s, sch)?;
-    sch.approved_by.clear();
-    sch.approved_ms = 0;
-    sch.approved_sha256.clear();
-    sch.approved_severity.clear();
-    sch.approved_deps = json!({});
-    if needs(s, sch, l.severity) {
-        sch.approval_state = "pending".into();
-        let line = line_for(s, sch, l.severity);
-        set_line(sch, line);
-    } else {
-        sch.approval_state = "not_needed".into();
-        set_line(sch, vec![]);
-    }
-    Ok(())
+    crate::routing::Target { vids, groups: if sch.group.is_empty() { vec![] } else { vec![sch.group.clone()] } }
 }
 
 fn next_fire(sch: &Schedule, after: i64) -> i64 {
@@ -539,49 +413,55 @@ pub struct Body {
     pub removed_severity: Option<Value>,
 }
 
-/// The MCP token an AI schedule runs as, stored as `mcp:<token name>`; the API takes the name with
-/// or without the prefix.
-fn effective_run_as(b: &Body) -> String {
+/// Whose name the schedule runs in: an AI schedule's MCP token (`mcp:<name>`; the API takes the name
+/// with or without the prefix), or for a book or flow a user or `mcp:<token>`, by default `who`.
+fn effective_run_as(b: &Body, who: &str) -> String {
     let raw = b.run_as.trim();
-    let name = raw.strip_prefix("mcp:").unwrap_or(raw).trim();
-    if name.is_empty() {
-        String::new()
+    if b.kind == "ask" {
+        let name = raw.strip_prefix("mcp:").unwrap_or(raw).trim();
+        return if name.is_empty() { String::new() } else { format!("mcp:{name}") };
+    }
+    if raw.is_empty() {
+        who.to_string()
     } else {
-        format!("mcp:{name}")
+        raw.to_string()
     }
 }
 
-/// Whether `p` may choose the MCP token `run_as` (`mcp:<name>`) for an AI schedule: it must be
-/// live, and either their own token or one an admin issued while they hold `tokens.manage`.
-pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str) -> ApiResult<()> {
-    let Some(name) = run_as.strip_prefix("mcp:") else {
-        return Err(bad("run_as (an MCP token) is required for an AI (ask) schedule"));
-    };
-    let now = now_ms();
-    let t = s
-        .store
-        .mcp_tokens()?
-        .into_iter()
-        .find(|t| t.name == name)
-        .ok_or_else(|| bad(format!("run_as: no MCP token {name}")))?;
-    if !s.store.token_live(&t, now) {
-        return Err(bad(format!("run_as: MCP token {name} is revoked or expired, or its owner is no longer active")));
+/// Whether `p` may set `run_as` for a schedule on `groups`: it must be able to act; a token must be
+/// `p`'s own or one an admin issued while `p` holds `tokens.manage`; and `p`'s own level on the
+/// targets must cover what `run_as` runs there (no escalation).
+pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, groups: &[String]) -> ApiResult<()> {
+    if run_as.is_empty() {
+        return Err(bad("run_as is required: whose name the schedule runs in"));
     }
-    let mine = !p.via_mcp && t.owner == p.who();
-    let admin_issued = t.owner.is_empty() && p.has("tokens.manage");
-    if !mine && !admin_issued {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            format!(
-                "run_as: you may choose only your own MCP tokens, or admin-issued ones with tokens.manage ({name})"
-            ),
-        ));
+    if let Some(name) = run_as.strip_prefix("mcp:") {
+        let t = s
+            .store
+            .mcp_tokens()?
+            .into_iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| bad(format!("run_as: no MCP token {name}")))?;
+        if !s.store.token_live(&t, now_ms()) {
+            return Err(bad(format!("run_as: MCP token {name} is revoked or expired")));
+        }
+        let mine = !p.via_mcp && t.owner == p.who();
+        let admin_issued = t.owner.is_empty() && p.has("tokens.manage");
+        if !mine && !admin_issued {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "run_as: you may choose only your own MCP tokens, or admin-issued ones with tokens.manage ({name})"
+                ),
+            ));
+        }
+    } else if let Err(m) = Principal::load(s, run_as) {
+        return Err(bad(format!("run_as: {m}")));
     }
-    // A role without run.execute is fine: its runs only inspect (the role refuses books and flows).
-    Ok(())
+    check_level_covers(s, p, run_as, groups)
 }
 
-fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
+fn validate(s: &State, b: &Body) -> ApiResult<()> {
     let ok_name = !b.name.is_empty()
         && b.name.len() <= 64
         && b.name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
@@ -589,9 +469,7 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
         return Err(bad("name: a-z 0-9 _ - only, up to 64 characters"));
     }
     if b.removed_severity.is_some() {
-        return Err(bad(
-            "ai_max_severity no longer exists: the Run-as token's role (run_max) decides what the AI may run",
-        ));
+        return Err(bad("ai_max_severity no longer exists: the Run-as level decides what the AI may run"));
     }
     match b.kind.as_str() {
         "book" => {
@@ -617,7 +495,9 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
             if prompt.len() > MAX_AI_PROMPT {
                 return Err(bad(format!("prompt exceeds {MAX_AI_PROMPT} bytes")));
             }
-            check_run_as(s, p, &effective_run_as(b))?;
+            if !effective_run_as(b, "").starts_with("mcp:") {
+                return Err(bad("run_as (an MCP token) is required for an AI (ask) schedule"));
+            }
             if !b.ai_limits.is_null() && !b.ai_limits.is_object() {
                 return Err(bad("ai_limits must be a JSON object"));
             }
@@ -628,93 +508,63 @@ fn validate(s: &State, p: &Principal, b: &Body) -> ApiResult<()> {
     Ok(())
 }
 
-fn view(s: &State, p_opt: Option<&Principal>, sch: &Schedule) -> Value {
-    let mut v = serde_json::to_value(sch).unwrap_or_default();
-    if sch.kind == "ask" {
-        // What the Run-as role may start now ('' = it only inspects).
-        v["run_max"] = json!(role_run_max(s, &sch.run_as).map(|m| m.as_str()).unwrap_or(""));
+/// The schedule `b` describes, for working out its targets before it is stored.
+fn probe(b: &Body, run_as: String) -> Schedule {
+    Schedule {
+        kind: b.kind.clone(),
+        target: b.target.clone(),
+        group: b.group.clone(),
+        targets: b.targets.clone(),
+        params: b.params.clone(),
+        prompt: b.prompt.trim().to_string(),
+        run_as,
+        ai_limits: if b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
+        ..blank()
     }
+}
+
+/// Why the schedule's runs would be refused now (its content above what Run as runs on its
+/// targets, or Run as cannot act), or None when they fit.
+fn refused_now(s: &State, sch: &Schedule) -> Option<String> {
+    if let Err(m) = Principal::load(s, &sch.run_as) {
+        return Some(format!("Run as {} cannot act: {m}", sch.run_as));
+    }
+    if sch.kind == "ask" {
+        return None;
+    }
+    let l = live(s, sch).ok()?;
+    let run_max = role_run_max(s, &sch.run_as, &groups_of(s, sch));
+    (!run_max.is_some_and(|m| l.severity.severity() <= m))
+        .then(|| format!("would be refused now ({} > {})", l.severity.as_str(), crate::approval::limit_text(run_max)))
+}
+
+/// Saving refuses a schedule whose runs would be refused right away.
+fn check_fits(s: &State, sch: &Schedule) -> ApiResult<()> {
+    match refused_now(s, sch) {
+        Some(why) => {
+            Err(bad(format!("{} {} {why}: choose a Run as whose level on its targets covers it", sch.kind, sch.target)))
+        }
+        None => Ok(()),
+    }
+}
+
+fn view(s: &State, _p: Option<&Principal>, sch: &Schedule) -> Value {
+    let mut v = serde_json::to_value(sch).unwrap_or_default();
+    // What its Run as runs on its targets now ('' = nothing: every run is refused, or it only inspects).
+    let run_max = role_run_max(s, &sch.run_as, &groups_of(s, sch));
+    v["run_max"] = json!(run_max.map(|m| m.as_str()).unwrap_or(""));
     match live(s, sch) {
         Ok(l) => {
             v["severity"] = json!(l.severity.as_str());
             v["reviewed"] = json!(l.reviewed);
-            v["approval_valid"] = json!(approval_valid(s, sch, &l).is_ok());
-            if let Some(p) = p_opt {
-                let me = p.who();
-                let fresh_line;
-                let (assignees, stage, stages): (&[String], usize, &[crate::lines::Stage]) =
-                    if sch.assignees.is_empty() || sch.approval_state == "expired" || sch.stages.is_empty() {
-                        fresh_line = line_for(s, sch, l.severity);
-                        let first = fresh_line.first().map(|x| x.assignees.as_slice()).unwrap_or(&[]);
-                        (first, 0, &fresh_line)
-                    } else {
-                        (&sch.assignees, sch.stage, &sch.stages)
-                    };
-                let can_decide = needs(s, sch, l.severity)
-                    && l.reviewed
-                    && sch.approval_state != "approved"
-                    && p.perms.may_decide("run.approve", l.severity.severity())
-                    && p.check_not_self(&sch.created_by).is_ok()
-                    && !stages.iter().take(stage).any(|st| st.approver == me)
-                    && crate::approvers::may_decide_on(
-                        s,
-                        &p.who(),
-                        l.severity.severity(),
-                        assignees,
-                        crate::approvers::Decision::Run,
-                    );
-                v["can_decide"] = json!(can_decide);
-            }
+            v["within_run_as"] = json!(sch.kind == "ask" || run_max.is_some_and(|m| l.severity.severity() <= m));
         }
-        Err(m) => {
-            v["problem"] = json!(m);
-            if p_opt.is_some() {
-                v["can_decide"] = json!(false);
-            }
-        }
+        Err(m) => v["problem"] = json!(m),
+    }
+    if let Some(why) = refused_now(s, sch) {
+        v["refused_now"] = json!(why);
     }
     v
-}
-
-/// Ok when the schedule may run its content now, with the no-approval rule that lets it run
-/// without approval if one did; Err(status, detail) otherwise.
-fn approval_valid(s: &State, sch: &Schedule, l: &Live) -> Result<Option<NoApprovalRule>, (&'static str, String)> {
-    if !l.reviewed {
-        return Err(("flow_not_reviewed", "the ActionFlow content is not reviewed".into()));
-    }
-    let (need, why) = decide(s, sch, l.severity);
-    if !need {
-        return Ok(why);
-    }
-    if sch.approval_state != "approved" {
-        return Err(("approval_needed", format!("{} schedule is not approved", l.severity.as_str())));
-    }
-    let approved_sev = actionbook::Severity::parse(&sch.approved_severity).unwrap_or_default();
-    if l.sha256 != sch.approved_sha256 {
-        return Err(("approval_expired", format!("{} changed after approval", sch.target)));
-    }
-    if l.severity.severity() > approved_sev {
-        return Err((
-            "approval_expired",
-            format!("severity rose to {} (approved {})", l.severity.as_str(), sch.approved_severity),
-        ));
-    }
-    if sch.kind == "ask" {
-        // MD4: the approved prompt and run_as are in the hash, the run ceiling in approved_severity; ai_limits may tighten
-        // freely but raising or removing a cap needs a new approval.
-        let null = Value::Null;
-        if ai_limits_expanded(
-            sch.approved_deps.get("ai_limits").unwrap_or(&null),
-            l.deps.get("ai_limits").unwrap_or(&null),
-        ) {
-            return Err(("approval_expired", "ai_limits were raised after approval".into()));
-        }
-        return Ok(None);
-    }
-    if l.deps != sch.approved_deps {
-        return Err(("approval_expired", "what it calls changed after approval".into()));
-    }
-    Ok(None)
 }
 
 pub fn list(s: &State, p: &Principal) -> ApiResult<Value> {
@@ -742,21 +592,13 @@ pub fn preview(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
     let min_gap = if b.kind == "ask" { MIN_AI_GAP_MIN } else { MIN_GAP_MIN };
     let c = check_cron_min(&b.cron, min_gap)?;
     let mut out = json!({ "upcoming": c.upcoming(now_ms(), 5) });
-    let probe = Schedule {
-        kind: b.kind.clone(),
-        target: b.target.clone(),
-        group: b.group.clone(),
-        targets: b.targets.clone(),
-        params: b.params.clone(),
-        prompt: b.prompt.trim().to_string(),
-        run_as: effective_run_as(b),
-        ai_limits: if b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
-        ..blank()
-    };
+    let probe = probe(b, effective_run_as(b, &p.who()));
     match live(s, &probe) {
         Ok(l) => {
             out["severity"] = json!(l.severity.as_str());
-            out["needs_approval"] = json!(needs(s, &probe, l.severity));
+            let run_max = role_run_max(s, &probe.run_as, &groups_of(s, &probe));
+            out["run_max"] = json!(run_max.map(|m| m.as_str()).unwrap_or(""));
+            out["within_run_as"] = json!(b.kind == "ask" || run_max.is_some_and(|m| l.severity.severity() <= m));
             out["reviewed"] = json!(l.reviewed);
             if b.kind == "book" {
                 if let Ok((_, vids, _, _)) = crate::api_ops::group_targets(s, &b.group, &b.targets, &b.target) {
@@ -795,19 +637,10 @@ fn blank() -> Schedule {
         last_status: String::new(),
         last_ref: String::new(),
         last_detail: String::new(),
-        approval_state: "not_needed".into(),
-        assignees: vec![],
-        approved_by: String::new(),
-        approved_ms: 0,
-        approved_sha256: String::new(),
-        approved_severity: String::new(),
-        approved_deps: json!({}),
         created_by: String::new(),
         created_ms: 0,
         updated_by: String::new(),
         updated_ms: 0,
-        stages: vec![],
-        stage: 0,
         prompt: String::new(),
         run_as: String::new(),
         ai_limits: json!({}),
@@ -817,8 +650,10 @@ fn blank() -> Schedule {
 
 pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
     p.need("schedule.manage")?;
-    validate(s, p, b)?;
+    validate(s, b)?;
     let who = p.who();
+    let run_as = effective_run_as(b, &who);
+    check_run_as(s, p, &run_as, &groups_of(s, &probe(b, run_as.clone())))?;
     let now = now_ms();
     let is_ask = b.kind == "ask";
     let mut sch = Schedule {
@@ -838,11 +673,11 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         updated_ms: now,
         delegated_by: who.clone(),
         prompt: if is_ask { b.prompt.trim().to_string() } else { String::new() },
-        run_as: if is_ask { effective_run_as(b) } else { String::new() },
+        run_as,
         ai_limits: if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) },
         ..blank()
     };
-    reset_approval(s, &mut sch).map_err(bad)?;
+    check_fits(s, &sch)?;
     sch.next_fire_ms = next_fire(&sch, now);
     if !s.store.put_schedule(&sch, true)? {
         return Err(err(StatusCode::CONFLICT, format!("a schedule named {} exists", sch.name)));
@@ -851,11 +686,9 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
         &who,
         "schedule.create",
         &sch.name,
-        &format!("{} {} '{}' {}", sch.kind, sch.target, sch.cron, sch.approval_state),
+        &format!("{} {} '{}' as {}", sch.kind, sch.target, sch.cron, sch.run_as),
         now,
     );
-    crate::notify::schedule_event(s, &sch.id);
-    crate::chat::schedule_changed(s, &sch.id, None);
     Ok(json!({ "schedule": view(s, Some(p), &sch) }))
 }
 
@@ -873,37 +706,27 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
             ),
         ));
     }
-    validate(s, p, b)?;
+    validate(s, b)?;
     if sch.name != b.name && s.store.schedules()?.iter().any(|x| x.id != sch.id && x.name == b.name) {
         return Err(err(StatusCode::CONFLICT, format!("a schedule named {} exists", b.name)));
     }
     let who = p.who();
     let is_ask = b.kind == "ask";
-    let new_prompt = if is_ask { b.prompt.trim().to_string() } else { String::new() };
-    let new_run_as = if is_ask { effective_run_as(b) } else { String::new() };
-    let new_target = if is_ask && b.target.trim().is_empty() { b.name.clone() } else { b.target.clone() };
-    let new_limits = if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) };
-    // MD4: compare limits with what was approved (or the stored ones when nothing is approved yet).
-    let limits_base = if sch.approval_state == "approved" {
-        sch.approved_deps.get("ai_limits").cloned().unwrap_or_else(|| sch.ai_limits.clone())
-    } else {
-        sch.ai_limits.clone()
-    };
-    let what_changed = sch.kind != b.kind
-        || sch.target != new_target
-        || (b.kind == "book" && (sch.group != b.group || sch.targets != b.targets.trim()))
-        || sch.params != b.params
-        || (is_ask
-            && (sch.prompt != new_prompt || sch.run_as != new_run_as || ai_limits_expanded(&limits_base, &new_limits)));
+    // Left out, Run as stays what it was; changed, it is checked like any Run-as change.
+    let new_run_as = if b.run_as.trim().is_empty() && !is_ask { sch.run_as.clone() } else { effective_run_as(b, &who) };
+    let groups = groups_of(s, &probe(b, new_run_as.clone()));
+    if new_run_as != sch.run_as || groups != groups_of(s, &sch) {
+        check_run_as(s, p, &new_run_as, &groups)?;
+    }
+    let old_run_as = std::mem::replace(&mut sch.run_as, new_run_as);
     sch.name = b.name.clone();
     sch.kind = b.kind.clone();
-    sch.target = new_target;
+    sch.target = if is_ask && b.target.trim().is_empty() { b.name.clone() } else { b.target.clone() };
     sch.group = if b.kind == "book" { b.group.clone() } else { String::new() };
     sch.targets = if b.kind == "book" { b.targets.trim().to_string() } else { String::new() };
     sch.params = b.params.clone();
-    sch.prompt = new_prompt;
-    sch.run_as = new_run_as;
-    sch.ai_limits = new_limits;
+    sch.prompt = if is_ask { b.prompt.trim().to_string() } else { String::new() };
+    sch.ai_limits = if is_ask && b.ai_limits.is_object() { b.ai_limits.clone() } else { json!({}) };
     sch.cron = b.cron.split_whitespace().collect::<Vec<_>>().join(" ");
     sch.purpose = b.purpose.trim().to_string();
     if let Some(e) = b.enabled {
@@ -911,18 +734,40 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     }
     sch.updated_by = who.clone();
     sch.updated_ms = now_ms();
-    sch.delegated_by = who.clone();
-    if what_changed {
-        sch.created_by = who.clone();
-        reset_approval(s, &mut sch).map_err(bad)?;
+    check_fits(s, &sch)?;
+    if old_run_as != sch.run_as {
+        sch.delegated_by = who.clone();
+        s.store.audit(&who, "schedule.run_as", &sch.name, &format!("{old_run_as} -> {}", sch.run_as), now_ms());
     }
     sch.next_fire_ms = next_fire(&sch, now_ms());
     s.store.put_schedule(&sch, false)?;
-    s.store.audit(&who, "schedule.update", &sch.name, if what_changed { "approval reset" } else { "" }, now_ms());
-    if what_changed {
-        crate::notify::schedule_event(s, &sch.id);
-        crate::chat::schedule_changed(s, &sch.id, Some("Changed; approval starts again"));
-    }
+    s.store.audit(&who, "schedule.update", &sch.name, "", now_ms());
+    Ok(json!({ "schedule": view(s, Some(p), &sch) }))
+}
+
+#[derive(Deserialize)]
+pub struct RunAsBody {
+    pub run_as: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// `POST /api/schedules/:id/run-as`: changes whose name the schedule runs in (A -> B). Needs
+/// schedule.manage and a level on its targets that covers B's (no escalation); audited with the reason.
+pub fn change_run_as(s: &State, p: &Principal, id: &str, b: &RunAsBody) -> ApiResult<Value> {
+    p.need("schedule.manage")?;
+    let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
+    let raw = b.run_as.trim();
+    let to = if sch.kind == "ask" && !raw.starts_with("mcp:") { format!("mcp:{raw}") } else { raw.to_string() };
+    check_run_as(s, p, &to, &groups_of(s, &sch))?;
+    let from = std::mem::replace(&mut sch.run_as, to.clone());
+    check_fits(s, &sch)?;
+    sch.delegated_by = p.who();
+    sch.updated_by = p.who();
+    sch.updated_ms = now_ms();
+    s.store.put_schedule(&sch, false)?;
+    let why = if b.reason.trim().is_empty() { String::new() } else { format!(" ({})", b.reason.trim()) };
+    s.store.audit(&p.who(), "schedule.run_as", &sch.name, &format!("{from} -> {to}{why}"), now_ms());
     Ok(json!({ "schedule": view(s, Some(p), &sch) }))
 }
 
@@ -946,93 +791,6 @@ pub fn delete(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     Ok(json!({ "deleted": true }))
 }
 
-/// Approves a risky schedule for its current content, by an assigned approver (or an admin when
-/// nobody is assigned) whose roles cover the severity, like run approvals; a schedule you set up
-/// only with `self.decide`. People and tokens follow the same rule.
-pub fn approve(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
-    let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
-    let l = live(s, &sch).map_err(bad)?;
-    if !needs(s, &sch, l.severity) {
-        return Err(bad("this schedule does not need approval"));
-    }
-    if !l.reviewed {
-        return Err(bad("review the ActionFlow first"));
-    }
-    if sch.assignees.is_empty() || sch.approval_state == "expired" || sch.stages.is_empty() {
-        let line = line_for(s, &sch, l.severity);
-        set_line(&mut sch, line);
-        sch.approval_state = "pending".into();
-    }
-    p.check_not_self(&sch.created_by)?;
-    if !p.perms.may_decide("run.approve", l.severity.severity()) {
-        return Err(err(StatusCode::FORBIDDEN, "permission run.approve required for this severity"));
-    }
-    let allowed = crate::approvers::may_decide_on(
-        s,
-        &p.who(),
-        l.severity.severity(),
-        &sch.assignees,
-        crate::approvers::Decision::Run,
-    );
-    if !allowed {
-        let who = if sch.assignees.is_empty() { "admins".to_string() } else { sch.assignees.join(", ") };
-        return Err(err(StatusCode::FORBIDDEN, format!("not_assigned: this schedule is for {who}")));
-    }
-    let now = now_ms();
-    let me = p.who();
-    if sch.stages.iter().take(sch.stage).any(|st| st.approver == me) {
-        return Err(err(StatusCode::FORBIDDEN, "already_approved: you approved an earlier step of this line"));
-    }
-    if let Some(st) = sch.stages.get_mut(sch.stage) {
-        st.approver = me.clone();
-        st.decided_ms = now;
-    }
-    if sch.stage + 1 < sch.stages.len() {
-        sch.stage += 1;
-        sch.assignees = sch.stages[sch.stage].assignees.clone();
-        s.store.put_schedule(&sch, false)?;
-        s.store.audit(
-            &me,
-            "schedule.approve_step",
-            &sch.name,
-            &format!("step {} of {}; next: {}", sch.stage, sch.stages.len(), sch.assignees.join(", ")),
-            now,
-        );
-        crate::chat::schedule_changed(
-            s,
-            &sch.id,
-            Some(&format!(
-                "Step {} of {} approved by {me}; next: {}",
-                sch.stage,
-                sch.stages.len(),
-                sch.assignees.join(" or ")
-            )),
-        );
-        return Ok(
-            json!({ "schedule": view(s, Some(p), &sch), "step_approved": sch.stage, "next_assignees": sch.assignees }),
-        );
-    }
-    sch.approval_state = "approved".into();
-    sch.approved_by = me;
-    sch.approved_ms = now;
-    sch.approved_sha256 = l.sha256;
-    sch.approved_severity = l.severity.as_str().into();
-    sch.approved_deps = l.deps;
-    s.store.put_schedule(&sch, false)?;
-    crate::notify::schedule_event(s, &sch.id);
-    crate::chat::schedule_changed(s, &sch.id, Some(&format!("Approved by {}", sch.approved_by)));
-    let self_ok = if sch.created_by == sch.approved_by { "self_approved" } else { "" };
-    s.store.audit(
-        &sch.approved_by,
-        "schedule.approve",
-        &sch.name,
-        &format!("{} {self_ok}", sch.approved_severity),
-        now,
-    );
-    Ok(json!({ "schedule": view(s, Some(p), &sch) }))
-}
-
-/// Whether the previous run of this schedule is still going.
 fn still_running(s: &State, sch: &Schedule) -> bool {
     if sch.last_ref.is_empty() {
         return false;
@@ -1057,9 +815,8 @@ fn still_running(s: &State, sch: &Schedule) -> bool {
 }
 
 /// Runs one due fire time of a schedule and records the outcome.
-async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
+async fn fire(s: &Arc<State>, sch: Schedule, planned: i64) {
     let now = now_ms();
-    let requester = format!("schedule:{}", sch.name);
     let (status, ref_, detail): (String, String, String) = if now - planned > MISFIRE_GRACE_MS {
         ("skipped_misfire".into(), String::new(), "vserv was not running at this time".into())
     } else if still_running(s, &sch) {
@@ -1067,15 +824,10 @@ async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
     } else {
         match live(s, &sch) {
             Err(m) => ("failed".into(), String::new(), m),
-            Ok(l) => match approval_valid(s, &sch, &l) {
-                Err((st, d)) => {
-                    if st == "approval_expired" && sch.approval_state == "approved" {
-                        sch.approval_state = "expired".into();
-                    }
-                    (st.into(), String::new(), d)
-                }
-                Ok(why) => run_decided(s, &sch, l.severity, why, &requester).await,
-            },
+            Ok(l) if !l.reviewed => {
+                ("flow_not_reviewed".into(), String::new(), "the ActionFlow content is not reviewed".into())
+            }
+            Ok(l) => start(s, &sch, l.severity).await,
         }
     };
     tracing::info!(target: "schedule", name = %sch.name, %status, "schedule fired");
@@ -1098,9 +850,6 @@ async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
             cur.last_ref = ref_;
         }
         cur.last_detail = detail;
-        if sch.approval_state == "expired" && cur.approval_state == "approved" {
-            cur.approval_state = "expired".into();
-        }
         if cur.next_fire_ms == planned {
             cur.next_fire_ms = next_fire(&cur, now.max(planned));
         }
@@ -1108,24 +857,22 @@ async fn fire(s: &Arc<State>, mut sch: Schedule, planned: i64) {
     }
 }
 
-/// Starts a schedule that may run now. When a no-approval rule let it run, `run.no_approval`
-/// records that rule and targets as decided, as for a run started by hand, even if the policy has
-/// changed since.
-async fn run_decided(
-    s: &Arc<State>,
-    sch: &Schedule,
-    sev: crate::content::LiveSeverity,
-    why: Option<NoApprovalRule>,
-    requester: &str,
-) -> (String, String, String) {
-    if let Some(w) = why {
-        crate::approval::record_no_approval(s, requester, &sch.target, &w.hosts, sev.as_str(), &w.rule);
-    }
-    start(s, sch, requester).await
+/// The principal a schedule's runs act as: its Run as, marked unattended, so a run above its level
+/// is refused instead of being sent for approval.
+pub(crate) fn run_principal(s: &State, sch: &Schedule) -> Result<Principal, String> {
+    let p = Principal::load(s, &sch.run_as).map_err(|m| format!("run_as: {m}"))?;
+    Ok(p.with_unattended(Some(crate::api_ops::Trigger::schedule(&sch.name, &sch.run_as))))
 }
 
-async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, String, String) {
-    let pinned = sch.approval_state == "approved";
+async fn start(s: &Arc<State>, sch: &Schedule, sev: crate::content::LiveSeverity) -> (String, String, String) {
+    // Runs act as Run as: it must still be able to act (not disabled, revoked, expired, or its roles off).
+    let p = match run_principal(s, sch) {
+        Ok(p) => p,
+        Err(m) => return ("owner_inactive".into(), String::new(), m),
+    };
+    // `schedule:<name> as <run_as>`: what it starts shows the account and stays unattended.
+    let requester = p.run_requester();
+    let requester = requester.as_str();
     if sch.kind == "ask" {
         // AI turned off in VIRCA: skipped with its own status, before anything contacts a runner.
         if !crate::ai::profiles::ai_enabled(s) {
@@ -1134,13 +881,8 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
         if let Err(why) = crate::ai::profiles::ai_gate(s, "ask_ticket") {
             return ("failed".into(), String::new(), why.into());
         }
-        // The run acts as the MCP token in run_as; it must still be live (not revoked or
-        // expired, and its owner still active). The runner checks it again on every call.
         if !sch.run_as.starts_with("mcp:") {
             return ("owner_inactive".into(), String::new(), "run_as is not an MCP token".into());
-        }
-        if let Err(m) = Principal::load(s, &sch.run_as) {
-            return ("owner_inactive".into(), String::new(), format!("run_as: {m}"));
         }
         let source = format!("schedule:{}", sch.name);
         let dedup = format!("schedule:{}", sch.id);
@@ -1166,6 +908,18 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
             Err(e) => ("failed".into(), String::new(), e.1),
         };
     }
+    // Above Run as's level on its targets: refused and stopped here, never sent for approval.
+    if let Err(e) = p.run_gate(s, &sch.target, sev, &groups_of(s, sch)) {
+        return ("role_exceeded".into(), String::new(), e.1);
+    }
+    crate::approval::record_no_approval(
+        s,
+        &sch.run_as,
+        &sch.target,
+        &sch.name,
+        sev.as_str(),
+        &format!("schedule {} runs as {}", sch.name, sch.run_as),
+    );
     if sch.kind == "flow" {
         let Ok(Some(f)) = s.store.book("flow", &sch.target, None) else {
             return ("failed".into(), String::new(), "ActionFlow not found".into());
@@ -1174,18 +928,15 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
         if let Err(m) = crate::flow::normalize_hosts(s, &f, &mut params) {
             return ("failed".into(), String::new(), format!("invalid_params: {m}"));
         }
-        let books_val = sch.approved_deps.get("books").unwrap_or(&sch.approved_deps);
-        let pins = if pinned { serde_json::from_value(books_val.clone()).ok() } else { None };
-        return match crate::flow::start(s.clone(), f, params, requester, pins) {
+        return match crate::flow::start(s.clone(), f, params, requester, None) {
             Ok(fw_exid) => ("started".into(), fw_exid, String::new()),
             Err((c, m)) => ("failed".into(), String::new(), format!("{c}: {m}")),
         };
     }
-    let (_, vids, b, _) = match crate::api_ops::group_targets(s, &sch.group, &sch.targets, &sch.target) {
+    let (_, vids, _, _) = match crate::api_ops::group_targets(s, &sch.group, &sch.targets, &sch.target) {
         Ok(x) => x,
         Err(e) => return ("failed".into(), String::new(), e.1),
     };
-    let version = if pinned { Some(b.version) } else { None };
     let (mut br_exids, mut problems) = (Vec::new(), Vec::new());
     for vid in &vids {
         let req = crate::exec::StartRequest {
@@ -1194,7 +945,7 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
             params: sch.params.clone(),
             requester,
             fw_exid: "",
-            version,
+            version: None,
             fw_call: -1,
         };
         match crate::exec::start(s, req).await {
@@ -1209,18 +960,9 @@ async fn start(s: &Arc<State>, sch: &Schedule, requester: &str) -> (String, Stri
         }
     }
     let status = if br_exids.is_empty() { "failed" } else { "started" };
-    (
-        status.into(),
-        br_exids.join(","),
-        format!(
-            "{} host(s){}",
-            vids.len(),
-            if problems.is_empty() { String::new() } else { format!("; {}", problems.join("; ")) }
-        ),
-    )
+    (status.into(), br_exids.join(","), problems.join("; "))
 }
 
-/// Background loop: every 15 s, runs the schedules whose next fire time has come, one by one.
 pub fn spawn(s: Arc<State>) {
     tokio::spawn(async move {
         let mut t = tokio::time::interval(std::time::Duration::from_secs(TICK_SEC));
@@ -1275,8 +1017,10 @@ pub fn routes() -> Router<Arc<State>> {
             post(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { set_enabled(&s, &(&a).into(), &id, false).map(Json) }),
         )
         .route(
-            "/api/schedules/:id/approve",
-            post(|AxState(s): S, a: Auth, Path(id): Path<String>| async move { approve(&s, &(&a).into(), &id).map(Json) }),
+            "/api/schedules/:id/run-as",
+            post(|AxState(s): S, a: Auth, Path(id): Path<String>, Json(b): Json<RunAsBody>| async move {
+                change_run_as(&s, &(&a).into(), &id, &b).map(Json)
+            }),
         )
 }
 
@@ -1285,100 +1029,103 @@ mod tests {
     use super::*;
     use actionbook::Severity;
 
-    fn live_of(sev: Severity, sha: &str) -> Live {
-        Live {
-            sha256: sha.into(),
-            severity: crate::content::LiveSeverity::for_test(sev),
-            deps: json!({"disk": "h1"}),
-            reviewed: true,
-        }
-    }
-
-    #[test]
-    fn approval_is_bound_to_content_severity_and_deps() {
-        let st = State::for_test();
-        let mut sch = Schedule {
-            approval_state: "approved".into(),
-            approved_sha256: "a".into(),
-            approved_severity: "major".into(),
-            approved_deps: json!({"disk": "h1"}),
+    fn sched(kind: &str, name: &str, run_as: &str, group: &str) -> Schedule {
+        Schedule {
+            kind: kind.into(),
+            name: name.into(),
+            id: name.into(),
+            target: format!("{name}_t"),
+            group: group.into(),
+            run_as: run_as.into(),
             ..blank()
-        };
-        assert!(approval_valid(&st, &sch, &live_of(Severity::Major, "a")).is_ok());
-        assert_eq!(approval_valid(&st, &sch, &live_of(Severity::Major, "b")).unwrap_err().0, "approval_expired");
-        assert_eq!(approval_valid(&st, &sch, &live_of(Severity::Critical, "a")).unwrap_err().0, "approval_expired");
-        let mut l = live_of(Severity::Major, "a");
-        l.deps = json!({"disk": "h2"});
-        assert_eq!(approval_valid(&st, &sch, &l).unwrap_err().0, "approval_expired");
-        l = live_of(Severity::Major, "a");
-        l.reviewed = false;
-        assert_eq!(approval_valid(&st, &sch, &l).unwrap_err().0, "flow_not_reviewed");
-        sch.approval_state = "pending".into();
-        assert_eq!(approval_valid(&st, &sch, &live_of(Severity::Major, "a")).unwrap_err().0, "approval_needed");
-        // At or below the approval-free level nothing is needed.
-        assert!(approval_valid(&st, &sch, &live_of(Severity::Normal, "zzz")).is_ok());
+        }
     }
 
     #[tokio::test]
-    async fn a_book_schedule_records_the_no_approval_rule_that_lets_it_run() {
-        use crate::lines::{GroupPolicy, Lines, Rule, NO_APPROVAL};
-        let st = Arc::new(State::for_test());
-        st.store.create_user("boss", "h", "admin", 0).unwrap();
-        let boss = Principal::for_test(&st, "boss", "admin", false);
-        for name in ["dev", "prod"] {
-            let g = crate::groups::ActionGroup {
-                name: name.into(),
-                os: "linux".into(),
-                description: String::new(),
-                tags: vec![],
-                created_by: "boss".into(),
-                created_ms: 0,
-                updated_ms: 0,
-            };
-            st.store.put_group(&g, true).unwrap();
-        }
-        let start = Rule {
-            min_severity: None,
-            max_severity: Some("major".into()),
-            familiarity: None,
-            steps: vec![NO_APPROVAL.into()],
-        };
-        let policy = |name: &str, max: &str| Lines {
-            group_policies: vec![GroupPolicy {
-                name: name.into(),
-                groups: vec!["dev".into()],
-                rules: vec![Rule { max_severity: Some(max.into()), ..start.clone() }],
-            }],
-            ..Lines::default()
-        };
-        crate::lines::apply(&st, &boss, Some(&policy("lab", "major")), None, "test").unwrap();
-        let audited = |st: &State| {
-            st.store.audit_recent(50).unwrap().into_iter().filter(|e| e.action == "run.no_approval").collect::<Vec<_>>()
-        };
-        let book = Schedule { kind: "book".into(), target: "restart".into(), group: "dev".into(), ..blank() };
-        let live = |x| live_of(x, "a");
+    async fn an_unattended_run_above_its_run_as_level_is_refused_never_queued_for_approval() {
+        let s = Arc::new(State::for_test());
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        s.store.create_user("op", "h", "operator", 0).unwrap();
+        let sev = |x| crate::content::LiveSeverity::for_test(x);
+        // A book schedule running as op (minor) with a major book: refused, no approval row.
+        let book = sched("book", "nightly", "op", "");
+        s.store.put_schedule(&book, true).unwrap();
+        let (st, _, detail) = start(&s, &book, sev(Severity::Major)).await;
+        assert_eq!(st, "role_exceeded", "{detail}");
+        // A flow schedule: its live severity is the highest book it runs; above the level, refused.
+        let flow = sched("flow", "sweep", "op", "");
+        let (st, _, _) = start(&s, &flow, sev(Severity::Warning)).await;
+        assert_eq!(st, "role_exceeded");
+        assert!(s.store.approvals(false, 10).unwrap().is_empty(), "never sent for approval");
+        // A book it hands off to keeps the unattended mark: refused above the level too.
+        let p = Principal::load(&s, "schedule:nightly as op").unwrap();
+        assert_eq!(p.run_requester(), "schedule:nightly as op", "the account stays visible");
+        assert!(p.run_gate(&s, "next", sev(Severity::Major), &[]).is_err());
+        // An AI schedule's run (run_actionbook) is unattended too; an interactive Ask and an
+        // external MCP client (a person driving a token) ask for approval instead.
+        let ai = crate::ask::ask_principal(&s, "op", "operator", 1)
+            .with_unattended(Some(crate::api_ops::Trigger::schedule("watch", "op")));
+        s.store.add_mcp_token("op_ai", "h-op_ai", "ai-operator", "op", 1).unwrap();
+        let external = Principal::load(&s, "mcp:op_ai").unwrap();
+        assert!(external.unattended.is_none(), "a token used from an MCP client is a person's request");
+        assert_eq!(external.run_gate(&s, "fix", sev(Severity::Major), &[]).unwrap(), crate::api_ops::RunGate::Approval);
+        assert!(ai.run_gate(&s, "fix", sev(Severity::Major), &[]).is_err());
+        let interactive = crate::ask::ask_principal(&s, "op", "operator", 2);
+        assert_eq!(
+            interactive.run_gate(&s, "fix", sev(Severity::Major), &[]).unwrap(),
+            crate::api_ops::RunGate::Approval
+        );
+    }
 
-        // Below the no-approval level nothing needed a rule; above major the policy does not
-        // apply; a group outside the policy needs approval.
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Minor)), Ok(None));
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Critical)).unwrap_err().0, "approval_needed");
-        let prod = Schedule { group: "prod".into(), ..book.clone() };
-        assert_eq!(approval_valid(&st, &prod, &live(Severity::Warning)).unwrap_err().0, "approval_needed");
-        run_decided(&st, &book, live(Severity::Minor).severity, None, "schedule:nightly").await;
-        assert!(audited(&st).is_empty());
-
-        // The rule recorded is the one the decision used, even when the policy changes (here
-        // renamed and narrowed so it would no longer let warning through) before the run starts.
-        let why = approval_valid(&st, &book, &live(Severity::Warning)).unwrap();
-        let rule = "group policy \"lab\", rule 1: severity <= major";
-        assert_eq!(why, Some(NoApprovalRule { rule: rule.into(), hosts: "group dev".into() }));
-        crate::lines::apply(&st, &boss, Some(&policy("other", "minor")), None, "test").unwrap();
-        assert_eq!(approval_valid(&st, &book, &live(Severity::Warning)).unwrap_err().0, "approval_needed");
-        run_decided(&st, &book, live(Severity::Warning).severity, why, "schedule:nightly").await;
-        let e = audited(&st);
-        assert_eq!(e.len(), 1, "{e:?}");
-        assert_eq!((e[0].actor.as_str(), e[0].target.as_str()), ("schedule:nightly", "restart"));
-        assert_eq!(e[0].detail, format!("warning on group dev: {rule}"));
+    #[test]
+    fn run_as_is_explicit_and_set_only_within_your_own_level() {
+        let s = State::for_test();
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        s.store.create_user("alice", "h", "operator", 0).unwrap();
+        let op = Principal::for_test(&s, "alice", "operator", false);
+        let admin = Principal::for_test(&s, "boss", "admin", false);
+        // A book or flow schedule runs as its creator unless told otherwise.
+        let b = Body { kind: "book".into(), ..Default::default() };
+        assert_eq!(effective_run_as(&b, "alice"), "alice");
+        run_role(&s, "ai-low", "normal");
+        run_role(&s, "ai-fix", "major");
+        tok(&s, "low_ai", "ai-low", "alice");
+        tok(&s, "fix_ai", "ai-fix", "alice");
+        tok(&s, "ops_fix", "ai-fix", "");
+        // No escalation: alice (minor) cannot set a Run as that runs up to major.
+        let e = create(&s, &op, &ask_body("fixer", "fix_ai")).unwrap_err();
+        assert!(e.1.contains("above your own level"), "{}", e.1);
+        let v = create(&s, &op, &ask_body("low", "low_ai")).unwrap();
+        assert_eq!(v["schedule"]["run_as"], "mcp:low_ai");
+        assert!(v["schedule"].get("approval_state").is_none(), "nothing to approve");
+        // Saving refuses a schedule whose runs would be refused right away.
+        let src = "ACTION \"Go\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "f_major", src, "boss").unwrap();
+        s.store.db.lock().unwrap().execute("UPDATE book SET severity='major' WHERE name='f_major'", []).unwrap();
+        let f = s.store.book("flow", "f_major", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "f_major", &f.sha256, "ok").unwrap();
+        let fb = Body {
+            name: "big".into(),
+            kind: "flow".into(),
+            target: "f_major".into(),
+            cron: "0 3 * * *".into(),
+            ..Default::default()
+        };
+        let e = create(&s, &op, &fb).unwrap_err();
+        assert!(e.1.contains("would be refused now (major > minor)"), "{}", e.1);
+        assert!(create(&s, &admin, &fb).is_ok(), "an admin (critical) runs it");
+        // A higher-level person changes it A -> B, audited with the reason.
+        let own = RunAsBody { run_as: "fix_ai".into(), reason: String::new() };
+        assert!(change_run_as(&s, &op, "low", &own).unwrap_err().1.contains("above your own level"));
+        let body = RunAsBody { run_as: "ops_fix".into(), reason: "needs restarts".into() };
+        let v = change_run_as(&s, &admin, "low", &body).unwrap();
+        assert_eq!(v["schedule"]["run_as"], "mcp:ops_fix");
+        assert!(s
+            .store
+            .audit_recent(5)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "schedule.run_as" && a.detail == "mcp:low_ai -> mcp:ops_fix (needs restarts)"));
     }
 
     #[test]
@@ -1469,17 +1216,16 @@ mod tests {
         assert!(e.1.contains("ai_max_severity no longer exists"), "{}", e.1);
         let bad: Result<Body, _> = serde_json::from_value(json!({"name": "x", "ai_max_severity": "minor"}));
         assert!(bad.unwrap().removed_severity.is_some(), "the old field is caught, not silently dropped");
-        // A role that cannot run (viewer) is accepted: its runs only inspect, no approval needed.
+        // A role that cannot run (viewer) is accepted: its runs only inspect.
         let v = create(&s, &op, &ask_body("look_only", "alice_look")).unwrap();
-        assert_eq!(v["schedule"]["approval_state"], "not_needed");
+        assert_eq!(v["schedule"]["run_max"], "");
 
-        // Own token, with or without the prefix; stored with it. Its role (operator) runs up to
-        // critical, above the no-approval level, so the schedule needs one approval.
+        // Own token, with or without the prefix; stored with it. Its role (operator, minor) is within
+        // alice's own level, so she may set it.
         let v = create(&s, &op, &ask_body("mine", "alice_ai")).unwrap();
         assert_eq!(v["schedule"]["run_as"], "mcp:alice_ai");
         assert!(v["schedule"].get("ai_max_severity").is_none());
-        assert_eq!(v["schedule"]["severity"], "critical");
-        assert_eq!(v["schedule"]["approval_state"], "pending");
+        assert_eq!(v["schedule"]["severity"], "minor");
         update(&s, &op, "mine", &ask_body("mine", "mcp:alice_ai")).unwrap();
         let e = update(&s, &op, "mine", &ask_body("mine", "bob_ai")).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
@@ -1507,53 +1253,6 @@ mod tests {
         s.store.put_role(&r, "t", 0).unwrap();
     }
 
-    #[test]
-    fn ask_schedule_approval_follows_the_run_as_role_s_run_ceiling() {
-        let s = State::for_test();
-        s.store.create_user("alice", "h", "operator", 0).unwrap();
-        s.store.create_user("boss", "h", "admin", 0).unwrap();
-        let op = Principal::for_test(&s, "alice", "operator", false);
-        let admin = Principal::for_test(&s, "boss", "admin", false);
-        run_role(&s, "ai-low", "normal");
-        run_role(&s, "ai-fix", "major");
-        tok(&s, "low_ai", "ai-low", "alice");
-        tok(&s, "fix_ai", "ai-fix", "alice");
-        tok(&s, "look_ai", "viewer", "alice");
-        // At or below the no-approval level, or a role that cannot run: no approval.
-        for (name, tok) in [("low", "low_ai"), ("inspect", "look_ai")] {
-            let v = create(&s, &op, &ask_body(name, tok)).unwrap();
-            assert_eq!(v["schedule"]["approval_state"], "not_needed", "{name}");
-        }
-        let v = create(&s, &op, &ask_body("fixer", "fix_ai")).unwrap();
-        assert_eq!(v["schedule"]["approval_state"], "pending");
-        assert_eq!(v["schedule"]["severity"], "major");
-        approve(&s, &admin, "fixer").unwrap();
-        let state = |n: &str| s.store.schedule(n).unwrap().unwrap().approval_state;
-        let valid = |n: &str| {
-            let sch = s.store.schedule(n).unwrap().unwrap();
-            approval_valid(&s, &sch, &live(&s, &sch).unwrap()).map(drop).map_err(|e| e.0)
-        };
-        assert_eq!(state("fixer"), "approved");
-        // Saving it unchanged keeps it; changing the prompt needs a new approval.
-        update(&s, &op, "fixer", &ask_body("fixer", "fix_ai")).unwrap();
-        assert_eq!(state("fixer"), "approved");
-        update(&s, &op, "fixer", &Body { prompt: "restart ALL".into(), ..ask_body("fixer", "fix_ai") }).unwrap();
-        assert_eq!(state("fixer"), "pending");
-        approve(&s, &admin, "fixer").unwrap();
-        assert_eq!(valid("fixer"), Ok(()));
-        // The role lowered after approval: the approval stays and the cap shrinks.
-        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='minor' WHERE name='ai-fix'", []).unwrap();
-        assert_eq!(valid("fixer"), Ok(()));
-        let sch = s.store.schedule("fixer").unwrap().unwrap();
-        assert_eq!(live(&s, &sch).unwrap().severity.severity(), actionbook::Severity::Minor);
-        // Raised above what was approved: it stops until approved again.
-        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='critical' WHERE name='ai-fix'", []).unwrap();
-        assert_eq!(valid("fixer"), Err("approval_expired"));
-        // A role raised above the no-approval level makes an unapproved schedule wait for one.
-        s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='warning' WHERE name='ai-low'", []).unwrap();
-        assert_eq!(valid("low"), Err("approval_needed"));
-    }
-
     #[tokio::test]
     async fn ask_schedule_overlap_owner_inactive_role_tools_fast_routing_and_budget_share() {
         use std::io::{Read, Write};
@@ -1565,7 +1264,7 @@ mod tests {
         let op = Principal::for_test(&s, "alice", "operator", false);
         let admin = Principal::for_test(&s, "boss", "admin", false);
         crate::ask::enable_builtin_for_test(&s);
-        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        // A role that runs up to normal: a person approves the schedule once.
         run_role(&s, "ai-low", "normal");
         tok(&s, "alice_ai", "ai-low", "alice");
 
@@ -1709,79 +1408,12 @@ mod tests {
         assert_eq!(sched_trace["consumer"], "schedule");
         assert_eq!(sched_trace["turns"][0]["spans"][0]["tool_name"], "complete_ask");
 
-        // The token's owner is disabled -> next fire records owner_inactive.
+        // The token is its own account: its owner disabled does not stop it.
         s.store.db.lock().unwrap().execute("UPDATE user SET disabled=1 WHERE username='alice'", []).unwrap();
         let sch3 = s.store.schedule("disk_audit").unwrap().unwrap();
         fire(&s, sch3, t1 + 2000).await;
         let sch4 = s.store.schedule("disk_audit").unwrap().unwrap();
-        assert_eq!(sch4.last_status, "owner_inactive");
-    }
-
-    #[test]
-    fn ai_limits_expansion_is_raising_or_removing_a_cap() {
-        let l = |v: Value| v;
-        assert!(!ai_limits_expanded(&l(json!({"max_turns": 4})), &l(json!({"max_turns": 4}))), "equal");
-        assert!(!ai_limits_expanded(&l(json!({"max_turns": 4})), &l(json!({"max_turns": 2}))), "lowered");
-        assert!(!ai_limits_expanded(&l(json!({})), &l(json!({"max_cost_micros": 10}))), "a new cap tightens");
-        assert!(ai_limits_expanded(&l(json!({"max_turns": 4})), &l(json!({"max_turns": 5}))), "raised");
-        assert!(ai_limits_expanded(&l(json!({"max_cost_micros": 10})), &l(json!({}))), "removed");
-        assert!(ai_limits_expanded(&l(json!({"max_tokens": 10})), &l(json!({"max_tokens": 0}))), "0 uncaps");
-        assert!(!ai_limits_expanded(&l(json!({"other": 1})), &l(json!({}))), "unknown keys are not limits");
-    }
-
-    /// MD4: an AI schedule above the no-approval level needs a new approval when ai_limits are raised or removed; lowering
-    /// or keeping them does not reset the approval, and the fire-time check agrees.
-    #[test]
-    fn approved_ai_schedule_reapproval_on_ai_limits_expansion_only() {
-        let s = State::for_test();
-        s.store.create_user("alice", "h", "operator", 0).unwrap();
-        s.store.create_user("boss", "h", "admin", 0).unwrap();
-        let op = Principal::for_test(&s, "alice", "operator", false);
-        let admin = Principal::for_test(&s, "boss", "admin", false);
-        tok(&s, "alice_ai", "operator", "alice");
-        let body = |limits: Value| Body {
-            name: "fixer".into(),
-            kind: "ask".into(),
-            prompt: "restart unhealthy web".into(),
-            run_as: "alice_ai".into(),
-            ai_limits: limits,
-            cron: "0 * * * *".into(),
-            ..Default::default()
-        };
-        create(&s, &op, &body(json!({"max_turns": 4, "max_cost_micros": 1000}))).unwrap();
-        approve(&s, &admin, "fixer").unwrap();
-        let state = |s: &State| s.store.schedule("fixer").unwrap().unwrap().approval_state;
-        assert_eq!(state(&s), "approved");
-
-        // Tightening (lower turns, keep cost) keeps the approval and it still runs.
-        update(&s, &op, "fixer", &body(json!({"max_turns": 2, "max_cost_micros": 1000}))).unwrap();
-        assert_eq!(state(&s), "approved");
-        let sch = s.store.schedule("fixer").unwrap().unwrap();
-        assert!(approval_valid(&s, &sch, &live(&s, &sch).unwrap()).is_ok());
-        // Back up to the approved cap is not an expansion of what was approved.
-        update(&s, &op, "fixer", &body(json!({"max_turns": 4, "max_cost_micros": 1000}))).unwrap();
-        assert_eq!(state(&s), "approved");
-
-        // Raising a cap resets the approval.
-        update(&s, &op, "fixer", &body(json!({"max_turns": 8, "max_cost_micros": 1000}))).unwrap();
-        assert_eq!(state(&s), "pending");
-        approve(&s, &admin, "fixer").unwrap();
-        // Removing a cap resets it too.
-        update(&s, &op, "fixer", &body(json!({"max_turns": 8}))).unwrap();
-        assert_eq!(state(&s), "pending");
-        approve(&s, &admin, "fixer").unwrap();
-
-        // A cap raised behind the API's back is caught when it fires.
-        let mut sch = s.store.schedule("fixer").unwrap().unwrap();
-        sch.ai_limits = json!({"max_turns": 50});
-        assert_eq!(approval_valid(&s, &sch, &live(&s, &sch).unwrap()).unwrap_err().0, "approval_expired");
-
-        // Inspect-only schedules (a role that cannot run) never need approval, whatever their limits.
-        tok(&s, "alice_look", "viewer", "alice");
-        let ro = |limits| Body { name: "ro".into(), run_as: "alice_look".into(), ..body(limits) };
-        create(&s, &op, &ro(json!({"max_turns": 1}))).unwrap();
-        update(&s, &op, "ro", &ro(json!({}))).unwrap();
-        assert_eq!(s.store.schedule("ro").unwrap().unwrap().approval_state, "not_needed");
+        assert_ne!(sch4.last_status, "owner_inactive");
     }
 
     /// An AI schedule cannot be saved as a book or flow (that would drop its prompt and limits),
@@ -1858,30 +1490,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ask_schedule_needs_and_target_are_shared_by_every_path() {
-        let s = State::for_test();
-        s.store.create_user("boss", "h", "admin", 0).unwrap();
-        tok(&s, "look", "viewer", "boss");
-        run_role(&s, "ai-fix", "major");
-        tok(&s, "fix", "ai-fix", "boss");
-        let ro = Schedule { kind: "ask".into(), name: "a".into(), run_as: "mcp:look".into(), ..blank() };
-        let pr = Schedule { run_as: "mcp:fix".into(), ..ro.clone() };
-        let sev = crate::content::LiveSeverity::fixed(actionbook::Severity::Major);
-        assert!(!needs(&s, &ro, sev) && needs(&s, &pr, sev));
-        let t = target_of(&s, &pr);
-        assert_eq!((t.kind.as_str(), t.name.as_str()), ("ask", "a"));
-        assert!(t.vids.is_empty() && t.groups.is_empty());
-        assert_eq!(live(&s, &ro).unwrap().severity.severity(), actionbook::Severity::Normal);
-        assert_eq!(live(&s, &pr).unwrap().severity.severity(), actionbook::Severity::Major);
-    }
-
     #[tokio::test]
     async fn ai_schedule_fires_as_its_token_until_the_token_is_revoked() {
         let s = Arc::new(State::for_test());
         s.store.create_user("alice", "h", "operator", 0).unwrap();
         let op = Principal::for_test(&s, "alice", "operator", false);
-        // A role that runs up to normal: within the no-approval level, so no schedule approval.
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        let _admin = Principal::for_test(&s, "boss", "admin", false);
+        // A role that runs up to normal: a person approves the schedule once.
         run_role(&s, "ai-low", "normal");
         tok(&s, "alice_ai", "ai-low", "alice");
         create(
@@ -1924,7 +1540,7 @@ mod tests {
         let p = crate::ask::run_principal(&s, ask_id, claim.run_id).unwrap();
         assert_eq!(p.who(), "mcp:alice_ai");
         assert_eq!(p.mcp_audit_actor(), format!("mcp:alice_ai (ask #{ask_id}, ai agent)"));
-        assert_eq!(p.ai_run, Some(crate::api_ops::AiRun { owner: "AI schedule", name: "as_tok".to_string() }));
+        assert_eq!(p.unattended, Some(crate::api_ops::Trigger::schedule("as_tok", "mcp:alice_ai")));
         assert_eq!(p.perms.run_max, Some(actionbook::Severity::Normal), "the role's run ceiling");
         assert!(!p.has("run.approve"), "an AI schedule never decides");
         s.store.db.lock().unwrap().execute("UPDATE ask SET status='done' WHERE id=?1", [ask_id]).unwrap();
@@ -2061,7 +1677,5 @@ mod tests {
         assert_eq!(ai_bounds(&json!({"max_turns": 1u64 << 32}))["max_turns"], json!(u32::MAX));
         assert_eq!(ai_bounds(&json!({"max_turns": 7}))["max_turns"], json!(7));
         // 2^32 and 2^32 + 1 are both "no smaller than the runner's largest cap".
-        assert!(!ai_limits_expanded(&json!({"max_turns": 1u64 << 32}), &json!({"max_turns": (1u64 << 32) + 1})));
-        assert!(ai_limits_expanded(&json!({"max_turns": 10}), &json!({"max_turns": 1u64 << 32})));
     }
 }

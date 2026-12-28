@@ -66,7 +66,7 @@ pub const SCHEDULE: RunKind = RunKind {
     task_route: "schedule",
     consumer: "schedule",
     acts_as: "The schedule's Run-as MCP token. A role without run.execute only inspects.",
-    cap: "The Run-as role's run ceiling (run_max), read at run time: ActionBooks and ActionFlows at or below it start without a per-run approval, above it are refused. A ceiling above the approval-free level needs the schedule approved once; a raised ceiling expires that approval, a lowered one keeps it.",
+    cap: "The Run-as level on the targets, read at run time: ActionBooks and ActionFlows at or below it start without a per-run approval, above it they are refused (never sent for approval). Who sets Run as needs a level that covers it.",
     decisions: SAME_RULES,
 };
 pub const INCIDENT: RunKind = RunKind {

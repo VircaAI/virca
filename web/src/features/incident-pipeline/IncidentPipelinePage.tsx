@@ -49,7 +49,7 @@ interface RuleAction {
   run_as?: string;
   role?: string;
   run_max?: string;
-  approval?: string;
+  refused_now?: string;
 }
 
 export interface PipelineHarness {
@@ -243,7 +243,7 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
         <CardBody className="p-0">
           <div className="overflow-x-auto" role="region" aria-label="Rules" tabIndex={0}>
             <table className="virca-table">
-              <thead><tr><th>#</th><th>Rule</th><th>Action</th><th>Run as</th><th>Runs up to</th><th>Approval</th></tr></thead>
+              <thead><tr><th>#</th><th>Rule</th><th>Action</th><th>Run as</th><th>Runs up to</th><th>Now</th></tr></thead>
               <tbody>
                 {h.rules.rules.flatMap((r, i) =>
                   r.actions.map((a, j) => (
@@ -253,7 +253,7 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
                       <td>{a.kind}{a.subject ? `: ${a.subject}` : ""}</td>
                       <td>{a.run_as ? `${a.run_as} (${a.role || "?"})` : "-"}</td>
                       <td>{a.run_as ? a.run_max || "nothing" : "-"}</td>
-                      <td>{a.approval ?? "-"}</td>
+                      <td>{a.refused_now ? <span className="text-[var(--danger)]">{a.refused_now}</span> : a.run_as ? "fits" : "-"}</td>
                     </tr>
                   )),
                 )}

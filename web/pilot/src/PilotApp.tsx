@@ -2,11 +2,12 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { VircaBrand } from "@virca/ui/icons";
-import { Activity, BarChart3, Database, FileClock, History, HeartPulse, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
+import { Activity, BarChart3, Database, FileClock, HelpCircle, History, HeartPulse, LayoutDashboard, ListTree, Moon, ScrollText, Settings, Sun, X } from "lucide-react";
 import { Suspense, useEffect, useState, type ComponentType } from "react";
 import { api, setCsrfToken, setUnauthorizedHandler } from "../../src/api/client";
 import type { MeResponse } from "../../src/api/types";
 import { PageLayout } from "../../src/components/layout/PageLayout";
+import { SidebarFooter } from "../../src/components/layout/SidebarFooter";
 import { Button } from "../../src/components/ui/Button";
 import { EmptyState, Skeleton } from "../../src/components/ui/Card";
 import { ErrorBoundary } from "../../src/components/ui/ErrorBoundary";
@@ -183,15 +184,14 @@ export function PilotApp() {
             );
           })}
         </nav>
-        <div className="shrink-0 border-t border-[var(--line-default)] px-3 py-2.5 flex items-center gap-2">
-          <span className="h-7 w-7 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-ink)] inline-flex items-center justify-center text-xs font-bold shrink-0">
-            {me.data.username.slice(0, 1).toUpperCase()}
-          </span>
-          <span className="min-w-0 flex-1 leading-tight">
-            <span className="block truncate text-xs font-semibold text-[var(--ink-1)]">{me.data.username}</span>
-            <span className="block truncate text-xs text-[var(--ink-3)]">{canManage ? "Manages AI" : "Views AI"}</span>
-          </span>
-        </div>
+        <SidebarFooter
+          username={me.data.username}
+          role={canManage ? "Manages AI" : "Views AI"}
+          links={[
+            { key: "vserv", label: "VIRCA console", href: vservRoot(), icon: LayoutDashboard, testId: "vserv-link" },
+            { key: "help", label: "Help (VIRCA)", href: `${vservRoot()}#help`, icon: HelpCircle },
+          ]}
+        />
       </aside>
 
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">

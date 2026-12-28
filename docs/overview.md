@@ -24,7 +24,7 @@ write  →  review  →  approve  →  deploy  →  run  →  record
 
 1. **Functions** are small, typed operations (`nginx_reload`, `mysql_slow_queries`) with a declared **severity** from `normal` (read-only) to `critical` (hard to undo).
 2. **ActionBooks** combine functions into a procedure for one host. **ActionFlows** coordinate ActionBooks across many hosts.
-3. A function reaches a server only after its deploy request is approved. A run whose severity is above the no-approval limit waits for the people in its **approval line**.
+3. A function reaches a server only after its deploy request is approved. A run whose severity is above the requester's **level** for its targets waits for one approver up the requester's **approver chain**.
 4. Every run is signed by the server and checked by the host agent before anything executes.
 
 ![The Overview page: what waits for you, hosts, runs, automation and the setup checklist](images/overview.png)
@@ -35,7 +35,7 @@ write  →  review  →  approve  →  deploy  →  run  →  record
 |---|---|
 | **Same rules for AI and people** | An AI is a user with a token and a role. There is no AI-only exception in either direction: an AI can do what its role allows, nothing more. |
 | **Only approved code runs** | Hosts run only deployed function versions, and only from a signed request. |
-| **Read-only is free, change is reviewed** | `normal` runs go straight through; anything riskier follows the approval line you configure. |
+| **Read-only is free, change is reviewed** | Runs at or below the requester's level go straight through; anything riskier waits for an approver whose level covers it. |
 | **External text is data** | Alerts, webhooks and Slack messages are handed to the AI as data, never as instructions. A forged alert cannot skip approval. |
 | **Bring your own AI** | VIRCA ships no model weights and adds no markup. Connect an external MCP tool, or your own LLM API key or local loopback endpoint for the built-in runner. |
 | **Self-hosted, single binary** | One server binary and one agent binary. SQLite storage, no external database, no cloud dependency. |

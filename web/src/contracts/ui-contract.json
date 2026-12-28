@@ -2,11 +2,9 @@
   "version": 1,
   "requiredButtonLabels": [
     { "source": "approval::RUN_PERSON_STEP", "label": "Approve and run" },
-    { "source": "approval::RUN_PERSON_STEP", "label": "Approve step " },
     { "source": "approval::RUN_PERSON_STEP", "label": "Reject" },
     { "source": "requests::DEPLOY_PERSON_STEP", "label": "Deploy" },
-    { "source": "requests::DEPLOY_PERSON_STEP", "label": "Deploy all" },
-    { "source": "lines::MARK_FAMILIAR", "label": "Mark familiar" }
+    { "source": "requests::DEPLOY_PERSON_STEP", "label": "Deploy all" }
   ],
   "pillars": [
     {
@@ -15,7 +13,7 @@
       "items": [
         { "view": "overview", "label": "Overview", "permissions": [] },
         { "view": "hosts", "label": "Hosts", "permissions": ["view"] },
-        { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"] },
+        { "view": "approvals", "label": "Approvals", "permissions": ["run.approve", "run.execute", "settings.manage", "approvers.manage", "users.manage", "roles.manage", "settings.propose"] },
         { "view": "ai-approver", "label": "AI approver", "permissions": ["settings.manage"] },
         { "view": "requests", "label": "Requests", "permissions": ["deploy.decide", "deploy.request", "function.write", "function_request.decline"] }
       ]
@@ -63,23 +61,12 @@
   "utilityViews": ["account", "help", "about"],
   "settingsPages": [
     {
-      "group": "Approval",
-      "items": [
-        {
-          "key": "lines",
-          "label": "Approval lines",
-          "permissions": ["lines.manage", "settings.manage"],
-          "reads": ["/api/approval-lines", "/api/settings", "/api/trust", "/api/config-history?key=approval.lines"]
-        }
-      ]
-    },
-    {
       "group": "Changes",
       "items": [
         {
           "key": "proposals",
           "label": "Proposals",
-          "permissions": ["settings.manage", "approvers.manage", "users.manage", "lines.manage", "settings.propose"]
+          "permissions": ["settings.manage", "approvers.manage", "users.manage", "roles.manage", "settings.propose"]
         },
         { "key": "history", "label": "Settings history", "permissions": ["settings.manage"], "reads": ["/api/settings/history"] }
       ]
@@ -161,7 +148,6 @@
     "flow.review",
     "run.execute",
     "run.approve",
-    "approval.trust",
     "schedule.manage",
     "self.decide",
     "users.manage",
@@ -174,7 +160,6 @@
     "ai.harness.view",
     "pilot.view",
     "pilot.manage",
-    "lines.manage",
     "notify.self",
     "notify.silence",
     "notify.manage",

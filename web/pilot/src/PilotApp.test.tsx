@@ -43,6 +43,15 @@ describe("VPILOT console shell", () => {
     expect(screen.getByRole("banner")).toHaveTextContent(/^VIRCA PILOT\/Health/);
   });
 
+  it("has the same compact footer as VIRCA: the account and icon links back to VIRCA", async () => {
+    mount(["view", "pilot.view"]);
+    const footer = await screen.findByTestId("sidebar-footer");
+    expect(within(footer).getByTestId("account-button")).toHaveTextContent("ada · Views AI");
+    expect(within(footer).getByRole("link", { name: "VIRCA console" })).toBeInTheDocument();
+    expect(within(footer).getByRole("link", { name: "Help (VIRCA)" }).getAttribute("href")).toMatch(/#help$/);
+    expect(within(footer).getAllByRole("tooltip", { hidden: true }).map((t) => t.textContent)).toEqual(["VIRCA console", "Help (VIRCA)"]);
+  });
+
   it("opens the read-only DB Explorer without the SQL console for managers", async () => {
     window.location.hash = "#database";
     mount(["view", "pilot.view", "pilot.manage"]);

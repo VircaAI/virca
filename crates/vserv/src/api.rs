@@ -210,7 +210,12 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/hosts/:id", axum::routing::delete(remove_host))
         .route("/api/hosts/remove-inactive", post(remove_inactive))
         .route("/api/users", get(list_users).post(create_user))
-        .route("/api/users/:name", put(update_user))
+        .route(
+            "/api/users/:name",
+            put(update_user).delete(|AxState(s): AxState<Arc<State>>, a: Auth, Path(n): Path<String>| async move {
+                crate::user_delete::delete(&s, &(&a).into(), &n).map(Json)
+            }),
+        )
         .route("/api/users/:name/invite", post(send_user_invite))
         .route("/api/users/:name/unlock", post(unlock_user))
         .route("/api/audit", get(audit))
@@ -232,7 +237,6 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::server_log::routes())
         .merge(crate::schedules::routes())
         .merge(crate::perms::routes())
-        .merge(crate::lines::routes())
         .merge(crate::proposals::routes())
         .merge(crate::setup::routes())
         .merge(crate::chat::routes())
@@ -241,6 +245,9 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::notify::routes())
         .merge(crate::mcp::routes())
         .merge(crate::starter::routes())
+        .merge(crate::limits::routes())
+        .merge(crate::user_delete::routes())
+        .merge(crate::deactivate::routes())
         .merge(crate::pages::routes())
         .merge(crate::dbadmin::routes())
         .layer(axum::middleware::from_fn(json_api_errors))
@@ -325,8 +332,11 @@ impl FromRequestParts<Arc<State>> for Auth {
                 return Err(err(StatusCode::FORBIDDEN, "missing or wrong CSRF token"));
             }
         }
-        s.store.touch_session(&th, now)?;
         let perms = s.store.perms_of(&user.role);
+        if let Some(why) = perms.turned_off() {
+            return Err(err(StatusCode::FORBIDDEN, format!("{}: {why}", user.username)));
+        }
+        s.store.touch_session(&th, now)?;
         Ok(Auth { user, token_hash: th, csrf: sess.csrf, perms })
     }
 }
@@ -493,11 +503,14 @@ async fn login(
     let user = verify_user_credentials(s.clone(), &b.username, &b.password, &ip)
         .await
         .map_err(|(code, msg)| err(code, msg))?;
+    let perms = s.store.perms_of(&user.role);
+    if let Some(why) = perms.turned_off() {
+        return Err(err(StatusCode::FORBIDDEN, format!("{}: {why}; an admin turns it back on", user.username)));
+    }
     let now = now_ms();
     let token = auth::token(32);
     let csrf = auth::token(16);
     s.store.create_session(&auth::token_hash(&token), &user.username, &csrf, now)?;
-    let perms = s.store.perms_of(&user.role);
     let mut res = Json(MeResponse::new(&s, &user, perms, csrf)).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(&s, &token, s.auth.session_max_ms / 1000));
     Ok(res)
@@ -776,17 +789,30 @@ pub async fn configure_host(
         if g.os != os {
             return Err(err(StatusCode::BAD_REQUEST, format!("group {group} is for {}, this host runs {os}", g.os)));
         }
-        // A person decided which hosts run without approval when they wrote the policy; a token or
-        // a built-in AI thread adding a host to that group would widen the decision on its own.
-        let free = crate::lines::start_right_away_policies(s, &group);
-        if p.model_driven() && !free.is_empty() {
-            return Err(err(
-                StatusCode::FORBIDDEN,
-                format!(
-                    "a token or AI cannot move a host into {group}: {} starts runs there without approval, so a person moves it (Hosts -> Edit)",
-                    free.join(", ")
-                ),
-            ));
+        // A person decided what runs without approval in each group; a token or a built-in AI
+        // thread moving a host into a group where some role runs more without approval would widen
+        // that decision on its own.
+        if p.model_driven() {
+            let looser: Vec<String> = s
+                .store
+                .roles()?
+                .into_iter()
+                .filter(|r| {
+                    let roles = std::slice::from_ref(&r.name);
+                    crate::limits::effective(s, roles, std::slice::from_ref(&group)).run
+                        > crate::limits::effective(s, roles, std::slice::from_ref(&before.action_group)).run
+                })
+                .map(|r| r.name)
+                .collect();
+            if !looser.is_empty() {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "a token or AI cannot move a host into {group}: role {} runs more there without approval, so a person moves it (Hosts -> Edit)",
+                        looser.join(", ")
+                    ),
+                ));
+            }
         }
     }
     let hb = heartbeat.unwrap_or(before.hb_target_sec);
@@ -1081,6 +1107,10 @@ pub fn change_user(
         None => None,
     };
     check_not_last_admin(s, &target, role.as_deref(), disabled)?;
+    if disabled == Some(true) && !target.is_disabled_flag() {
+        // Nothing is disabled silently: what depends on the account is moved first.
+        crate::deactivate::refuse_if_blocked(&crate::deactivate::user_blockers(s, name)?, name)?;
+    }
     let hash = match password {
         Some(pw) => {
             s.auth.policy.check(pw).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
@@ -2054,9 +2084,10 @@ mod tests {
         assert!(!ok, "a revoked token stops working");
     }
 
-    /// A personal token is its owner's: it stops with the owner and never outlasts a temporary one.
+    /// A personal token is its own account: it keeps working when its owner is disabled (who must
+    /// first stop being its upper approver), and never outlasts a temporary owner.
     #[tokio::test]
-    async fn own_token_stops_with_its_owner() {
+    async fn own_token_outlives_its_disabled_owner_but_not_a_temporary_one() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
@@ -2072,19 +2103,20 @@ mod tests {
         let kim_tok = t["token"].as_str().unwrap().to_string();
         assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0);
 
-        // Disabling the owner stops the token; enabling them brings it back.
+        // The owner is the token's upper approver, so disabling them is refused until that moves.
+        let (st, v) = admin.call("PUT", "/api/users/kim", Some(json!({"disabled":true}))).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("upper approver of mcp:kim_op"), "{v}");
+        let mv = json!({"upper_approver": "admin"});
+        let (st, v) = admin.call("POST", "/api/users/kim/transfer", Some(mv)).await;
+        assert_eq!((st, v["blockers"].clone()), (StatusCode::OK, json!([])), "{v}");
         assert_eq!(admin.call("PUT", "/api/users/kim", Some(json!({"disabled":true}))).await.0, StatusCode::NO_CONTENT);
-        assert!(!mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner disabled");
-        assert!(crate::approvers::principal_perms(&state, "mcp:kim_op", now_ms()).is_none());
-        assert!(crate::api_ops::Principal::load(&state, "mcp:kim_op").is_err());
+        // A token is its own account: it keeps working; the list only notes its creator is inactive.
+        assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner disabled, token still works");
+        assert!(crate::api_ops::Principal::load(&state, "mcp:kim_op").is_ok());
         let (_, v) = admin.call("GET", "/api/mcp-tokens", None).await;
         let listed = v["tokens"].as_array().unwrap().iter().find(|t| t["name"] == "kim_op").unwrap().clone();
-        assert_eq!(listed["owner_inactive"], true, "the token list says why it is refused: {listed}");
-        assert_eq!(
-            admin.call("PUT", "/api/users/kim", Some(json!({"disabled":false}))).await.0,
-            StatusCode::NO_CONTENT
-        );
-        assert!(mcp(&state, &kim_tok, "list_hosts", json!({})).await.0, "owner enabled again");
+        assert_eq!(listed["owner_inactive"], true, "shown as information: {listed}");
 
         // A temporary person's token ends no later than they do, whatever end was asked for.
         let mut temp = Client::new(state.clone(), "127.0.0.1:5002");
@@ -2100,14 +2132,14 @@ mod tests {
         assert_eq!(end("temp_long"), owner_end);
         assert!(end("temp_short") > 0 && end("temp_short") < owner_end);
 
-        // The owner expired: the token is refused even when its own end date is later.
+        // A token keeps its own end date: with it cleared by hand, the owner's end does not stop it.
         let (_, t) = temp.call("POST", "/api/me/tokens", Some(json!({"name":"late","role":"operator"}))).await;
         let temp_tok = t["token"].as_str().unwrap().to_string();
         let id = state.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "temp_late").unwrap().id;
         state.store.set_token_expiry(id, 0).unwrap();
         assert!(mcp(&state, &temp_tok, "list_hosts", json!({})).await.0);
         state.store.set_user_expiry("temp", now_ms() - 1).unwrap();
-        assert!(!mcp(&state, &temp_tok, "list_hosts", json!({})).await.0, "owner expired");
+        assert!(mcp(&state, &temp_tok, "list_hosts", json!({})).await.0, "a token is its own account");
 
         // A token an admin issued has no owner and is not tied to that admin's account.
         let (st, t) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"ops_ai","role":"ai-operator"}))).await;
@@ -2601,7 +2633,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 12, "ui-contract.json must declare all 12 settings pages");
+        assert_eq!(settings_count, 11, "ui-contract.json must declare all 11 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -2618,11 +2650,9 @@ mod tests {
             .collect();
         let used = [
             ("approval::RUN_PERSON_STEP", "Approve and run"),
-            ("approval::RUN_PERSON_STEP", "Approve step "),
             ("approval::RUN_PERSON_STEP", "Reject"),
             ("requests::DEPLOY_PERSON_STEP", "Deploy"),
             ("requests::DEPLOY_PERSON_STEP", "Deploy all"),
-            ("lines::MARK_FAMILIAR", crate::lines::MARK_FAMILIAR),
         ];
         for (src, label) in used {
             assert!(
@@ -2634,8 +2664,6 @@ mod tests {
         assert!(crate::approval::RUN_PERSON_STEP.contains("Approve and run"));
         assert!(crate::requests::DEPLOY_PERSON_STEP.contains("Deploy"));
         assert!(crate::requests::DEPLOY_PERSON_STEP.contains("Deploy all"));
-        // Setup guidance tells people to use the button by name.
-        assert!(include_str!("setup.rs").contains(&format!("\\\"{}\\\"", crate::lines::MARK_FAMILIAR)));
 
         // 2b. Every Web UI link the server sends (notifications, Slack cards, incident runs, invites)
         // is declared in ui-contract.json, which the Web UI test resolves to a registered route.
@@ -2698,7 +2726,7 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        for kind in ["setting", "approval_lines", "upper_approver", "default_approvers", "invite_user", "change_user"] {
+        for kind in ["setting", "role_limits", "upper_approver", "default_approvers", "invite_user", "change_user"] {
             let need = crate::proposals::needs(kind);
             assert!(
                 prop_perms.contains(&need),
@@ -2758,7 +2786,7 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(mgr.call("PUT", "/api/users/bob", Some(json!({"role":"admin"}))).await.0, StatusCode::FORBIDDEN);
-        // Cannot create a role with permissions or decide_max above own ceiling.
+        // Cannot create a role with permissions or a level above own.
         assert_eq!(
             mgr.call(
                 "POST",
@@ -2773,7 +2801,7 @@ mod tests {
             mgr.call(
                 "POST",
                 "/api/roles",
-                Some(json!({"name":"esc-ceil","permissions":["view"],"decide_max":"major"}))
+                Some(json!({"name":"esc-ceil","permissions":["view"],"run_max":"critical"}))
             )
             .await
             .0,
@@ -2958,46 +2986,58 @@ mod tests {
         assert_eq!(vids, vec!["h-web".to_string()]);
         // Explicit foreign group in condition is rejected.
         assert!(crate::api_ops::group_targets(&state, "g-web", "group:g-db&tag:env=prod", "svc_act").is_err());
-        // 5. The role's run ceiling (run_max), for people and AI alike: above it a run is refused
-        //    outright, never sent for approval. An AI schedule's run within it starts without a
-        //    per-run approval and the schedule's rule is recorded.
-        let mut person = boss.clone();
-        person.perms.run_max = Some(actionbook::Severity::Normal);
-        let err =
-            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert_eq!(err.1, "above the run ceiling of role admin (normal): svc_act is warning");
-        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "refused, not sent for approval");
-        person.perms.run_max = None;
-        let err =
-            crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap_err();
-        assert_eq!(err.1, "run_max: role admin cannot run ActionBooks or ActionFlows");
-        let capped = |max| {
-            let mut p = boss
-                .clone()
-                .with_ai_run(Some(crate::api_ops::AiRun { owner: "AI schedule", name: "nightly".to_string() }));
-            p.perms.run_max = Some(max);
-            p
+        // 5. The role's Runs up to, for people and AI alike: above it a person's run is sent for
+        //    approval (not refused); an AI schedule's run within it starts without a per-run
+        //    approval and the schedule's rule is recorded, and above it is refused.
+        let role = |name: &str, max: &str| {
+            state
+                .store
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO role_def (name, permissions, run_max, decide_max) VALUES (?1, '[\"view\",\"run.execute\"]', ?2, '')",
+                    rusqlite::params![name, max],
+                )
+                .unwrap();
         };
-        let low = capped(actionbook::Severity::Normal);
+        role("cap_normal", "normal");
+        role("cap_warning", "warning");
+        state.store.create_user("capper", "x", "cap_normal", 0).unwrap();
+        let person = crate::api_ops::Principal::for_test(&state, "capper", "cap_normal", false);
+        let r = crate::api_ops::execute_book(&state, &person, "h-web", "svc_act", ok_p.clone(), 0, "t").await.unwrap();
+        assert_eq!(r["status"], "pending_approval", "above the limit: sent for approval, not refused");
+        assert_eq!(r["run_limit"], "normal");
+        let capped = |role: &str| {
+            crate::api_ops::Principal::for_test(&state, "capper", role, false)
+                .with_unattended(Some(crate::api_ops::Trigger::schedule("nightly", "capper")))
+        };
+        let low = capped("cap_normal");
         let at = |sev| crate::content::LiveSeverity::for_test(sev);
-        assert!(low.severity_cap("b", at(actionbook::Severity::Normal)).unwrap().is_some(), "normal allows normal");
-        let e = low.severity_cap("b", at(actionbook::Severity::Minor)).unwrap_err();
-        assert_eq!(e.1, "above the run ceiling of role admin (normal): b is minor");
+        assert!(
+            matches!(
+                low.run_gate(&state, "b", at(actionbook::Severity::Normal), &[]).unwrap(),
+                crate::api_ops::RunGate::Start(Some(_))
+            ),
+            "normal allows normal"
+        );
+        let e = low.run_gate(&state, "b", at(actionbook::Severity::Minor), &[]).unwrap_err();
+        assert_eq!(e.1, "above the run limit of role cap_normal (normal): b is minor");
+        let before = state.store.approvals(false, 50).unwrap().len();
         let err = crate::api_ops::execute_in_group(&state, &low, "g-web", "", "svc_act", ok_p.clone(), "t")
             .await
             .unwrap_err();
         assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
-        let high = capped(actionbook::Severity::Warning);
+        let high = capped("cap_warning");
         let _ = crate::api_ops::execute_book(&state, &high, "h-web", "svc_act", ok_p.clone(), 0, "t").await;
-        assert!(state.store.approvals(false, 20).unwrap().is_empty(), "no per-run approval within the cap");
+        assert_eq!(state.store.approvals(false, 50).unwrap().len(), before, "no per-run approval within the cap");
         let audited: i64 = state
             .store
             .db
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%AI schedule nightly approved up to warning%'",
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%schedule nightly as capper within its Run-as level warning%'",
                 [],
                 |r| r.get(0),
             )
@@ -3135,24 +3175,12 @@ mod tests {
             assert_shape(f, "SyntaxFunction");
         }
 
-        let rules =
-            json!({"lines": {"rules": [{"steps": ["next"], "min_severity": "major"}], "default_steps": ["next"]}});
-        assert_eq!(c.call("PUT", "/api/approval-lines", Some(rules)).await.0, StatusCode::OK);
-        let (_, v) = c.call("GET", "/api/approval-lines", None).await;
-        assert_shape(&v, "LinesView");
-        assert_shape(&v["lines"], "Lines");
-        assert_shape(&v["familiar"], "FamiliarCfg");
-        // Unset rule fields are left out, not sent as null.
-        assert_eq!(v["lines"]["rules"][0], json!({"steps": ["next"], "min_severity": "major"}));
-        assert!(v["lines"].get("group_policies").is_none(), "{v}");
-        assert_shape(&v["lines"]["rules"][0], "Rule");
-
         let (_, v) = c.call("GET", "/api/action-logs?q=zz", None).await;
         assert_shape(&v, "LogSearch");
         assert_eq!((v["has_more"].as_bool(), v["next_cursor"].is_null()), (Some(false), true), "{v}");
 
         // Without the permission each of these answers 403 in JSON.
-        c.call("POST", "/api/roles", Some(json!({"name":"linesonly","permissions":["lines.manage"]}))).await;
+        c.call("POST", "/api/roles", Some(json!({"name":"linesonly","permissions":["roles.manage"]}))).await;
         c.call("POST", "/api/users", Some(json!({"username":"lo","password":"password1","role":"linesonly"}))).await;
         let mut lo = Client::new(state.clone(), "127.0.0.1:5011");
         lo.login("lo", "password1").await;
@@ -3171,7 +3199,8 @@ mod tests {
         }
     }
 
-    /// A settings page's `reads` in ui-contract.json work for each of its permissions alone.
+    /// A page's `reads` in ui-contract.json (settings pages and sidebar pages) work for each of its
+    /// permissions alone.
     #[tokio::test]
     async fn settings_page_reads_work_for_each_listed_permission() {
         let contract: Value =
@@ -3181,7 +3210,13 @@ mod tests {
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
         admin.login("admin", "password").await;
         let mut checked = 0;
-        let items = contract["settingsPages"].as_array().unwrap().iter().flat_map(|g| g["items"].as_array().unwrap());
+        // Settings pages, and sidebar pages that list their reads.
+        let items = contract["settingsPages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g["items"].as_array().unwrap())
+            .chain(contract["pillars"].as_array().unwrap().iter().flat_map(|p| p["items"].as_array().unwrap()));
         for item in items.filter(|i| i.get("reads").is_some()) {
             for (n, perm) in item["permissions"].as_array().unwrap().iter().filter_map(Value::as_str).enumerate() {
                 let (role, user) = (format!("only_{}", perm.replace('.', "_")), format!("u{checked}x{n}"));
@@ -3192,78 +3227,21 @@ mod tests {
                 c.login(&user, "password1").await;
                 for uri in item["reads"].as_array().unwrap().iter().filter_map(Value::as_str) {
                     let (st, v) = c.call("GET", uri, None).await;
-                    assert_eq!(st, StatusCode::OK, "settings/{} with only {perm}: GET {uri} -> {v}", item["key"]);
+                    assert_eq!(
+                        st,
+                        StatusCode::OK,
+                        "{} with only {perm}: GET {uri} -> {v}",
+                        item.get("key").unwrap_or(&item["view"])
+                    );
                     checked += 1;
                 }
             }
         }
-        assert!(checked >= 8, "expected the Approval lines reads for two permissions, checked {checked}");
+        assert!(checked > 0, "expected at least one listed read, checked {checked}");
     }
 
     fn hdr_of(h: &axum::http::HeaderMap, name: &str) -> String {
         h.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
-    }
-
-    #[tokio::test]
-    async fn approval_lines_manage_only_reads_and_writes_atomically() {
-        let state = Arc::new(State::for_test());
-        let mut admin = Client::new(state.clone(), "127.0.0.1:5001");
-        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
-        admin.login("admin", "password").await;
-        admin.call("POST", "/api/roles", Some(json!({"name":"linesmgr","permissions":["lines.manage"]}))).await;
-        for (name, role) in [("lm", "linesmgr"), ("vw", "viewer")] {
-            let body = json!({"username": name, "password": "password1", "role": role});
-            assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED, "{name}");
-        }
-        let mut lm = Client::new(state.clone(), "127.0.0.1:5002");
-        lm.login("lm", "password1").await;
-        let mut vw = Client::new(state.clone(), "127.0.0.1:5003");
-        vw.login("vw", "password1").await;
-
-        // Every read the Approval lines page makes works for lines.manage alone.
-        for uri in ["/api/approval-lines", "/api/settings", "/api/trust", "/api/config-history?key=approval.lines"] {
-            assert_eq!(lm.call("GET", uri, None).await.0, StatusCode::OK, "{uri}");
-        }
-        let preview = json!({"requester":"lm","kind":"book","name":"missing"});
-        assert_eq!(lm.call("POST", "/api/approval-lines/preview", Some(preview)).await.0, StatusCode::NOT_FOUND);
-        let (_, v) = lm.call("GET", "/api/approval-lines", None).await;
-        assert_eq!(v["can_edit"], true);
-        assert!(v["groups"].is_array(), "{v}");
-
-        let good = json!({"lines": {"rules": [], "default_steps": ["next"], "group_policies": []}});
-        let (st, v) = lm.call("PUT", "/api/approval-lines", Some(good)).await;
-        assert_eq!(st, StatusCode::OK, "lines.manage alone gets the saved view back: {v}");
-        assert_eq!(v["lines"]["default_steps"], json!(["next"]));
-
-        // view alone reads (Help shows the policy) and cannot write.
-        let (st, v) = vw.call("GET", "/api/approval-lines", None).await;
-        assert_eq!((st, v["can_edit"].as_bool()), (StatusCode::OK, Some(false)));
-        let fam = json!({"familiar": {"new_host_days": 3, "window_days": 10, "min_success": 2}});
-        assert_eq!(vw.call("PUT", "/api/approval-lines", Some(fam)).await.0, StatusCode::FORBIDDEN);
-
-        // A change with one bad part saves nothing.
-        let before = lm.call("GET", "/api/approval-lines", None).await.1;
-        let history = state.store.audit_recent(500).unwrap().len();
-        for bad in [
-            json!({"lines": {"rules": [], "default_steps": ["role:supervisor"], "group_policies": []},
-                   "familiar": {"new_host_days": 3, "window_days": 0, "min_success": 2}}),
-            json!({"lines": {"rules": [], "default_steps": ["role:nobody"], "group_policies": []},
-                   "familiar": {"new_host_days": 3, "window_days": 10, "min_success": 2}}),
-        ] {
-            assert_eq!(lm.call("PUT", "/api/approval-lines", Some(bad)).await.0, StatusCode::BAD_REQUEST);
-            let now = lm.call("GET", "/api/approval-lines", None).await.1;
-            assert_eq!((&now["lines"], &now["familiar"]), (&before["lines"], &before["familiar"]));
-        }
-        assert_eq!(state.store.audit_recent(500).unwrap().len(), history, "nothing audited for refused changes");
-
-        let both = json!({"lines": {"rules": [], "default_steps": ["role:supervisor"], "group_policies": []},
-                          "familiar": {"new_host_days": 3, "window_days": 10, "min_success": 2}});
-        let (st, v) = lm.call("PUT", "/api/approval-lines", Some(both)).await;
-        assert_eq!(st, StatusCode::OK, "{v}");
-        assert_eq!(
-            (v["lines"]["default_steps"].clone(), v["familiar"]["window_days"].as_i64()),
-            (json!(["role:supervisor"]), Some(10))
-        );
     }
 
     #[tokio::test]
@@ -3294,11 +3272,10 @@ mod tests {
         };
         let json_ct = Some("application/json");
         for (method, uri, ct, body, want) in [
-            ("PUT", "/api/approval-lines", json_ct, "{not json", StatusCode::BAD_REQUEST),
-            ("PUT", "/api/approval-lines", Some("text/plain"), "{}", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-            ("PUT", "/api/approval-lines", json_ct, r#"{"lines": 5}"#, StatusCode::UNPROCESSABLE_ENTITY),
+            ("PUT", "/api/roles/operator/group-limits", json_ct, "{not json", StatusCode::BAD_REQUEST),
+            ("PUT", "/api/roles/operator/group-limits", Some("text/plain"), "{}", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("PUT", "/api/roles/operator/group-limits", json_ct, r#"{"limits": 5}"#, StatusCode::UNPROCESSABLE_ENTITY),
             ("GET", "/api/action-logs?days=soon", None, "", StatusCode::BAD_REQUEST),
-            ("DELETE", "/api/trust/not-a-number", None, "", StatusCode::BAD_REQUEST),
             ("GET", "/api/no-such-route", None, "", StatusCode::NOT_FOUND),
             ("DELETE", "/api/health", None, "", StatusCode::METHOD_NOT_ALLOWED),
         ] {
@@ -3308,10 +3285,10 @@ mod tests {
             assert!(v["error"].as_str().is_some_and(|e| !e.is_empty()), "{method} {uri}: {v}");
         }
         // Handler errors keep their own message, and pages outside /api are untouched.
-        let bad = r#"{"familiar":{"new_host_days":1,"window_days":0,"min_success":1}}"#;
-        let (status, _, v) = raw("PUT", "/api/approval-lines", json_ct, bad).await;
+        let bad = r#"{"limits":[{"action_group":"no-such-group","level":"minor"}]}"#;
+        let (status, _, v) = raw("PUT", "/api/roles/operator/group-limits", json_ct, bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(v["error"].as_str().unwrap().contains("window"), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("no-such-group"), "{v}");
         let (res, _) = get_with(&admin.app, "/legal/NOPE", None).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_ne!(hdr(&res, header::CONTENT_TYPE), Some("application/json"));

@@ -5,7 +5,7 @@
 //!
 //! - Every request belongs to one VIRCA user; requests nobody can be matched to are refused.
 //! - The built-in runner (VSERV calling the AI model itself) claims requests and acts with the
-//!   requester's own permissions and approval lines. An external runner claims over MCP and gets a
+//!   requester's own permissions, level and approver chain. An external runner claims over MCP and gets a
 //!   request token owned by the requester, valid for that request only.
 //! - The request text and payload come from outside: tools hand them over as data.
 //! - A runner that asks for a decision can wait for it (`wait_ask`); when the decision and its
@@ -526,7 +526,7 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
     // without a per-run approval.
     let cap = if i.source.starts_with("schedule:") {
         let name = i.payload.get("schedule_name").and_then(Value::as_str).unwrap_or_default();
-        Some(crate::api_ops::AiRun { owner: "AI schedule", name: name.to_string() })
+        Some(crate::api_ops::Trigger::schedule(name, &u.who()))
     } else {
         None
     };
@@ -538,7 +538,7 @@ pub(crate) fn run_principal(s: &State, ask_id: i64, run_id: i64) -> Result<Princ
         .query_row("SELECT runner FROM ask_run WHERE id=?1", [run_id], |r| r.get(0))
         .unwrap_or_default();
     Ok(ask_principal(s, &u.who(), &u.role, ask_id)
-        .with_ai_run(cap)
+        .with_unattended(cap)
         .in_ask_run(run_id)
         .by_external_runner(runner.starts_with("external:")))
 }

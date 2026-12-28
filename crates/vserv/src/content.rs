@@ -340,7 +340,10 @@ mod tests {
         save_script(&st, "book", "ping_book", book_src, "admin").unwrap();
         let book = st.store.book("book", "ping_book", None).unwrap().unwrap();
         assert_eq!(book.severity, "normal");
-        assert!(!crate::approval::needs_approval(&st, live_book_severity(&st, &book, Some(("web", "linux")))));
+        let op = st.store.perms_of("operator");
+        let web = vec!["web".to_string()];
+        let normal = live_book_severity(&st, &book, Some(("web", "linux")));
+        assert!(!crate::limits::needs_approval(&st, &op, normal.severity(), &web));
 
         // Upgrade function severity to critical and deploy v2; book row still holds stored "normal".
         let fn_v2 = "ping:\n  description: \"ping\"\n  type: shell\n  severity: critical\n  command: echo ok\n  parser: single_value\n";
@@ -350,7 +353,7 @@ mod tests {
 
         let sev = live_book_severity(&st, &book, Some(("web", "linux")));
         assert_eq!(sev.as_str(), "critical");
-        assert!(crate::approval::needs_approval(&st, sev));
+        assert!(crate::limits::needs_approval(&st, &op, sev.severity(), &web));
 
         // Flow check_script and live_flow_severity also see critical rather than stale book.severity.
         let flow_src = "ACTION \"Run ping\" {\n  STEP \"s\" { book_run(\"h1\", \"ping_book\"); ok(); }\n}\n";

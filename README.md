@@ -28,9 +28,9 @@
 VIRCA is a self-hosted operations automation platform for AI agents and operations teams. Your AI tool (Claude Code, Codex, or any MCP client) investigates problems and writes operations code. People review and approve changes on the web or in Slack, and they may assign trusted AI tokens as approvers up to a severity ceiling. The VIRCA Action Agent (VGENT) on each server runs only approved, deployed function versions, and the VIRCA Action Server (VSERV) records every step.
 
 <p align="center">
-  <img src="docs/images/approval-detail.png" alt="An approval waiting for a decision: risk rationale, the approval chain and how familiar the target is" width="100%">
+  <img src="docs/images/approval-detail.png" alt="An approval waiting for a decision: risk rationale and who decides" width="100%">
   <br>
-  <em>An ActionBook run waiting for a decision on the Web UI, showing the approval line, target familiarity, and requester explanation.</em>
+  <em>An ActionBook run waiting for a decision on the Web UI, showing who decides and the requester explanation.</em>
 </p>
 
 ## How it works
@@ -43,13 +43,15 @@ An AI can generate a shell script for an operations task in seconds. Running tha
   <img alt="VIRCA execution pipeline: write, review, approve, deploy, run, record" src="docs/images/readme-pipeline-light.svg" width="100%">
 </picture>
 
-Approval requirements follow each ActionBook's severity, which is the highest severity of the functions it calls:
+Approval follows each ActionBook's severity (the highest severity of the functions it calls) and the requester's **level**. Every role has one level, with optional levels per action group:
 
-| Severity | Default gate | Rule |
-|---|---|---|
-| `normal`, `minor` | Runs immediately | Covered by the no-approval limit (`approval.free.max` defaults to `minor`, at most `warning`). |
-| `warning`, `major` | Waits for approval line | Decided by people, or by AI tokens assigned as approvers with the required permission and severity ceiling. A group policy can let chosen action groups start right away up to `major` when every target host is in those groups (ActionFlows always use the common rules); only a person, in the Web UI, adds or widens that policy. |
-| `critical` | Always requires approval | Never starts without an approval decision. |
+| Run | Gate |
+|---|---|
+| At or below the requester's level for the target hosts' groups (the strictest group) | Runs immediately |
+| Above it | Waits for one approver: the first one up the requester's approver chain whose level covers it (people, or AI tokens assigned as approvers) |
+| By a viewer | Refused: only viewers cannot request runs |
+
+Built-in levels: operator and ai-operator `minor`, supervisor and ai-supervisor `major`, admin `critical`. A group can differ, for example operators `warning` on development groups and `normal` on production. ActionFlows are judged once over the hosts in their `hosts` params and may run books only on those hosts.
 
 Otherwise the permission and approval rules are the same for people and AI tokens. See [Approvals and permissions](docs/approvals.md).
 
@@ -80,7 +82,7 @@ ACTION "Disk report" {
 | Concern | Raw SSH shell | VIRCA ActionBook |
 |---|---|---|
 | Command scope | Any binary the shell user can reach | Only reviewed, deployed functions with typed and escaped arguments |
-| Risk and approval | Checked informally by hand | Function severity rolls up to the book and drives the approval line |
+| Risk and approval | Checked informally by hand | Function severity rolls up to the book and drives approval against the requester's level |
 | Multi-host changes | Ad-hoc loops over SSH | ActionBooks with rollback and structured reports, coordinated by ActionFlows |
 | Traceability | Local shell history | Every deploy, decision, step, and output recorded in VSERV |
 
@@ -103,20 +105,15 @@ Read the language guide in [ActionBook](docs/actionbook.md). The built-in [libra
   </tr>
 </table>
 
-<details>
-<summary>Preview approval lines and group policies UI</summary>
-<br>
-<img src="docs/images/approval-lines.png" alt="VIRCA Approval lines configuration with group policies and common familiarity rules" width="100%">
-</details>
 
 ### Key capabilities
 
 | Area | What VIRCA provides |
 |---|---|
 | **ActionBook and ActionFlows** | A small, reviewable language for operations. Books call only deployed functions (each with typed arguments and a declared severity), with steps, rollback, and structured reports. ActionFlows run books across many hosts. See [ActionBook](docs/actionbook.md). |
-| **Approval lines** | Upper-approver chains, multi-stage approvals, familiarity-aware rules, decision ceilings, and deputies. Approvers decide on the web, in Slack, or through MCP. See [Approvals and permissions](docs/approvals.md). |
+| **Approvals** | Role levels per action group, upper-approver chains with one decision per request, and deputies. Approvers decide on the web, in Slack, or through MCP. See [Approvals and permissions](docs/approvals.md). |
 | **AI as an operator** | MCP tokens are users with roles. Guided setup lets your AI install the library, configure action groups, and propose settings. See [Working with AI agents](docs/ai-agents.md). |
-| **Alerts, Asks, schedules, and audit** | Webhooks from WhaTap, Alertmanager, or Grafana become incidents that notify, run workflows, or start an AI investigation in the Slack thread. `/virca ask` in Slack, webhooks, or the Web UI runs with the requester's own permissions. Cron schedules are approved once, notifications are permission-aware (Slack, email, webhooks, MCP feed), and changes, decisions, and runs are recorded in the audit log (best effort; see [Security model](docs/security-model.md#audit-log)). |
+| **Alerts, Asks, schedules, and audit** | Webhooks from WhaTap, Alertmanager, or Grafana become incidents that notify, run workflows, or start an AI investigation in the Slack thread. `/virca ask` in Slack, webhooks, or the Web UI runs with the requester's own permissions. Cron schedules run in an explicit Run-as name and are refused above its level, notifications are permission-aware (Slack, email, webhooks, MCP feed), and changes, decisions, and runs are recorded in the audit log (best effort; see [Security model](docs/security-model.md#audit-log)). |
 
 ## Architecture
 

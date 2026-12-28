@@ -23,7 +23,7 @@ export interface McpTokenRecord {
   revoked: boolean;
   expires_ms: number;
   owner: string;
-  /** A personal token whose owner is disabled or expired: refused although not revoked. */
+  /** Information only: its creator is disabled or expired. The token keeps working. */
   owner_inactive?: boolean;
   /** When it was revoked (0 = active). */
   revoked_ms?: number;
@@ -35,11 +35,24 @@ export interface RoleDef {
   name: string;
   description: string;
   permissions: string[];
+  /** The same as run_max: one level per role. */
   decide_max: string;
-  /** The highest severity holders may start; "" = cannot run. */
+  /** The role's level: holders' own runs at or below it start without approval and, with run.approve,
+   * they decide requests at or below it; "" = none. */
   run_max?: string;
+  /** Levels for some action groups, overriding run_max there. */
+  group_limits?: GroupLevel[];
   builtin: boolean;
   holders: string[];
+  /** Turned off: grants nothing to its holders until turned on again. */
+  enabled?: boolean;
+  /** Off right now (the same as !enabled). */
+  off?: boolean;
+}
+
+export interface GroupLevel {
+  action_group: string;
+  level: string;
 }
 
 export interface PermissionDef {
@@ -53,7 +66,6 @@ export interface PermissionDef {
 export interface RolesResponse {
   roles: RoleDef[];
   permissions: PermissionDef[];
-  approval_free_max?: string;
 }
 
 export interface ApproverPrincipal {
@@ -290,7 +302,7 @@ export function ApproverDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={principal ? `Upper approver for ${principal}` : "Upper approver"}
-      description="One person or token. Following each upper approver gives the approval chain that approval lines walk up. None sends requests to the default approvers."
+      description="One person or token. Following each upper approver gives the approver chain; a request goes to the first one whose level covers it. None sends requests to the default approvers."
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>

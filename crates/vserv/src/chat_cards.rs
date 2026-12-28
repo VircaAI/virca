@@ -686,13 +686,10 @@ pub struct ApprovalCardSpec {
     pub hosts_label: String,
     pub requester: String,
     pub purpose: String,
-    pub familiarity_label: String,
-    pub familiarity_why: String,
     pub assign_reason: String,
     pub params_preview: Vec<String>,
     pub risky_functions: Vec<String>,
     pub stage: usize,
-    pub can_trust: bool,
     pub state: CardState,
     pub web_url: Option<String>,
 }
@@ -727,18 +724,6 @@ pub fn render_approval_card(spec: &ApprovalCardSpec) -> Value {
         "type": "section",
         "text": {"type": "mrkdwn", "text": clip(&lines.join("\n"), MAX_SECTION_CHARS)}
     })];
-    if !spec.familiarity_label.is_empty() {
-        blocks.push(json!({
-            "type": "context",
-            "elements": [{
-                "type": "mrkdwn",
-                "text": clip(
-                    &format!("Familiarity: *{}* — {}", md(&spec.familiarity_label.replace('_', " ")), md(&spec.familiarity_why)),
-                    MAX_SECTION_CHARS,
-                )
-            }]
-        }));
-    }
     let state_line = if spec.assign_reason.is_empty() {
         spec.state.badge_mrkdwn()
     } else {
@@ -754,9 +739,6 @@ pub fn render_approval_card(spec: &ApprovalCardSpec) -> Value {
         let v = format!("approval:{}:{}", spec.id, spec.stage);
         els.push(btn("Approve", "approve", &v, Some("primary")));
         els.push(btn("Reject", "reject", &v, Some("danger")));
-    }
-    if spec.can_trust && (spec.state.is_open() || matches!(spec.state, CardState::Approved { .. })) {
-        els.push(btn(crate::lines::MARK_FAMILIAR, "trust", &format!("trust:{}", spec.id), None));
     }
     if let Some(act_block) = maybe_actions(els, spec.web_url.as_deref(), &format!("approvals/{}", spec.id)) {
         blocks.push(act_block);
@@ -963,52 +945,6 @@ pub fn render_proposal_card(spec: &ProposalCardSpec) -> Value {
         blocks.push(act_block);
     }
     let text = format!("Change proposal: {}", spec.summary);
-    json!({"blocks": cap_blocks(blocks), "text": text})
-}
-
-#[derive(Debug, Clone)]
-pub struct ScheduleCardSpec {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub cron: String,
-    pub severity: String,
-    pub created_by: String,
-    pub purpose: String,
-    pub stage: usize,
-    pub state: CardState,
-    pub web_url: Option<String>,
-}
-
-pub fn render_schedule_card(spec: &ScheduleCardSpec) -> Value {
-    let mut lines = vec![
-        format!(
-            "*Schedule approval* · `{}` runs {} `{}` · `{}` · *{}*",
-            md(&spec.name),
-            md(&spec.kind),
-            md(&spec.target),
-            md(&spec.cron),
-            md(&spec.severity),
-        ),
-        format!("Set up by {}", md(&spec.created_by)),
-    ];
-    if !spec.purpose.trim().is_empty() {
-        lines.push(format!("> {}", md(&clip(spec.purpose.trim(), 400)).replace('\n', "\n> ")));
-    }
-    let mut blocks = vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": clip(&lines.join("\n"), MAX_SECTION_CHARS)}}),
-        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": clip(&spec.state.badge_mrkdwn(), MAX_SECTION_CHARS)}]}),
-    ];
-    let mut els = Vec::new();
-    if spec.state.is_open() {
-        let v = format!("schedule:{}:{}", spec.id, spec.stage);
-        els.push(btn("Approve", "approve", &v, Some("primary")));
-    }
-    if let Some(act_block) = maybe_actions(els, spec.web_url.as_deref(), &format!("schedules/{}", spec.id)) {
-        blocks.push(act_block);
-    }
-    let text = format!("Schedule approval: {}", spec.name);
     json!({"blocks": cap_blocks(blocks), "text": text})
 }
 
@@ -1373,13 +1309,10 @@ mod tests {
                 hosts_label: " on prod-web-01".into(),
                 requester: "alice".into(),
                 purpose: "restart after config reload".into(),
-                familiarity_label: "new_target".into(),
-                familiarity_why: "first run".into(),
                 assign_reason: "default line".into(),
                 params_preview: masked.clone(),
                 risky_functions: vec!["nginx.reload (warning)".into()],
                 stage: 0,
-                can_trust: false,
                 state: st,
                 web_url: None,
             });

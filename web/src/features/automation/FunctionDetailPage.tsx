@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, CheckCircle2, Edit3, Rocket, Save, ShieldCheck, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { GroupChip, describe, type GroupStatus } from "./FunctionGroups";
 import { api } from "../../api/client";
 import { PageLayout } from "../../components/layout/PageLayout";
 import type { MeResponse } from "../../api/types";
@@ -64,6 +65,7 @@ export interface ValidationCheck {
 interface FunctionDetailResponse {
   file: FunctionFileRecord;
   versions: FunctionFileRecord[];
+  groups?: GroupStatus[];
 }
 
 interface ActionGroupSummary {
@@ -488,6 +490,22 @@ export function FunctionDetailPage({ me, mode, os, name, version }: FunctionDeta
 
   const file = detailQuery.data?.file;
   const versions = detailQuery.data?.versions ?? [];
+  const groupStatus = detailQuery.data?.groups ?? [];
+  const openDeploy = (group: string) => {
+    setDeployError(null);
+    setDeployPurpose("");
+    setDeployFnReq("");
+    setDeployGroup(group);
+    setDeployOpen(true);
+  };
+  // #functions/<os>/<name>?deploy=<group> (from Host Functions' group view) opens the request for it.
+  const askedGroup = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("deploy");
+  useEffect(() => {
+    if (askedGroup && file && canRequestDeploy) {
+      openDeploy(askedGroup);
+      window.history.replaceState(null, "", window.location.hash.split("?")[0]);
+    }
+  }, [askedGroup, !!file]);
 
   const deployedGroups = useMemo(() => {
     if (!groupsQuery.data || !os || !name) return [];
@@ -749,11 +767,7 @@ export function FunctionDetailPage({ me, mode, os, name, version }: FunctionDeta
               variant="primary"
               size="sm"
               onClick={() => {
-                setDeployError(null);
-                setDeployPurpose("");
-                setDeployFnReq("");
-                setDeployGroup(matchingOsGroups[0]?.name ?? "");
-                setDeployOpen(true);
+                openDeploy(matchingOsGroups[0]?.name ?? "");
               }}
             >
               <Rocket className="h-3.5 w-3.5" />
@@ -775,7 +789,7 @@ export function FunctionDetailPage({ me, mode, os, name, version }: FunctionDeta
         </div>
       </div>
 
-      {file!.state === "review" && (
+      {groupStatus.some((g) => g.status === "pending") && (
         <div className="rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3.5 py-2 text-xs text-[var(--text-primary)]">
           A deploy request for this file is waiting for a supervisor.{" "}
           <button
@@ -835,33 +849,33 @@ export function FunctionDetailPage({ me, mode, os, name, version }: FunctionDeta
             </CardBody>
           </Card>
 
-          <Card>
+          <Card data-testid="function-groups">
             <CardHeader>
-              <CardTitle>Deployed ({deployedGroups.length})</CardTitle>
+              <CardTitle>Action groups ({groupStatus.length})</CardTitle>
             </CardHeader>
             <CardBody className="p-0">
-              {deployedGroups.length === 0 ? (
-                <p className="p-4 text-xs text-[var(--text-muted)] m-0">Not deployed to any action group.</p>
+              {groupStatus.length === 0 ? (
+                <p className="p-4 text-xs text-[var(--text-muted)] m-0">No action group for {file!.os} yet.</p>
               ) : (
                 <ul className="divide-y divide-[var(--border-default)] m-0 p-0 list-none">
-                  {deployedGroups.map((d) => (
-                    <li key={d.action_group} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">{d.action_group}</span>
-                          <Badge tone="neutral">v{d.version}</Badge>
-                        </div>
-                        {d.deployed_by && (
-                          <div className="text-[11px] text-[var(--text-muted)]">
-                            {d.deployed_by} · {ago(d.deployed_ms)}
-                          </div>
+                  {groupStatus.map((g) => (
+                    <li key={g.action_group} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="min-w-0 space-y-0.5">
+                        <GroupChip g={g} />
+                        <div className="text-[11px] text-[var(--text-muted)]">{describe(g)}</div>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        {canRequestDeploy && g.status !== "pending" && file!.version > (g.deployed?.version ?? 0) && (
+                          <Button variant="secondary" size="sm" onClick={() => openDeploy(g.action_group)}>
+                            Request deploy
+                          </Button>
+                        )}
+                        {canUndeploy && g.deployed && (
+                          <Button variant="secondary" size="sm" onClick={() => setUndeployGroup(g.action_group)}>
+                            Undeploy
+                          </Button>
                         )}
                       </div>
-                      {canUndeploy && (
-                        <Button variant="secondary" size="sm" onClick={() => setUndeployGroup(d.action_group)}>
-                          Undeploy
-                        </Button>
-                      )}
                     </li>
                   ))}
                 </ul>

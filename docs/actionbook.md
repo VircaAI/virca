@@ -402,7 +402,7 @@ ACTION "CPU triage" {
 ```
 
 - **Declare targets** in the header: `@children = name: "why", other: "why"`. VSERV runs only declared targets, and the validator warns when a `handoff()` names a book that is not declared.
-- The next book runs for **the same requester under the same rules**: at or below the no-approval limit it starts at once; above it, an approval request is created ("handoff from cpu_triage (run …)") and the book waits for the approval line like any other run.
+- The next book runs for **the same requester under the same rules**: at or below the requester's level for the host's action group it starts at once; above it, an approval request is created ("handoff from cpu_triage (run …)") and the book waits for its approver like any other run. A book started by a schedule or an incident action (and the AI those start) hands off **unattended**: above the Run-as level the next book is refused and the chain stops, never sent for approval.
 - `params` become the next book's parameters (values are passed as text).
 - `handoff()` must be the last statement of its block, cannot be used inside `rollback`, and cannot target the book itself. Remaining steps are skipped and no rollback runs.
 - A chain may hand off at most 5 times. Handoffs inside an ActionFlow are not followed: the flow calls the next book itself.
@@ -514,7 +514,7 @@ It checks, among other things:
 - that `done()` and `handoff()` are the last statement of their block, and a book does not hand off to itself;
 - in flows, that book names are literals and refer to existing books.
 
-The result also gives the book's **severity**, the highest of the functions it calls. That severity drives approval: at or below the no-approval limit (default `minor`) a run starts at once; above it, the run waits for the approval line. See [Approvals and permissions](approvals.md).
+The result also gives the book's **severity**, the highest of the functions it calls. That severity drives approval: at or below the requester's role level for the target's action group a run starts at once; above it, the run waits for one approver up the requester's chain. See [Approvals and permissions](approvals.md).
 
 AI tools validate before saving with `validate_actionbook` and `validate_actionflow`, and read the full reference with `get_reference("actionbook")`.
 
@@ -523,7 +523,7 @@ AI tools validate before saving with `validate_actionbook` and `validate_actionf
 ```
 execute(book, host, purpose)
    │
-   ├─ VSERV: version, severity, approval line ──▶ wait for approval if needed
+   ├─ VSERV: version, severity, requester's level ──▶ wait for an approver if above it
    │
    ├─ VSERV signs exec.start (book source, params, expected library hash)
    │

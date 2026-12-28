@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { PageLayout } from "../../../components/layout/PageLayout";
 import type { RoutePageProps } from "../../../router/routes";
+import { PageLayout } from "../../../components/layout/PageLayout";
 import { AiApproverLink, aiApproverOn, useAiApprover } from "../../../components/ai/AiApproverLink";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
@@ -11,7 +11,7 @@ import type { MeResponse } from "../../../api/types";
 import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
-import { FieldError } from "../../../components/ui/Input";
+import { FieldError, Input, Label } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import { navigate } from "../../../router/hashRouter";
 import {
@@ -129,18 +129,18 @@ export function ChainPage({ me }: { me: MeResponse }) {
             <CardTitle>Approver chain</CardTitle>
             <a className="text-xs text-[var(--accent)]" href="#help/approval">How approval works</a>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Each person and AI token has one upper approver. Following them gives a chain that{" "}
+              Each person and AI token has one upper approver. A run above the requester's level goes up this chain to
+              the first approver whose level (on{" "}
               <button
                 type="button"
-                onClick={() => navigate("settings/lines")}
+                onClick={() => navigate("roles")}
                 className="text-[var(--accent)] hover:underline cursor-pointer"
               >
-                approval lines
-              </button>{" "}
-              walk up. Requests with no upper approver go to the default approvers (
-              {(ov?.default_approvers ?? ["role:admin"]).join(", ")}).
-            {" "}A step that waits too long passes to the next upper approver: the step timeout is set in{" "}
-              <a className="text-[var(--accent)] hover:underline" href="#settings/lines">Approval lines</a>.
+                Roles and permissions
+              </button>
+              , for the run's action groups) covers it; one decision ends it. When the chain runs out, the default
+              approvers decide ({(ov?.default_approvers ?? ["role:admin"]).join(", ")}). A request that waits too long
+              passes on to the next upper approver (step timeout below).
             </p>
           </div>
         </CardHeader>
@@ -291,7 +291,7 @@ export function ChainPage({ me }: { me: MeResponse }) {
           <div>
             <CardTitle>Who holds the deciding roles</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Approval lines distinguish steps by role name. Give people{" "}
+              A request goes to the first approver up the chain whose role level covers it. Give people{" "}
               <strong>supervisor</strong> and AI tokens <strong>ai-supervisor</strong>.
             </p>
           </div>
@@ -331,6 +331,8 @@ export function ChainPage({ me }: { me: MeResponse }) {
         </CardBody>
       </Card>
 
+      <StepTimeoutCard me={me} />
+
       <ApproverDialog
         open={Boolean(editingPrincipal)}
         onOpenChange={(v) => {
@@ -344,11 +346,75 @@ export function ChainPage({ me }: { me: MeResponse }) {
   );
 }
 
-/** The page on its own screen (sidebar Admin). */
+/** The page on its own screen (Admin → Approvals setup). */
 export function ChainView({ me }: RoutePageProps) {
   return (
     <PageLayout archetype="fluid">
       <ChainPage me={me} />
     </PageLayout>
+  );
+}
+
+/** The step timeout: a request that waits longer passes on up the chain (approvers.manage or settings.manage). */
+function StepTimeoutCard({ me }: { me: MeResponse }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const canEdit = me.permissions.includes("approvers.manage") || me.permissions.includes("settings.manage");
+  const q = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => api.get<{ approval_step_timeout_min?: number }>("/api/settings"),
+  });
+  const [value, setValue] = useState("60");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (q.data) setValue(String(q.data.approval_step_timeout_min ?? 60));
+  }, [q.data]);
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.put("/api/settings", { approval_step_timeout_min: Number(value) });
+      void qc.invalidateQueries({ queryKey: ["settings"] });
+      toast.push("Step timeout saved.", "ok");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Save failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Card data-testid="step-timeout">
+      <CardHeader>
+        <CardTitle>Step timeout</CardTitle>
+      </CardHeader>
+      <CardBody className="space-y-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="w-56">
+            <Label htmlFor="chain-step-timeout">Pass a request on after (minutes, 0 = never)</Label>
+            <Input
+              id="chain-step-timeout"
+              type="number"
+              min={0}
+              max={10080}
+              value={value}
+              disabled={!canEdit}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </div>
+          {canEdit && (
+            <Button variant="primary" onClick={() => void save()} disabled={busy}>
+              {busy ? "Saving..." : "Save"}
+            </Button>
+          )}
+        </div>
+        <p className="m-0 text-xs text-[var(--text-muted)]">
+          A request that waits longer than this with no decision passes to its approvers' upper approver (or the
+          default approvers), for people and AI tokens alike, and the request records why; with nobody to pass to, it
+          stays and approval.stuck is sent.
+        </p>
+        <FieldError message={error ?? undefined} />
+      </CardBody>
+    </Card>
   );
 }

@@ -17,7 +17,7 @@ import {
   AskReference,
   RunnerWarning,
   useRunnerWarning,
-  ScheduleApprovalPill,
+  ScheduleRunAsPill,
   ScheduleDetailPage,
   ScheduleStatusPill,
   ScheduleWhat,
@@ -94,8 +94,8 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
         <div>
           <CardTitle className="text-base">Schedules</CardTitle>
           <p className="mt-0.5 text-xs text-[var(--text-muted)] m-0">
-            Schedules run ActionBooks, ActionFlows or Ask requests on server local time. Risky schedules are approved
-            once for the content they run.
+            Schedules run ActionBooks, ActionFlows or Ask requests on server local time, each in the name of its Run as:
+            within its level they run, above it they are refused.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -153,7 +153,7 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
                   <th>When</th>
                   <th>Next</th>
                   <th>Severity</th>
-                  <th>Approval</th>
+                  <th>Run as</th>
                   <th>Last</th>
                   <th>On</th>
                 </tr>
@@ -181,7 +181,7 @@ function SchedulesListView({ me }: { me: RoutePageProps["me"] }) {
                     </td>
                     <td>{x.severity ? <SeverityPill severity={x.severity} /> : "—"}</td>
                     <td>
-                      <ScheduleApprovalPill schedule={x} />
+                      <ScheduleRunAsPill schedule={x} />
                     </td>
                     <td>
                       <ScheduleStatusPill isAsk={x.kind === "ask"} status={x.last_status} />

@@ -3,7 +3,7 @@
 //! The AI approver: an MCP token that decides run approvals in place of a person, at once and under
 //! the same rules as people. VSERV owns it; a VPILOT only answers one completion (`approve_work`).
 //!
-//! - It works on the approval steps the approval line already names it for, like a person with an
+//! - It works on the approval steps the approver chain already names it for, like a person with an
 //!   inbox: an MCP token can be an approver (an upper approver of a requester, e.g. mcp:ai_op ->
 //!   mcp:ai_sup). When such a step becomes current (the request is made, or the step before is
 //!   approved), the request id goes into a bounded queue (`try_send`, so the request path never
@@ -172,7 +172,7 @@ pub fn sweep(s: &State) -> usize {
 
 // ---- taking up a step --------------------------------------------------------------------------------------
 
-/// A run request's step became current (made, or the previous step approved): when the approval line
+/// A run request's step became current (made, or the previous step approved): when the approver chain
 /// names the AI approver's token for it, take it up, like a person finding it in their inbox. The
 /// assignees are not changed. Its own request, a severity above its decide_max or a token that is not
 /// live go straight to the token's upline.
@@ -227,7 +227,18 @@ pub fn has_role(roles: &str) -> bool {
 /// as not live: its steps pass on).
 fn usable_token(s: &State, token: &str) -> Option<crate::repo::McpToken> {
     let now = now_ms();
-    s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == token && s.store.token_live(t, now) && has_role(&t.role))
+    // A turned-off ai-supervisor role grants nothing: the token is then not live.
+    s.store.mcp_tokens().ok()?.into_iter().find(|t| {
+        t.name == token
+            && s.store.token_live(t, now)
+            && has_role(&t.role)
+            && s.store.perms_of(&t.role).roles.iter().any(|r| r == ROLE)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn usable_for_test(s: &State, token: &str) -> bool {
+    usable_token(s, token).is_some()
 }
 
 fn token_perms(s: &State, token: &str) -> Option<crate::perms::Perms> {
@@ -970,7 +981,7 @@ fn token_rows(s: &State) -> Vec<Value> {
                    "decide_max": perms.decide_max.map(|m| m.as_str().to_string()),
                    "policy_version": policy.as_ref().filter(|o| !o.content.trim().is_empty()).map(|o| o.version).unwrap_or(0),
                    "policy_items": policy.as_ref().map(|o| crate::ai_policy::parse(&o.content).items.len()).unwrap_or(0),
-                   "upper": crate::lines::chain(s, &format!("mcp:{}", t.name)).into_iter().next().unwrap_or_default(),
+                   "upper": crate::routing::chain(s, &format!("mcp:{}", t.name)).into_iter().next().unwrap_or_default(),
                    "week": {"approved": count("state='approved'"), "rejected": count("state='rejected'"),
                             "escalated": count("state='escalated'")}})
         })
@@ -1447,7 +1458,7 @@ mod tests {
             )
             .unwrap();
         let who: Vec<String> = people.iter().map(|p| p.to_string()).collect();
-        let st = vec![crate::lines::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        let st = vec![crate::routing::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
         s.store.set_stages(&id, &st, 0, &who).unwrap();
         notice(s, &id);
         id
@@ -1620,7 +1631,7 @@ mod tests {
         s.store
             .set_stages(
                 &missed,
-                &[crate::lines::Stage { step: "next".into(), assignees: me.clone(), ..Default::default() }],
+                &[crate::routing::Stage { step: "next".into(), assignees: me.clone(), ..Default::default() }],
                 0,
                 &me,
             )
@@ -1628,33 +1639,6 @@ mod tests {
         assert_eq!(label(&s, &missed), Value::Null);
         assert_eq!(sweep(&s), 2, "the missed one, and the waiting one queued again");
         assert_eq!(label(&s, &missed)["state"], "queued");
-        // A later step that names it is taken up when the earlier step is approved.
-        let two = s
-            .store
-            .add_approval(
-                &crate::repo::NewApproval {
-                    kind: "book",
-                    name: "fix_disk",
-                    version: 1,
-                    host: "",
-                    params: &json!({}),
-                    severity: "warning",
-                    requester: "mcp:ops_ai",
-                    via: "mcp",
-                    deps: &json!({}),
-                    purpose: "",
-                },
-                now_ms(),
-            )
-            .unwrap();
-        let stages = vec![
-            crate::lines::Stage { step: "next".into(), assignees: vec!["kim".into()], ..Default::default() },
-            crate::lines::Stage { step: "next".into(), assignees: me.clone(), ..Default::default() },
-        ];
-        s.store.set_stages(&two, &stages, 0, &["kim".to_string()]).unwrap();
-        let kim = Principal::for_test(&s, "kim", "admin", false);
-        crate::approval::approve(&s, &kim, &two, "").await.unwrap();
-        assert_eq!(label(&s, &two)["state"], "queued");
     }
 
     #[test]
@@ -2109,6 +2093,32 @@ mod tests {
         assert!(tok.has("flow.review"));
         crate::api_ops::review_flow(&s, &tok, "f_tok", &f.sha256, "by hand").unwrap();
         assert!(s.store.flow_review("f_tok", &f.sha256).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn only_a_person_driving_a_token_records_a_flow_review_within_its_level() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        add_flow(&s, "f_low", "kim", FLOW);
+        add_flow(&s, "f_high", "kim", FLOW);
+        s.store.db.lock().unwrap().execute("UPDATE book SET severity='major' WHERE name='f_high'", []).unwrap();
+        let sha = |n: &str| s.store.book("flow", n, None).unwrap().unwrap().sha256;
+        // VIRCA's own AI runs give opinions only: model-driven, ask, incident and schedule runs are refused.
+        let tok = || Principal::for_test(&s, "mcp:ops_ai", "ai-operator", true);
+        for p in [tok().for_model(), tok().in_ask_run(1), tok().for_incident(1)] {
+            let e = crate::api_ops::review_flow(&s, &p, "f_low", &sha("f_low"), "x").unwrap_err();
+            assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        }
+        assert!(s.store.flow_review("f_low", &sha("f_low")).unwrap().is_none());
+        // From an external MCP client, an ai-operator token reviews up to its level (minor), not above.
+        let e = crate::api_ops::review_flow(&s, &tok(), "f_high", &sha("f_high"), "x").unwrap_err();
+        assert!(e.1.contains("above your level"), "{}", e.1);
+        crate::api_ops::review_flow(&s, &tok(), "f_low", &sha("f_low"), "looks fine").unwrap();
+        assert!(s.store.flow_review("f_low", &sha("f_low")).unwrap().is_some());
+        // Deploy decisions stay with people: no AI role holds deploy.decide.
+        for (name, _, perms, _) in crate::perms::BUILTIN.iter().filter(|b| b.0.starts_with("ai-")) {
+            assert!(!perms.contains(&"deploy.decide"), "{name} must not decide deploys");
+        }
     }
 
     #[tokio::test]
