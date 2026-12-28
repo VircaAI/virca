@@ -35,7 +35,7 @@ import {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Label for a screen hash route: "#books" -> "Host Books", "#settings/roles" -> "Settings › Roles and permissions". */
+/** Label for a screen hash route: "#books" -> "Host Books", "#settings/limits" -> "Settings › Action log limits". */
 export function screenLabel(hash: string): string {
   let path = hash.replace(/^#/, "");
   path = UI_CONTRACT.routeAliases?.[path] ?? path;

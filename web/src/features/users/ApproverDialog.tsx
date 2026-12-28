@@ -35,8 +35,6 @@ export interface RoleDef {
   name: string;
   description: string;
   permissions: string[];
-  /** The same as run_max: one level per role. */
-  decide_max: string;
   /** The role's level: holders' own runs at or below it start without approval and, with run.approve,
    * they decide requests at or below it; "" = none. */
   run_max?: string;
@@ -102,11 +100,28 @@ export function splitRoles(s?: string | null): string[] {
     .filter(Boolean);
 }
 
+/** A turned-off role grants nothing. */
+function roleOn(r: RoleDef): boolean {
+  return r.enabled !== false && !r.off;
+}
+
+/** Has a level somewhere: its default or one for any action group. */
+export function hasAnyLevel(r: RoleDef): boolean {
+  return Boolean(r.run_max) || (r.group_limits ?? []).some((g) => Boolean(g.level));
+}
+
+/** One role on its own makes its holders approvers: on, run.approve and a level somewhere. */
+export function roleCanDecide(r: RoleDef): boolean {
+  return roleOn(r) && r.permissions.includes("run.approve") && hasAnyLevel(r);
+}
+
+/** As the server judges a holder: across the roles it holds that are on, run.approve from any of
+ * them and a level (default or any group) from any of them. */
 export function roleDecides(roleStr: string, roles: readonly RoleDef[]): boolean {
-  return splitRoles(roleStr).some((name) => {
-    const r = roles.find((x) => x.name === name);
-    return Boolean(r && r.permissions.includes("run.approve") && r.decide_max);
-  });
+  const held = splitRoles(roleStr)
+    .map((name) => roles.find((x) => x.name === name))
+    .filter((r): r is RoleDef => r !== undefined && roleOn(r));
+  return held.some((r) => r.permissions.includes("run.approve")) && held.some(hasAnyLevel);
 }
 
 export function formatTimeLeft(ms: number): string {
@@ -170,8 +185,8 @@ export function computeApproverChoices(
     return [...people, ...toks];
   }
   const byRole = roles
-    .filter((r) => r.permissions.includes("run.approve") && r.decide_max)
-    .map((r) => ({ name: `role:${r.name}`, roles: `everyone with ${r.name} (up to ${r.decide_max})` }));
+    .filter(roleCanDecide)
+    .map((r) => ({ name: `role:${r.name}`, roles: `everyone with ${r.name} (up to ${r.run_max || "none"} by default)` }));
   return [...byRole, ...people, ...toks];
 }
 

@@ -15,7 +15,7 @@ const tag = "payments-platform-primary-replica";
 const requester = "platform-operations@example.org";
 const me = {
   username: "operator", role: "operator", roles: ["operator"], permissions: ["view", "run.approve", "deploy.decide", "host.inspect"],
-  decide_max: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
+  level: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
 };
 
 function mount({ active = 45, pending = true, permissions = me.permissions, fetchHosts = false } = {}) {
@@ -27,7 +27,7 @@ function mount({ active = 45, pending = true, permissions = me.permissions, fetc
     hosts: { active, total: 48, accepted: 46, pending: pending ? 2 : 0, lib_issues: pending ? 3 : 0 },
     groups: { total: 9 }, functions: { deployed: 29, files: 34 }, books: 18, flows: { total: 6 },
     people: { ai_tokens: 4 }, runs_24h: { ok: 142, failed: pending ? 5 : 0 },
-    flow_runs_24h: 3, approval_free_max: "normal",
+    flow_runs_24h: 3,
     recent_runs: [{ br_exid: "run-1", book: "os_check", hostname, status: "failed", requester, created_ms: 1 }],
   });
   if (!fetchHosts) {

@@ -6,9 +6,9 @@
  */
 export type MeResponse = { username: string, role: string, roles: Array<string>, permissions: Array<string>, 
 /**
- * The highest severity this person may approve; "" = none.
+ * The person's default level (runs without approval and decides up to it); "" = none.
  */
-decide_max: string, csrf: string, welcome_seen: boolean, 
+level: string, csrf: string, welcome_seen: boolean, 
 /**
  * The port VGENT agents connect to (`server.port` in the vserv config).
  */

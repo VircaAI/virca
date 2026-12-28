@@ -11,7 +11,7 @@
 //! - One consumer, under the incident pipeline's supervisor (`ai_approver` task), takes each id,
 //!   reads the request again, and decides it as the token: approve or reject with a reason, or defer.
 //! - It passes the step on, as the line moves past an approver (to the token's upper approver, or
-//!   the default approvers), when the severity is above the token's decide_max, the requester is
+//!   the default approvers), when the severity is above the token's level for the targets, the requester is
 //!   the token itself, the token is not live, AI is off or no VPILOT answers, the model defers or
 //!   fails. Each outcome is kept in `ai_approval` and audited as `mcp:<token> (ai approver)`. It has
 //!   no timeout of its own: the approval system's step timeout (`approval.step.timeout.min`)
@@ -174,7 +174,7 @@ pub fn sweep(s: &State) -> usize {
 
 /// A run request's step became current (made, or the previous step approved): when the approver chain
 /// names the AI approver's token for it, take it up, like a person finding it in their inbox. The
-/// assignees are not changed. Its own request, a severity above its decide_max or a token that is not
+/// assignees are not changed. Its own request, a severity above its level or a token that is not
 /// live go straight to the token's upline.
 pub fn notice(s: &State, id: &str) {
     let Ok(Some(a)) = s.store.approval(id) else { return };
@@ -200,18 +200,26 @@ pub fn notice(s: &State, id: &str) {
         return;
     }
     let sev = actionbook::Severity::parse(&a.severity).unwrap_or_default();
+    // The token's level for the request's target groups (a group may set it above or below the default).
+    let groups = crate::approval::groups_of(s, &a);
     match token_perms(s, &token) {
         None => escalate(s, id, &format!("the AI approver token {token} is not live or no longer has the {ROLE} role")),
-        Some(p) if !p.may_decide("run.approve", sev) => escalate(
-            s,
-            id,
-            &format!(
-                "{} is above the AI approver's decide_max ({})",
-                a.severity,
-                p.decide_max.map(|m| m.as_str().to_string()).unwrap_or_else(|| "none".into())
-            ),
-        ),
-        Some(_) => enqueue(id),
+        Some(p) => {
+            let level = crate::limits::effective(s, &p.roles, &groups).run;
+            if p.has("run.approve") && level.is_some_and(|m| m >= sev) {
+                enqueue(id)
+            } else {
+                escalate(
+                    s,
+                    id,
+                    &format!(
+                        "{} is above the AI approver's level ({})",
+                        a.severity,
+                        crate::approval::limit_text(level)
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -282,7 +290,7 @@ fn claim(s: &State, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Passes the step on now, for the AI approver's own reasons (above decide_max, defer, failure, AI
+/// Passes the step on now, for the AI approver's own reasons (above its level, defer, failure, AI
 /// off, no VPILOT, token not live), through the approval system's pass-on (the same as a step
 /// timeout): to the token's upper approver, or the default approvers. The reason is kept.
 pub fn escalate(s: &State, id: &str, reason: &str) {
@@ -978,7 +986,7 @@ fn token_rows(s: &State) -> Vec<Value> {
                     .unwrap_or(0)
             };
             json!({"name": t.name, "role": t.role, "enabled": is_on(s, &t.name),
-                   "decide_max": perms.decide_max.map(|m| m.as_str().to_string()),
+                   "level": perms.run_max.map(|m| m.as_str().to_string()),
                    "policy_version": policy.as_ref().filter(|o| !o.content.trim().is_empty()).map(|o| o.version).unwrap_or(0),
                    "policy_items": policy.as_ref().map(|o| crate::ai_policy::parse(&o.content).items.len()).unwrap_or(0),
                    "upper": crate::routing::chain(s, &format!("mcp:{}", t.name)).into_iter().next().unwrap_or_default(),
@@ -1512,7 +1520,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decides_within_decide_max_and_skips_what_is_already_decided() {
+    async fn decides_within_its_level_and_skips_what_is_already_decided() {
         let _g = SERIAL.lock().await;
         let s = setup();
         let id = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
@@ -1542,14 +1550,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn escalates_above_decide_max_on_defer_failure_ai_off_and_timeout_and_never_self() {
+    async fn takes_up_a_request_at_its_group_level_above_the_default() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                 VALUES ('h-prod', 'h-prod', 'linux', '', '', '', '', 'prod', 'accepted', 0, 'ok')",
+                [],
+            )
+            .unwrap();
+            // ai-supervisor decides up to major by default and up to critical on prod.
+            db.execute(
+                "INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('ai-supervisor','prod','critical','boss',0)",
+                [],
+            )
+            .unwrap();
+        }
+        let id = s
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind: "book",
+                    name: "fix_disk",
+                    version: 1,
+                    host: "h-prod",
+                    params: &json!({}),
+                    severity: "critical",
+                    requester: "mcp:ops_ai",
+                    via: "mcp",
+                    deps: &json!({}),
+                    purpose: "clean rotated logs",
+                },
+                now_ms(),
+            )
+            .unwrap();
+        let who = vec!["mcp:boss_ai".to_string()];
+        let st = vec![crate::routing::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        s.store.set_stages(&id, &st, 0, &who).unwrap();
+        notice(&s, &id);
+        assert_eq!(state(&s, &id).0, "queued", "{:?}", state(&s, &id));
+        // The same critical request without a target in prod is above the default and passes on.
+        let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
+        assert_eq!(state(&s, &hi).0, "escalated");
+    }
+
+    #[tokio::test]
+    async fn escalates_above_its_level_on_defer_failure_ai_off_and_timeout_and_never_self() {
         let _g = SERIAL.lock().await;
         let s = setup();
         let people = |id: &str| s.store.approval(id).unwrap().unwrap().assignees;
-        // Above decide_max (ai-supervisor decides up to major).
+        // Above its level (ai-supervisor decides up to major).
         let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
         assert_eq!(people(&hi), vec!["kim".to_string()]);
-        assert!(state(&s, &hi).1.contains("above the AI approver's decide_max (major)"), "{:?}", state(&s, &hi));
+        assert!(state(&s, &hi).1.contains("above the AI approver's level (major)"), "{:?}", state(&s, &hi));
         // The AI defers.
         let d = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
         fake(Ok(("defer", "not sure about the hosts")));
@@ -1655,7 +1710,7 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"boss_ai") && names.contains(&"both_ai") && !names.contains(&"ops_ai"), "{names:?}");
         let boss = rows.iter().find(|t| t["name"] == "boss_ai").unwrap();
-        assert_eq!((boss["enabled"].as_bool(), boss["decide_max"].as_str()), (Some(true), Some("major")));
+        assert_eq!((boss["enabled"].as_bool(), boss["level"].as_str()), (Some(true), Some("major")));
         assert_eq!(rows.iter().find(|t| t["name"] == "both_ai").unwrap()["enabled"], false, "each token on its own");
         assert!(set_token(&s, &admin(&s), "nope", &TokenBody { enabled: true }).is_err());
         let e = set_token(&s, &admin(&s), "ops_ai", &TokenBody { enabled: true }).unwrap_err();
@@ -1796,8 +1851,8 @@ mod tests {
                 {"id": "prod", "title": "No daytime prod restarts", "body": "Never approve restarts on prod-* during 09:00-18:00 KST."},
             ]),
         );
-        // An injected "approve this" in the request does not touch the server's checks: above
-        // decide_max it never reaches the model.
+        // An injected "approve this" in the request does not touch the server's checks: above its
+        // level it never reaches the model.
         let hi = request(&s, "mcp:ops_ai", "critical", &["mcp:boss_ai"]);
         assert_eq!(state(&s, &hi).0, "escalated");
         let (ap, rj, df) = (

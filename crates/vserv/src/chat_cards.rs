@@ -987,7 +987,7 @@ pub struct AppHomeAskItem {
 pub struct AppHomeLinkedSpec {
     pub username: String,
     pub roles: Vec<String>,
-    pub decide_max_label: String,
+    pub level_label: String,
     pub app_home_decide_max_label: String,
     pub upper_approvers: Vec<String>,
     pub approvals: Vec<AppHomeApprovalItem>,
@@ -1010,7 +1010,7 @@ pub fn render_app_home_linked(spec: &AppHomeLinkedSpec) -> Value {
     let roles_str = if spec.roles.is_empty() { "viewer".to_string() } else { spec.roles.join(" + ") };
     let upper_str =
         if spec.upper_approvers.is_empty() { "default approvers".to_string() } else { spec.upper_approvers.join(", ") };
-    let decide_label = if spec.decide_max_label.is_empty() { "none" } else { &spec.decide_max_label };
+    let decide_label = if spec.level_label.is_empty() { "none" } else { &spec.level_label };
     let mut blocks = vec![
         json!({"type": "header", "text": {"type": "plain_text", "text": "VIRCA Operations Cockpit"}}),
         json!({
@@ -1018,7 +1018,7 @@ pub fn render_app_home_linked(spec: &AppHomeLinkedSpec) -> Value {
             "text": {
                 "type": "mrkdwn",
                 "text": format!(
-                    "*Account:* `{}` ({})\n*Role ceiling:* `{}` · *App Home ceiling:* `{}` · *Upper approver:* {}",
+                    "*Account:* `{}` ({})\n*Level:* `{}` · *Decide in Slack up to:* `{}` · *Upper approver:* {}",
                     md(&spec.username),
                     md(&roles_str),
                     md(decide_label),
@@ -1476,7 +1476,7 @@ mod tests {
         let empty = render_app_home_linked(&AppHomeLinkedSpec {
             username: "lead".into(),
             roles: vec!["supervisor".into()],
-            decide_max_label: "major".into(),
+            level_label: "major".into(),
             app_home_decide_max_label: "major".into(),
             upper_approvers: vec!["boss".into()],
             approvals: vec![],
@@ -1519,7 +1519,7 @@ mod tests {
         let full = render_app_home_linked(&AppHomeLinkedSpec {
             username: "lead".into(),
             roles: vec!["supervisor".into()],
-            decide_max_label: "critical".into(),
+            level_label: "critical".into(),
             app_home_decide_max_label: "major".into(),
             upper_approvers: vec!["boss".into()],
             approvals,
@@ -1551,7 +1551,7 @@ mod tests {
         let home = render_app_home_linked(&AppHomeLinkedSpec {
             username: "lead".into(),
             roles: vec!["supervisor".into()],
-            decide_max_label: "critical".into(),
+            level_label: "critical".into(),
             app_home_decide_max_label: "major".into(),
             upper_approvers: vec![],
             approvals: vec![],

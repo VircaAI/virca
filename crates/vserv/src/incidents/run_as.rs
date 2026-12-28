@@ -38,13 +38,28 @@ impl Act {
     }
 }
 
-/// The action's target groups: a flow action's hosts params; none for an AI action.
+/// The action's target groups: a flow action's hosts params ("" for a host outside any group, where
+/// the role defaults apply); none for an AI action.
 pub(crate) fn groups(s: &State, a: &Act) -> Vec<String> {
     if a.kind != "flow" {
         return vec![];
     }
-    let hosts: Vec<String> = a.params.values().flat_map(|v| v.split(',').map(|x| x.trim().to_string())).collect();
-    crate::limits::groups_of_hosts(s, &hosts).into_iter().filter(|g| !g.is_empty()).collect()
+    // Only the flow's hosts params name hosts; its other params are not looked up.
+    let hosts: Vec<String> = match s.store.book("flow", &a.subject, None).ok().flatten() {
+        Some(f) => crate::flow::param_hosts(&f, &a.params),
+        None => a.params.values().flat_map(|v| v.split(',').map(|x| x.trim().to_string())).collect(),
+    };
+    crate::limits::groups_of_hosts(s, &hosts)
+}
+
+/// Where the action's Run as is checked: a flow action's targets, or everywhere for an AI action
+/// (its AI may run work on any host).
+pub(crate) fn scope(s: &State, a: &Act) -> crate::limits::Scope {
+    if a.kind == "flow" {
+        crate::limits::Scope::Targets(groups(s, a))
+    } else {
+        crate::limits::Scope::Everywhere
+    }
 }
 
 /// What the Run-as token runs on the action's groups, read now (`None`: nothing).
@@ -83,7 +98,7 @@ pub(crate) fn check_actions(s: &State, p: &Principal, parsed: &[rules::Rule], be
             if a.run_as.is_empty() {
                 continue;
             }
-            crate::schedules::check_run_as(s, p, &a.run_as, &groups(s, &a))
+            crate::schedules::check_run_as(s, p, &a.run_as, &scope(s, &a))
                 .map_err(|e| err(e.0, format!("{}: {}", r.name, e.1)))?;
         }
     }

@@ -42,7 +42,7 @@ describe("NotificationBell", () => {
       role: "admin",
       roles: ["admin"],
       permissions: ["notify.self"],
-      decide_max: "critical",
+      level: "critical",
       csrf: "tok",
       welcome_seen: true, vgent_port: 7800,
     };
@@ -69,7 +69,7 @@ describe("NotificationBell", () => {
       role: "viewer",
       roles: ["viewer"],
       permissions: ["view"],
-      decide_max: "low",
+      level: "low",
       csrf: "tok",
       welcome_seen: true, vgent_port: 7800,
     };

@@ -7,7 +7,7 @@ import type { MeResponse } from "../../../api/types";
 import { SettingsHistoryPage } from "./SettingsHistoryPage";
 
 const me: MeResponse = {
-  username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "ada", role: "admin", roles: ["admin"], permissions: ["settings.manage"], level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 
 function mount() {
@@ -18,7 +18,7 @@ function mount() {
     const older = url.includes("offset=50");
     return Response.json({
       entries: older
-        ? [{ id: 6, at_ms: 1, actor: "kim", action: "setting.change", key: "approval.free_max", detail: "", old: null, new: "minor", secret: false }]
+        ? [{ id: 6, at_ms: 1, actor: "kim", action: "setting.change", key: "run.keep.days", detail: "", old: null, new: "30", secret: false }]
         : [
             { id: 9, at_ms: 3, actor: "mcp:ops_ai", action: "setting.change", key: "ai.enabled", detail: "", old: "true", new: "false", secret: false },
             { id: 8, at_ms: 2, actor: "ada", action: "setting.change", key: "chat.slack.bot_token", detail: "", old: "", new: "", secret: true },

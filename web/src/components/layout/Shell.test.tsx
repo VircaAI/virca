@@ -16,7 +16,7 @@ function makeMe(role: string, permissions: string[]): MeResponse {
     role,
     roles: [role],
     permissions,
-    decide_max: "low",
+    level: "low",
     csrf: "tok",
     welcome_seen: true, vgent_port: 7800,
   };

@@ -12,7 +12,7 @@ const me: MeResponse = {
   role: "admin",
   roles: ["admin"],
   permissions: ["audit.read"],
-  decide_max: "critical",
+  level: "critical",
   csrf: "t",
   welcome_seen: true,
   vgent_port: 7800,

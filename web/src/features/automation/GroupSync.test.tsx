@@ -8,7 +8,7 @@ import { ToastProvider } from "../../components/ui/Toast";
 import { GroupSync, syncLine } from "./GroupSync";
 
 const me = (permissions: string[]): MeResponse => ({
-  username: "admin", role: "admin", roles: ["admin"], csrf: "c", welcome_seen: true, vgent_port: 7800, decide_max: "critical", permissions,
+  username: "admin", role: "admin", roles: ["admin"], csrf: "c", welcome_seen: true, vgent_port: 7800, level: "critical", permissions,
 });
 
 afterEach(() => {

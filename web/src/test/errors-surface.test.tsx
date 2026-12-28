@@ -20,7 +20,7 @@ const ME: MeResponse = {
   role: "admin",
   roles: ["admin"],
   permissions: [...UI_CONTRACT.permissions],
-  decide_max: "critical",
+  level: "critical",
   csrf: "tok",
   welcome_seen: true, vgent_port: 7800,
 };
@@ -51,7 +51,6 @@ const OVERVIEW = {
   waiting: { approvals_for_me: 0, deploy_requests_for_me: 0, open_function_requests: 0, fulfilled_function_requests: 0 },
   people: { users: 1, supervisors: 0, ai_tokens: 0, ai_operator_tokens: 0, ai_supervisor_tokens: 0 },
   ai_configured: false,
-  approval_free_max: "warning",
   me: { name: "admin", role: "admin", permissions: [] },
 };
 

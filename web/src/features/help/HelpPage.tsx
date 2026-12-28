@@ -54,7 +54,7 @@ interface ReferenceTopicResponse {
   text?: string;
   builtins?: BuiltinDoc[];
   role_names?: string[];
-  role_info?: Array<{ name: string; description: string; decide_max: string; run_max?: string; builtin: boolean }>;
+  role_info?: Array<{ name: string; description: string; run_max?: string; builtin: boolean }>;
   roles?: Array<Record<string, string>>;
   approval?: {
     default_approvers: string[];

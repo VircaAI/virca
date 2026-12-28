@@ -44,14 +44,13 @@ pub struct GroupLimit {
     pub level: String,
 }
 
-/// The level that applies to a principal on a set of target groups, as what it runs without
-/// approval (`run`) and what it decides as an approver (`decide`): the same level.
+/// The level that applies to a principal on a set of target groups: what it runs without
+/// approval and what it decides as an approver.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Limits {
-    /// At or below: runs start without approval. `None`: every run needs approval.
+    /// At or below: runs start without approval and, with a deciding permission, decisions.
+    /// `None`: every run needs approval and nothing is decided.
     pub run: Option<Severity>,
-    /// At or below: may approve or reject (with run.approve). Always equal to `run`.
-    pub decide: Option<Severity>,
 }
 
 fn sev(v: &str) -> Option<Severity> {
@@ -101,12 +100,76 @@ pub fn effective_in(db: &Connection, roles: &[String], groups: &[String]) -> Lim
             Some(o) => o.min(best),
         });
     }
-    let level = out.flatten();
-    Limits { run: level, decide: level }
+    Limits { run: out.flatten() }
 }
 
 pub fn effective(s: &State, roles: &[String], groups: &[String]) -> Limits {
     effective_in(&s.store.db.lock().unwrap(), roles, groups)
+}
+
+/// Where one level is compared with another.
+#[derive(Debug, Clone)]
+pub enum Scope {
+    /// On these target groups, as a run there is judged: the strictest of them ("" = hosts outside
+    /// any group; none = the role defaults).
+    Targets(Vec<String>),
+    /// On every action group and on hosts outside any group, each on its own: for what has no fixed
+    /// targets (an AI action, a role's or a token's roles) and may act anywhere.
+    Everywhere,
+}
+
+/// Every action group plus "" (hosts outside any group, where the role defaults apply).
+pub fn every_group_in(db: &Connection) -> Vec<String> {
+    let mut out = vec![String::new()];
+    if let Ok(mut st) = db.prepare("SELECT name FROM action_group ORDER BY name") {
+        out.extend(
+            st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.flatten().collect::<Vec<_>>()).unwrap_or_default(),
+        );
+    }
+    out
+}
+
+/// One place where a level is above another: where, theirs, mine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Above {
+    pub place: String,
+    pub theirs: Option<Severity>,
+    pub mine: Option<Severity>,
+}
+
+impl Above {
+    /// "on group web", "outside any group", "by default" or "on web, db".
+    pub fn place_text(&self) -> String {
+        match self.place.as_str() {
+            "" => "outside any group".into(),
+            "*default" => "by default".into(),
+            g => format!("on {g}"),
+        }
+    }
+}
+
+/// The first place in `scope` where `theirs` (a level read per group list) is above `mine`; `None`
+/// when `mine` covers `theirs` everywhere in it.
+pub fn first_above(
+    db: &Connection,
+    scope: &Scope,
+    mine: impl Fn(&[String]) -> Option<Severity>,
+    theirs: impl Fn(&[String]) -> Option<Severity>,
+) -> Option<Above> {
+    let places: Vec<(String, Vec<String>)> = match scope {
+        Scope::Targets(g) if g.is_empty() => vec![("*default".into(), vec![])],
+        Scope::Targets(g) => vec![(g.join(", "), g.clone())],
+        Scope::Everywhere => every_group_in(db).into_iter().map(|g| (g.clone(), vec![g])).collect(),
+    };
+    places.into_iter().find_map(|(place, gs)| {
+        let (t, m) = (theirs(&gs), mine(&gs));
+        t.is_some_and(|t| m.is_none_or(|m| t > m)).then_some(Above { place, theirs: t, mine: m })
+    })
+}
+
+/// [`first_above`] for two role sets: where the levels of `theirs` are above those of `mine`.
+pub fn roles_above(db: &Connection, scope: &Scope, mine: &[String], theirs: &[String]) -> Option<Above> {
+    first_above(db, scope, |g| effective_in(db, mine, g).run, |g| effective_in(db, theirs, g).run)
 }
 
 /// The action groups of target hosts (vids or hostnames); a host outside any group gives "".
@@ -170,9 +233,18 @@ pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> Api
         if !l.level.is_empty() && sev(&l.level).is_none() {
             return Err(err(StatusCode::BAD_REQUEST, "level must be a severity or empty (none)"));
         }
+        // Nobody sets a level on a group above their own level on that group.
         if let Some(m) = sev(&l.level) {
-            if p.perms.run_max.is_none_or(|c| m > c) {
-                return Err(err(StatusCode::FORBIDDEN, "cannot set a level higher than your own"));
+            let mine = effective(s, &p.perms.roles, std::slice::from_ref(&l.action_group)).run;
+            if mine.is_none_or(|c| m > c) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "cannot set a level on {} higher than your own there ({})",
+                        l.action_group,
+                        crate::approval::limit_text(mine)
+                    ),
+                ));
             }
         }
     }
@@ -263,11 +335,8 @@ mod tests {
             "a host outside any group: default"
         );
         let sup = r(&["supervisor"]);
-        assert_eq!(
-            effective(&s, &sup, &r(&["prod"])),
-            Limits { run: Some(Severity::Warning), decide: Some(Severity::Warning) }
-        );
-        assert_eq!(effective(&s, &sup, &r(&["dev"])).decide, Some(Severity::Major), "one level runs and decides");
+        assert_eq!(effective(&s, &sup, &r(&["prod"])), Limits { run: Some(Severity::Warning) });
+        assert_eq!(effective(&s, &sup, &r(&["dev"])).run, Some(Severity::Major), "no override: the default");
         // Two roles: the more permissive one per group.
         assert_eq!(effective(&s, &r(&["operator", "supervisor"]), &r(&["prod"])).run, Some(Severity::Warning));
         // A level of "" is none.
@@ -280,6 +349,29 @@ mod tests {
             .iter()
             .any(|e| e.action == "role.group_limits" && e.target == "operator"));
         assert_eq!(delete_group(&s, "prod").unwrap(), 2);
+    }
+
+    #[test]
+    fn a_group_level_is_set_only_within_the_setter_s_own_level_on_that_group() {
+        let (s, boss) = setup();
+        // lead runs up to major by default but only minor on prod.
+        let r = crate::perms::Role {
+            name: "lead-role".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into(), "roles.manage".into()],
+            run_max: "major".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        set_for_role(&s, &boss, "lead-role", &LimitsBody { limits: vec![lim("prod", "minor")] }).unwrap();
+        s.store.create_user("lead", "x", "lead-role", 0).unwrap();
+        let lead = Principal::for_test(&s, "lead", "lead-role", false);
+        // Above lead's level on prod, though below lead's default: refused.
+        let e = set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("prod", "warning")] }).unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        // Within lead's level there: allowed.
+        set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "warning"), lim("prod", "minor")] })
+            .unwrap();
     }
 
     #[test]

@@ -61,7 +61,7 @@ const ADMIN_ME: MeResponse = {
     "run.execute",
     "self.decide",
   ],
-  decide_max: "critical",
+  level: "critical",
   csrf: "csrf-tok",
   welcome_seen: true, vgent_port: 7800,
 };

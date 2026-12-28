@@ -2906,7 +2906,7 @@ mod tests {
         let s = State::for_test();
         s.store.create_user("boss", "h", "admin", 0).unwrap();
         let p = ask_principal(&s, "boss", "admin", 1);
-        assert!(p.has("run.approve") && p.perms.decide_max.is_some(), "the same rules as a person");
+        assert!(p.perms.may_decide_somewhere("run.approve"), "the same rules as a person");
         assert!(p.model_driven(), "an ask principal is model-driven");
         let op = ask_principal(&s, "alice", "operator", 1);
         assert!(!op.has("run.approve"), "a role without approvals never approves");

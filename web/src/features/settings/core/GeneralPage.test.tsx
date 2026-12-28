@@ -8,10 +8,9 @@ import { GeneralPage } from "./GeneralPage";
 
 const me = {
   username: "kim", role: "admin", roles: ["admin"], permissions: ["settings.manage", "view"],
-  decide_max: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
+  level: "critical", csrf: "", welcome_seen: true, vgent_port: 7800,
 };
 const settings = {
-  approval_free_max: "minor", approval_free_ceiling: "warning",
   levels: ["normal", "minor", "warning", "major", "critical"],
   language: "en", languages: [{ code: "en", name: "English" }],
   host_auto_remove_hours: 0, run_keep_days: 90, audit_keep_days: 365,

@@ -19,7 +19,7 @@ import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
 import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
-import { RunAsField, useRunAsTokens } from "../../schedules/AiRunFields";
+import { RunAsField, useRunAsTokens } from "../../schedules/RunAsFields";
 
 
 /** The YAML of one AI action, ready to paste under a rule's `do:`. */

@@ -258,8 +258,7 @@ CREATE TABLE IF NOT EXISTS role_def (
   name        TEXT PRIMARY KEY,
   description TEXT NOT NULL DEFAULT '',
   permissions TEXT NOT NULL DEFAULT '[]',
-  decide_max  TEXT NOT NULL DEFAULT '',     -- '' = no decisions
-  run_max     TEXT NOT NULL DEFAULT '',     -- '' = cannot run ActionBooks/ActionFlows
+  run_max     TEXT NOT NULL DEFAULT '',     -- the role's level: runs without approval and decides up to it; '' = none
   builtin     INTEGER NOT NULL DEFAULT 0,
   enabled     INTEGER NOT NULL DEFAULT 1,   -- 0 = turned off: grants nothing to its holders
   updated_by  TEXT NOT NULL DEFAULT '',
@@ -272,8 +271,6 @@ pub struct Role {
     pub name: String,
     pub description: String,
     pub permissions: Vec<String>,
-    /// The same as `run_max` (one level per role); kept for readers of older fields.
-    pub decide_max: String,
     /// The role's level: at or below, a holder's own run starts without approval and, with
     /// run.approve, the holder decides others' requests; '' = none (every run needs approval).
     pub run_max: String,
@@ -285,11 +282,14 @@ pub struct Role {
 pub struct Perms {
     pub roles: Vec<String>,
     pub set: BTreeSet<String>,
-    #[serde(serialize_with = "ser_sev")]
-    pub decide_max: Option<Severity>,
-    /// The highest severity these roles may start (the highest of the roles); `None` = cannot run.
+    /// The roles' default level (the highest of the roles): runs without approval and decides up
+    /// to it; `None` = none. Action groups may override it (see `limits`).
     #[serde(serialize_with = "ser_sev")]
     pub run_max: Option<Severity>,
+    /// Whether any held role has a level, its default or one for some action group: such a holder
+    /// with a deciding permission can be an approver somewhere.
+    #[serde(skip)]
+    pub any_level: bool,
     /// Held roles that are turned off: they grant nothing and are left out of `roles`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub off: Vec<String>,
@@ -312,9 +312,15 @@ impl Perms {
         self.set.contains(p)
     }
 
-    /// May decide `sev` under permission `p` (run.approve or deploy.decide).
+    /// May decide `sev` under permission `p` (run.approve, deploy.decide, flow.review) at the level
+    /// these perms carry (the default, or a group's when built by `principal_perms_for`).
     pub fn may_decide(&self, p: &str, sev: Severity) -> bool {
-        self.has(p) && self.decide_max.is_some_and(|m| m >= sev)
+        self.has(p) && self.run_max.is_some_and(|m| m >= sev)
+    }
+
+    /// Holds `p` and has a level somewhere (default or any action group): can decide something.
+    pub fn may_decide_somewhere(&self, p: &str) -> bool {
+        self.has(p) && self.any_level
     }
 
     pub fn is_admin(&self) -> bool {
@@ -345,41 +351,19 @@ fn all_perms() -> Vec<String> {
 pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     db.execute_batch(SCHEMA)?;
     let ser = |v: &Vec<String>| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
-    // role_def from before run ceilings: add the column and set each existing role once to what it
-    // could start before (any role with run.execute could start anything).
-    let has_run_max: i64 =
-        db.query_row("SELECT COUNT(*) FROM pragma_table_info('role_def') WHERE name='run_max'", [], |r| r.get(0))?;
-    if has_run_max == 0 {
-        db.execute("ALTER TABLE role_def ADD COLUMN run_max TEXT NOT NULL DEFAULT ''", [])?;
-        let rows: Vec<(String, String, bool)> = db
-            .prepare("SELECT name, permissions, builtin FROM role_def")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))?
-            .collect::<Result<_, _>>()?;
-        for (name, perms, builtin) in rows {
-            let run_max = if builtin {
-                builtin_run_max(&name)
-            } else if serde_json::from_str::<Vec<String>>(&perms).unwrap_or_default().iter().any(|p| p == "run.execute")
-            {
-                Severity::Critical.as_str()
-            } else {
-                ""
-            };
-            db.execute("UPDATE role_def SET run_max=?1 WHERE name=?2", params![run_max, name])?;
-        }
-    }
     for (name, desc, perms, _ceiling) in BUILTIN {
         let list: Vec<String> =
             if *name == "admin" { all_perms() } else { perms.iter().map(|s| s.to_string()).collect() };
         db.execute(
-                "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, run_max, builtin) VALUES (?1,?2,?3,?4,?5,1)",
-                params![name, desc, ser(&list), builtin_run_max(name), builtin_run_max(name)],
-            )?;
+            "INSERT OR IGNORE INTO role_def (name, description, permissions, run_max, builtin) VALUES (?1,?2,?3,?4,1)",
+            params![name, desc, ser(&list), builtin_run_max(name)],
+        )?;
     }
     // Tests: a role with the broad setup permissions ai-setup had before it was narrowed, for tests
     // about what a token may not do even when its role allows the tool.
     #[cfg(test)]
     db.execute(
-        "INSERT OR IGNORE INTO role_def (name, description, permissions, decide_max, builtin) VALUES ('test-setup', 'tests', ?1, '', 0)",
+        "INSERT OR IGNORE INTO role_def (name, description, permissions, builtin) VALUES ('test-setup', 'tests', ?1, 0)",
         params![ser(&[
             "view", "host.inspect", "host.accept", "host.tags", "host.move", "group.manage", "function.write", "deploy.request",
             "book.write", "page.write", "run.execute", "schedule.manage", "audit.read", "settings.propose",
@@ -388,7 +372,7 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         ].iter().map(|x| x.to_string()).collect())],
     )?;
     db.execute(
-        "UPDATE role_def SET permissions=?1, decide_max='critical', run_max='critical' WHERE name='admin'",
+        "UPDATE role_def SET permissions=?1, run_max='critical' WHERE name='admin'",
         params![ser(&all_perms())],
     )?;
     // Permissions added after a database was created go to their built-in roles once.
@@ -439,7 +423,7 @@ impl Store {
     pub fn roles(&self) -> anyhow::Result<Vec<Role>> {
         let db = self.db.lock().unwrap();
         let mut st = db.prepare(
-            "SELECT name, description, permissions, decide_max, builtin, run_max FROM role_def ORDER BY builtin DESC, name",
+            "SELECT name, description, permissions, builtin, run_max FROM role_def ORDER BY builtin DESC, name",
         )?;
         let v = st
             .query_map([], |r| {
@@ -447,10 +431,8 @@ impl Store {
                     name: r.get(0)?,
                     description: r.get(1)?,
                     permissions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
-                    // One level: decide_max mirrors run_max.
-                    decide_max: r.get(5)?,
-                    builtin: r.get::<_, i64>(4)? != 0,
-                    run_max: r.get(5)?,
+                    builtin: r.get::<_, i64>(3)? != 0,
+                    run_max: r.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -462,17 +444,15 @@ impl Store {
     pub fn role(&self, name: &str) -> anyhow::Result<Option<Role>> {
         let db = self.db.lock().unwrap();
         db.query_row(
-            "SELECT name, description, permissions, decide_max, builtin, run_max FROM role_def WHERE name=?1",
+            "SELECT name, description, permissions, builtin, run_max FROM role_def WHERE name=?1",
             [name],
             |r| {
                 Ok(Role {
                     name: r.get(0)?,
                     description: r.get(1)?,
                     permissions: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
-                    // One level: decide_max mirrors run_max.
-                    decide_max: r.get(5)?,
-                    builtin: r.get::<_, i64>(4)? != 0,
-                    run_max: r.get(5)?,
+                    builtin: r.get::<_, i64>(3)? != 0,
+                    run_max: r.get(4)?,
                 })
             },
         )
@@ -483,9 +463,9 @@ impl Store {
     pub fn put_role(&self, r: &Role, by: &str, now: i64) -> anyhow::Result<()> {
         let db = self.db.lock().unwrap();
         db.execute(
-            "INSERT INTO role_def (name, description, permissions, decide_max, builtin, updated_by, updated_ms, run_max) VALUES (?1,?2,?3,?4,0,?5,?6,?7)
-             ON CONFLICT(name) DO UPDATE SET description=?2, permissions=?3, decide_max=?4, updated_by=?5, updated_ms=?6, run_max=?7",
-            params![r.name, r.description, serde_json::to_string(&r.permissions)?, r.decide_max, by, now, r.run_max],
+            "INSERT INTO role_def (name, description, permissions, builtin, updated_by, updated_ms, run_max) VALUES (?1,?2,?3,0,?4,?5,?6)
+             ON CONFLICT(name) DO UPDATE SET description=?2, permissions=?3, updated_by=?4, updated_ms=?5, run_max=?6",
+            params![r.name, r.description, serde_json::to_string(&r.permissions)?, by, now, r.run_max],
         )?;
         Ok(())
     }
@@ -561,7 +541,10 @@ pub(crate) fn perms_of_in(db: &rusqlite::Connection, roles: &str) -> Perms {
             // One level: what a holder runs without approval is what it decides as an approver.
             if let Some(m) = Severity::parse(&run) {
                 p.run_max = Some(p.run_max.map_or(m, |c| c.max(m)));
-                p.decide_max = p.run_max;
+            }
+            if !p.any_level {
+                p.any_level = p.run_max.is_some()
+                    || crate::limits::overrides_in(db, n).unwrap_or_default().iter().any(|g| !g.level.is_empty());
             }
         }
     }
@@ -719,8 +702,40 @@ pub fn set_enabled(s: &State, p: &crate::api_ops::Principal, name: &str, b: &Ena
     roles_view(s)
 }
 
-/// Passes on pending run approvals whose assignees can no longer decide them because `role` is off.
+/// Passes on pending run approvals, deploy requests and flow reviews whose assignees can no longer
+/// decide them because `role` is off.
 fn pass_on_off_holders(s: &State, role: &str, actor: &str) {
+    pass_on_off_run_approvals(s, role, actor);
+    let holders = s.store.role_holders(role).unwrap_or_default();
+    let now = virca_proto::now_ms();
+    let why = format!("role {role} is turned off");
+    for d in s.store.deploy_requests().unwrap_or_default().into_iter().filter(|d| d.status == "pending") {
+        let sev = Severity::parse(&d.severity).unwrap_or_default();
+        let groups = std::slice::from_ref(&d.action_group);
+        for n in d.assignees.iter().filter(|n| holders.contains(n)) {
+            let can = crate::approvers::principal_perms_for(s, n, now, groups)
+                .is_some_and(|q| q.may_decide("deploy.decide", sev));
+            // Read again: an earlier pass-on in this loop changed its assignees.
+            if let (false, Ok(Some(cur))) = (can, s.store.deploy_request(&d.id)) {
+                if cur.status == "pending" && cur.assignees.contains(n) {
+                    let _ = crate::approvers::pass_on_deploy(s, &cur, n, actor, "role_off");
+                }
+            }
+        }
+    }
+    for r in crate::flow_reviews::pending(s) {
+        let sev = Severity::parse(&r.severity).unwrap_or_default();
+        for n in r.assignees.iter().filter(|n| holders.contains(n)) {
+            let can = crate::approvers::principal_perms(s, n, now).is_some_and(|q| q.may_decide("flow.review", sev));
+            if !can {
+                crate::flow_reviews::pass_on(s, &r.id, n, &why, actor);
+            }
+        }
+    }
+}
+
+/// Passes on pending run approvals whose assignees can no longer decide them because `role` is off.
+fn pass_on_off_run_approvals(s: &State, role: &str, actor: &str) {
     let holders = s.store.role_holders(role).unwrap_or_default();
     let now = virca_proto::now_ms();
     for a in s.store.approvals(true, 5000).unwrap_or_default().into_iter().filter(|a| a.status == "pending") {
@@ -771,9 +786,21 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
     if !b.run_max.is_empty() && Severity::parse(&b.run_max).is_none() {
         return Err(err(StatusCode::BAD_REQUEST, "level (run_max) must be empty or a severity"));
     }
+    // A role's default applies wherever it has no group level, so it may not be above the
+    // setter's own level on any group, nor outside any group.
     if let Some(m) = Severity::parse(&b.run_max) {
-        if a.perms.run_max.is_none_or(|c| m > c) {
-            return Err(err(StatusCode::FORBIDDEN, "cannot set a level higher than your own"));
+        let db = s.store.db.lock().unwrap();
+        let mine = |g: &[String]| crate::limits::effective_in(&db, &a.perms.roles, g).run;
+        if let Some(x) = crate::limits::first_above(&db, &crate::limits::Scope::Everywhere, mine, |_| Some(m)) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!(
+                    "cannot set a level higher than your own: {} is above yours {} ({})",
+                    m.as_str(),
+                    x.place_text(),
+                    crate::approval::limit_text(x.mine)
+                ),
+            ));
         }
     }
     if let Some(x) = b.permissions.iter().find(|p| !a.perms.set.contains(p.as_str())) {
@@ -786,7 +813,6 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
         name: name.into(),
         description: b.description.trim().into(),
         permissions: perms,
-        decide_max: b.run_max.clone(),
         run_max: b.run_max.clone(),
         builtin: existing.as_ref().is_some_and(|e| e.builtin),
     };
@@ -882,7 +908,6 @@ mod tests {
             name: "mgr".into(),
             description: String::new(),
             permissions: vec!["view".into(), "roles.manage".into()],
-            decide_max: String::new(),
             run_max: String::new(),
             builtin: false,
         };
@@ -955,7 +980,6 @@ mod tests {
             name: "approver-minor".into(),
             description: String::new(),
             permissions: vec!["view".into(), "run.approve".into()],
-            decide_max: "minor".into(),
             run_max: "minor".into(),
             builtin: false,
         };
@@ -978,7 +1002,7 @@ mod tests {
         for r in ["supervisor", "ai-supervisor"] {
             assert_eq!(level(r), Some(Severity::Major), "{r}");
             assert!(st.perms_of(r).has("run.execute"), "{r} may request runs");
-            assert_eq!(st.perms_of(r).decide_max, Some(Severity::Major), "one level decides too");
+            assert_eq!(st.perms_of(r).run_max, Some(Severity::Major), "one level decides too");
         }
         for r in ["operator", "ai-operator", "ai-setup"] {
             assert_eq!(level(r), Some(Severity::Minor), "{r}");
@@ -996,7 +1020,6 @@ mod tests {
             description: "custom".into(),
             permissions: vec!["view".into()],
             run_max: String::new(),
-            decide_max: String::new(),
             builtin: false,
         };
         st.put_role(&custom, "admin", 1).unwrap();
@@ -1009,7 +1032,7 @@ mod tests {
         assert!(!st.role("supervisor").unwrap().unwrap().permissions.contains(&"notify.manage".to_string()));
         let admin = st.perms_of("admin");
         assert!(CATALOG.iter().all(|c| admin.has(c.0)));
-        assert_eq!(admin.decide_max, Some(Severity::Critical));
+        assert_eq!(admin.run_max, Some(Severity::Critical));
     }
 
     #[test]
@@ -1048,15 +1071,6 @@ mod tests {
 
     /// main.db tables as the first release created them, where they differ from now.
     const FIRST_RELEASE_TABLES: &str = "
-CREATE TABLE role_def (
-  name        TEXT PRIMARY KEY,
-  description TEXT NOT NULL DEFAULT '',
-  permissions TEXT NOT NULL DEFAULT '[]',
-  decide_max  TEXT NOT NULL DEFAULT '',     -- '' = no decisions
-  builtin     INTEGER NOT NULL DEFAULT 0,
-  updated_by  TEXT NOT NULL DEFAULT '',
-  updated_ms  INTEGER NOT NULL DEFAULT 0
-);
 CREATE TABLE audit_log (
   id      INTEGER PRIMARY KEY AUTOINCREMENT,
   at_ms   INTEGER NOT NULL,
@@ -1066,34 +1080,17 @@ CREATE TABLE audit_log (
   detail  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX audit_log_at ON audit_log(at_ms);
-INSERT INTO role_def (name, permissions, builtin) VALUES
-  ('operator', '[\"view\",\"book.write\",\"run.execute\"]', 1),
-  ('ai-supervisor', '[\"view\",\"run.approve\"]', 1),
-  ('runs-all', '[\"view\",\"run.execute\"]', 0),
-  ('looks', '[\"view\"]', 0);
 ";
 
     #[test]
-    fn first_release_main_db_opens_with_run_ceilings_back_filled_once() {
+    fn first_release_main_db_opens_with_the_new_audit_columns() {
         let dir = std::env::temp_dir().join(format!("vserv-perms-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("main.db");
         rusqlite::Connection::open(&path).unwrap().execute_batch(FIRST_RELEASE_TABLES).unwrap();
         let st = Store::open(&path).unwrap();
-        let run_max = |r: &str| st.role(r).unwrap().unwrap().run_max;
-        assert_eq!(run_max("operator"), "minor", "a built-in role gets its own level");
-        assert_eq!(run_max("ai-supervisor"), "major");
-        assert_eq!(run_max("runs-all"), "critical", "a custom role with run.execute could start anything");
-        assert_eq!(run_max("looks"), "");
         st.audit("boss", "test", "x", "", 0);
         let n: i64 = st.db.lock().unwrap().query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1, "audit_log has its new columns");
-        // Once the column exists, a later open keeps what an admin set.
-        let mut r = st.role("runs-all").unwrap().unwrap();
-        r.run_max = "minor".into();
-        st.put_role(&r, "boss", 1).unwrap();
-        drop(st);
-        let st = Store::open(&path).unwrap();
-        assert_eq!(st.role("runs-all").unwrap().unwrap().run_max, "minor");
     }
 }

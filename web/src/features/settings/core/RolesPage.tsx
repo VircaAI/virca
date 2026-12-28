@@ -3,13 +3,14 @@
 import { PageLayout } from "../../../components/layout/PageLayout";
 import type { RoutePageProps } from "../../../router/routes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Pencil, Plus, Trash2, X } from "lucide-react";
+import { Fragment, useMemo, useState } from "react";
 import { api } from "../../../api/client";
 import type { MeResponse } from "../../../api/types";
 import { Badge, SeverityPill } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { Switch } from "../../../components/ui/Switch";
+import { Tooltip } from "../../../components/ui/Tooltip";
 import { Card, CardBody, CardHeader, CardTitle, Skeleton } from "../../../components/ui/Card";
 import { ConfirmDialog, Dialog } from "../../../components/ui/Dialog";
 import { FieldError, Input, Label, Select } from "../../../components/ui/Input";
@@ -22,6 +23,35 @@ import {
   type RoleDef,
   type RolesResponse,
 } from "../../users/ApproverDialog";
+
+const LEVEL_FACTS =
+  "For people and AI alike: a holder's own run at or below the level starts without approval; above it, one approver up the chain decides. " +
+  "With run.approve, a holder decides requests at or below it. Schedules and incident actions running as a holder run up to it; above it they are refused, never sent for approval.";
+
+/** "" (none) ranks below every severity. */
+function rank(level: string): number {
+  return level ? SEVS.indexOf(level as (typeof SEVS)[number]) : -1;
+}
+
+/** A role's level on one group: its level for that group, else its default. */
+function levelOn(r: RoleDef, group: string): string {
+  return (r.group_limits ?? []).find((g) => g.action_group === group)?.level ?? (r.run_max || "");
+}
+
+/** Holders of `editing` who also hold another role that is on with a higher level on `group`: that
+ * level applies to them there (a holder of several roles gets the highest). */
+function otherRoleWarnings(roles: readonly RoleDef[], editing: RoleDef | null, group: string, level: string): string[] {
+  if (!editing) return [];
+  const out: string[] = [];
+  for (const h of editing.holders) {
+    for (const o of roles) {
+      if (o.name === editing.name || o.enabled === false || o.off || !o.holders.includes(h)) continue;
+      const theirs = levelOn(o, group);
+      if (rank(theirs) > rank(level)) out.push(`${h} also holds ${o.name}: ${theirs} applies on ${group}`);
+    }
+  }
+  return out;
+}
 
 export function RolesPage({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
@@ -233,20 +263,24 @@ export function RolesPage({ me }: { me: MeResponse }) {
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
-                <span className="inline-flex items-center gap-1.5" data-testid={`role-level-${r.name}`}>
-                  Level:{" "}
-                  {r.run_max ? (
-                    <SeverityPill severity={r.run_max} />
-                  ) : (
-                    <strong className="text-[var(--text-primary)]">none</strong>
-                  )}
-                </span>
-                {(r.group_limits ?? []).map((g) => (
-                  <span key={g.action_group} className="inline-flex items-center gap-1">
-                    · {g.action_group}:{" "}
-                    {g.level ? <SeverityPill severity={g.level} /> : <strong className="text-[var(--text-primary)]">none</strong>}
+                <span className="inline-flex flex-wrap items-center gap-1" data-testid={`role-level-${r.name}`}>
+                  Level:
+                  {(r.group_limits ?? []).map((g) => (
+                    <span key={g.action_group} className="inline-flex items-center gap-1">
+                      {g.action_group}{" "}
+                      {g.level ? <SeverityPill severity={g.level} /> : <strong className="text-[var(--text-primary)]">none</strong>}
+                      <span>·</span>
+                    </span>
+                  ))}
+                  <span className="inline-flex items-center gap-1">
+                    {(r.group_limits ?? []).length > 0 ? "everywhere else " : ""}
+                    {r.run_max ? (
+                      <SeverityPill severity={r.run_max} />
+                    ) : (
+                      <strong className="text-[var(--text-primary)]">none</strong>
+                    )}
                   </span>
-                ))}
+                </span>
                 <span>·</span>
                 <span>
                   Held by:{" "}
@@ -330,65 +364,142 @@ export function RolesPage({ me }: { me: MeResponse }) {
               placeholder="What this role is for"
             />
           </div>
-          <div>
-            <Label htmlFor="role-run-max">Level</Label>
-            <Select id="role-run-max" value={runMax} onChange={(e) => setRunMax(e.target.value)}>
-              <option value="">none</option>
-              {SEVS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              For people and AI alike: a holder&apos;s own run at or below this starts without approval; above it, it
-              goes to the first approver up their chain whose level covers it. As an approver (run.approve), a holder
-              decides requests at or below it. A schedule or incident action running as a holder of this role runs up to
-              it; above it, its runs are refused (never sent for approval).
-            </p>
-          </div>
-          <div className="space-y-1.5" data-testid="role-group-levels">
-            <Label>Level per action group</Label>
-            {groupLevels.map((g, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <Select
-                  aria-label={`Action group ${i + 1}`}
-                  value={g.action_group}
-                  onChange={(e) => setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, action_group: e.target.value } : x)))}
+          <div className="space-y-1.5" data-testid="role-level-table">
+            <div className="flex items-center gap-1.5">
+              <Label>Level</Label>
+              <Tooltip label={LEVEL_FACTS}>
+                <button
+                  type="button"
+                  aria-label="What a level means"
+                  className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-default)] text-[10px] text-[var(--text-muted)]"
                 >
-                  <option value="">choose a group</option>
-                  {groups
-                    .filter((x) => x.name === g.action_group || !groupLevels.some((y) => y.action_group === x.name))
-                    .map((x) => (
-                      <option key={x.name} value={x.name}>
-                        {x.name} ({x.os})
-                      </option>
-                    ))}
-                </Select>
-                <Select
-                  aria-label={`Level for group ${i + 1}`}
-                  value={g.level}
-                  onChange={(e) => setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, level: e.target.value } : x)))}
-                >
-                  <option value="">none</option>
-                  {SEVS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </Select>
-                <Button size="sm" variant="ghost" aria-label={`Remove group ${i + 1}`} onClick={() => setGroupLevels(groupLevels.filter((_, k) => k !== i))}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ))}
-            <Button size="sm" variant="secondary" onClick={() => setGroupLevels([...groupLevels, { action_group: "", level: runMax || "normal" }])}>
-              <Plus className="h-3.5 w-3.5" />
-              Add a group level
-            </Button>
+                  ?
+                </button>
+              </Tooltip>
+              <span className="text-xs text-[var(--text-muted)]">The first row that matches applies</span>
+            </div>
+            <table className="w-full text-sm">
+              <tbody>
+                {groupLevels.map((g, i) => {
+                  const dir = rank(g.level) - rank(runMax);
+                  const warnings = g.action_group
+                    ? otherRoleWarnings(roles, editingRole, g.action_group, g.level)
+                    : [];
+                  return (
+                    <Fragment key={i}>
+                      <tr data-testid={`level-row-${i}`}>
+                        <td className="py-1 pr-2">
+                          <Select
+                            aria-label={`Action group ${i + 1}`}
+                            value={g.action_group}
+                            onChange={(e) =>
+                              setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, action_group: e.target.value } : x)))
+                            }
+                          >
+                            <option value="">choose a group</option>
+                            {groups
+                              .filter((x) => x.name === g.action_group || !groupLevels.some((y) => y.action_group === x.name))
+                              .map((x) => (
+                                <option key={x.name} value={x.name}>
+                                  {x.name} ({x.os})
+                                </option>
+                              ))}
+                          </Select>
+                        </td>
+                        <td className="py-1 pr-2">
+                          <Select
+                            aria-label={`Level for group ${i + 1}`}
+                            value={g.level}
+                            onChange={(e) =>
+                              setGroupLevels(groupLevels.map((x, k) => (k === i ? { ...x, level: e.target.value } : x)))
+                            }
+                          >
+                            <option value="">none</option>
+                            {SEVS.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </Select>
+                        </td>
+                        <td className="w-6 py-1 text-center" data-testid={`level-dir-${i}`}>
+                          {dir > 0 ? (
+                            <span aria-label="above the default" title="above the default" className="text-[var(--warn-ink)]">
+                              ↑
+                            </span>
+                          ) : dir < 0 ? (
+                            <span aria-label="below the default" title="below the default" className="text-[var(--text-muted)]">
+                              ↓
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="w-8 py-1 text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`Remove group ${i + 1}`}
+                            onClick={() => setGroupLevels(groupLevels.filter((_, k) => k !== i))}
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </Button>
+                        </td>
+                      </tr>
+                      {warnings.length > 0 && (
+                        <tr>
+                          <td colSpan={4} className="pb-1">
+                            <div
+                              className="rounded border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-2 py-1 text-xs"
+                              data-testid={`level-warn-${i}`}
+                            >
+                              {warnings.join("; ")}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+                <tr>
+                  <td colSpan={4} className="py-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setGroupLevels([...groupLevels, { action_group: "", level: runMax || "normal" }])}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add a group level
+                    </Button>
+                  </td>
+                </tr>
+                <tr className="border-t border-[var(--border-default)]" data-testid="level-row-default">
+                  <td className="py-1.5 pr-2">
+                    <div className="text-sm">Everywhere else (default)</div>
+                    <div className="text-xs text-[var(--text-muted)]">including hosts outside any group</div>
+                  </td>
+                  <td className="py-1.5 pr-2">
+                    <Select
+                      id="role-run-max"
+                      aria-label="Level everywhere else"
+                      value={runMax}
+                      onChange={(e) => setRunMax(e.target.value)}
+                    >
+                      <option value="">none</option>
+                      {SEVS.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </Select>
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tbody>
+            </table>
             <p className="m-0 text-xs text-[var(--text-muted)]">
-              Only the groups that differ: for example warning on development groups, normal on production. A run on
-              several groups uses the strictest one; a host outside any group uses the level above.
+              A run on several groups uses the lowest; a holder of several roles gets the highest.{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#help/approval">
+                How approval works
+              </a>
             </p>
           </div>
           <div>

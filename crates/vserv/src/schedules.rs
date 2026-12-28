@@ -5,6 +5,8 @@
 //!
 //! - Every schedule runs in the name of its Run as (a user or `mcp:<token>`). Nothing is approved:
 //!   a run within the Run-as level for its targets starts, above it it is refused (`role_exceeded`).
+//!   A Run as that no longer holds run.execute is refused the same way (`role_exceeded`), whatever
+//!   its level; one that cannot act at all (disabled, revoked, expired, roles off) is `owner_inactive`.
 //!   Saving a schedule above its Run-as level is refused; setting Run as needs a level that covers it.
 //! - An ActionFlow must also be reviewed in its current content.
 //! - A run that would overlap the previous run of the same schedule is skipped. Missed fire times
@@ -272,18 +274,28 @@ pub(crate) fn role_run_max(s: &State, run_as: &str, groups: &[String]) -> Option
     crate::limits::effective(s, &p.perms.roles, groups).run
 }
 
-/// No escalation: `p` may set Run as to `run_as` only when `p`'s own level on `groups` covers what
-/// `run_as` runs there.
-pub(crate) fn check_level_covers(s: &State, p: &Principal, run_as: &str, groups: &[String]) -> ApiResult<()> {
-    let theirs = role_run_max(s, run_as, groups);
-    let mine = if p.has("run.execute") { crate::limits::effective(s, &p.perms.roles, groups).run } else { None };
-    if theirs.is_some_and(|t| mine.is_none_or(|m| t > m)) {
+/// No escalation: `p` may set Run as to `run_as` only when `p`'s own level covers what `run_as`
+/// runs, on the work's targets, or everywhere (each group and outside any group) for work without
+/// fixed targets such as an AI schedule or an incident AI action.
+pub(crate) fn check_level_covers(
+    s: &State,
+    p: &Principal,
+    run_as: &str,
+    scope: &crate::limits::Scope,
+) -> ApiResult<()> {
+    let Some(them) = Principal::load(s, run_as).ok().filter(|t| t.has("run.execute")) else { return Ok(()) };
+    let mine_runs = p.has("run.execute");
+    let db = s.store.db.lock().unwrap();
+    let mine = |g: &[String]| if mine_runs { crate::limits::effective_in(&db, &p.perms.roles, g).run } else { None };
+    let theirs = |g: &[String]| crate::limits::effective_in(&db, &them.perms.roles, g).run;
+    if let Some(x) = crate::limits::first_above(&db, scope, mine, theirs) {
         return Err(err(
             StatusCode::FORBIDDEN,
             format!(
-                "Run as {run_as} runs up to {} here, above your own level ({}): a person whose level covers it sets it",
-                crate::approval::limit_text(theirs),
-                crate::approval::limit_text(mine)
+                "Run as {run_as} runs up to {} {}, above your own level ({}): a person whose level covers it sets it",
+                crate::approval::limit_text(x.theirs),
+                x.place_text(),
+                crate::approval::limit_text(x.mine)
             ),
         ));
     }
@@ -293,6 +305,16 @@ pub(crate) fn check_level_covers(s: &State, p: &Principal, run_as: &str, groups:
 /// The action groups whose limits apply to a schedule's runs.
 pub fn groups_of(s: &State, sch: &Schedule) -> Vec<String> {
     target_of(s, sch).groups(s)
+}
+
+/// Where a Run-as change is checked: the targets' groups, or everywhere for an AI schedule (its AI
+/// may run work on any host).
+fn scope_of(s: &State, sch: &Schedule) -> crate::limits::Scope {
+    if sch.kind == "ask" {
+        crate::limits::Scope::Everywhere
+    } else {
+        crate::limits::Scope::Targets(groups_of(s, sch))
+    }
 }
 
 /// The per-run limits an AI schedule may set; a positive integer caps that limit, anything else
@@ -429,7 +451,7 @@ fn effective_run_as(b: &Body, who: &str) -> String {
 /// Whether `p` may set `run_as` for a schedule on `groups`: it must be able to act; a token must be
 /// `p`'s own or one an admin issued while `p` holds `tokens.manage`; and `p`'s own level on the
 /// targets must cover what `run_as` runs there (no escalation).
-pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, groups: &[String]) -> ApiResult<()> {
+pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, scope: &crate::limits::Scope) -> ApiResult<()> {
     if run_as.is_empty() {
         return Err(bad("run_as is required: whose name the schedule runs in"));
     }
@@ -456,7 +478,7 @@ pub(crate) fn check_run_as(s: &State, p: &Principal, run_as: &str, groups: &[Str
     } else if let Err(m) = Principal::load(s, run_as) {
         return Err(bad(format!("run_as: {m}")));
     }
-    check_level_covers(s, p, run_as, groups)
+    check_level_covers(s, p, run_as, scope)
 }
 
 fn validate(s: &State, b: &Body) -> ApiResult<()> {
@@ -651,7 +673,7 @@ pub fn create(s: &State, p: &Principal, b: &Body) -> ApiResult<Value> {
     validate(s, b)?;
     let who = p.who();
     let run_as = effective_run_as(b, &who);
-    check_run_as(s, p, &run_as, &groups_of(s, &probe(b, run_as.clone())))?;
+    check_run_as(s, p, &run_as, &scope_of(s, &probe(b, run_as.clone())))?;
     let now = now_ms();
     let is_ask = b.kind == "ask";
     let mut sch = Schedule {
@@ -724,6 +746,7 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     let is_ask = b.kind == "ask";
     // Left out, Run as stays what it was.
     let new_run_as = if b.run_as.trim().is_empty() && !is_ask { sch.run_as.clone() } else { effective_run_as(b, &who) };
+    let scope = scope_of(s, &probe(b, new_run_as.clone()));
     let groups = groups_of(s, &probe(b, new_run_as.clone()));
     let before = sch.clone();
     let old_run_as = std::mem::replace(&mut sch.run_as, new_run_as);
@@ -745,7 +768,7 @@ pub fn update(s: &State, p: &Principal, id: &str, b: &Body) -> ApiResult<Value> 
     // Pointing a schedule at other work puts that work under its Run as, so it is checked like a
     // Run-as change. An edit of the name, the cron, the purpose or enabled alone is not.
     if old_run_as != sch.run_as || groups != groups_of(s, &before) || !same_work(&before, &sch) {
-        check_run_as(s, p, &sch.run_as, &groups)?;
+        check_run_as(s, p, &sch.run_as, &scope)?;
     }
     check_fits(s, &sch)?;
     if old_run_as != sch.run_as {
@@ -772,7 +795,7 @@ pub fn change_run_as(s: &State, p: &Principal, id: &str, b: &RunAsBody) -> ApiRe
     let mut sch = s.store.schedule(id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such schedule"))?;
     let raw = b.run_as.trim();
     let to = if sch.kind == "ask" && !raw.starts_with("mcp:") { format!("mcp:{raw}") } else { raw.to_string() };
-    check_run_as(s, p, &to, &groups_of(s, &sch))?;
+    check_run_as(s, p, &to, &scope_of(s, &sch))?;
     let from = std::mem::replace(&mut sch.run_as, to.clone());
     check_fits(s, &sch)?;
     sch.delegated_by = p.who();
@@ -1090,6 +1113,74 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_run_as_without_run_execute_is_refused_at_fire_time_whatever_its_level() {
+        let s = Arc::new(State::for_test());
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        // A level but no run.execute (taken away after the schedule was saved).
+        let r = crate::perms::Role {
+            name: "looks-high".into(),
+            description: String::new(),
+            permissions: vec!["view".into()],
+            run_max: "major".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        s.store.create_user("ex", "h", "looks-high", 0).unwrap();
+        let book = sched("book", "nightly", "ex", "");
+        s.store.put_schedule(&book, true).unwrap();
+        let (st, _, detail) = start(&s, &book, crate::content::LiveSeverity::for_test(Severity::Minor)).await;
+        assert_eq!(st, "role_exceeded", "{detail}");
+        assert!(detail.contains("run.execute"), "{detail}");
+        assert!(s.store.approvals(false, 10).unwrap().is_empty(), "never sent for approval");
+    }
+
+    #[test]
+    fn an_ai_schedule_s_run_as_is_checked_on_every_group_not_only_the_default() {
+        let s = State::for_test();
+        s.store.create_user("boss", "h", "admin", 0).unwrap();
+        let boss = Principal::for_test(&s, "boss", "admin", false);
+        crate::ask::enable_builtin_for_test(&s);
+        let g = crate::groups::GroupBody {
+            name: "web".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+        };
+        crate::groups::create(&s, &boss, &g).unwrap();
+        // lead runs up to major everywhere; lead's token runs up to minor by default but critical on web.
+        let r = crate::perms::Role {
+            name: "planner".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into(), "schedule.manage".into()],
+            run_max: "major".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        s.store.create_user("lead", "h", "planner", 0).unwrap();
+        run_role(&s, "ai-web", "minor");
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('ai-web','web','critical','boss',0)", [])
+            .unwrap();
+        tok(&s, "lead_ai", "ai-web", "lead");
+        let lead = Principal::for_test(&s, "lead", "planner", false);
+        let body = Body {
+            name: "watch".into(),
+            kind: "ask".into(),
+            prompt: "Watch the disks".into(),
+            run_as: "lead_ai".into(),
+            cron: "*/15 * * * *".into(),
+            ..Default::default()
+        };
+        // The AI may run work on web hosts, where its token runs more than lead: refused.
+        let e = create(&s, &lead, &body).unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        assert!(e.1.contains("on web"), "{}", e.1);
+    }
+
     #[test]
     fn run_as_is_explicit_and_set_only_within_your_own_level() {
         let s = State::for_test();
@@ -1268,7 +1359,6 @@ mod tests {
             name: name.into(),
             description: String::new(),
             permissions: vec!["view".into(), "run.execute".into()],
-            decide_max: String::new(),
             run_max: max.into(),
             builtin: false,
         };

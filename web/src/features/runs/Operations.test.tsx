@@ -34,7 +34,7 @@ const ADMIN_ME: MeResponse = {
     "incident.resolve",
     "event.manage",
   ],
-  decide_max: "critical",
+  level: "critical",
   csrf: "csrf-ops",
   welcome_seen: true, vgent_port: 7800,
 };
@@ -44,7 +44,7 @@ const VIEWER_NO_INCIDENTS: MeResponse = {
   role: "viewer",
   roles: ["viewer"],
   permissions: ["view"],
-  decide_max: "",
+  level: "",
   csrf: "csrf-viewer",
   welcome_seen: true, vgent_port: 7800,
 };

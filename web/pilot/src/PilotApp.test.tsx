@@ -19,7 +19,7 @@ function mount(permissions: string[], extra: (url: string) => Response | null = 
     const hit = extra(url);
     if (hit) return hit;
     if (url === "/api/me") {
-      return Response.json({ username: "ada", role: "admin", roles: ["admin"], permissions, decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800 });
+      return Response.json({ username: "ada", role: "admin", roles: ["admin"], permissions, level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800 });
     }
     if (url === "/api/info") return Response.json({ node: "0 127.0.0.1:7802", version: "0.1.0", name: "ada", can_manage: true, running: 1, max_running: 8 });
     if (url === "/pilot/_nodes") return Response.json({ nodes: [{ index: 0, name: "local", addr: "127.0.0.1:7802", enabled: true, reachable: true }] });

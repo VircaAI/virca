@@ -10,7 +10,7 @@ import { parseHash } from "../../router/hashRouter";
 import { McpPage } from "./McpPage";
 
 const me: MeResponse = {
-  username: "admin", role: "admin", roles: ["admin"], permissions: ["tokens.manage", "view"], decide_max: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
+  username: "admin", role: "admin", roles: ["admin"], permissions: ["tokens.manage", "view"], level: "critical", csrf: "c", welcome_seen: true, vgent_port: 7800,
 };
 const tok = (id: number, name: string, revoked: boolean, refs?: string[]) => ({
   id, name, role: "operator", created_by: "admin", created_ms: 1, last_used_ms: 0, revoked, revoked_ms: revoked ? 2 : 0, expires_ms: 0, owner: "", refs,

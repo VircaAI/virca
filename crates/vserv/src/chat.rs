@@ -1202,12 +1202,12 @@ pub fn build_app_home_view(s: &State, team_id: &str, slack_user: &str) -> Value 
                 .collect();
 
             let upper_approvers = s.store.approvers_of(&who).unwrap_or_default();
-            let decide_max_label = p.perms.decide_max.map(|m| m.as_str().to_string()).unwrap_or_default();
+            let level_label = p.perms.run_max.map(|m| m.as_str().to_string()).unwrap_or_default();
 
             chat_cards::render_app_home_linked(&chat_cards::AppHomeLinkedSpec {
                 username: p.display_name().to_string(),
                 roles: p.perms.roles.clone(),
-                decide_max_label,
+                level_label,
                 app_home_decide_max_label: home_ceil_label,
                 upper_approvers,
                 approvals,

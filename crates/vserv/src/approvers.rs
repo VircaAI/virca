@@ -82,7 +82,6 @@ pub(crate) fn principal_perms_for_in(
 ) -> Option<crate::perms::Perms> {
     let mut p = principal_perms_in(db, name, now)?;
     let l = crate::limits::effective_in(db, &p.roles, groups);
-    p.decide_max = l.decide;
     p.run_max = l.run;
     Some(p)
 }
@@ -246,27 +245,40 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
             }
             continue;
         }
-        if !d.assignees.iter().any(|x| x == who) {
-            continue;
+        if d.assignees.iter().any(|x| x == who) {
+            pass_on_deploy(s, d, who, by, reason_tag)?;
         }
-        let sev = Severity::parse(&d.severity).unwrap_or_default();
-        let groups = vec![d.action_group.clone()];
-        let rest: Vec<String> = d.assignees.iter().filter(|x| *x != who).cloned().collect();
-        let left =
-            usable(s, &rest, sev, Decision::Deploy, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
-        let (to, why) = if left.is_empty() {
-            let (v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
-            (v, format!("reassigned:{reason_tag} ({r})"))
-        } else {
-            (left, format!("reassigned:{reason_tag}"))
-        };
-        s.store.set_deploy_assignees(&d.id, &to, &why)?;
-        s.store.audit(by, "deploy.reassign", &d.id, &format!("{who} -> {}", to.join(", ")), now);
-        crate::chat::deploy_changed(s, &d.id);
-        crate::notify::deploy_event(s, &d.id);
     }
 
     Ok(())
+}
+
+/// Moves a pending deploy request off `who`: to its other assignees who may still decide it, else up
+/// `who`'s chain (or the default approvers).
+pub(crate) fn pass_on_deploy(
+    s: &State,
+    d: &crate::requests::DeployRequest,
+    who: &str,
+    by: &str,
+    reason_tag: &str,
+) -> anyhow::Result<Vec<String>> {
+    let now = now_ms();
+    let sev = Severity::parse(&d.severity).unwrap_or_default();
+    let groups = vec![d.action_group.clone()];
+    let rest: Vec<String> = d.assignees.iter().filter(|x| *x != who).cloned().collect();
+    let left =
+        usable(s, &rest, sev, Decision::Deploy, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
+    let (to, why) = if left.is_empty() {
+        let (v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
+        (v, format!("reassigned:{reason_tag} ({r})"))
+    } else {
+        (left, format!("reassigned:{reason_tag}"))
+    };
+    s.store.set_deploy_assignees(&d.id, &to, &why)?;
+    s.store.audit(by, "deploy.reassign", &d.id, &format!("{who} -> {}", to.join(", ")), now);
+    crate::chat::deploy_changed(s, &d.id);
+    crate::notify::deploy_event(s, &d.id);
+    Ok(to)
 }
 
 /// A user was disabled: re-route pending requests that only they could decide, cancel the ones they
@@ -289,7 +301,7 @@ fn status(s: &State, approvers: &[String], now: i64) -> &'static str {
         "unset"
     } else if approvers
         .iter()
-        .any(|a| principal_perms(s, a, now).is_some_and(|p| p.has("run.approve") && p.decide_max.is_some()))
+        .any(|a| principal_perms(s, a, now).is_some_and(|p| p.may_decide_somewhere("run.approve")))
     {
         "ok"
     } else {
@@ -356,7 +368,7 @@ fn approver_candidates(s: &State, me: &str) -> anyhow::Result<Vec<String>> {
     Ok(names
         .into_iter()
         .filter(|n| n != me)
-        .filter(|n| principal_perms(s, n, now).is_some_and(|p| p.has("run.approve") && p.decide_max.is_some()))
+        .filter(|n| principal_perms(s, n, now).is_some_and(|p| p.may_decide_somewhere("run.approve")))
         .collect())
 }
 
@@ -588,6 +600,37 @@ mod tests {
 
     fn user(s: &State, name: &str, role: &str) {
         s.store.create_user(name, "x", role, 0).unwrap();
+    }
+
+    #[test]
+    fn a_role_with_only_a_group_level_counts_as_an_approver() {
+        let s = State::for_test();
+        user(&s, "boss", "admin");
+        let r = crate::perms::Role {
+            name: "grp-approver".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.approve".into()],
+            run_max: String::new(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        user(&s, "lead", "grp-approver");
+        let now = now_ms();
+        // No default level and no group level: not an approver anywhere.
+        assert_eq!(status(&s, &["lead".to_string()], now), "inactive");
+        assert!(!approver_candidates(&s, "boss").unwrap().contains(&"lead".to_string()));
+        // A level for one group only, above the (empty) default: an approver there.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('grp-approver','prod','major','boss',0)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(status(&s, &["lead".to_string()], now), "ok");
+        assert!(approver_candidates(&s, "boss").unwrap().contains(&"lead".to_string()));
     }
 
     #[test]

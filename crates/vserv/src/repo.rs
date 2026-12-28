@@ -642,6 +642,11 @@ pub struct Approval {
 const APPROVAL_COLS: &str = "id, kind, name, version, host, params, severity, requester, via, status, created_ms,
     approver, self_approved, decided_ms, note, target, assignees, assign_reason, deps, purpose, stages, stage";
 
+/// One approval request, read on a connection the caller holds (inside its transaction).
+pub(crate) fn approval_in(db: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Approval>> {
+    db.query_row(&format!("SELECT {APPROVAL_COLS} FROM approval WHERE id=?1"), [id], approval_row).optional()
+}
+
 fn approval_row(r: &rusqlite::Row) -> rusqlite::Result<Approval> {
     Ok(Approval {
         id: r.get(0)?,

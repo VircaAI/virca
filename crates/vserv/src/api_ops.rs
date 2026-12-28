@@ -231,6 +231,13 @@ impl Principal {
         let Some(c) = &self.unattended else {
             return Ok(if within { RunGate::Start(None) } else { RunGate::Approval });
         };
+        // Nobody is there to ask: a Run as that may not run at all is refused, whatever its level.
+        if !self.has("run.execute") {
+            return Err(crate::api::err(
+                StatusCode::FORBIDDEN,
+                format!("{} cannot run {what}: role {} lacks run.execute", c.label(), self.perms.roles.join(",")),
+            ));
+        }
         if !within {
             return Err(crate::api::err(
                 StatusCode::FORBIDDEN,
@@ -726,7 +733,7 @@ pub fn review_flow(s: &State, p: &Principal, name: &str, sha256: &str, note: &st
             format!(
                 "the flow is {}, above your level ({})",
                 sev.as_str(),
-                crate::approval::limit_text(p.perms.decide_max)
+                crate::approval::limit_text(p.perms.run_max)
             ),
         ));
     }
@@ -759,17 +766,22 @@ pub fn run_flow(
     let sev = crate::flow::live_severity(s, &f);
     // Decided once over every host the flow's params name; at run time it may not leave them.
     let groups = crate::limits::groups_of_hosts(s, &crate::flow::param_hosts(&f, &params));
-    if f.valid && reviewed {
-        match p.run_gate(s, &f.name, sev, &groups)? {
-            RunGate::Approval => {
-                crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
-                return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
-            }
-            RunGate::Start(Some(rule)) => {
-                crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule)
-            }
-            RunGate::Start(None) => {}
+    // Only a valid flow reviewed in its current content runs; nothing else is started or queued.
+    if !f.valid {
+        return Err(bad(format!("invalid: {}", f.last_error)));
+    }
+    if !reviewed {
+        return Err(bad("flow_not_reviewed: this flow content has no review"));
+    }
+    match p.run_gate(s, &f.name, sev, &groups)? {
+        RunGate::Approval => {
+            crate::flow::check_params(&f, &params).map_err(|m| bad(format!("invalid_params: {m}")))?;
+            return crate::approval::request(s, p, "flow", &f, sev, "", &params, purpose);
         }
+        RunGate::Start(Some(rule)) => {
+            crate::approval::record_no_approval(s, &principal, &f.name, "flow", sev.as_str(), &rule)
+        }
+        RunGate::Start(None) => {}
     }
     match crate::flow::start(s.clone(), f, params, &principal, None) {
         Ok(fw_exid) => Ok(json!(FlowRunStarted { fw_exid })),

@@ -63,7 +63,7 @@ export interface Harness {
   /** LLM calls with no harness prompt (the caller writes the prompt). */
   no_prompt?: PromptUses[];
   tools: string;
-  tools_by_role: { role: string; builtin: boolean; run_max?: string; decide_max?: string; categories: Record<string, { name: string; guard: Guard }[]> }[];
+  tools_by_role: { role: string; builtin: boolean; run_max?: string; categories: Record<string, { name: string; guard: Guard }[]> }[];
   context_card: {
     max_bytes: number;
     placement: string;

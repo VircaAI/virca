@@ -9,7 +9,7 @@ import { parseHash } from "../../router/hashRouter";
 import { FunctionsPage } from "./FunctionsPage";
 
 const me: MeResponse = {
-  username: "admin", role: "admin", roles: ["admin"], csrf: "c", welcome_seen: true, vgent_port: 7800, decide_max: "critical",
+  username: "admin", role: "admin", roles: ["admin"], csrf: "c", welcome_seen: true, vgent_port: 7800, level: "critical",
   permissions: ["view", "function.write", "function.undeploy", "deploy.request"],
 };
 
