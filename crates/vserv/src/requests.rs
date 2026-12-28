@@ -2480,6 +2480,28 @@ mod tests {
         assert_eq!(s.store.deploy_request(&b).unwrap().unwrap().assignees, ["boss"]);
     }
 
+    #[tokio::test]
+    async fn a_deploy_request_is_never_passed_back_to_the_approver_who_leaves() {
+        let (s, boss, op) = deploy_setup(&["a", "b"]);
+        approver_role(&s, "dep-approver", false);
+        s.store.create_user("lead", "x", "dep-approver", 0).unwrap();
+        s.store.set_approvers("op1", &["lead".into()], "boss", 0).unwrap();
+        let t = crate::deactivate::Transfer { pass_on_pending: true, ..Default::default() };
+        // Lead has no upper approver and is a default approver too: only the other one gets it.
+        s.store.set_setting(crate::approvers::DEFAULT_KEY, r#"["lead","boss"]"#, "boss", 1).unwrap();
+        let a = request(&s, &op, "a", "");
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["lead"]);
+        crate::deactivate::transfer_user(&s, &boss, "lead", &t).unwrap();
+        assert_eq!(s.store.deploy_request(&a).unwrap().unwrap().assignees, ["boss"]);
+        // Nobody else: it stays, as a run approval does, and no reassignment is recorded.
+        s.store.set_setting(crate::approvers::DEFAULT_KEY, r#"["lead"]"#, "boss", 1).unwrap();
+        let b = request(&s, &op, "b", "");
+        let v = crate::deactivate::transfer_user(&s, &boss, "lead", &t).unwrap();
+        assert_eq!(v["done"], json!([{"passed_on": b, "to": []}]));
+        assert_eq!(s.store.deploy_request(&b).unwrap().unwrap().assignees, ["lead"]);
+        assert_eq!(audits(&s, "deploy.reassign"), 1);
+    }
+
     // R2-S2: who may decide a request is judged at its file's severity now when that is higher.
     #[tokio::test]
     async fn a_request_made_before_file_content_was_kept_is_decided_at_its_files_severity_now() {

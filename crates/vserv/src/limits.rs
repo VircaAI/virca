@@ -233,27 +233,27 @@ pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> Api
         if !l.level.is_empty() && sev(&l.level).is_none() {
             return Err(err(StatusCode::BAD_REQUEST, "level must be a severity or empty (none)"));
         }
-        // Nobody sets a level on a group above their own level on that group.
-        if let Some(m) = sev(&l.level) {
-            let mine = effective(s, &p.perms.roles, std::slice::from_ref(&l.action_group)).run;
-            if mine.is_none_or(|c| m > c) {
-                return Err(err(
-                    StatusCode::FORBIDDEN,
-                    format!(
-                        "cannot set a level on {} higher than your own there ({})",
-                        l.action_group,
-                        crate::approval::limit_text(mine)
-                    ),
-                ));
-            }
-        }
     }
     let before = overrides_in(&s.store.db.lock().unwrap(), role)?;
+    // A group that loses its row falls back to the role default: that is the level being set there.
+    let default = role_level_in(&s.store.db.lock().unwrap(), role, None);
+    let removed = before.iter().filter(|l| !seen.contains(&l.action_group)).map(|l| (&l.action_group, default));
+    let levels: Vec<_> = b.limits.iter().map(|l| (&l.action_group, sev(&l.level))).chain(removed).collect();
+    // Nobody sets a level on a group above their own level on that group.
+    for (g, level) in &levels {
+        let mine = effective(s, &p.perms.roles, std::slice::from_ref(*g)).run;
+        if *level > mine {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                format!("cannot set a level on {g} higher than your own there ({})", crate::approval::limit_text(mine)),
+            ));
+        }
+    }
     if p.via_mcp {
         // A token may lower but never raise what runs without approval.
         let db = s.store.db.lock().unwrap();
-        for l in &b.limits {
-            if sev(&l.level) > role_level_in(&db, role, Some(&l.action_group)) {
+        for (g, level) in &levels {
+            if *level > role_level_in(&db, role, Some(g.as_str())) {
                 return Err(err(
                     StatusCode::FORBIDDEN,
                     "raising what runs without approval is decided by a person in the Web UI; propose it instead",
@@ -372,6 +372,38 @@ mod tests {
         // Within lead's level there: allowed.
         set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "warning"), lim("prod", "minor")] })
             .unwrap();
+    }
+
+    #[test]
+    fn removing_a_group_level_is_judged_as_setting_the_role_default_there() {
+        let (s, boss) = setup();
+        let r = crate::perms::Role {
+            name: "lead-role".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into(), "roles.manage".into()],
+            run_max: "major".into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+        set_for_role(&s, &boss, "lead-role", &LimitsBody { limits: vec![lim("prod", "normal")] }).unwrap();
+        s.store.create_user("lead", "x", "lead-role", 0).unwrap();
+        let lead = Principal::for_test(&s, "lead", "lead-role", false);
+        let rows = vec![lim("dev", "normal"), lim("prod", "normal")];
+        set_for_role(&s, &boss, "operator", &LimitsBody { limits: rows.clone() }).unwrap();
+        // Without its row, prod falls back to operator's default (minor), above lead's normal there.
+        let e = set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "normal")] }).unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("prod"), "{}", e.1);
+        // A token covers minor everywhere, but the removal raises prod from normal.
+        s.store.add_mcp_token("setup_ai", "h", "admin", "boss", 0).unwrap();
+        let tok = Principal::for_test(&s, "mcp:setup_ai", "admin", true);
+        let e = set_for_role(&s, &tok, "operator", &LimitsBody { limits: vec![lim("dev", "normal")] }).unwrap_err();
+        assert!(e.1.contains("propose"), "{}", e.1);
+        assert_eq!(overrides_in(&s.store.db.lock().unwrap(), "operator").unwrap(), rows, "nothing was written");
+        // On dev lead's level covers the default: allowed.
+        set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("prod", "normal")] }).unwrap();
+        // A removal that lowers the level is open to a token.
+        set_for_role(&s, &boss, "operator", &LimitsBody { limits: vec![lim("prod", "warning")] }).unwrap();
+        set_for_role(&s, &tok, "operator", &LimitsBody { limits: vec![] }).unwrap();
     }
 
     #[test]

@@ -46,20 +46,39 @@ pub(crate) fn groups(s: &State, a: &Act) -> Vec<String> {
     }
     // Only the flow's hosts params name hosts; its other params are not looked up.
     let hosts: Vec<String> = match s.store.book("flow", &a.subject, None).ok().flatten() {
-        Some(f) => crate::flow::param_hosts(&f, &a.params),
+        Some(f) => {
+            // Selectors and declared defaults resolve to hosts, as when the flow starts.
+            let mut params = a.params.clone();
+            let _ = crate::flow::normalize_hosts(s, &f, &mut params);
+            crate::flow::param_hosts(&f, &params)
+        }
         None => a.params.values().flat_map(|v| v.split(',').map(|x| x.trim().to_string())).collect(),
     };
     crate::limits::groups_of_hosts(s, &hosts)
 }
 
-/// Where the action's Run as is checked: a flow action's targets, or everywhere for an AI action
-/// (its AI may run work on any host).
+/// Where the action's Run as is checked: a flow action's targets when the rule fixes them, or
+/// everywhere for an AI action (its AI may run work on any host) and for a flow whose hosts are
+/// unset, come from the incident or do not resolve now.
 pub(crate) fn scope(s: &State, a: &Act) -> crate::limits::Scope {
-    if a.kind == "flow" {
+    if a.kind == "flow" && hosts_fixed(s, a) {
         crate::limits::Scope::Targets(groups(s, a))
     } else {
         crate::limits::Scope::Everywhere
     }
+}
+
+/// Whether the rule and the flow's defaults settle every hosts param of the flow. When it fires, the
+/// incident replaces `host` and fills `hosts` if the rule leaves it out, even over a default.
+fn hosts_fixed(s: &State, a: &Act) -> bool {
+    let Some(f) = s.store.book("flow", &a.subject, None).ok().flatten() else { return false };
+    let mut params = a.params.clone();
+    crate::flow::normalize_hosts(s, &f, &mut params).is_ok()
+        && crate::flow::host_params(&f).iter().all(|n| {
+            n != "host"
+                && (n != "hosts" || a.params.contains_key(n))
+                && params.get(n).is_some_and(|v| !v.trim().is_empty())
+        })
 }
 
 /// What the Run-as token runs on the action's groups, read now (`None`: nothing).

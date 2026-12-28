@@ -254,7 +254,7 @@ fn retire_principal(s: &State, who: &str, by: &str, cancel_note: &str, reason_ta
 }
 
 /// Moves a pending deploy request off `who`: to its other assignees who may still decide it, else up
-/// `who`'s chain (or the default approvers).
+/// `who`'s chain (or the default approvers). With nobody else to take it, it stays as it is.
 pub(crate) fn pass_on_deploy(
     s: &State,
     d: &crate::requests::DeployRequest,
@@ -269,7 +269,12 @@ pub(crate) fn pass_on_deploy(
     let left =
         usable(s, &rest, sev, Decision::Deploy, &groups, now).into_iter().filter(|x| x != who).collect::<Vec<_>>();
     let (to, why) = if left.is_empty() {
-        let (v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
+        let (mut v, r) = assign_for(s, who, sev, Decision::Deploy, &groups);
+        // A default approver who leaves would be handed the request back.
+        v.retain(|x| x != who);
+        if v.is_empty() {
+            return Ok(vec![]);
+        }
         (v, format!("reassigned:{reason_tag} ({r})"))
     } else {
         (left, format!("reassigned:{reason_tag}"))

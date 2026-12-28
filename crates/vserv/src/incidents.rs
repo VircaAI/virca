@@ -2412,6 +2412,66 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert_eq!(run_as::run_max(&s, &act), Some(actionbook::Severity::Minor));
     }
 
+    #[test]
+    fn a_flow_action_s_run_as_is_checked_where_its_hosts_are_or_everywhere_when_the_incident_names_them() {
+        let s = State::for_test();
+        s.store.create_user("boss", "x", "admin", 0).unwrap();
+        let role = |name: &str| {
+            let r = crate::perms::Role {
+                name: name.into(),
+                description: String::new(),
+                permissions: vec!["view".into(), "run.execute".into()],
+                run_max: "minor".into(),
+                builtin: false,
+            };
+            s.store.put_role(&r, "boss", 0).unwrap();
+        };
+        role("ai-x");
+        role("setter");
+        s.store.add_mcp_token("tx", "h-tx", "ai-x", "boss", 0).unwrap();
+        let id = s.store.mcp_tokens().unwrap()[0].id;
+        s.store.set_token_owner(id, "boss").unwrap();
+        {
+            let db = s.store.db.lock().unwrap();
+            // Same defaults; on web the Run as is above the setter.
+            db.execute("INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES ('ai-x','web','critical','boss',0)", []).unwrap();
+            for g in ["web", "db"] {
+                db.execute(
+                    "INSERT INTO action_group (name, os, created_by, created_ms, updated_ms) VALUES (?1,'linux','boss',0,0)",
+                    [g],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                     VALUES ('h-' || ?1, 'h-' || ?1, 'linux', '', '', '', '', ?1, 'accepted', 0, 'ok')",
+                    [g],
+                )
+                .unwrap();
+            }
+        }
+        for (name, param) in [("by_hosts", "hosts"), ("by_host", "host")] {
+            let src = format!("/**\n * @description = test\n * @param = {param}: hosts, required, \"Hosts\"\n */\nACTION \"F\" {{\n  STEP \"s\" {{\n    ok();\n  }}\n}}\n");
+            crate::content::save_script(&s, "flow", name, &src, "boss").unwrap();
+        }
+        let setter = Principal::for_test(&s, "boss", "setter", false);
+        let check = |flow: &str, params: &str| {
+            let yaml = format!(
+                "- name: r\n  when: {{}}\n  do:\n    - flow: {{name: {flow}, run_as: tx, params: {{{params}}}}}\n"
+            );
+            run_as::check_actions(&s, &setter, &rules::parse(&yaml).unwrap(), &[])
+        };
+        // Explicit hosts and selectors: compared on the groups they resolve to.
+        check("by_hosts", "hosts: h-db").unwrap();
+        check("by_hosts", "hosts: \"group:db\"").unwrap();
+        for p in ["hosts: h-web", "hosts: \"group:web\""] {
+            assert!(check("by_hosts", p).unwrap_err().1.contains("on web"), "{p}");
+        }
+        // Unset, not resolvable now, or a `host` the incident replaces: any group may be the target.
+        for (f, p) in [("by_hosts", ""), ("by_hosts", "hosts: \"group:none\""), ("by_host", "host: h-db")] {
+            assert!(check(f, p).unwrap_err().1.contains("on web"), "{f} {p}");
+        }
+    }
+
     /// A rule editor with every admin permission but level normal: it cannot set a Run as above that.
     fn editor(s: &State) -> Principal {
         s.store
