@@ -7,7 +7,7 @@
 //!   fingerprint inside the window are counted, not stored twice.
 //! - [`rules`]: conditions + actions, first match wins unless `continue: true`.
 //!
-//! vserv stores and schedules; this crate only decides. See docs/incidents.md.
+//! vserv stores and schedules; this crate only decides. See https://virca.ai/docs/incidents/.
 
 pub mod adapter;
 pub mod incident;

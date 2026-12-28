@@ -6,12 +6,60 @@ This guide covers how to start VIRCA with `bin/virca.sh`, where every file goes,
 
 | Package | Program | What it is |
 |---|---|---|
-| `virca-vserv-<ver>-linux-<arch>.tar.gz` | `vserv` | VIRCA server: Web UI, API, MCP, database |
+| `virca-vserv-<ver>-linux-<arch>.tar.gz` | `vserv`, `vpilot` | VIRCA server: Web UI, API, MCP, database; VPILOT, which runs AI work |
 | `virca-vgent-<ver>-linux-<arch>.tar.gz` | `vgent` | VGENT: runs approved functions on the host it is installed on |
 
 `<arch>` is `amd64` (x86_64) or `arm64` (aarch64); `uname -m` tells which one a host needs. The programs are built against glibc 2.17, so they run on RHEL/CentOS 7 and later, Ubuntu 14.04 and later, Debian 8 and later, Amazon Linux 2 and similar. Alpine (musl) is not supported.
 
 Install the server once. Install VGENT on every host you want VIRCA to work on, including the server itself if you want to run functions there.
+
+## Download and verify
+
+You need `curl`, [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) and the [GitHub CLI](https://cli.github.com/) (`gh`). Run the steps as the account that will run VIRCA, in one shell: the later commands use the variables set here.
+
+1. Download both packages, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from [virca.ai/download](https://virca.ai/download/) into a new, empty directory. `mkdir` without `-p` fails if the directory already exists:
+
+   ```sh
+   VERSION=X.Y.Z
+   ARCH=amd64
+   printf '%s\n' "$VERSION" | grep -Eqx '^[0-9]+\.[0-9]+\.[0-9]+$' &&
+   TAG="v$VERSION" &&
+   SERVER_FILE="virca-vserv-$VERSION-linux-$ARCH.tar.gz" &&
+   AGENT_FILE="virca-vgent-$VERSION-linux-$ARCH.tar.gz" &&
+   DEST="$HOME/virca-download-$VERSION" &&
+   mkdir "$DEST" && cd "$DEST" &&
+   curl -O --fail "https://releases.virca.ai/$TAG/$SERVER_FILE" &&
+   curl -O --fail "https://releases.virca.ai/$TAG/$AGENT_FILE" &&
+   curl -O --fail "https://releases.virca.ai/$TAG/SHA256SUMS" &&
+   curl -O --fail "https://releases.virca.ai/$TAG/SHA256SUMS.sigstore.json"
+   ```
+
+   Replace `X.Y.Z` with the release to install, without the `v`; nothing downloads until you do. Set `ARCH` to `arm64` if `uname -m` says `aarch64`. To use [GitHub Releases](https://github.com/VircaAI/virca/releases) instead of the four `curl` lines, save the same files into `"$DEST"` from a browser, or run:
+
+   ```sh
+   gh release download "$TAG" -R VircaAI/virca -p "$SERVER_FILE" -p "$AGENT_FILE" -p 'SHA256SUMS*'
+   ```
+
+2. Check the signature on `SHA256SUMS`, that it lists both packages, their hashes, and their build provenance:
+
+   ```sh
+   cd "$DEST" &&
+   test -f "$SERVER_FILE" &&
+   test -f "$AGENT_FILE" &&
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity "https://github.com/VircaAI/virca/.github/workflows/release.yml@refs/tags/$TAG" \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS &&
+   awk -v s="$SERVER_FILE" -v a="$AGENT_FILE" '$2 == s || $2 == a { print; n[$2]++ }
+     END { exit !(n[s] == 1 && n[a] == 1) }' SHA256SUMS > SHA256SUMS.expected &&
+   sha256sum -c SHA256SUMS.expected &&
+   gh attestation verify "$SERVER_FILE" --repo VircaAI/virca &&
+   gh attestation verify "$AGENT_FILE" --repo VircaAI/virca &&
+   echo "verified $TAG"
+   ```
+
+   Stop if any command fails. Unpack only after the last line prints `verified`.
+
+In a new shell, set `VERSION`, `ARCH`, `DEST`, `SERVER_FILE` and `AGENT_FILE` again before you use them below.
 
 ## Quick start
 
@@ -19,12 +67,12 @@ Unpack each package where you want it to live, as the account that should run it
 
 ```sh
 mkdir -p ~/virca && mkdir ~/virca/vserv && cd ~/virca &&
-  tar xzf /path/to/virca-vserv-0.1.1-linux-amd64.tar.gz    # fills the new ./vserv
+  tar xzf "$DEST/$SERVER_FILE"    # fills the new ./vserv
 vserv/bin/virca.sh setup   # optional: ports, folders, start at boot, first admin; offers to start
 vserv/bin/virca.sh start
 
 mkdir -p ~/virca && mkdir ~/virca/vgent && cd ~/virca &&
-  tar xzf /path/to/virca-vgent-0.1.1-linux-amd64.tar.gz    # fills the new ./vgent
+  tar xzf "$DEST/$AGENT_FILE"    # fills the new ./vgent
 ```
 
 Then start VGENT with the one line that matches where VSERV runs:
@@ -73,9 +121,10 @@ Recommended on servers: a dedicated account, with VIRCA in its home. Creating th
 ```sh
 sudo useradd -m virca                 # once, by whoever manages accounts
 sudo -iu virca                        # everything below runs as virca
+# Run "Download and verify" above in this shell, then:
 mkdir -p ~/virca && mkdir ~/virca/vserv ~/virca/vgent && cd ~/virca &&
-  tar xzf /path/to/virca-vserv-0.1.1-linux-amd64.tar.gz && vserv/bin/virca.sh start &&
-  tar xzf /path/to/virca-vgent-0.1.1-linux-amd64.tar.gz && vgent/bin/virca.sh start
+  tar xzf "$DEST/$SERVER_FILE" && vserv/bin/virca.sh start &&
+  tar xzf "$DEST/$AGENT_FILE" && vgent/bin/virca.sh start
 ```
 
 ## Files
@@ -107,7 +156,7 @@ vgent/                        VGENT_HOME
 
 The package contains only `bin/` and `doc/`. Everything else is written by the program, so unpacking a new package over the directory never touches settings or data.
 
-To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data` and `vserv/keys` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`.
+To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data`, `vserv/keys` and `vserv/conf/vpilot.conf` together. The database is useless without the keys: stored secrets are encrypted with `data.key` and passwords use `pepper`. `conf/vpilot.conf` holds VPILOT's shared secret: if it is missing, VPILOT makes a new one while VSERV keeps the old one, so set the new secret on the local instance under **Settings → VPILOT instances**.
 
 ## Ports
 
@@ -117,7 +166,7 @@ To back up the server, stop it and copy `vserv/data`, `vserv/pilot-data` and `vs
 | 7800 | `0.0.0.0` | VGENTs connect here (gRPC over TLS) | `server.host`, `server.port` |
 | 7802 | `127.0.0.1` | VPILOT pilot API and console: VSERV sends AI work (gRPC) and forwards the VPILOT console at `/pilot/` (HTTPS), both TLS with a shared secret | `listen` in `conf/vpilot.conf` |
 
-- VPILOT ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts and stops it with vserv. VSERV finds it through `conf/vpilot.conf` in the same home (address and `pilot.secret`) and pins its certificate in `pilot.tls.fingerprint` on first contact; nothing to copy. Admins see it at `GET /api/pilot/status`. A VPILOT on another host: set `pilot.addrs` and `pilot.secret` in vserv.conf.
+- VPILOT ships in the vserv package (`bin/vpilot`) and `bin/virca.sh` starts and stops it with vserv. VSERV finds it through `conf/vpilot.conf` in the same home (address and `pilot.secret`) and pins its certificate in `pilot.tls.fingerprint` on first contact; nothing to copy. Admins see it at `GET /api/pilot/status`. A VPILOT on another host: register it in the Web UI under **Settings → VPILOT instances** (its address and its `pilot.secret`), not in `vserv.conf`.
 - The Web UI is reachable from the server only. To open it to others, put a TLS reverse proxy (nginx, Caddy) in front of `127.0.0.1:7801` and set `http.secure_cookie=true` so the login cookie is marked Secure. vserv does not serve TLS itself.
 - The VGENT link (7800) is TLS by default; a VGENT set to `server.tls=false` uses plaintext on the same port (vserv logs each such connection). vserv makes its own certificate and each VGENT pins its fingerprint on first contact (`server.tls.fingerprint`), so traffic is encrypted and a host cannot be talked into another server. Run requests and function files are also signed with vserv's key (`server.sign.key`).
 - Port 7800 listens on all interfaces so VGENTs on other machines can connect; allow it in the firewall only from your hosts (`firewall-cmd`, `ufw`, security groups). vserv accepts plaintext on this port from any VGENT set to `server.tls=false`, so keep `server.tls=false` to loopback or a private network. If every VGENT is on this server, set `server.host=127.0.0.1`.
@@ -159,7 +208,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `data.dir` | `./data` | Databases (`main.db`, `incidents.db`, `runlog.db`) and Parquet run logs. Relative to `VSERV_HOME`; `~/` and absolute paths work |
 | `keys.dir` | `./keys` | Pepper, data key, VGENT TLS certificate. Back it up with `data.dir` |
 | `log.dir` | `./logs` | `vserv.log.<date>` and `vserv.out` |
-| `log.dir`, `log.level` | `./logs`, `INFO` | |
+| `log.level` | `INFO` | |
 | `log.color` | `true` | ANSI colors in the log file: level, target and field names stand out in `tail -f` or `less -R`. `false` for plain text (editors, grep). Same key in `vgent.conf`; Windows logs never have colors |
 | `log.keep.days` | `14` | Days of `vserv.log.<date>` files kept; older ones are deleted at start and hourly. 0 keeps all |
 | `http.secure_cookie` | off | Marks the login cookie Secure; use behind a TLS proxy |
@@ -176,7 +225,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `action.ai.max` / `action.ai.timeout` | 2 / 900 | Built-in incident AI agents at once, seconds per handling |
 | `action.ai.session.hours` | 24 | Within the hours an incident with the same group key continues the AI agent's conversation |
 
-AI itself (model profiles, API keys, routes, budgets) is set in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in VPILOT console → AI settings reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: `docs/security-model.md` in the VIRCA source repository.
+AI itself (model profiles, API keys, routes, budgets) is set in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in VPILOT console → AI settings reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: [Data sent to an AI model provider](https://virca.ai/docs/security-model/#data-sent-to-an-ai-model-provider).
 
 Settings changed in the Web UI (mail, Slack, notification rules, roles) are stored in the database, not in this file.
 
@@ -204,10 +253,12 @@ Created on first start. It holds the host identity (`virca.id`), the server addr
 
 ## Upgrade
 
+Download and verify the new release as above, then, in the same shell:
+
 ```sh
 cd ~/virca
 vserv/bin/virca.sh stop
-tar xzf virca-vserv-0.1.1-linux-amd64.tar.gz       # over the existing directory
+tar xzf "$DEST/$SERVER_FILE"       # over the existing directory
 vserv/bin/virca.sh start
 ```
 

@@ -1,19 +1,33 @@
 # VIRCA documentation
 
-Start with the overview, then read what you need.
+The canonical installation, operations and ActionBook reference documentation is on [virca.ai](https://virca.ai). This repository keeps short concept summaries for reading the code.
 
-| Document | Read it to learn |
+| Start at | For |
 |---|---|
-| [Overview](overview.md) | what VIRCA is, the problem it solves, its principles |
-| [Concepts](concepts.md) | the vocabulary in one page |
-| [How it works](how-it-works.md) | architecture and the main flows, with diagrams |
-| [Who it is for](who-is-it-for.md) | six profiles, from a solo operator to a regulated organisation, and when VIRCA does not fit |
-| [Use cases](use-cases.md) | six concrete scenarios, including handing server work to developers without sharing credentials |
-| [Getting started](getting-started.md) | install VSERV and VGENT, then let an AI finish the setup |
-| [ActionBook](actionbook.md) | the language: why it exists, syntax, rollback, reports, inspection, AI, function files, flows, built-ins |
-| [Functions, ActionBooks and ActionFlows](functions-books-flows.md) | the operations code, versions, deploys, the library |
-| [Approvals and permissions](approvals.md) | roles and levels, the approver chain, self-decision |
-| [Events and incidents](incidents.md) | adapters, grouping, incident rules, the AI agent |
-| [Asks, Slack and notifications](ask-chat-notifications.md) | requests from outside, deciding in Slack, routing notifications |
-| [Working with AI agents](ai-agents.md) | MCP tokens, guided setup, runners, cost |
-| [Security model](security-model.md) | what is guaranteed, how secrets are kept, what is not done yet |
+| [virca.ai/guide](https://virca.ai/guide/) | the getting started walkthrough |
+| [virca.ai/download](https://virca.ai/download/) | the latest signed binaries and how to verify them |
+| [virca.ai/docs](https://virca.ai/docs/) | the complete documentation |
+
+## Topics
+
+| Topic | Canonical page | In this repository |
+|---|---|---|
+| Overview | [virca.ai/docs/overview](https://virca.ai/docs/overview/) | [overview.md](overview.md) |
+| Concepts | [virca.ai/docs/concepts](https://virca.ai/docs/concepts/) | [concepts.md](concepts.md) |
+| How it works | [virca.ai/docs/how-it-works](https://virca.ai/docs/how-it-works/) | |
+| Who it is for | [virca.ai/docs/who-is-it-for](https://virca.ai/docs/who-is-it-for/) | |
+| Use cases | [virca.ai/docs/use-cases](https://virca.ai/docs/use-cases/) | |
+| Getting started | [virca.ai/docs/getting-started](https://virca.ai/docs/getting-started/) | |
+| ActionBook: the language | [virca.ai/docs/actionbook](https://virca.ai/docs/actionbook/) | |
+| Functions, ActionBooks and ActionFlows | [virca.ai/docs/functions-books-flows](https://virca.ai/docs/functions-books-flows/) | |
+| Approvals and permissions | [virca.ai/docs/approvals](https://virca.ai/docs/approvals/) | |
+| Events and incidents | [virca.ai/docs/incidents](https://virca.ai/docs/incidents/) | |
+| Asks, Slack and notifications | [virca.ai/docs/ask-chat-notifications](https://virca.ai/docs/ask-chat-notifications/) | |
+| Working with AI agents | [virca.ai/docs/ai-agents](https://virca.ai/docs/ai-agents/) | |
+| Security model | [virca.ai/docs/security-model](https://virca.ai/docs/security-model/) | [security-model.md](security-model.md) |
+
+Report a vulnerability privately as [SECURITY.md](../SECURITY.md) describes.
+
+## Corrections
+
+To report a problem in the documentation, here or on virca.ai, open a [GitHub issue on VircaAI/virca](https://github.com/VircaAI/virca/issues).

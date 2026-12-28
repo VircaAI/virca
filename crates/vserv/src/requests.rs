@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Function requests and deploy requests (docs/functions-books-flows.md).
+//! Function requests and deploy requests (https://virca.ai/docs/functions-books-flows/).
 //!
 //! - A function request records a *need* ("a function that does X"). Before it is created, vserv
 //!   looks for deployed functions and open requests that look the same and returns them instead.

@@ -15,7 +15,7 @@ Install the server once. Install VGENT on every host you want VIRCA to work on. 
 
 ## Build from source
 
-v0.1.1 does not ship prebuilt Windows x64 binaries. Build the packages from a checkout of the matching tag on Linux or macOS with Docker, Rust (`rust-toolchain.toml`, used on the host by `package.sh` to generate notices and SBOMs), Node.js 22 (22.12 or later, 24, or 26+) and `zip`:
+Prebuilt Windows x64 binaries are not published yet. Build the packages from a checkout of the release tag on Linux or macOS with Docker, Rust (`rust-toolchain.toml`, used on the host by `package.sh` to generate notices and SBOMs), Node.js 22 (22.12 or later, 24, or 26+) and `zip`:
 
 ```sh
 npm --prefix web ci && npm --prefix web run build    # the Web UI vserv embeds
@@ -33,7 +33,7 @@ npm --prefix web run build
 cargo build --release --locked -p vserv -p vgent -p vpilot
 ```
 
-This produces `target\release\vserv.exe`, `target\release\vgent.exe` and `target\release\vpilot.exe` (build with `-p vserv -p vgent -p vpilot`) (set `VSERV_ALLOW_PLACEHOLDER_WEB=1` only if you intentionally skip the Web UI). Put each binary in `bin\` next to `packaging\windows\virca.ps1`, in the layout under Files below. Each `.zip` from `package.sh` includes the license files and `doc\THIRD_PARTY_NOTICES`; the matching `.spdx.json` SBOM is written next to the `.zip` in `target/packages/`.
+This produces `target\release\vserv.exe`, `target\release\vgent.exe` and `target\release\vpilot.exe` (set `VSERV_ALLOW_PLACEHOLDER_WEB=1` only if you intentionally skip the Web UI). Put each binary in `bin\` next to `packaging\windows\virca.ps1`, in the layout under Files below. Each `.zip` from `package.sh` includes the license files and `doc\THIRD_PARTY_NOTICES`; the matching `.spdx.json` SBOM is written next to the `.zip` in `target/packages/`.
 
 ## Quick start
 
@@ -42,13 +42,14 @@ Unpack each package where you want it to live. The archive creates a folder name
 In PowerShell (no administrator needed):
 
 ```powershell
+$Version = "X.Y.Z"   # the version of the packages you built
 New-Item -ItemType Directory -Force C:\virca | Out-Null
-Expand-Archive virca-vserv-0.1.1-windows-amd64.zip C:\virca      # creates C:\virca\vserv
+Expand-Archive -LiteralPath "virca-vserv-$Version-windows-amd64.zip" -DestinationPath C:\virca      # creates C:\virca\vserv
 Get-ChildItem -Recurse C:\virca\vserv | Unblock-File               # files from the internet are blocked
 powershell -ExecutionPolicy Bypass -File C:\virca\vserv\bin\virca.ps1 setup   # optional: ports, folders, start at logon, first admin; offers to start
 powershell -ExecutionPolicy Bypass -File C:\virca\vserv\bin\virca.ps1 start
 
-Expand-Archive virca-vgent-0.1.1-windows-amd64.zip C:\virca      # creates C:\virca\vgent
+Expand-Archive -LiteralPath "virca-vgent-$Version-windows-amd64.zip" -DestinationPath C:\virca      # creates C:\virca\vgent
 Get-ChildItem -Recurse C:\virca\vgent | Unblock-File
 ```
 
@@ -114,7 +115,7 @@ C:\virca\vgent\
 
 The package contains only `bin\` and `doc\`. Everything else is written by the program, so unpacking a new package over the folder never touches settings or data.
 
-To back up the server, stop it and copy `data\` and `keys\` together. The database is useless without the keys.
+To back up the server, stop it and copy `data\`, `pilot-data\`, `keys\` and `conf\vpilot.conf` together. The database is useless without the keys. `conf\vpilot.conf` holds VPILOT's shared secret: if it is missing, VPILOT makes a new one while VSERV keeps the old one, so set the new secret on the local instance under **Settings → VPILOT instances**.
 
 ## Ports
 
@@ -122,6 +123,7 @@ To back up the server, stop it and copy `data\` and `keys\` together. The databa
 |---|---|---|---|
 | 7801 | `127.0.0.1` | Web UI, REST API, MCP (`/mcp`) | `http.host`, `http.port` |
 | 7800 | `0.0.0.0` | VGENTs connect here (gRPC over TLS) | `server.host`, `server.port` |
+| 7802 | `127.0.0.1` | VPILOT pilot API and console: VSERV sends AI work (gRPC) and forwards the VPILOT console at `/pilot/` (HTTPS), both TLS with a shared secret | `listen` in `conf\vpilot.conf` |
 
 - The Web UI is reachable from this machine only. To open it to others, put a TLS reverse proxy in front of `127.0.0.1:7801` and set `http.secure_cookie=true` so the login cookie is marked Secure. vserv does not serve TLS itself.
 - The VGENT link (7800) is TLS by default; a VGENT set to `server.tls=false` uses plaintext on the same port (vserv logs each such connection). vserv makes its own certificate and each VGENT pins its fingerprint on first contact (`server.tls.fingerprint`). Run requests and function files are also signed with vserv's key (`server.sign.key`).
@@ -159,15 +161,16 @@ VGENT runs a function's command with **PowerShell** (`powershell -NoProfile -Non
 
 ## Configuration
 
-`conf\vserv.conf` and `vgent.conf` are the same as on other systems; see the Linux or macOS guide for the full tables. Edit the file, then `bin\virca.ps1 restart`.
+`conf\vserv.conf` and `vgent.conf` are the same as on other systems; see [Getting started](https://virca.ai/docs/getting-started/) for the Linux and macOS configuration reference. Edit the file, then `bin\virca.ps1 restart`.
 
 ## Upgrade
 
 Windows cannot replace a running `.exe`, so stop first:
 
 ```powershell
+$Version = "X.Y.Z"   # the new version
 C:\virca\vserv\bin\virca.ps1 stop
-Expand-Archive -Force virca-vserv-0.1.1-windows-amd64.zip C:\virca
+Expand-Archive -Force -LiteralPath "virca-vserv-$Version-windows-amd64.zip" -DestinationPath C:\virca
 Get-ChildItem -Recurse C:\virca\vserv | Unblock-File
 C:\virca\vserv\bin\virca.ps1 start
 ```

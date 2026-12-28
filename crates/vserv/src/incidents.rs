@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Incidents (docs/incidents.md): Event -> adapter -> Alert -> grouping -> Incident -> rules -> Action.
+//! Incidents (https://virca.ai/docs/incidents/):
+//! Event -> adapter -> Alert -> grouping -> Incident -> rules -> Action.
 //!
 //! - Intake ([`intake`]): a channel (today the webhook, `POST /api/hook/event/<source>`) turns what
 //!   it receives into an Event and queues it in `data/incidents.db`; nothing is parsed there.

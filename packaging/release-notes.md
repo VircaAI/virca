@@ -46,7 +46,7 @@ Use the same commands with the names of the other archives you run. Every file i
 
 ## macOS: the binaries are not notarized yet
 
-The macOS binaries are not signed with an Apple Developer ID and not notarized; that is planned for a later patch release (target v0.1.2). A browser download is quarantined, so macOS blocks the first start. Only after every check above has passed:
+The macOS binaries are not signed with an Apple Developer ID and not notarized; that is planned for a follow-up patch release. A browser download is quarantined, so macOS blocks the first start. Only after every check above has passed:
 
 1. Unpack the verified archives into a new, empty directory, never over an existing install (`mkdir` fails when the directory exists; then choose another name):
 
@@ -56,11 +56,12 @@ The macOS binaries are not signed with an Apple Developer ID and not notarized; 
    tar -xzf /path/to/verified/virca-vgent-@VERSION@-darwin-arm64.tar.gz    # creates ./vgent
    ```
 
-2. Run each program once, for example `vserv/bin/vserv version` and `vgent/bin/vgent version`. When macOS blocks one, open **System Settings > Privacy & Security**, click **Open Anyway** for that program, confirm, and run it again. This allows that one program and nothing else.
-3. Only if you cannot use **Open Anyway** (over SSH, or an automated install that ran the same checks), remove the quarantine flag from the two verified program files themselves, one file at a time, inside the new directory:
+2. Run each program once, for example `vserv/bin/vserv version`, `vserv/bin/vpilot version` and `vgent/bin/vgent version`. When macOS blocks one, open **System Settings > Privacy & Security**, click **Open Anyway** for that program, confirm, and run it again. This allows that one program and nothing else.
+3. Only if you cannot use **Open Anyway** (over SSH, or an automated install that ran the same checks), remove the quarantine flag from the three verified program files themselves, one file at a time, inside the new directory:
 
    ```sh
    xattr -d com.apple.quarantine vserv/bin/vserv
+   xattr -d com.apple.quarantine vserv/bin/vpilot
    xattr -d com.apple.quarantine vgent/bin/vgent
    ```
 
