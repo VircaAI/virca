@@ -157,19 +157,20 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("delete_schedule", PermRule::Need("schedule.manage"), ToolCategory::ScheduleAdmin),
     ro("search_action_logs", PermRule::Need("view"), ToolCategory::FleetRead),
     ro("get_flow_run", PermRule::Need("view"), ToolCategory::FleetRead),
-    ro("list_pages", PermRule::Need("view"), ToolCategory::FleetRead),
-    ro("get_page", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("list_pages", PermRule::Need("page.view"), ToolCategory::FleetRead),
+    ro("get_page", PermRule::Need("page.view"), ToolCategory::FleetRead),
     rw("save_page", PermRule::Need("page.write"), ToolCategory::ActionAuthor),
-    ro("validate_page", PermRule::Need("view"), ToolCategory::ActionAuthor),
-    // A page only reads, so read-only tool sets may run one; each run is still audited.
+    ro("validate_page", PermRule::Need("page.view"), ToolCategory::ActionAuthor),
+    // A page only reads, so read-only tool sets may run one; it needs page.run, takes a page slot
+    // (page.max.concurrent, page.max.per_user) and each run is audited.
     ToolMeta {
         name: "run_page",
-        rule: PermRule::Need("view"),
+        rule: PermRule::Need("page.run"),
         category: ToolCategory::FleetRead,
         read_only: true,
         audit_call: true,
     },
-    ro("get_page_run", PermRule::Need("view"), ToolCategory::FleetRead),
+    ro("get_page_run", PermRule::Need("page.view"), ToolCategory::FleetRead),
     rw("cancel_execution", PermRule::Need("run.execute"), ToolCategory::ActionExec),
     rw("cancel_flow_run", PermRule::Need("run.execute"), ToolCategory::ActionExec),
     rw("review_actionflow", PermRule::Need("flow.review"), ToolCategory::Governance),
@@ -463,8 +464,8 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("get_page", "One ActionPage template with its content.", json!({"name": s}), &["name"]),
         tool("save_page", "Save an ActionPage template as a new version (needs page.write). The page is saved as name (there is no @name header); an invalid page is not saved and the errors (line:col) come back. Read get_reference(topic=page) for the syntax and the query sources first; check with validate_page.", json!({"name": s, "content": s}), &["name", "content"]),
         tool("validate_page", "Check an ActionPage template without saving: errors and warnings with template line:col, and its params.", json!({"content": s}), &["content"]),
-        tool("run_page", "Run an ActionPage template (read-only, no approval) with params (string values, by its @param types). Returns pg_exid; with wait_sec (up to 300) waits and returns the finished run with its Markdown (doc). The result is visible to everyone with view.", json!({"name": s, "params": params, "wait_sec": n}), &["name"]),
-        tool("get_page_run", "One ActionPage run: status, error (line:col), the Markdown result (doc), the queries it made (sources) and its params.", json!({"pg_exid": s}), &["pg_exid"]),
+        tool("run_page", "Run an ActionPage template (read-only, no approval) with params (string values, by its @param types). Needs page.run; one requester may have page.max.per_user runs at once. Returns pg_exid; with wait_sec (up to 300) waits and returns the finished run with its Markdown (doc). The result is visible to everyone with page.view, except that a result showing incidents needs incident.view.", json!({"name": s, "params": params, "wait_sec": n}), &["name"]),
+        tool("get_page_run", "One ActionPage run (page.view): status, error (line:col), the Markdown result (doc), the queries it made (sources) and its params. A result showing incidents comes without doc and log (doc_hidden: incident.view) unless you hold incident.view.", json!({"pg_exid": s}), &["pg_exid"]),
         tool("cancel_execution", "Stop a running ActionBook run (book run id).", json!({"br_exid": s}), &["br_exid"]),
         tool("cancel_flow_run", "Stop a running ActionFlow run and the ActionBook runs it started.", json!({"fw_exid": s}), &["fw_exid"]),
         tool("review_actionflow", "Review the current content of an ActionFlow so it can run (flow.review; your own flow needs self.decide). sha256 from get_actionflow guards against reviewing a changed flow.", json!({"name": s, "sha256": s, "note": s}), &["name", "sha256", "note"]),
@@ -1715,9 +1716,11 @@ mod tests {
             .map(|m| m.name.to_string())
             .collect();
         assert_eq!(admin, expected_admin);
+        // viewer has page.view but not page.run: it sees list_pages / get_page_run, not run_page.
+        assert!(viewer.contains("get_page_run") && !viewer.contains("run_page"));
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (45, 71, 62, 82, 49, 83, 109)
+            (44, 71, 62, 82, 49, 83, 109)
         );
     }
 

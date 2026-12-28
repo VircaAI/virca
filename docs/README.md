@@ -19,6 +19,7 @@ The canonical installation, operations and ActionBook reference documentation is
 | Use cases | [virca.ai/docs/use-cases](https://virca.ai/docs/use-cases/) | |
 | Getting started | [virca.ai/docs/getting-started](https://virca.ai/docs/getting-started/) | |
 | ActionBook: the language | [virca.ai/docs/actionbook](https://virca.ai/docs/actionbook/) | |
+| ActionPage: reports | not on virca.ai yet | [actionpage.md](actionpage.md) |
 | Functions, ActionBooks and ActionFlows | [virca.ai/docs/functions-books-flows](https://virca.ai/docs/functions-books-flows/) | |
 | Approvals and permissions | [virca.ai/docs/approvals](https://virca.ai/docs/approvals/) | |
 | Events and incidents | [virca.ai/docs/incidents](https://virca.ai/docs/incidents/) | |

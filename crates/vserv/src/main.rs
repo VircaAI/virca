@@ -208,7 +208,11 @@ fn main() -> anyhow::Result<()> {
     if !(1..=pages::MAX_PAGES_CEILING).contains(&max_pages) {
         anyhow::bail!("page.max.concurrent must be 1..={} (got {max_pages})", pages::MAX_PAGES_CEILING);
     }
-    pages::init_pool(max_pages)?;
+    let per_user = conf.get_u64("page.max.per_user", pages::DEFAULT_MAX_PAGES_PER_USER as u64)? as usize;
+    if !(1..=max_pages).contains(&per_user) {
+        anyhow::bail!("page.max.per_user must be 1..=page.max.concurrent ({max_pages}) (got {per_user})");
+    }
+    pages::init_pool(max_pages, per_user)?;
     let abandoned_pages = pages::abandon_open(&state);
     if abandoned_pages > 0 {
         tracing::warn!(target: "boot", count = abandoned_pages, "marked page runs left open by the previous process as failed");

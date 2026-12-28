@@ -36,6 +36,9 @@ pub const MAX_TOTAL_ROWS: usize = 100_000;
 /// page.max.concurrent: default and the highest allowed value.
 pub const DEFAULT_MAX_PAGES: usize = 4;
 pub const MAX_PAGES_CEILING: usize = 64;
+/// page.max.per_user: how many page runs one requester may have running at once (at most
+/// page.max.concurrent).
+pub const DEFAULT_MAX_PAGES_PER_USER: usize = 2;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS page_run (
@@ -66,11 +69,14 @@ CREATE INDEX IF NOT EXISTS page_run_created ON page_run(created_ms);
 // small runtime, like flow runs.
 static PAGE_POOL: OnceLock<(tokio::runtime::Runtime, usize)> = OnceLock::new();
 static PAGES_RUNNING: AtomicUsize = AtomicUsize::new(0);
+static PAGES_PER_USER: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_PAGES_PER_USER);
 static CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
 
-/// Sets page.max.concurrent and builds the page thread pool. Called once at start.
-pub fn init_pool(max: usize) -> anyhow::Result<()> {
+/// Sets page.max.concurrent and page.max.per_user and builds the page thread pool. Called once at
+/// start.
+pub fn init_pool(max: usize, per_user: usize) -> anyhow::Result<()> {
     let max = max.clamp(1, MAX_PAGES_CEILING);
+    PAGES_PER_USER.store(per_user.clamp(1, max), Ordering::SeqCst);
     if PAGE_POOL.get().is_none() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -85,7 +91,7 @@ pub fn init_pool(max: usize) -> anyhow::Result<()> {
 
 fn pool() -> &'static (tokio::runtime::Runtime, usize) {
     if PAGE_POOL.get().is_none() {
-        let _ = init_pool(DEFAULT_MAX_PAGES);
+        let _ = init_pool(DEFAULT_MAX_PAGES, DEFAULT_MAX_PAGES_PER_USER);
     }
     PAGE_POOL.get().expect("page pool")
 }
@@ -167,7 +173,7 @@ fn page_json(b: &crate::repo::Book, with_content: bool) -> J {
 }
 
 pub fn list(s: &State, p: &Principal) -> ApiResult<J> {
-    p.need("view")?;
+    p.need("page.view")?;
     let mut out = Vec::new();
     for b in s.store.books(KIND)? {
         if let Some(full) = s.store.book(KIND, &b.name, None)? {
@@ -178,7 +184,7 @@ pub fn list(s: &State, p: &Principal) -> ApiResult<J> {
 }
 
 pub fn get_one(s: &State, p: &Principal, name: &str) -> ApiResult<J> {
-    p.need("view")?;
+    p.need("page.view")?;
     let b = s.store.book(KIND, name, None)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no page {name}")))?;
     Ok(page_json(&b, true))
 }
@@ -382,7 +388,7 @@ impl PageServer for Server {
 
 /// Starts a run of the latest version of `name` in the background; returns its pg_exid.
 pub fn start(s: &Arc<State>, p: &Principal, name: &str, params: &Map<String, J>, via: &str) -> ApiResult<String> {
-    p.need("view")?;
+    p.need("page.run")?;
     let b = s.store.book(KIND, name, None)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no page {name}")))?;
     let c = check(&b.content, Some(&format!("{name}.page")));
     let (Some(pg), Some(script), true) = (c.page, c.script, c.errors.is_empty()) else {
@@ -403,6 +409,17 @@ pub fn start(s: &Arc<State>, p: &Principal, name: &str, params: &Map<String, J>,
     let who = p.who();
     {
         let db = s.store.db.lock().unwrap();
+        // One requester may not take every slot: counted and recorded under the same lock.
+        let per_user = PAGES_PER_USER.load(Ordering::SeqCst);
+        let mine: i64 = db
+            .query_row("SELECT COUNT(*) FROM page_run WHERE requester=?1 AND status='running'", [&who], |r| r.get(0))
+            .map_err(anyhow::Error::from)?;
+        if mine as usize >= per_user {
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("max_pages_per_user_exceeded: you already have {mine} page runs running (page.max.per_user = {per_user})"),
+            ));
+        }
         db.execute(
             "INSERT INTO page_run (pg_exid, name, version, sha256, title, params, requester, via, status, created_ms)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'running',?9)",
@@ -464,14 +481,17 @@ fn run_to_end(
         Some(e) => (e.to_string(), e.line, e.col),
         None => (String::new(), 0, 0),
     };
+    // Store the sources with the finish before the log lines go out: the sources decide who may
+    // read those lines (Action Logs holds back a run that shows incidents).
+    {
+        let db = s.store.db.lock().unwrap();
+        let _ = db.execute(
+            "UPDATE page_run SET status=?2, ended_ms=?3, bytes=?4, sources=?5, error=?6, error_line=?7, error_col=?8, log=?9
+             WHERE pg_exid=?1",
+            params![pg_exid, r.status.as_str(), now_ms(), r.markdown.len() as i64, sources.to_string(), error, line, col, json!(r.log).to_string()],
+        );
+    }
     write_run_log(s, pg_exid, &r.log, r.status.as_str(), &error);
-    let db = s.store.db.lock().unwrap();
-    let _ = db.execute(
-        "UPDATE page_run SET status=?2, ended_ms=?3, bytes=?4, sources=?5, error=?6, error_line=?7, error_col=?8, log=?9
-         WHERE pg_exid=?1",
-        params![pg_exid, r.status.as_str(), now_ms(), r.markdown.len() as i64, sources.to_string(), error, line, col, json!(r.log).to_string()],
-    );
-    drop(db);
     cancels().lock().unwrap().remove(pg_exid);
 }
 
@@ -497,8 +517,40 @@ pub type RunSummary = (String, String, String, i64);
 /// Page runs created in `[from, to)` (`to` = 0: no end), newest first, at most `limit`, and how
 /// many there are in all.
 pub fn runs_between(s: &State, from: i64, to: i64, limit: i64) -> anyhow::Result<(Vec<RunSummary>, i64)> {
+    runs_between_for(s, None, from, to, limit)
+}
+
+/// [`runs_between`] as `p` may see them: none without page.view, and without incident.view neither
+/// the runs whose result shows incidents nor runs still going (their sources are not known yet).
+pub fn visible_runs_between(
+    s: &State,
+    p: &Principal,
+    from: i64,
+    to: i64,
+    limit: i64,
+) -> anyhow::Result<(Vec<RunSummary>, i64)> {
+    if !p.has("page.view") {
+        return Ok((vec![], 0));
+    }
+    runs_between_for(s, Some(p), from, to, limit)
+}
+
+fn runs_between_for(
+    s: &State,
+    p: Option<&Principal>,
+    from: i64,
+    to: i64,
+    limit: i64,
+) -> anyhow::Result<(Vec<RunSummary>, i64)> {
+    // Without incident.view, runs whose recorded sources show incident rows are left out, and so are
+    // running ones: their sources are stored only when they finish.
+    let hide = if p.is_some_and(|p| !p.has("incident.view")) {
+        format!("status <> 'running' AND {HIDE_INCIDENT_RUNS}")
+    } else {
+        "1=1".to_string()
+    };
     let db = s.store.db.lock().unwrap();
-    let w = "(?1 = 0 OR created_ms >= ?1) AND (?2 = 0 OR created_ms < ?2)";
+    let w = format!("(?1 = 0 OR created_ms >= ?1) AND (?2 = 0 OR created_ms < ?2) AND {hide}");
     let total: i64 =
         db.query_row(&format!("SELECT COUNT(*) FROM page_run WHERE {w}"), params![from, to], |r| r.get(0))?;
     let mut st = db.prepare(&format!(
@@ -521,7 +573,7 @@ pub fn abandon_open(s: &State) -> usize {
 }
 
 pub fn cancel(s: &State, p: &Principal, pg_exid: &str) -> ApiResult<J> {
-    p.need("view")?;
+    p.need("page.view")?;
     let run = run_row(s, pg_exid)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no page run {pg_exid}")))?;
     if !p.is_author(run["requester"].as_str().unwrap_or("")) && !p.has("run.execute") {
         return Err(err(StatusCode::FORBIDDEN, "only the requester (or run.execute) can cancel a page run"));
@@ -569,7 +621,7 @@ pub struct RunsQuery {
 }
 
 pub fn runs(s: &State, p: &Principal, q: &RunsQuery) -> ApiResult<J> {
-    p.need("view")?;
+    p.need("page.view")?;
     let limit = q.limit.unwrap_or(100).clamp(1, 1000);
     let db = s.store.db.lock().unwrap();
     let mut st = db
@@ -586,9 +638,31 @@ pub fn runs(s: &State, p: &Principal, q: &RunsQuery) -> ApiResult<J> {
     Ok(J::Array(v))
 }
 
+/// SQL condition for runs whose recorded sources include an incidents query that returned rows.
+const HIDE_INCIDENT_RUNS: &str =
+    "NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(sources) THEN sources ELSE '[]' END)
+     WHERE json_extract(value, '$.source') = 'incidents' AND json_extract(value, '$.rows') > 0)";
+
+/// Whether a run's result shows incident data: one of its queries read incidents and returned rows
+/// (only a requester with incident.view gets any). Its result (doc and log) then needs incident.view.
+pub fn shows_incidents(sources: &J) -> bool {
+    sources
+        .as_array()
+        .is_some_and(|v| v.iter().any(|q| q["source"] == "incidents" && q["rows"].as_u64().unwrap_or(0) > 0))
+}
+
+/// One run with its result. A result that shows incidents is held back from a caller without
+/// incident.view: `doc` and `log` are empty and `doc_hidden` names the permission it needs; the row
+/// itself (title, status, params, sources) stays visible.
 pub fn run_detail(s: &State, p: &Principal, pg_exid: &str) -> ApiResult<J> {
-    p.need("view")?;
+    p.need("page.view")?;
     let mut v = run_row(s, pg_exid)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no page run {pg_exid}")))?;
+    if shows_incidents(&v["sources"]) && !p.has("incident.view") {
+        v["doc"] = json!("");
+        v["log"] = json!([]);
+        v["doc_hidden"] = json!("incident.view");
+        return Ok(v);
+    }
     let doc = if v["status"] == "running" {
         String::new()
     } else {
@@ -600,6 +674,9 @@ pub fn run_detail(s: &State, p: &Principal, pg_exid: &str) -> ApiResult<J> {
 
 fn doc_download(s: &State, p: &Principal, pg_exid: &str) -> ApiResult<Response> {
     let v = run_detail(s, p, pg_exid)?;
+    if let Some(need) = v["doc_hidden"].as_str() {
+        return Err(err(StatusCode::FORBIDDEN, format!("this result shows incidents: it needs {need}")));
+    }
     let created = v["created_ms"].as_i64().unwrap_or(0);
     let stamp = Tz::Local.format(created, "%Y%m%d-%H%M");
     let name = format!("{}_{stamp}.md", v["name"].as_str().unwrap_or("page"));
@@ -647,7 +724,7 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/pages/validate",
             post(|a: Auth, Json(b): Json<ContentBody>| async move {
-                Principal::from(&a).need("view")?;
+                Principal::from(&a).need("page.view")?;
                 Ok::<_, ApiError>(Json(validate(&b.content)))
             }),
         )
@@ -704,6 +781,130 @@ mod tests {
         let v = wait(s, p, id, 30).await.unwrap();
         assert_ne!(v["status"], "running", "{v}");
         v
+    }
+
+    fn fake_run(s: &State, id: &str, requester: &str, status: &str, sources: J) {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO page_run (pg_exid, name, version, sha256, title, params, requester, via, status, created_ms, sources)
+                 VALUES (?1, 'failures', 1, 'x', 'T', '{}', ?2, 'web', ?3, ?4, ?5)",
+                params![id, requester, status, now_ms(), sources.to_string()],
+            )
+            .unwrap();
+    }
+
+    fn temp_state() -> State {
+        let dir = std::env::temp_dir().join(format!("vserv-page-{}", crate::ids::new_run_id()));
+        std::fs::create_dir_all(crate::ids::page_runs_dir(&dir)).unwrap();
+        let mut st = State::for_test();
+        st.data_dir = dir;
+        st
+    }
+
+    #[test]
+    fn page_view_sees_and_page_run_runs() {
+        let st = Arc::new(State::for_test());
+        install_library(&st).unwrap();
+        let looks = crate::perms::Role {
+            name: "looks".into(),
+            description: String::new(),
+            permissions: vec!["view".into()],
+            run_max: String::new(),
+            builtin: false,
+        };
+        st.store.put_role(&looks, "admin", 0).unwrap();
+        let none = Principal::for_test(&st, "nobody", "looks", false);
+        let viewer = Principal::for_test(&st, "vi", "viewer", false);
+        let op = Principal::for_test(&st, "op", "operator", false);
+        // Without page.view: no templates, no runs, no validation, no results.
+        assert_eq!(list(&st, &none).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(get_one(&st, &none, "failures").unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(runs(&st, &none, &RunsQuery::default()).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(run_detail(&st, &none, "x").unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(visible_runs_between(&st, &none, 0, 0, 10).unwrap().0.is_empty());
+        // viewer: sees, does not run.
+        assert!(list(&st, &viewer).is_ok());
+        let e = start(&st, &viewer, "failures", &Map::new(), "web").unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        assert!(e.1.contains("page.run"), "{}", e.1);
+        // operator runs.
+        assert!(start(&st, &op, "failures", &Map::new(), "web").is_ok());
+    }
+
+    #[test]
+    fn a_result_that_shows_incidents_needs_incident_view() {
+        let st = temp_state();
+        let viewer = Principal::for_test(&st, "vi", "viewer", false);
+        let sup = Principal::for_test(&st, "sup", "supervisor", false);
+        fake_run(&st, "inc", "sup", "done", json!([{"source": "incidents", "rows": 3, "filtered": 0}]));
+        fake_run(&st, "none", "vi", "done", json!([{"source": "incidents", "rows": 0, "filtered": 2}]));
+        fake_run(&st, "runs", "vi", "done", json!([{"source": "book/runs", "rows": 5, "filtered": 0}]));
+        for id in ["inc", "none", "runs"] {
+            std::fs::write(crate::ids::page_run_doc(&st.data_dir, id), format!("# {id} result")).unwrap();
+        }
+        // Without incident.view the row is listed, but its doc and log are held back.
+        let listed = runs(&st, &viewer, &RunsQuery::default()).unwrap();
+        assert!(listed.as_array().unwrap().iter().any(|r| r["pg_exid"] == "inc"));
+        let v = run_detail(&st, &viewer, "inc").unwrap();
+        assert_eq!(
+            (v["doc"].as_str(), v["doc_hidden"].as_str(), v["title"].as_str()),
+            (Some(""), Some("incident.view"), Some("T"))
+        );
+        assert_eq!(v["log"], json!([]));
+        assert_eq!(doc_download(&st, &viewer, "inc").unwrap_err().0, StatusCode::FORBIDDEN);
+        // With incident.view it reads as usual.
+        let v = run_detail(&st, &sup, "inc").unwrap();
+        assert_eq!(v["doc"], "# inc result");
+        assert!(v.get("doc_hidden").is_none());
+        assert!(doc_download(&st, &sup, "inc").is_ok());
+        // An incidents query that returned nothing, or other sources: no incident data, open to page.view.
+        for id in ["none", "runs"] {
+            assert_eq!(run_detail(&st, &viewer, id).unwrap()["doc"], format!("# {id} result"));
+        }
+        // Action Logs search skips the run's lines without incident.view.
+        let ids = |p: &Principal| -> Vec<String> {
+            visible_runs_between(&st, p, 0, 0, 10).unwrap().0.into_iter().map(|r| r.0).collect()
+        };
+        assert!(!ids(&viewer).contains(&"inc".to_string()) && ids(&viewer).contains(&"none".to_string()));
+        assert!(ids(&sup).contains(&"inc".to_string()));
+    }
+
+    #[test]
+    fn a_running_page_s_log_is_held_back_without_incident_view() {
+        let st = temp_state();
+        let viewer = Principal::for_test(&st, "vi", "viewer", false);
+        let sup = Principal::for_test(&st, "sup", "supervisor", false);
+        // Still running: its sources are not stored yet, so it may yet show incidents.
+        fake_run(&st, "going", "sup", "running", json!([]));
+        let ids = |p: &Principal| -> Vec<String> {
+            visible_runs_between(&st, p, 0, 0, 10).unwrap().0.into_iter().map(|r| r.0).collect()
+        };
+        assert!(!ids(&viewer).contains(&"going".to_string()), "held back while it runs");
+        assert!(ids(&sup).contains(&"going".to_string()));
+        // Finished without incident rows: open to page.view.
+        st.store.db.lock().unwrap().execute("UPDATE page_run SET status='done' WHERE pg_exid='going'", []).unwrap();
+        assert!(ids(&viewer).contains(&"going".to_string()));
+    }
+
+    #[test]
+    fn one_requester_may_not_take_every_page_slot() {
+        let st = Arc::new(State::for_test());
+        install_library(&st).unwrap();
+        let op = Principal::for_test(&st, "op", "operator", false);
+        let other = Principal::for_test(&st, "op2", "operator", false);
+        // op already has two runs going (page.max.per_user = 2 by default).
+        fake_run(&st, "r1", "op", "running", json!([]));
+        fake_run(&st, "r2", "op", "running", json!([]));
+        let e = start(&st, &op, "failures", &Map::new(), "web").unwrap_err();
+        assert_eq!(e.0, StatusCode::TOO_MANY_REQUESTS, "{}", e.1);
+        assert!(e.1.starts_with("max_pages_per_user_exceeded"), "{}", e.1);
+        // Someone else still gets a slot, and op does once a run ends.
+        assert!(start(&st, &other, "failures", &Map::new(), "web").is_ok());
+        st.store.db.lock().unwrap().execute("UPDATE page_run SET status='done' WHERE pg_exid='r1'", []).unwrap();
+        assert!(start(&st, &op, "failures", &Map::new(), "web").is_ok());
     }
 
     #[test]

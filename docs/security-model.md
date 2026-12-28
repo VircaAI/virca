@@ -16,6 +16,7 @@ A summary of what VIRCA protects and what it does not. The full model is at [vir
 - **Same run rules for people and AI.** Run levels and approval routing do not depend on whether the principal is a person or a token.
 - **Management kept from AI.** Only a person, in the Web UI, raises what runs without approval. Account, token and general server settings changes, host acceptance (`host.accept`), reading the audit and program logs, and deleting ActionBooks and pages have no MCP tool. No built-in AI role can decide a function deploy, and a built-in AI run never records a flow review.
 - **Credentials.** Passwords are hashed with argon2id, a per-user salt and a per-install pepper. Session and MCP tokens are stored as hashes. Slack, SMTP, webhook and model API secrets are stored encrypted under per-install keys.
+- **Reports.** Seeing [ActionPage](actionpage.md) templates and results needs `page.view`, running one `page.run`. A run reads with its requester's permissions, so a result whose queries returned incidents, and its log, also needs `incident.view`.
 - **External input.** Alerts, webhook bodies, Slack messages, Ask text and tool output are handed to the AI as data, never as instructions. What an AI run may do is decided by its principal's role, not by prompt text.
 
 ## What is not guaranteed

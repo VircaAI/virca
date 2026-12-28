@@ -69,6 +69,10 @@ The macOS binaries are not signed with an Apple Developer ID and not notarized; 
 
 Archives fetched with `gh release download` or `curl` are not quarantined, so macOS does not ask; verify them all the same.
 
+## Upgrading
+
+Reports now need `page.view` (and `page.run` to run one). An existing install gives neither to its roles other than admin (custom and built-in roles alike), so Reports disappears for those roles until an admin adds `page.view` (and `page.run` to run) in Admin → Roles and permissions; new installs get them in the built-in roles.
+
 ## License and contact
 
 VIRCA is licensed under AGPL-3.0-only, or a commercial license from Whatap Global Inc. (`COMMERCIAL.md`); the function library under `library/` is Apache-2.0. Questions and security reports: ask@virca.ai, or a private vulnerability report on this repository.

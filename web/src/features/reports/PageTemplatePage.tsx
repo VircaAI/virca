@@ -74,6 +74,7 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
   const qc = useQueryClient();
   const toast = useToast();
   const canWrite = me.permissions.includes("page.write");
+  const canRun = me.permissions.includes("page.run");
   const canDelete = me.permissions.includes("page.delete");
 
   const detail = useQuery({
@@ -287,10 +288,12 @@ export function PageTemplatePage({ me, name }: { me: MeResponse; name: string })
             {page.valid ? <Badge tone="ok">valid</Badge> : <Badge tone="danger">invalid</Badge>}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" disabled={!page.valid} onClick={() => setRunOpen(true)}>
-              <Play className="h-3.5 w-3.5" />
-              Run
-            </Button>
+            {canRun && (
+              <Button variant="primary" size="sm" disabled={!page.valid} onClick={() => setRunOpen(true)}>
+                <Play className="h-3.5 w-3.5" />
+                Run
+              </Button>
+            )}
             {canWrite &&
               (page.official ? (
                 <Button variant="secondary" size="sm" onClick={() => startEdit(true)}>

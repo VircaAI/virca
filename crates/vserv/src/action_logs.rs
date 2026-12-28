@@ -332,7 +332,8 @@ pub fn search(s: &State, p: &Principal, q: &SearchQuery) -> ApiResult<Value> {
                 runs.push((r.created_ms, format!("flow/{}", r.fw_exid), log, src));
             }
         }
-        let (pages, total) = crate::pages::runs_between(s, since, to, SEARCH_MAX_RUNS)?;
+        // Page runs only with page.view, and not those whose result shows incidents without incident.view.
+        let (pages, total) = crate::pages::visible_runs_between(s, p, since, to, SEARCH_MAX_RUNS)?;
         partial |= total > SEARCH_MAX_RUNS;
         for (id, name, status, created_ms) in pages {
             if matches(&name, &book_f) {

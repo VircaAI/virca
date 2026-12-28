@@ -26,12 +26,13 @@ export function ReportsPage(props: RoutePageProps) {
 }
 
 function ReportsRoute({ me, route }: RoutePageProps) {
-  if (!me.permissions.includes("view")) return <EmptyState title="Access denied" />;
+  if (!me.permissions.includes("page.view")) return <EmptyState title="Access denied" />;
+  const canRun = me.permissions.includes("page.run");
   // #pages/run/<pg_exid> is a report; #pages/<name> (or #pages/new) is a template.
   const [first, id] = route.segments;
-  if (first === "run" && id) return <ReportRunPage key={id} pgExid={id} />;
+  if (first === "run" && id) return <ReportRunPage key={id} pgExid={id} canRun={canRun} />;
   if (first) return <PageTemplatePage key={first} me={me} name={first} />;
-  return <ReportList canWrite={me.permissions.includes("page.write")} />;
+  return <ReportList canWrite={me.permissions.includes("page.write")} canRun={canRun} />;
 }
 
 function go(e: MouseEvent, href: string) {
@@ -42,7 +43,7 @@ function go(e: MouseEvent, href: string) {
 const tabKey = ["report-list-tab"];
 const STATUSES = ["running", "completed", "failed", "canceled", "timeout"];
 
-function ReportList({ canWrite }: { canWrite: boolean }) {
+function ReportList({ canWrite, canRun }: { canWrite: boolean; canRun: boolean }) {
   const client = useQueryClient();
   // Keep the chosen tab when coming back from a report.
   const { data: tab = "runs" } = useQuery<string>({ queryKey: tabKey, queryFn: skipToken, gcTime: Infinity });
@@ -186,10 +187,12 @@ function ReportList({ canWrite }: { canWrite: boolean }) {
                         </td>
                         <td className="text-xs whitespace-nowrap">{ago(p.updated_ms)}</td>
                         <td className="text-right">
-                          <Button size="sm" disabled={!p.valid} onClick={() => setRunning(p)}>
-                            <Play className="h-3.5 w-3.5" />
-                            Run
-                          </Button>
+                          {canRun && (
+                            <Button size="sm" disabled={!p.valid} onClick={() => setRunning(p)}>
+                              <Play className="h-3.5 w-3.5" />
+                              Run
+                            </Button>
+                          )}
                         </td>
                       </tr>
                     ))}

@@ -42,6 +42,9 @@ flow.max.concurrent=128
 # ActionPage report runs at the same time (1..64), each on a thread of its own pool; a run over
 # the limit is refused at once with max_pages_exceeded.
 page.max.concurrent=4
+# Page runs one requester (person or token) may have running at once (1..page.max.concurrent);
+# over it the run is refused with max_pages_per_user_exceeded.
+page.max.per_user=2
 # A new VGENT is accepted as soon as it connects. Set false to accept each host by hand in Hosts.
 vgent.auto.register=true
 
