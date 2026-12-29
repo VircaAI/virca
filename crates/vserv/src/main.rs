@@ -375,6 +375,7 @@ fn build_state(
             reject_common: conf.get_bool("auth.password.common.reject", false)?,
         },
         secure_cookie: secure_cookie(conf)?,
+        signed_out_path: signed_out_path(conf)?,
     };
     let keys_dir = conf_dir(conf, home, "keys.dir", "./keys");
     let keys = auth::Keys::load_or_create(&keys_dir)?;
@@ -388,13 +389,32 @@ fn secure_cookie(conf: &virca_conf::Conf) -> anyhow::Result<bool> {
     Ok(conf.get_bool("http.secure_cookie", false)?)
 }
 
+/// `auth.signed_out_path`: where the Web UI goes after sign-out; None shows its own sign-in form.
+/// Only a path on this site, so the setting cannot become an open redirect. Browsers read `\` as `/`
+/// and drop tabs and newlines, so `/\host` and `/<tab>/host` would leave the site like `//host`.
+fn signed_out_path(conf: &virca_conf::Conf) -> anyhow::Result<Option<String>> {
+    let v = conf.get_or("auth.signed_out_path", "");
+    if v.is_empty() {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        v.starts_with('/')
+            && !v.starts_with("//")
+            && !v.contains(|c: char| c == '\\' || c.is_control() || c.is_whitespace())
+            && v.chars().count() <= 200,
+        "key `auth.signed_out_path`: {v:?} is not a path on this site (one leading `/`, no backslash, \
+         whitespace or control character, at most 200 characters)"
+    );
+    Ok(Some(v.to_string()))
+}
+
 async fn shutdown() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::secure_cookie;
+    use super::{secure_cookie, signed_out_path};
 
     #[test]
     fn version_line_names_this_build() {
@@ -412,5 +432,36 @@ mod tests {
         assert!(!cookie("http.secure_cookie=false\n"));
         assert!(!cookie("tls.enabled=true\n"), "no other key decides");
         assert!(secure_cookie(&virca_conf::Conf::parse("http.secure_cookie=maybe\n", "test").unwrap()).is_err());
+    }
+
+    #[test]
+    fn signed_out_path_accepts_only_a_path_on_this_site() {
+        let read = |v: &str| {
+            let mut conf = virca_conf::Conf::default();
+            conf.set("auth.signed_out_path", v);
+            signed_out_path(&conf)
+        };
+        assert_eq!(signed_out_path(&virca_conf::Conf::default()).unwrap(), None);
+        assert_eq!(read("").unwrap(), None);
+        let longest = format!("/{}", "a".repeat(199));
+        for ok in ["/", "/start", "/portal/entry", "/start?from=console", &longest] {
+            assert_eq!(read(ok).unwrap().as_deref(), Some(ok));
+        }
+        let too_long = format!("{longest}a");
+        for bad in [
+            "start",
+            "//evil.example",
+            "https://evil.example",
+            "/\\evil",
+            "/a\\b",
+            "/a b",
+            "/\t/evil.example",
+            "/a\nb",
+            "/a\u{7f}b",
+            &too_long,
+        ] {
+            let e = read(bad).expect_err(bad).to_string();
+            assert!(e.contains("auth.signed_out_path"), "names the key: {e}");
+        }
     }
 }

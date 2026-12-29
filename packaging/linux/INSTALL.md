@@ -164,6 +164,7 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `log.keep.days` | `14` | Days of `vserv.log.<date>` files kept; older ones are deleted at start and hourly. 0 keeps all |
 | `http.secure_cookie` | off | Marks the login cookie Secure; use behind a TLS proxy |
 | `auth.session.idle.minutes`, `auth.lockout.*`, `auth.password.*` | | Login policy |
+| `auth.signed_out_path` | empty | Where the Web UI goes after sign-out, for an install with its own entry page, e.g. `/start`. Only a path on the same site (include the prefix behind a proxy that adds one); vserv does not start with any other value. Empty: the sign-in form |
 | `vgent.tls.cert`, `vgent.tls.key` | empty | Certificate for the VGENT port. Empty: vserv makes a self-signed one in `keys/grpc.crt` / `keys/grpc.key`. Set both (paths relative to the home) to use your own |
 | `vgent.keepalive.interval`, `vgent.keepalive.timeout`, `vgent.tcp.keepalive` | `15`, `10`, `30` | Seconds. Pings each VGENT and closes a connection that died silently, so the host shows offline sooner; 0 = off |
 | `event.rate.per_sec` / `event.rate.burst` | `100` / `1000` | Events per second a source may send (the webhook answers 429 with Retry-After beyond); a source can override |
