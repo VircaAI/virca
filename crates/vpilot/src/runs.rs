@@ -33,7 +33,7 @@ use crate::state::State;
 
 pub const CHECKPOINT_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS run_checkpoint (
-  key           TEXT PRIMARY KEY,          -- ask:<id>, inc:<group key>
+  key           TEXT PRIMARY KEY,          -- ask:<id>, inc:<incident name and key>
   provider      TEXT NOT NULL,
   model         TEXT NOT NULL,
   turns         INTEGER NOT NULL,
@@ -478,7 +478,7 @@ pub struct RunIncidentReq {
     pub action_id: i64,
     pub incident_id: i64,
     pub token: String,
-    /// The incident's group key: handlings of the same key within `action.ai.session.hours` continue
+    /// The incident's name and key: handlings of the same key within `action.ai.session.hours` continue
     /// one conversation.
     pub group_key: String,
     /// Continue that conversation (else start a new one).
@@ -574,7 +574,7 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
     };
     let setup = ToolSetup { completion_tools: vec!["complete_incident".into()], ..Default::default() };
     let out = crate::run::run(mcp, &begin.prompt.text, init, &cfg, setup, &llm, &hooks).await;
-    // The conversation stays for the next handling of this group key (TurnHooks saved it each turn).
+    // The conversation stays for the next handling of this name and key (TurnHooks saved it each turn).
     let (outcome, st) = match out {
         RunOutcome::Paused { reason, state } => (Outcome::Paused(format!("{reason:?}")), state),
         RunOutcome::CompletedByTool { state } => (Outcome::Completed, state),

@@ -263,8 +263,10 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
           <p className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
             Setup is done{" "}
             <strong className="text-[var(--text-primary)]">through an AI tool connected with a setup token</strong>{" "}
-            (role <code className="font-mono">ai-setup</code>). It builds the settings, hosts, groups, and checks;{" "}
-            <strong className="text-[var(--text-primary)]">you decide</strong> what it proposes. Keep using{" "}
+            (role <code className="font-mono">ai-setup</code>). It sets up hosts, groups, people, roles, tokens,
+            settings and checks directly, never beyond its own permissions;{" "}
+            <strong className="text-[var(--text-primary)]">you</strong> enter secrets and first passwords on the web,
+            make the decisions, and confirm what it proposes (roles that decide). Keep using{" "}
             <strong className="text-[var(--text-primary)]">this token and this folder for any setup work later</strong>{" "}
             too: a daily token such as <code className="font-mono">operator</code> cannot do setup.
           </p>
@@ -405,6 +407,13 @@ function GettingStartedView({ canManageTokens, vgentPort }: { canManageTokens: b
                             <span className="text-[var(--text-muted)]">Not yet</span>
                           )}
                         </td>
+                      </tr>
+                    ))}
+                    {INCIDENT_SETUP_PROMPTS.map(([cmd, what]) => (
+                      <tr key={cmd}>
+                        <td className="font-mono whitespace-nowrap">/mcp__virca__{cmd}</td>
+                        <td>{what}</td>
+                        <td className="text-[var(--text-muted)]">Any time</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1130,3 +1139,11 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
     </div>
   );
 }
+
+/** The incident setup prompts (library/prompts), run in order with the setup token. */
+const INCIDENT_SETUP_PROMPTS: [string, string][] = [
+  ["setup_incident_source", "Connect a monitoring tool: what it sends, a sample, the adapter, mode and close"],
+  ["setup_incident_grouping", "Grouping rules from the alerts that arrived, checked against the last 7 days"],
+  ["setup_incident_response", "Response rules per incident: notify, book, flow, AI or ask, and who acts"],
+];
+

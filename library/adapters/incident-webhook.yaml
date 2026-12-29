@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Incidents from a tool that sends incidents with state changes: one JSON object per change of an
+# incident, for example
+#   {"id": "INC-42", "title": "Checkout errors", "status": "open", "severity": "critical",
+#    "service": "checkout", "host": "web-01", "labels": {"team": "shop"},
+#    "url": "https://tool.example/incidents/42", "summary": "...", "actor": "kim"}
+# id is required and stays the same for the incident's life; status is open, acknowledged or
+# resolved (the other words below work too). The VIRCA incident name is service (else the source
+# name). Shape the tool's webhook payload like this and send the source's event token as
+# Authorization: Bearer <token>.
+name: incident-webhook
+version: 1
+description: Incidents with state changes from any tool (id, title, status, severity, service, host, labels, url)
+mode: incidents
+close: sender
+labels_from: [labels]
+fields:
+  name:        {first: [title, name]}
+  severity:    {path: severity, map: {critical: critical, fatal: critical, high: critical, p1: critical, sev1: critical, error: major, major: major, p2: major, sev2: major, warning: warning, warn: warning, medium: warning, p3: warning, sev3: warning, minor: minor, low: minor, info: minor, p4: minor, normal: normal, p5: normal, none: normal}, default: warning}
+  host:        {path: host}
+  service:     {path: service}
+  summary:     {first: [summary, title]}
+  description: {first: [description, message]}
+  starts_ms:   {first: [time, timestamp, created_at], time: auto}
+incident:
+  key:    {path: id}
+  name:   {path: service}
+  attrs:
+    team:     {first: [team, labels.team]}
+    priority: {path: priority}
+  state:  {path: status}
+  states:
+    open: [open, opened, triggered, retriggered, firing, active, alerting, alert, warn, warning, reopened]
+    ack: [acknowledged, ack, acked, investigating]
+    resolved: [resolved, closed, ok, recovered, fixed]
+  url:    {path: url}
+  actor:  {first: [actor, by, user]}

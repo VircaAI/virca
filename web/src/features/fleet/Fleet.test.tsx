@@ -15,7 +15,7 @@ const ADMIN_ME: MeResponse = {
   username: "admin",
   role: "admin",
   roles: ["admin"],
-  permissions: ["view", "host.accept", "host.tags", "host.move", "host.inspect", "group.manage", "function.undeploy"],
+  permissions: ["view", "host.accept", "host.remove", "host.tags", "host.move", "host.inspect", "group.manage", "function.undeploy"],
   level: "critical",
   csrf: "csrf-test",
   welcome_seen: true, vgent_port: 7800,

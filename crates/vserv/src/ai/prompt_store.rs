@@ -284,6 +284,9 @@ pub fn history(s: &State, p: &Principal, scope: &str) -> ApiResult<Value> {
 pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &str) -> ApiResult<OverlayVersion> {
     p.need("settings.manage")?;
     validate_scope(scope)?;
+    if scope.trim().starts_with("task:approve_work") || scope.trim() == "site_policy" {
+        crate::guard::may_configure_decisions(p)?;
+    }
     let content = content.trim();
     // An AI approver token's policy is a JSON list of items (checked here so revert and every
     // writer store only valid ones).
@@ -364,6 +367,9 @@ pub fn revert_overlay(
 ) -> ApiResult<OverlayVersion> {
     p.need("settings.manage")?;
     validate_scope(scope)?;
+    if scope.trim().starts_with("task:approve_work") || scope.trim() == "site_policy" {
+        crate::guard::may_configure_decisions(p)?;
+    }
     let prev_content: String = {
         let db = s.store.db.lock().unwrap();
         db.query_row(
@@ -404,6 +410,9 @@ mod tests {
             ("harness_assist", "harness_assist"),
             ("page_assist", "page_assist"),
             ("schedule_work", "schedule_work"),
+            ("setup_incident_grouping", "setup"),
+            ("setup_incident_response", "setup"),
+            ("setup_incident_source", "setup"),
             ("work_ask", "ask"),
             ("work_incident", "incident"),
             ("work_interactive", "ask_interactive"),

@@ -1944,15 +1944,17 @@ fn sources(s: &State) -> anyhow::Result<Vec<Source>> {
 }
 
 #[derive(Deserialize)]
-struct NewSource {
-    name: String,
-    owner: String,
+pub(crate) struct NewSource {
+    pub(crate) name: String,
+    pub(crate) owner: String,
     #[serde(default)]
-    secret: String,
+    pub(crate) secret: String,
 }
 
-fn create_source(s: &State, p: &Principal, b: &NewSource) -> ApiResult<Value> {
+pub(crate) fn create_source(s: &State, p: &Principal, b: &NewSource) -> ApiResult<Value> {
     p.need("ask.manage")?;
+    // An Ask source token has no end: a temporary actor cannot leave one behind.
+    crate::guard::may_outlive(s, p, 0)?;
     let name = b.name.trim();
     if !crate::content::valid_name(name) || RESERVED_SOURCES.contains(&name) {
         return Err(err(StatusCode::BAD_REQUEST, "name: 1-64 chars of a-z 0-9 _ (not slack or web)"));
@@ -1982,7 +1984,7 @@ fn create_source(s: &State, p: &Principal, b: &NewSource) -> ApiResult<Value> {
     Ok(json!({"name": name, "token": token, "url": format!("/api/hook/ask/{name}")}))
 }
 
-fn revoke_source(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
+pub(crate) fn revoke_source(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
     p.need("ask.manage")?;
     let n = s
         .store

@@ -65,6 +65,7 @@ function HostsTableView({ me }: { me: RoutePageProps["me"] }) {
   const toast = useToast();
   const canView = me.permissions.includes("view");
   const canAccept = me.permissions.includes("host.accept");
+  const canRemove = me.permissions.includes("host.remove");
   const canTags = me.permissions.includes("host.tags");
   const canMove = me.permissions.includes("host.move");
   const canInspect = me.permissions.includes("host.inspect");
@@ -226,7 +227,7 @@ function HostsTableView({ me }: { me: RoutePageProps["me"] }) {
               />
             </div>
 
-            {canAccept && inactiveHosts.length > 0 && (
+            {canRemove && inactiveHosts.length > 0 && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -379,7 +380,7 @@ function HostsTableView({ me }: { me: RoutePageProps["me"] }) {
                                 <Activity className="h-3.5 w-3.5" />
                               </Button>
                             )}
-                            {!h.active && !h.connected && canAccept && (
+                            {!h.active && !h.connected && canRemove && (
                               <Button
                                 size="sm"
                                 variant="ghost"

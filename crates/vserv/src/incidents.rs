@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Incidents (https://virca.ai/docs/incidents/):
-//! Event -> adapter -> Alert -> grouping -> Incident -> rules -> Action.
+//! Incidents (https://virca.ai/docs/incidents/): Event -> adapter -> Alert -> grouping rules -> Incident ->
+//! response rules -> steps.
 //!
 //! - Intake ([`intake`]): a channel (today the webhook, `POST /api/hook/event/<source>`) turns what
 //!   it receives into an Event and queues it in `data/incidents.db`; nothing is parsed there.
 //! - The incident processor runs every `incident.tick.sec`: it runs each queued event through its
-//!   source's adapter (a mapping definition) into alerts, and once a time window has ended, bundles
-//!   the window's alerts by group key into incidents, runs the incident rules and sends notification
-//!   `incident.opened`. Incidents have no state. Actions (flow, ai) are in [`actions`].
-//! - Decisions (adapters, bundling, rules) live in the `virca-incident` crate; it knows no channel.
+//!   source's adapter (a mapping definition) into alerts, adds the matched VIRCA host's action group,
+//!   and places each alert by its source's receiving mode ([`Receive`]: the source's own settings,
+//!   else its adapter's). In incidents mode the sender's own incident (its id) is one VIRCA incident
+//!   and the grouping rules are skipped ([`sender`]). In alerts mode an alert goes to the first
+//!   priority grouping rule that matches, else the source's `group_default`, else the catch-all;
+//!   `close: manual` keeps the sender's resolves from closing anything. Alerts of one rule with the same
+//!   `by` values join that rule's open session (or clock window); a session that reaches the open
+//!   level opens an incident (named after the rule), sends `incident.opened` and starts the first
+//!   matching response rule. An incident stays open until a person, its sender, the AI or a response
+//!   closes it; one closed automatically reopens when its key comes back within
+//!   `incident.reopen.min`. Grouping and response rules are records ([`rulesets`], [`grouping`],
+//!   [`responses`]); response runs and their steps are in [`actions`].
+//! - Decisions (adapters, rule definitions, matching, templates) live in the `virca-incident` crate;
+//!   it knows no channel and no database.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path as FsPath;
@@ -19,22 +29,26 @@ use std::time::Instant;
 
 use axum::extract::{Path, Query, State as AxState};
 use axum::http::StatusCode;
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use virca_incident::adapter::{self, Keys, Overrides};
-use virca_incident::incident::{bundle, OpenRule};
-use virca_incident::{rules, Alert, Severity};
+use virca_incident::incident::Member;
+use virca_incident::{Alert, Severity};
 use virca_proto::now_ms;
 
 pub(crate) mod actions;
+pub(crate) mod grouping;
 pub(crate) mod health;
 pub(crate) mod intake;
 pub(crate) mod lifecycle;
 pub(crate) mod pipeline;
+pub(crate) mod responses;
+pub(crate) mod rulesets;
 pub(crate) mod run_as;
+pub(crate) mod sender;
 pub(crate) mod views;
 pub use actions::{incident_call, incident_tools, link_run, INCIDENT_TOOLS};
 pub use intake::book::{send as book_event, BookLog};
@@ -58,6 +72,7 @@ const BUILTIN_ADAPTERS: &[(&str, &str)] = &[
     ("grafana", include_str!("../../../library/adapters/grafana.yaml")),
     ("whatap", include_str!("../../../library/adapters/whatap.yaml")),
     ("generic", include_str!("../../../library/adapters/generic.yaml")),
+    ("incident-webhook", include_str!("../../../library/adapters/incident-webhook.yaml")),
 ];
 
 /// The embedded built-in adapters, for tests that compare them with `library/adapters/` on disk.
@@ -80,6 +95,7 @@ CREATE TABLE IF NOT EXISTS event_source (
 CREATE TABLE IF NOT EXISTS event_channel_webhook (
   source      TEXT PRIMARY KEY,
   token_hash  TEXT NOT NULL,
+  token_hint  TEXT NOT NULL DEFAULT '',    -- vevt_… and the last 4 characters, to tell tokens apart
   secret      TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS event_in (
@@ -102,12 +118,11 @@ CREATE TABLE IF NOT EXISTS watcher_seen (
 );
 CREATE TABLE IF NOT EXISTS alert_item (
   id          INTEGER PRIMARY KEY,
-  window_ms   INTEGER NOT NULL,
   received_ms INTEGER NOT NULL,
   alert       TEXT NOT NULL,
   done        INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS alert_item_open ON alert_item(done, window_ms);
+CREATE INDEX IF NOT EXISTS alert_item_open ON alert_item(done, id);
 CREATE TABLE IF NOT EXISTS event_adapter (
   name        TEXT NOT NULL,
   version     INTEGER NOT NULL,
@@ -117,33 +132,47 @@ CREATE TABLE IF NOT EXISTS event_adapter (
   ms          INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (name, version)
 );
-CREATE TABLE IF NOT EXISTS incident_rules (
-  version     INTEGER PRIMARY KEY AUTOINCREMENT,
-  yaml        TEXT NOT NULL,
-  by          TEXT NOT NULL DEFAULT '',
-  ms          INTEGER NOT NULL DEFAULT 0,
-  note        TEXT NOT NULL DEFAULT ''
-);
 CREATE TABLE IF NOT EXISTS incident (
   id           INTEGER PRIMARY KEY,
-  window_ms    INTEGER NOT NULL,
-  group_key    TEXT NOT NULL,
+  name         TEXT NOT NULL,                 -- the grouping rule that made it
+  group_key    TEXT NOT NULL,                 -- rule name + by values (+ window start): same key, same incident
+  by_values    TEXT NOT NULL DEFAULT '{}',    -- {field: value} it was grouped by
+  attrs        TEXT NOT NULL DEFAULT '{}',    -- the grouping rule's fixed attributes
+  grouping_id      INTEGER NOT NULL DEFAULT 0,
+  grouping_version INTEGER NOT NULL DEFAULT 0,  -- the rule version it was made with
   title        TEXT NOT NULL,
   max_severity TEXT NOT NULL,
   count        INTEGER NOT NULL,
   opened       INTEGER NOT NULL,
+  opened_ms    INTEGER NOT NULL DEFAULT 0,
   root_id      INTEGER NOT NULL,
   prev_id      INTEGER NOT NULL DEFAULT 0,
-  rules        TEXT NOT NULL DEFAULT '[]',
   members      TEXT NOT NULL DEFAULT '[]',
   created_ms   INTEGER NOT NULL,
+  last_alert_ms    INTEGER NOT NULL DEFAULT 0,
+  session_start_ms INTEGER NOT NULL DEFAULT 0,    -- when its current session began (made, or reopened)
+  session_open     INTEGER NOT NULL DEFAULT 1,    -- 1 while new alerts of its key join it
+  session_until_ms INTEGER NOT NULL DEFAULT 0,    -- a later alert starts a new incident (gap, max or window end)
+  recurred         INTEGER NOT NULL DEFAULT 0,    -- times it came back after closing automatically
+  responses    TEXT NOT NULL DEFAULT '[]',    -- response rules that ran on it, in order
   state            TEXT NOT NULL DEFAULT 'open',   -- open | resolved (only for opened incidents)
   resolved_ms      INTEGER NOT NULL DEFAULT 0,
-  resolved_by      TEXT NOT NULL DEFAULT '',       -- a person, source:<name>, an AI run or a flow run
+  resolved_by      TEXT NOT NULL DEFAULT '',       -- a person, source:<name>, an AI run or a response
+  resolved_auto    INTEGER NOT NULL DEFAULT 0,     -- 1 when a sender, the AI or a response closed it (may reopen)
   resolved_note    TEXT NOT NULL DEFAULT '',
-  resolved_members TEXT NOT NULL DEFAULT '[]'      -- source|fingerprint of members their sender resolved
+  resolved_members TEXT NOT NULL DEFAULT '[]',     -- source|fingerprint of members their sender resolved
+  mode             TEXT NOT NULL DEFAULT 'alerts', -- alerts | incidents: how its source sends
+  source           TEXT NOT NULL DEFAULT '',       -- incidents mode: the source it came from
+  sender_key       TEXT NOT NULL DEFAULT '',       -- incidents mode: the sender's incident id
+  sender_url       TEXT NOT NULL DEFAULT '',       -- incidents mode: its page at the sender
+  sender_state     TEXT NOT NULL DEFAULT '',       -- incidents mode: open | ack | resolved as the sender last said
+  ack_ms           INTEGER NOT NULL DEFAULT 0,     -- acknowledged at the sender (shown only)
+  ack_by           TEXT NOT NULL DEFAULT '',
+  held             INTEGER NOT NULL DEFAULT 0      -- 1: its sender reopened it after we closed it; no automatic response
 );
-CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
+CREATE INDEX IF NOT EXISTS incident_key ON incident(name, group_key, created_ms);
+CREATE INDEX IF NOT EXISTS incident_sender ON incident(source, sender_key) WHERE sender_key <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS incident_session ON incident(name, group_key) WHERE session_open=1;
 CREATE TABLE IF NOT EXISTS incident_log (
   id           INTEGER PRIMARY KEY,
   incident_id  INTEGER NOT NULL,
@@ -152,24 +181,46 @@ CREATE TABLE IF NOT EXISTS incident_log (
   text         TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS incident_log_by ON incident_log(incident_id);
+CREATE TABLE IF NOT EXISTS incident_response_run (
+  id           INTEGER PRIMARY KEY,
+  incident_id  INTEGER NOT NULL,
+  response     TEXT NOT NULL,
+  version      INTEGER NOT NULL,
+  spec         TEXT NOT NULL,                 -- the rule as it was when it started (later edits do not change a run)
+  defaults     TEXT NOT NULL DEFAULT '{}',
+  round        INTEGER NOT NULL DEFAULT 1,    -- 2, 3 .. when it runs on:recurred again
+  phase        TEXT NOT NULL DEFAULT 'do',    -- do | on:<outcome>
+  cursor       INTEGER NOT NULL DEFAULT 1,    -- next step in the phase, from 1
+  outcome      TEXT NOT NULL DEFAULT '',      -- the outcome of the do steps
+  folded       INTEGER NOT NULL DEFAULT 0,    -- 1: chosen when it opened; its do notify steps went with incident.opened
+  state        TEXT NOT NULL DEFAULT 'running', -- running | done
+  created_ms   INTEGER NOT NULL,
+  ended_ms     INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (incident_id, response)
+);
+CREATE INDEX IF NOT EXISTS incident_response_run_open ON incident_response_run(state);
 CREATE TABLE IF NOT EXISTS incident_action (
   id           INTEGER PRIMARY KEY,
   incident_id  INTEGER NOT NULL,
-  rule         TEXT NOT NULL,
+  run_id       INTEGER NOT NULL,              -- incident_response_run.id
+  response     TEXT NOT NULL,
+  round        INTEGER NOT NULL DEFAULT 1,
+  phase        TEXT NOT NULL,
   idx          INTEGER NOT NULL,
   kind         TEXT NOT NULL,
-  spec         TEXT NOT NULL,
+  spec         TEXT NOT NULL,                 -- the step with its values filled in
   group_key    TEXT NOT NULL,
-  status       TEXT NOT NULL,
+  status       TEXT NOT NULL,                 -- queued | running | done | skipped | failed | refused
+  outcome      TEXT NOT NULL DEFAULT '',      -- resolved | unchanged | failed | refused (for done/failed/refused)
   ref          TEXT NOT NULL DEFAULT '',
   result       TEXT NOT NULL DEFAULT '',
   created_ms   INTEGER NOT NULL,
   started_ms   INTEGER NOT NULL DEFAULT 0,
   ended_ms     INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (incident_id, rule, idx)
+  UNIQUE (run_id, round, phase, idx)
 );
 CREATE INDEX IF NOT EXISTS incident_action_open ON incident_action(status, kind);
-CREATE INDEX IF NOT EXISTS incident_action_key ON incident_action(group_key, rule, kind, created_ms);
+CREATE INDEX IF NOT EXISTS incident_action_incident ON incident_action(incident_id);
 CREATE TABLE IF NOT EXISTS event_raw (
   id           INTEGER PRIMARY KEY,
   source       TEXT NOT NULL,
@@ -204,16 +255,21 @@ pub struct Conf {
     pub retry_max: i64,
     pub tick_sec: u64,
     pub tick_max: i64,
-    pub window_min: i64,
+    /// A session incident takes new alerts while its last alert is at most this old, and while it is
+    /// at most `session_max_hours` old (grouping rules may set their own).
+    pub session_gap_min: i64,
+    pub session_max_hours: i64,
+    /// An incident closed automatically (sender, AI, response) opens again, instead of a new one, when
+    /// its name and key come back within this many minutes.
+    pub reopen_min: i64,
     pub keys: Keys,
     pub open_level: Severity,
     pub min_count: u64,
-    pub rerun_min: i64,
     pub raw_keep_days: i64,
     pub incident_keep_days: i64,
-    /// Rule actions: ActionFlows started from alerts at the same time.
+    /// Response steps: ActionFlows started from incidents at the same time.
     pub flow_max: usize,
-    /// The built-in AI agent (rule action `ai`): how many at once, time limit, and when a group
+    /// The built-in AI agent (response step `ai`): how many at once, time limit, and when a name and
     /// key's conversation starts over.
     pub ai_max: usize,
     pub ai_timeout_sec: u64,
@@ -231,11 +287,12 @@ impl Default for Conf {
             retry_max: 3,
             tick_sec: 60,
             tick_max: 50_000,
-            window_min: 1,
+            session_gap_min: 10,
+            session_max_hours: 24,
+            reopen_min: 60,
             keys: Keys::default(),
             open_level: Severity::Warning,
             min_count: 1,
-            rerun_min: 30,
             raw_keep_days: 7,
             incident_keep_days: 90,
             flow_max: 4,
@@ -265,15 +322,13 @@ impl Conf {
             retry_max: c.get_u64("event.retry.max", 3)?.max(1) as i64,
             tick_sec: c.get_u64("incident.tick.sec", 60)?.max(10),
             tick_max: c.get_u64("incident.tick.max", 50_000)?.max(1) as i64,
-            window_min: c.get_u64("incident.window.min", 1)?.max(1) as i64,
-            keys: Keys {
-                fingerprint_by: list("incident.fingerprint.by", &d.keys.fingerprint_by),
-                group_by: list("incident.group.by", &d.keys.group_by),
-            },
+            session_gap_min: c.get_u64("incident.session.gap.min", 10)?.max(1) as i64,
+            session_max_hours: c.get_u64("incident.session.max.hours", 24)?.clamp(1, 168) as i64,
+            reopen_min: c.get_u64("incident.reopen.min", 60)? as i64,
+            keys: Keys { fingerprint_by: list("incident.fingerprint.by", &d.keys.fingerprint_by) },
             open_level: Severity::parse(&level)
                 .ok_or_else(|| anyhow::anyhow!("incident.open_level: {level} is not a VIRCA level"))?,
             min_count: c.get_u64("incident.min_count", 1)?.max(1),
-            rerun_min: c.get_u64("action.rerun.min", 30)? as i64,
             raw_keep_days: c.get_u64("event.raw.keep.days", 7)? as i64,
             incident_keep_days: c.get_u64("incident.keep.days", 90)? as i64,
             flow_max: (c.get_u64("action.flow.max", 4)? as usize).clamp(1, 32),
@@ -283,9 +338,12 @@ impl Conf {
         })
     }
 
-    /// Never shorter than one processor tick.
-    fn window_ms(&self) -> i64 {
-        (self.window_min * 60_000).max(self.tick_sec as i64 * 1000)
+    fn gap_ms(&self) -> i64 {
+        self.session_gap_min * 60_000
+    }
+
+    fn max_ms(&self) -> i64 {
+        self.session_max_hours * 3_600_000
     }
 }
 
@@ -326,22 +384,8 @@ fn open_db(path: &FsPath) -> anyhow::Result<Connection> {
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
     db.execute_batch(SCHEMA)?;
-    // Columns added after the first release; ignore "duplicate column" on files that already have
-    // them. Incidents opened before `state` existed stay open (its default).
-    for sql in [
-        "ALTER TABLE incident ADD COLUMN state TEXT NOT NULL DEFAULT 'open'",
-        "ALTER TABLE incident ADD COLUMN resolved_ms INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE incident ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE incident ADD COLUMN resolved_note TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE incident ADD COLUMN resolved_members TEXT NOT NULL DEFAULT '[]'",
-        "ALTER TABLE alert_trace ADD COLUMN note TEXT NOT NULL DEFAULT ''",
-    ] {
-        if let Err(e) = db.execute(sql, []) {
-            if !e.to_string().contains("duplicate column") {
-                return Err(e.into());
-            }
-        }
-    }
+    db.execute_batch(&rulesets::schema())?;
+    rulesets::seed(&db)?;
     Ok(db)
 }
 
@@ -361,7 +405,7 @@ pub(crate) fn init_for_test() {
     let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     crate::secrets::init_for_test();
-    let _ = open_at(&dir.join("incidents.db"), Conf { tick_sec: 10, window_min: 1, ..Default::default() });
+    let _ = open_at(&dir.join("incidents.db"), Conf { tick_sec: 10, ..Default::default() });
 }
 
 /// Opened incidents since `since_ms` with an alert on one of `hosts` (newest first, at most 20):
@@ -442,20 +486,79 @@ fn state_set(db: &Connection, k: &str, v: &str) {
 
 // ---- sources -----------------------------------------------------------------------------------
 
+/// A source's own settings. How its alerts group is the grouping rules' business, not the source's.
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_per_sec: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_burst: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub group_by: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fingerprint_by: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_level: Option<Severity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_count: Option<u64>,
+    /// How the source's events become incidents; absent: the adapter's, else alerts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<adapter::Mode>,
+    /// Who closes them; absent: the adapter's, else sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<adapter::Close>,
+    /// Alerts mode: grouping for what no priority rule took, before the catch-all; absent: the adapter's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_default: Option<adapter::GroupDefault>,
+    /// Where the sender puts its signature (with a secret); absent: the adapter's, else the default
+    /// headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<adapter::Signature>,
+}
+
+/// The signature config a webhook source is checked with: its own, else its adapter's; `None`: the
+/// default headers.
+pub(crate) fn signature_of(db: &Connection, adapter_name: &str, ov: &SourceOverrides) -> Option<adapter::Signature> {
+    ov.signature.clone().or_else(|| adapter_receive(db, adapter_name).and_then(|d| d.signature))
+}
+
+/// How a source's events become incidents and who closes them: the source's own settings, else its
+/// adapter's, else alerts mode closed by the sender.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub(crate) struct Receive {
+    pub mode: adapter::Mode,
+    pub close: adapter::Close,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_default: Option<adapter::GroupDefault>,
+}
+
+/// The receiving defaults an adapter gives (none for `native`).
+fn adapter_receive(db: &Connection, adapter_name: &str) -> Option<adapter::Definition> {
+    if adapter_name == "native" {
+        return None;
+    }
+    current_adapter(db, adapter_name).and_then(|(_, y, _)| adapter::parse(&y).ok())
+}
+
+fn receive_of(db: &Connection, adapter_name: &str, ov: &SourceOverrides) -> Receive {
+    let d = adapter_receive(db, adapter_name);
+    let mode = ov.mode.or(d.as_ref().and_then(|d| d.mode)).unwrap_or_default();
+    Receive {
+        mode,
+        close: ov.close.or(d.as_ref().and_then(|d| d.close)).unwrap_or_default(),
+        group_default: if mode == adapter::Mode::Alerts {
+            ov.group_default.clone().or_else(|| d.as_ref().and_then(|d| d.group_default.clone()))
+        } else {
+            None
+        },
+    }
+}
+
+/// A source's receiving settings by name (alerts and sender for a source that is gone).
+pub(crate) fn receive_of_source(db: &Connection, name: &str) -> Receive {
+    match source(db, name) {
+        Ok(Some(src)) => receive_of(db, &src.adapter, &src.overrides),
+        _ => Receive::default(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -480,22 +583,36 @@ fn source(db: &Connection, name: &str) -> rusqlite::Result<Option<Source>> {
 fn list_sources() -> ApiResult<Value> {
     let st = store()?;
     let db = st.db.lock().unwrap();
-    let rows: Vec<(String, String, String, String, String, i64, i64)> = {
+    /// name, channel, adapter, overrides, created_by, created_ms, last_ms, revoked
+    type Row = (String, String, String, String, String, i64, i64, i64);
+    let rows: Vec<Row> = {
         let mut q = db
-            .prepare("SELECT name, channel, adapter, overrides, created_by, created_ms, last_ms FROM event_source WHERE revoked=0 ORDER BY name")
+            // Revoked webhook sources are gone; a built-in one stays listed, disabled.
+            .prepare("SELECT name, channel, adapter, overrides, created_by, created_ms, last_ms, revoked FROM event_source WHERE revoked=0 OR channel<>'webhook' ORDER BY name")
             .map_err(db_err)?;
         let v = q
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            })
             .map_err(db_err)?
             .flatten()
             .collect();
         v
     };
+    let owned = rulesets::owned_counts(&db, rulesets::Kind::Grouping);
     let out: Vec<Value> = rows
         .into_iter()
-        .map(|(name, channel, adapter, ov, by, created, last)| {
+        .map(|(name, channel, adapter, ov, by, created, last, revoked)| {
+            let ov: SourceOverrides = serde_json::from_str(&ov).unwrap_or_default();
             json!({"name": name, "channel": channel, "adapter": adapter,
-                "overrides": serde_json::from_str::<Value>(&ov).unwrap_or(json!({})),
+                // A VIRCA channel (book events, AI schedule findings), not a monitoring tool's webhook:
+                // grouped by the shared rules, switched on and off rather than revoked.
+                "builtin": channel != "webhook",
+                "enabled": revoked == 0,
+                // The webhook source's own grouping rules.
+                "grouping_rules": owned.get(&name).copied().unwrap_or(0),
+                "receive": receive_of(&db, &adapter, &ov),
+                "overrides": ov,
                 "config": intake::describe_channel(&db, &channel, &name),
                 "created_by": by, "created_ms": created, "last_ms": last})
         })
@@ -541,9 +658,7 @@ fn create_source(s: &State, p: &Principal, b: &NewSource) -> ApiResult<Value> {
     }
     let st = store()?;
     let mut db = st.db.lock().unwrap();
-    if b.adapter != "native" && current_adapter(&db, &b.adapter).is_none() {
-        return Err(err(StatusCode::BAD_REQUEST, format!("no adapter {}", b.adapter)));
-    }
+    let rcv = check_source(&db, &b.adapter, &b.overrides)?;
     let tx = db.transaction().map_err(db_err)?;
     let revoked: bool =
         tx.query_row("SELECT revoked=1 FROM event_source WHERE name=?1", [name], |r| r.get(0)).unwrap_or(false);
@@ -564,29 +679,244 @@ fn create_source(s: &State, p: &Principal, b: &NewSource) -> ApiResult<Value> {
         intake::create_channel(&tx, &b.channel, name, &b.config).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     tx.commit().map_err(db_err)?;
     drop(db);
-    s.store.audit(&p.who(), "event.source.create", name, &format!("{} via {}", b.adapter, b.channel), now_ms());
+    s.store.audit(
+        &p.who(),
+        "event.source.create",
+        name,
+        &format!("{} via {}, mode {}, close {}", b.adapter, b.channel, rcv.mode.as_str(), rcv.close.as_str()),
+        now_ms(),
+    );
     // The channel's one-time values (webhook: URL and token) are shown once; only hashes are kept.
-    let mut v = json!({"name": name, "channel": b.channel, "adapter": b.adapter});
+    let mut v = json!({"name": name, "channel": b.channel, "adapter": b.adapter, "receive": rcv});
     if let (Some(o), Some(extra)) = (v.as_object_mut(), shown.as_object()) {
         o.extend(extra.clone());
     }
     Ok(v)
 }
 
+/// Checks a source's adapter and overrides (at create and edit) and returns what it receives with.
+fn check_source(db: &Connection, adapter_name: &str, ov: &SourceOverrides) -> ApiResult<Receive> {
+    let bad = |m: String| err(StatusCode::BAD_REQUEST, m);
+    if adapter_name != "native" && current_adapter(db, adapter_name).is_none() {
+        return Err(bad(format!("no adapter {adapter_name}")));
+    }
+    let rcv = receive_of(db, adapter_name, ov);
+    if rcv.mode == adapter::Mode::Incidents && adapter_receive(db, adapter_name).and_then(|d| d.incident).is_none() {
+        return Err(bad(format!(
+            "mode incidents: adapter {adapter_name} does not say where the sender's incident is (incident: {{key, ...}})"
+        )));
+    }
+    if let Some(sig) = &ov.signature {
+        adapter::check_signature(sig).map_err(bad)?;
+    }
+    if let Some(g) = &ov.group_default {
+        if rcv.mode == adapter::Mode::Incidents {
+            return Err(bad("group_default is for mode alerts".into()));
+        }
+        adapter::check_group_default(g).map_err(bad)?;
+    }
+    for (what, v, min) in [("rate_per_sec", ov.rate_per_sec, 0.001), ("rate_burst", ov.rate_burst, 1.0)] {
+        if let Some(v) = v {
+            if !v.is_finite() || v < min || v > 1_000_000.0 {
+                return Err(bad(format!("{what}: a number from {min} to 1000000")));
+            }
+        }
+    }
+    if ov.min_count == Some(0) {
+        return Err(bad("min_count: at least 1".into()));
+    }
+    for f in &ov.fingerprint_by {
+        if f.is_empty() || f.len() > 64 || !f.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
+            return Err(bad(format!("fingerprint_by: {f:?} is not an alert field (name, host, labels.<key>, ...)")));
+        }
+    }
+    Ok(rcv)
+}
+
+/// What can change on a source after it was made: everything but its name, channel and token.
+/// The overrides are replaced as a whole: an absent value goes back to the adapter's (or the
+/// global default). `adapter` absent keeps it. `secret` absent keeps it, "" clears it, a value
+/// replaces it; it is write-only.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct SourceEdit {
+    adapter: Option<String>,
+    secret: Option<String>,
+    mode: Option<adapter::Mode>,
+    close: Option<adapter::Close>,
+    group_default: Option<adapter::GroupDefault>,
+    signature: Option<adapter::Signature>,
+    rate_per_sec: Option<f64>,
+    rate_burst: Option<f64>,
+    fingerprint_by: Vec<String>,
+    open_level: Option<Severity>,
+    min_count: Option<u64>,
+}
+
+/// `PATCH /api/event-sources/:name`: replaces the source's adapter, overrides and secret (audited old
+/// -> new; the secret only as set or cleared). The token stays.
+fn update_source(s: &State, p: &Principal, name: &str, b: &SourceEdit) -> ApiResult<Value> {
+    p.need("event.manage")?;
+    let st = store()?;
+    let mut db = st.db.lock().unwrap();
+    let Some(src) = source(&db, name).map_err(db_err)? else {
+        return Err(err(StatusCode::NOT_FOUND, "no such source"));
+    };
+    if src.channel != "webhook" {
+        return Err(err(StatusCode::BAD_REQUEST, format!("{name} is a built-in source: its settings are fixed")));
+    }
+    let adapter_name =
+        b.adapter.as_deref().map(str::trim).filter(|a| !a.is_empty()).unwrap_or(&src.adapter).to_string();
+    let ov = SourceOverrides {
+        rate_per_sec: b.rate_per_sec,
+        rate_burst: b.rate_burst,
+        fingerprint_by: b.fingerprint_by.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect(),
+        open_level: b.open_level,
+        min_count: b.min_count,
+        mode: b.mode,
+        close: b.close,
+        group_default: b.group_default.clone(),
+        signature: b.signature.clone(),
+    };
+    let rcv = check_source(&db, &adapter_name, &ov)?;
+    let was_signed: bool = db
+        .query_row("SELECT secret != '' FROM event_channel_webhook WHERE source=?1", [name], |r| r.get(0))
+        .unwrap_or(false);
+    let secret_change = match b.secret.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(v) => Some(Some(v.to_string())),
+    };
+    let signed = match &secret_change {
+        None => was_signed,
+        Some(v) => v.is_some(),
+    };
+    let tx = db.transaction().map_err(db_err)?;
+    tx.execute(
+        "UPDATE event_source SET adapter=?2, overrides=?3 WHERE name=?1 AND revoked=0",
+        params![name, adapter_name, serde_json::to_string(&ov).unwrap_or_default()],
+    )
+    .map_err(db_err)?;
+    if let Some(v) = &secret_change {
+        intake::set_channel_secret(&tx, &src.channel, name, v.as_deref())
+            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+    }
+    tx.commit().map_err(db_err)?;
+    drop(db);
+    // The audit shows whether a secret is set, never its value.
+    let state = |adapter: &str, ov: &SourceOverrides, signed: bool| {
+        json!({"adapter": adapter, "overrides": ov, "secret": if signed { "set" } else { "none" }}).to_string()
+    };
+    let detail = match &secret_change {
+        None => String::new(),
+        Some(None) => "secret cleared".into(),
+        Some(Some(_)) if was_signed => "secret replaced".into(),
+        Some(Some(_)) => "secret set".into(),
+    };
+    s.store.audit_change(
+        &p.who(),
+        "event.source.update",
+        name,
+        &detail,
+        Some(&state(&src.adapter, &src.overrides, was_signed)),
+        &state(&adapter_name, &ov, signed),
+        false,
+        now_ms(),
+    );
+    Ok(json!({"name": name, "adapter": adapter_name, "receive": rcv, "overrides": ov, "signed": signed}))
+}
+
+/// Revokes a webhook source: its token stops working at once, and its own grouping rules (its data)
+/// are deleted with it. A built-in source is switched off instead.
 fn revoke_source(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
+    p.need("event.manage")?;
+    let st = store()?;
+    let who = p.who();
+    let now = now_ms();
+    let removed = {
+        let mut db = st.db.lock().unwrap();
+        let src = source(&db, name).map_err(db_err)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such source"))?;
+        if src.channel != "webhook" {
+            return Err(err(StatusCode::BAD_REQUEST, format!("{name} is a built-in source: disable it instead")));
+        }
+        let tx = db.transaction().map_err(db_err)?;
+        let owned = rulesets::list_owner(&tx, rulesets::Kind::Grouping, name).map_err(db_err)?;
+        for r in &owned {
+            rulesets::delete(&tx, rulesets::Kind::Grouping, r.id, r.version, &who, now).map_err(grouping::refused)?;
+        }
+        tx.execute("UPDATE event_source SET revoked=1 WHERE name=?1 AND revoked=0", [name]).map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        owned.into_iter().map(|r| r.name).collect::<Vec<_>>()
+    };
+    let detail = if removed.is_empty() {
+        String::new()
+    } else {
+        format!("{} grouping rule(s) of the source deleted: {}", removed.len(), removed.join(", "))
+    };
+    s.store.audit(&who, "event.source.revoke", name, &detail, now);
+    Ok(json!({"revoked": true, "grouping_rules_deleted": removed}))
+}
+
+/// `GET /api/event-sources/:name/recent`: how many alerts the source brought in the last 7 days
+/// (asked by a source's detail, not the list: it reads the alerts kept).
+fn source_recent(p: &Principal, name: &str) -> ApiResult<Value> {
+    p.need("incident.view")?;
+    let st = store()?;
+    let since = now_ms() - 7 * 86_400_000;
+    let n: i64 = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM alert_item WHERE received_ms >= ?1 AND json_extract(alert, '$.source') = ?2",
+            params![since, name],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    Ok(json!({"name": name, "alerts_7d": n}))
+}
+
+/// Switches a built-in source on or off: off, its events are dropped at intake (as a revoked
+/// source's are); the row and its settings stay.
+fn set_builtin_enabled(s: &State, p: &Principal, name: &str, on: bool) -> ApiResult<Value> {
     p.need("event.manage")?;
     let st = store()?;
     let n = st
         .db
         .lock()
         .unwrap()
-        .execute("UPDATE event_source SET revoked=1 WHERE name=?1 AND revoked=0", [name])
+        .execute("UPDATE event_source SET revoked=?2 WHERE name=?1 AND channel<>'webhook'", params![name, (!on) as i64])
         .map_err(db_err)?;
     if n == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "no such source"));
+        let webhook = source(&st.db.lock().unwrap(), name).map_err(db_err)?.is_some();
+        return Err(if webhook {
+            err(
+                StatusCode::BAD_REQUEST,
+                format!("{name} is a webhook source: it is not switched on or off (revoke_event_source removes it)"),
+            )
+        } else {
+            err(StatusCode::NOT_FOUND, format!("{name} is not a built-in source"))
+        });
     }
-    s.store.audit(&p.who(), "event.source.revoke", name, "", now_ms());
-    Ok(json!({"revoked": true}))
+    s.store.audit(&p.who(), if on { "event.source.enable" } else { "event.source.disable" }, name, "", now_ms());
+    Ok(json!({"name": name, "enabled": on}))
+}
+
+/// Issues a new token for a webhook source (shown once); the old token is refused from now on.
+fn reissue_token(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
+    p.need("event.manage")?;
+    let st = store()?;
+    let v = {
+        let db = st.db.lock().unwrap();
+        let src = source(&db, name).map_err(db_err)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such source"))?;
+        if src.channel != "webhook" {
+            return Err(err(StatusCode::BAD_REQUEST, format!("{name} is a built-in source: it has no token")));
+        }
+        intake::reissue_channel(&db, &src.channel, name).map_err(|e| err(StatusCode::BAD_REQUEST, e))?
+    };
+    s.store.audit(&p.who(), "event.source.token", name, v["token_hint"].as_str().unwrap_or(""), now_ms());
+    Ok(json!({"name": name, "token": v["token"], "url": v["url"], "token_hint": v["token_hint"],
+              "note": "shown once: give it to the person to enter in the tool; the old token no longer works"}))
 }
 
 // ---- adapters ----------------------------------------------------------------------------------
@@ -614,8 +944,12 @@ fn list_adapters() -> ApiResult<Value> {
     let rows = q
         .query_map([], |r| {
             let yaml: String = r.get(2)?;
-            let desc = adapter::parse(&yaml).map(|d| d.description).unwrap_or_default();
-            Ok(json!({"name": r.get::<_, String>(0)?, "version": r.get::<_, i64>(1)?, "description": desc,
+            let d = adapter::parse(&yaml).ok();
+            let desc = d.as_ref().map(|d| d.description.clone()).unwrap_or_default();
+            // What a source using it gets unless it says otherwise (the source form fills these in).
+            let defaults = d.as_ref().map(|d| json!({"mode": d.mode.unwrap_or_default(), "close": d.close.unwrap_or_default(),
+                "group_default": d.group_default, "incidents": d.incident.is_some()}));
+            Ok(json!({"name": r.get::<_, String>(0)?, "version": r.get::<_, i64>(1)?, "description": desc, "defaults": defaults,
                 "builtin": r.get::<_, i64>(3)? == 1, "by": r.get::<_, String>(4)?, "ms": r.get::<_, i64>(5)?}))
         })
         .map_err(db_err)?
@@ -710,12 +1044,26 @@ fn test_adapter(s: &State, p: &Principal, b: &TestBody) -> ApiResult<Value> {
     let st = store()?;
     let c = st.conf.clone();
     let db = st.db.lock().unwrap();
-    let (src_name, ov) = match source(&db, &b.source).map_err(anyhow::Error::from)? {
-        Some(src) if !b.source.is_empty() => (b.source.clone(), (src.adapter, overrides_of(&src.overrides))),
-        _ => (
-            if b.source.is_empty() { "test".to_string() } else { b.source.clone() },
-            (b.adapter.clone(), Overrides::default()),
-        ),
+    let (src_name, ov, rcv) = match source(&db, &b.source).map_err(anyhow::Error::from)? {
+        Some(src) if !b.source.is_empty() => {
+            let rcv = receive_of(&db, &src.adapter, &src.overrides);
+            (b.source.clone(), (src.adapter, overrides_of(&src.overrides)), rcv)
+        }
+        _ => {
+            let rcv = match adapter::parse(&b.yaml) {
+                Ok(d) => Receive {
+                    mode: d.mode.unwrap_or_default(),
+                    close: d.close.unwrap_or_default(),
+                    group_default: d.group_default.clone(),
+                },
+                Err(_) => receive_of(&db, &b.adapter, &SourceOverrides::default()),
+            };
+            (
+                if b.source.is_empty() { "test".to_string() } else { b.source.clone() },
+                (b.adapter.clone(), Overrides::default()),
+                rcv,
+            )
+        }
     };
     let (adapter_name, ov) = ov;
     let res = if !b.yaml.trim().is_empty() {
@@ -725,20 +1073,34 @@ fn test_adapter(s: &State, p: &Principal, b: &TestBody) -> ApiResult<Value> {
     } else {
         run_adapter(&db, &src_name, &adapter_name, &ov, &b.body, &c)
     };
+    let rules = group_rules(&db);
     drop(db);
     let alerts = res.map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
     let out: Vec<Value> = alerts
-        .iter()
-        .map(|a| {
+        .into_iter()
+        .map(|mut a| {
             let host = host_match(s, &a.host);
-            json!({"alert": a, "fingerprint": a.fingerprint, "group_key": a.group_key, "matched_host": host})
+            a.action_group = host["group"].as_str().unwrap_or("").to_string();
+            if rcv.mode == adapter::Mode::Incidents {
+                // One VIRCA incident per sender incident: the grouping rules do not apply.
+                let incident = json!({"key": a.sender.key, "state": a.sender.state, "url": a.sender.url, "actor": a.sender.actor,
+                    "name": sender::incident_name(&a.sender.name, &a.source), "attrs": a.sender.attrs});
+                return json!({"alert": a, "fingerprint": a.fingerprint, "grouping": Value::Null, "incident": incident,
+                    "note": "incidents mode: grouping rules are skipped; one VIRCA incident per sender incident id",
+                    "matched_host": host});
+            }
+            // The incident it would go into: a priority rule, the source's group_default, else the catch-all.
+            let grouping = pick_rule(&rules, &a, &rcv)
+                .map(|r| json!({"rule": r.name, "by": r.spec.by_values(&a), "group_default": r.id == 0}))
+                .unwrap_or(Value::Null);
+            json!({"alert": a, "fingerprint": a.fingerprint, "grouping": grouping, "matched_host": host})
         })
         .collect();
-    Ok(json!({"alerts": out}))
+    Ok(json!({"alerts": out, "receive": rcv}))
 }
 
 fn overrides_of(o: &SourceOverrides) -> Overrides {
-    Overrides { fingerprint_by: o.fingerprint_by.clone(), group_by: o.group_by.clone() }
+    Overrides { fingerprint_by: o.fingerprint_by.clone() }
 }
 
 /// A VIRCA host whose hostname or vid is `name` (case-insensitive), as {vid, hostname, group}.
@@ -760,163 +1122,64 @@ fn host_match(s: &State, name: &str) -> Value {
 
 // ---- rules -------------------------------------------------------------------------------------
 
-const DEFAULT_RULES: &str = "- name: everything\n  when: {}\n  do:\n    - notify: {}\n";
-
-fn current_rules(db: &Connection) -> (i64, String) {
-    db.query_row("SELECT version, yaml FROM incident_rules ORDER BY version DESC LIMIT 1", [], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })
-    .optional()
-    .ok()
-    .flatten()
-    .unwrap_or((0, DEFAULT_RULES.to_string()))
+/// What the setup checklist reads about incidents.
+#[derive(Debug, Default)]
+pub struct SetupFacts {
+    /// Active webhook sources (the built-in ones always exist and do not count).
+    pub sources: i64,
+    /// Webhook sources that ever posted.
+    pub used: i64,
+    pub processor_on: bool,
+    /// Grouping (shared and per source) and response rules beyond the starter catch-alls.
+    pub rules: i64,
+    /// Built-in sources and whether each is on.
+    pub builtins: Vec<(String, bool)>,
 }
 
-/// For the setup checklist: (active sources, sources that ever posted, processor on, rules version).
-pub fn setup_facts(s: &State) -> (i64, i64, bool, i64) {
-    let Ok(st) = store() else { return (0, 0, false, 0) };
+/// For the setup checklist.
+pub fn setup_facts(s: &State) -> SetupFacts {
+    let Ok(st) = store() else { return SetupFacts::default() };
     let db = st.db.lock().unwrap();
-    let (n, used): (i64, i64) = db
-        .query_row("SELECT COUNT(*), COALESCE(SUM(last_ms > 0), 0) FROM event_source WHERE revoked=0", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+    let (sources, used): (i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(last_ms > 0), 0) FROM event_source WHERE revoked=0 AND channel='webhook'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap_or((0, 0));
-    let version = current_rules(&db).0;
+    let builtins: Vec<(String, bool)> = db
+        .prepare("SELECT name, revoked=0 FROM event_source WHERE channel<>'webhook' ORDER BY name")
+        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default();
+    // rulesets::list holds every owner's rules: the shared ones and each webhook source's.
+    let rules: i64 = [rulesets::Kind::Grouping, rulesets::Kind::Response]
+        .iter()
+        .map(|k| rulesets::list(&db, *k).map(|v| v.iter().filter(|r| !r.catch_all()).count() as i64).unwrap_or(0))
+        .sum();
     drop(db);
-    let pr = processor(s);
-    (n, used, pr.enabled, version)
+    SetupFacts { sources, used, processor_on: processor(s).enabled, rules, builtins }
 }
 
-/// Names of the current incident rules whose flow or AI action runs as MCP token `token`.
+/// Names of the response rules with a step that runs as MCP token `token` (its own run_as, the
+/// rule's or the defaults').
 pub fn rules_running_as(token: &str) -> Vec<String> {
-    let Ok(st) = store() else { return vec![] };
-    let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    let is = |r: &str| r.trim_start_matches("mcp:") == token;
-    rules::parse_stored(&yaml)
-        .map(|(r, _)| r)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| {
-            r.actions
-                .iter()
-                .any(|a| a.flow_action().is_some_and(|f| is(&f.run_as)) || a.ai_action().is_some_and(|x| is(&x.run_as)))
-        })
-        .map(|r| r.name)
-        .collect()
+    responses::running_as(token)
 }
 
-/// Moves every incident rule action that runs as token `from` to token `to`, saved as a new rules
-/// version by `p` (so each action is approved again by the registration rule). Returns the save result.
+/// Moves every response rule step (and the defaults) that runs as token `from` to token `to`, each
+/// saved as a new version by `p` with the usual checks.
 pub fn move_run_as(s: &State, p: &Principal, from: &str, to: &str) -> ApiResult<Value> {
-    let st = store()?;
-    let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    let from = regex::escape(from.trim_start_matches("mcp:"));
-    let re = regex::Regex::new(&format!(r#"(run_as:\s*)(["']?)(?:mcp:)?{from}(["']?)(\s*[,}}\n]|$)"#))
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let to = to.trim_start_matches("mcp:").to_string();
-    let moved = re.replace_all(&yaml, |c: &regex::Captures| format!("{}{}{}{}{}", &c[1], &c[2], to, &c[3], &c[4]));
-    if moved == yaml {
-        return Ok(json!({"changed": false}));
-    }
-    let mut v = put_rules(s, p, &moved, &format!("run_as moved to {to}"))?;
-    v["changed"] = json!(true);
-    Ok(v)
+    responses::move_run_as(s, p, from, to)
 }
 
-/// Names of the current incident rules that start this ActionFlow.
+/// Names of the response rules that start this ActionFlow.
 pub fn rules_using_flow(flow: &str) -> Vec<String> {
-    let Ok(st) = store() else { return vec![] };
-    let (_, yaml) = current_rules(&st.db.lock().unwrap());
-    rules::parse_stored(&yaml)
-        .map(|(r, _)| r)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.actions.iter().any(|a| a.flow_action().is_some_and(|f| f.name == flow)))
-        .map(|r| r.name)
-        .collect()
+    responses::using("flow", flow)
 }
 
-fn get_rules(s: &State, p: &Principal) -> ApiResult<Value> {
-    p.need("incident.view")?;
-    let st = store()?;
-    let (version, yaml) = current_rules(&st.db.lock().unwrap());
-    Ok(json!({"version": version, "yaml": yaml, "processor": processor(s)}))
-}
-
-/// `POST /api/incident-rules/validate` (and MCP `validate_incident_rules`): checks with the save
-/// parser and returns the rules in the fixed format with what changed; never saves. Needs the edit
-/// permission.
-fn validate_rules(p: &Principal, yaml: &str) -> ApiResult<Value> {
-    p.need("incident.rules")?;
-    Ok(json!(virca_incident::rules_fix::check(yaml)))
-}
-
-fn put_rules(s: &State, p: &Principal, yaml: &str, note: &str) -> ApiResult<Value> {
-    p.need("incident.rules")?;
-    let parsed = rules::parse(yaml).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-    // Choosing destinations or levels is notification routing: it needs notify.manage as well.
-    for r in &parsed {
-        for n in r.actions.iter().filter_map(|a| a.notify_action()) {
-            if n.to.is_empty() && n.level.is_none() {
-                continue;
-            }
-            if !p.has("notify.manage") {
-                return Err(err(
-                    StatusCode::FORBIDDEN,
-                    format!("{}: notify to/level needs permission notify.manage", r.name),
-                ));
-            }
-            let mut to: Vec<crate::notify::Dest> =
-                n.dests().into_iter().map(|(kind, target)| crate::notify::Dest { kind, target }).collect();
-            crate::notify::check_dests(s, &mut to)
-                .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{}: notify.to: {}", r.name, e.1)))?;
-        }
-    }
-    // Run as: a token the editor may choose, within the editor's own level on its targets.
-    let st = store()?;
-    let before = rules::parse_stored(&current_rules(&st.db.lock().unwrap()).1).map(|(r, _)| r).unwrap_or_default();
-    run_as::check_actions(s, p, &parsed, &before)?;
-    let db = st.db.lock().unwrap();
-    db.execute(
-        "INSERT INTO incident_rules (yaml, by, ms, note) VALUES (?1,?2,?3,?4)",
-        params![yaml, p.who(), now_ms(), note],
-    )
-    .map_err(db_err)?;
-    let v = db.last_insert_rowid();
-    drop(db);
-    run_as::audit_changes(s, p, &parsed, &before);
-    s.store.audit(&p.who(), "incident.rules.save", &format!("v{v}"), note, now_ms());
-    Ok(json!({"version": v}))
-}
-
-fn rules_history(p: &Principal) -> ApiResult<Value> {
-    p.need("incident.view")?;
-    let st = store()?;
-    let db = st.db.lock().unwrap();
-    let mut q = db
-        .prepare("SELECT version, yaml, by, ms, note FROM incident_rules ORDER BY version DESC LIMIT 50")
-        .map_err(db_err)?;
-    let rows = q
-        .query_map([], |r| {
-            Ok(json!({"version": r.get::<_, i64>(0)?, "yaml": r.get::<_, String>(1)?, "by": r.get::<_, String>(2)?,
-                "ms": r.get::<_, i64>(3)?, "note": r.get::<_, String>(4)?}))
-        })
-        .map_err(db_err)?
-        .flatten()
-        .collect::<Vec<_>>();
-    Ok(json!({"history": rows}))
-}
-
-fn revert_rules(s: &State, p: &Principal, version: i64) -> ApiResult<Value> {
-    let yaml: String = {
-        let st = store()?;
-        let db = st.db.lock().unwrap();
-        db.query_row("SELECT yaml FROM incident_rules WHERE version=?1", [version], |r| r.get(0))
-            .optional()
-            .map_err(db_err)?
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such version"))?
-    };
-    put_rules(s, p, &yaml, &format!("revert to v{version}"))
+/// Names of the response rules that run this ActionBook.
+pub fn rules_using_book(book: &str) -> Vec<String> {
+    responses::using("book", book)
 }
 
 // ---- processor setting -------------------------------------------------------------------------
@@ -987,12 +1250,13 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
     let x = stats();
     let mut v = json!({
         "processor": processor(s),
-        "queued": queued, "in_open_windows": waiting, "dead": dead,
+        "queued": queued, "waiting_alerts": waiting, "dead": dead,
         "last_tick_ms": x.last_tick_ms.load(Ordering::Relaxed), "last_tick_took_ms": x.took_ms.load(Ordering::Relaxed),
         "parsed_total": x.parsed.load(Ordering::Relaxed), "incidents_total": x.incidents.load(Ordering::Relaxed),
         "rejected_rate_total": x.rejected_rate.load(Ordering::Relaxed), "rejected_full_total": x.rejected_full.load(Ordering::Relaxed),
-        "settings": {"tick_sec": c.tick_sec, "window_ms": c.window_ms(), "group_by": c.keys.group_by, "fingerprint_by": c.keys.fingerprint_by,
-            "open_level": c.open_level.as_str(), "min_count": c.min_count, "rerun_min": c.rerun_min,
+        "settings": {"tick_sec": c.tick_sec, "session_gap_min": c.session_gap_min, "session_max_hours": c.session_max_hours,
+            "reopen_min": c.reopen_min, "fingerprint_by": c.keys.fingerprint_by,
+            "open_level": c.open_level.as_str(), "min_count": c.min_count,
             "rate_per_sec": c.rate_per_sec, "rate_burst": c.rate_burst, "queue_max": c.queue_max, "body_max_kb": c.body_max_kb},
     });
     drop(q);
@@ -1000,10 +1264,10 @@ fn status(s: &State, p: &Principal) -> ApiResult<Value> {
     v["health"] = health::snapshot();
     let db = st.db.lock().unwrap();
     let mut q = db
-        .prepare("SELECT id, incident_id, rule, kind, status, ref, started_ms FROM incident_action WHERE status IN ('running','approval','queued') ORDER BY id")
+        .prepare("SELECT id, incident_id, response, kind, status, ref, started_ms FROM incident_action WHERE status IN ('running','queued') ORDER BY id")
         .map_err(db_err)?;
     v["in_flight"] = json!(q
-        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "incident_id": r.get::<_, i64>(1)?, "rule": r.get::<_, String>(2)?,
+        .query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "incident_id": r.get::<_, i64>(1)?, "response": r.get::<_, String>(2)?,
             "kind": r.get::<_, String>(3)?, "status": r.get::<_, String>(4)?, "ref": r.get::<_, String>(5)?, "started_ms": r.get::<_, i64>(6)?})))
         .map_err(db_err)?
         .flatten()
@@ -1034,40 +1298,57 @@ fn reprocess(s: &State, p: &Principal, id: Option<i64>) -> ApiResult<Value> {
     Ok(json!({"requeued": n}))
 }
 
-fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
-    Ok(json!({"id": r.get::<_, i64>(0)?, "window_ms": r.get::<_, i64>(1)?, "group_key": r.get::<_, String>(2)?,
-        "title": r.get::<_, String>(3)?, "max_severity": r.get::<_, String>(4)?, "count": r.get::<_, i64>(5)?,
-        "opened": r.get::<_, i64>(6)? == 1, "root_id": r.get::<_, i64>(7)?, "prev_id": r.get::<_, i64>(8)?,
-        "rules": serde_json::from_str::<Value>(&r.get::<_, String>(9)?).unwrap_or(json!([])),
-        "members": serde_json::from_str::<Value>(&r.get::<_, String>(10)?).unwrap_or(json!([])),
-        "created_ms": r.get::<_, i64>(11)?, "state": r.get::<_, String>(12)?, "resolved_ms": r.get::<_, i64>(13)?,
-        "resolved_by": r.get::<_, String>(14)?, "resolved_note": r.get::<_, String>(15)?}))
+/// The incident columns [`incident_row`] reads, in order.
+pub(crate) const INCIDENT_COLS: &str = "id, name, group_key, by_values, attrs, grouping_id, grouping_version, title, max_severity, count, \
+     opened, opened_ms, root_id, prev_id, responses, members, created_ms, last_alert_ms, session_open, session_until_ms, recurred, \
+     state, resolved_ms, resolved_by, resolved_note, mode, sender_key, sender_url, sender_state, ack_ms, ack_by, held";
+
+pub(crate) fn incident_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let js = |i: usize, def: Value| -> rusqlite::Result<Value> {
+        Ok(serde_json::from_str::<Value>(&r.get::<_, String>(i)?).unwrap_or(def))
+    };
+    Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "group_key": r.get::<_, String>(2)?,
+        "by": js(3, json!({}))?, "attrs": js(4, json!({}))?, "grouping_id": r.get::<_, i64>(5)?, "grouping_version": r.get::<_, i64>(6)?,
+        "title": r.get::<_, String>(7)?, "max_severity": r.get::<_, String>(8)?, "count": r.get::<_, i64>(9)?,
+        "opened": r.get::<_, i64>(10)? == 1, "opened_ms": r.get::<_, i64>(11)?, "root_id": r.get::<_, i64>(12)?, "prev_id": r.get::<_, i64>(13)?,
+        "responses": js(14, json!([]))?, "members": js(15, json!([]))?, "created_ms": r.get::<_, i64>(16)?,
+        "last_alert_ms": r.get::<_, i64>(17)?, "session_open": r.get::<_, i64>(18)? == 1, "session_until_ms": r.get::<_, i64>(19)?,
+        "recurred": r.get::<_, i64>(20)?, "state": r.get::<_, String>(21)?, "resolved_ms": r.get::<_, i64>(22)?,
+        "resolved_by": r.get::<_, String>(23)?, "resolved_note": r.get::<_, String>(24)?,
+        "mode": r.get::<_, String>(25)?, "sender_key": r.get::<_, String>(26)?, "sender_url": r.get::<_, String>(27)?,
+        "sender_state": r.get::<_, String>(28)?, "ack_ms": r.get::<_, i64>(29)?, "ack_by": r.get::<_, String>(30)?,
+        "held": r.get::<_, i64>(31)? == 1}))
 }
 
 /// Incidents created in `[from, to)` for ActionPage `query("incidents")`, newest first, at most
-/// `cap` rows, each with the actions its rules started. Empty when incidents are not initialized.
+/// `cap` rows, each with its name, attributes and the steps its responses ran. Empty when incidents
+/// are not initialized.
 pub fn page_rows(from: i64, to: i64, cap: usize) -> Result<Vec<Value>, String> {
     let Some(st) = STORE.get() else { return Ok(vec![]) };
     let db = st.db.lock().unwrap();
     let mut q = db
         .prepare(
-            "SELECT id, title, max_severity, count, opened, rules, group_key, created_ms FROM incident
+            "SELECT id, title, max_severity, count, opened, responses, group_key, created_ms, name, attrs, by_values, recurred, state FROM incident
              WHERE created_ms >= ?1 AND created_ms < ?2 ORDER BY id DESC LIMIT ?3",
         )
         .map_err(|e| e.to_string())?;
     let mut rows: Vec<Value> = q
         .query_map(params![from, to, cap as i64], |r| {
+            let js = |i: usize, def: Value| -> rusqlite::Result<Value> {
+                Ok(serde_json::from_str::<Value>(&r.get::<_, String>(i)?).unwrap_or(def))
+            };
             Ok(json!({"id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "severity": r.get::<_, String>(2)?,
-                "count": r.get::<_, i64>(3)?, "opened": r.get::<_, i64>(4)? == 1,
-                "rules": serde_json::from_str::<Value>(&r.get::<_, String>(5)?).unwrap_or(json!([])),
-                "group_key": r.get::<_, String>(6)?, "created": r.get::<_, i64>(7)?, "actions": []}))
+                "count": r.get::<_, i64>(3)?, "opened": r.get::<_, i64>(4)? == 1, "responses": js(5, json!([]))?,
+                "group_key": r.get::<_, String>(6)?, "created": r.get::<_, i64>(7)?, "name": r.get::<_, String>(8)?,
+                "attrs": js(9, json!({}))?, "by": js(10, json!({}))?, "recurred": r.get::<_, i64>(11)? > 0,
+                "state": r.get::<_, String>(12)?, "actions": []}))
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
     let mut a = db
         .prepare(
-            "SELECT incident_id, rule, kind, status, ref FROM incident_action WHERE incident_id IN
+            "SELECT incident_id, response, kind, status, ref, outcome FROM incident_action WHERE incident_id IN
              (SELECT id FROM incident WHERE created_ms >= ?1 AND created_ms < ?2) ORDER BY id",
         )
         .map_err(|e| e.to_string())?;
@@ -1075,8 +1356,8 @@ pub fn page_rows(from: i64, to: i64, cap: usize) -> Result<Vec<Value>, String> {
         .query_map(params![from, to], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
-                json!({"rule": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
-                "status": r.get::<_, String>(3)?, "ref": r.get::<_, String>(4)?}),
+                json!({"response": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
+                "status": r.get::<_, String>(3)?, "ref": r.get::<_, String>(4)?, "outcome": r.get::<_, String>(5)?}),
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -1098,8 +1379,11 @@ fn set_state(s: &State, p: &Principal, id: i64, resolve: bool, note: &str) -> Ap
     let st = store()?;
     let note: String = note.trim().chars().take(1000).collect();
     let who = p.mcp_audit_actor();
-    let changed =
-        if resolve { lifecycle::resolve(s, st, id, &who, &note)? } else { lifecycle::reopen(s, st, id, &who, &note)? };
+    let changed = if resolve {
+        lifecycle::resolve(s, st, id, &who, &note, false)?
+    } else {
+        lifecycle::reopen(s, st, id, &who, &note)?
+    };
     if !changed {
         let db = st.db.lock().unwrap();
         let cur = lifecycle::state_of(&db, id);
@@ -1126,11 +1410,7 @@ fn incident_one(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
     let st = store()?;
     let db = st.db.lock().unwrap();
     let mut v = db
-        .query_row(
-            "SELECT id, window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms, state, resolved_ms, resolved_by, resolved_note FROM incident WHERE id=?1",
-            [id],
-            incident_row,
-        )
+        .query_row(&format!("SELECT {INCIDENT_COLS} FROM incident WHERE id=?1"), [id], incident_row)
         .optional()
         .map_err(db_err)?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such incident"))?;
@@ -1145,6 +1425,7 @@ fn incident_one(s: &State, p: &Principal, id: i64) -> ApiResult<Value> {
         .collect::<Vec<_>>();
     v["timeline"] = json!(log);
     v["actions"] = json!(actions::actions_of(&db, id));
+    v["response_runs"] = json!(actions::response_runs_of(&db, id));
     v["runs"] = json!(actions::runs_of(s, &db, id));
     views::detail_extra(&db, &mut v);
     Ok(v)
@@ -1209,8 +1490,8 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     }
     let started = Instant::now();
     let c = st.conf.clone();
-    let parsed = parse_queue(st, &c)?;
-    let made = close_windows(s, st, &c, now)?;
+    let parsed = parse_queue(s, st, &c)?;
+    let made = group_alerts(s, st, &c, now)?;
     purge(st, &c, now);
     let x = stats();
     x.last_tick_ms.store(now as u64, Ordering::Relaxed);
@@ -1225,13 +1506,36 @@ pub fn tick_once(s: &State, now: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn window_of(ms: i64, c: &Conf) -> i64 {
-    let w = c.window_ms();
-    ms - ms.rem_euclid(w)
+/// The VIRCA action group of each host name or id an alert may name (hostname, its short name, or
+/// the host id), read once per pass.
+struct HostGroups(HashMap<String, String>);
+
+impl HostGroups {
+    fn load(s: &State) -> Self {
+        let mut m = HashMap::new();
+        for h in s.store.list().unwrap_or_default() {
+            m.insert(h.virca_id.to_lowercase(), h.action_group.clone());
+            m.insert(h.hostname.to_lowercase(), h.action_group.clone());
+            if let Some(short) = h.hostname.split('.').next() {
+                m.entry(short.to_lowercase()).or_insert_with(|| h.action_group.clone());
+            }
+        }
+        HostGroups(m)
+    }
+
+    /// Empty when no VIRCA host matches.
+    fn of(&self, host: &str) -> String {
+        if host.is_empty() {
+            return String::new();
+        }
+        self.0.get(&host.to_lowercase()).cloned().unwrap_or_default()
+    }
 }
 
-/// Queue -> adapter -> alert items. Bodies that fail `event.retry.max` times become dead letters.
-fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
+/// Queue -> adapter -> alert items, each with the action group of the VIRCA host it names. Bodies
+/// that fail `event.retry.max` times become dead letters.
+fn parse_queue(s: &State, st: &Store, c: &Conf) -> anyhow::Result<u64> {
+    let groups = HostGroups::load(s);
     let mut db = st.db.lock().unwrap();
     let jobs: Vec<(i64, intake::Event, i64)> = {
         let mut q = db.prepare(
@@ -1284,9 +1588,10 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
                     if a.starts_ms == 0 {
                         a.starts_ms = received;
                     }
+                    a.action_group = groups.of(&a.host);
                     tx.execute(
-                        "INSERT INTO alert_item (window_ms, received_ms, alert) VALUES (?1,?2,?3)",
-                        params![window_of(received, c), received, serde_json::to_string(&a)?],
+                        "INSERT INTO alert_item (received_ms, alert) VALUES (?1,?2)",
+                        params![received, serde_json::to_string(&a)?],
                     )?;
                     tx.execute(
                         "INSERT OR REPLACE INTO alert_trace (item_id, raw_id) VALUES (?1,?2)",
@@ -1309,255 +1614,403 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
     Ok(n)
 }
 
-/// Bundles every ended window into incidents and runs the rules on them.
-/// A received alert: item id, the alert, received ms.
-type Item = (i64, Alert, i64);
+/// An enabled grouping rule, read for one pass.
+#[derive(Debug, Clone)]
+pub(crate) struct GroupRule {
+    pub id: i64,
+    pub name: String,
+    /// "" shared; else the webhook source whose own list it is in.
+    pub owner: String,
+    pub version: i64,
+    pub spec: virca_incident::grouping::Spec,
+}
 
-fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u64> {
-    let w = c.window_ms();
-    let windows: Vec<i64> = {
-        let db = st.db.lock().unwrap();
-        let mut q = db.prepare(
-            "SELECT DISTINCT window_ms FROM alert_item WHERE done=0 AND window_ms + ?1 <= ?2 ORDER BY window_ms",
-        )?;
-        let v = q.query_map(params![w, now], |r| r.get(0))?.flatten().collect();
-        v
-    };
-    let mut made = 0;
-    for win in windows {
-        let (items, overrides, rules_yaml) = {
-            let db = st.db.lock().unwrap();
-            let mut q = db.prepare("SELECT id, received_ms, alert FROM alert_item WHERE done=0 AND window_ms=?1")?;
-            let items: Vec<(i64, Alert, i64)> = q
-                .query_map([win], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
-                .flatten()
-                .filter_map(|(id, ms, j)| serde_json::from_str::<Alert>(&j).ok().map(|a| (id, a, ms)))
-                .collect();
-            let mut ov: BTreeMap<String, SourceOverrides> = BTreeMap::new();
-            for (_, a, _) in &items {
-                if !ov.contains_key(&a.source) {
-                    ov.insert(a.source.clone(), source(&db, &a.source)?.map(|x| x.overrides).unwrap_or_default());
-                }
-            }
-            (items, ov, current_rules(&db).1)
-        };
-        let rules = match rules::parse_stored(&rules_yaml) {
-            Ok((rules, problems)) => {
-                // Actions saved before run_as was required stay and fail when they run.
-                for p in problems {
-                    tracing::warn!(target: "incident", problem = %p, "saved incident rule action will fail");
-                }
-                rules
-            }
+/// The enabled grouping rules in the order they apply. A stored rule that no longer reads is
+/// skipped (and logged), so one bad record cannot stop the processor.
+pub(crate) fn group_rules(db: &Connection) -> Vec<GroupRule> {
+    rulesets::list(db, rulesets::Kind::Grouping)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.enabled)
+        .filter_map(|r| match serde_json::from_value(r.spec.clone()) {
+            Ok(spec) => Some(GroupRule { id: r.id, name: r.name, owner: r.owner, version: r.version, spec }),
             Err(e) => {
-                tracing::warn!(target: "incident", error = %e, "saved incident rules do not parse; notifying every incident");
-                rules::parse(DEFAULT_RULES).unwrap_or_default()
+                tracing::warn!(target: "incident", rule = %r.name, error = %e, "stored grouping rule does not read; skipped");
+                None
             }
-        };
-        let rule_for = |src: &str| {
-            let o = overrides.get(src);
-            OpenRule {
-                open_level: o.and_then(|x| x.open_level).unwrap_or(c.open_level),
-                min_count: o.and_then(|x| x.min_count).unwrap_or(c.min_count),
+        })
+        .collect()
+}
+
+/// When an incident opens: its grouping rule's `open`, else the alert's source overrides, else the
+/// defaults.
+type OpenFor<'a> = &'a dyn Fn(&str) -> (Severity, u64);
+
+fn opens(spec: &virca_incident::grouping::Spec, members: &[Member], open_for: OpenFor) -> bool {
+    let count = virca_incident::incident::count(members);
+    match &spec.open {
+        Some(o) if o.at_least.is_some() || o.count.is_some() => {
+            let (dl, dc) = members.first().map(|m| open_for(&m.alert.source)).unwrap_or((Severity::Warning, 1));
+            virca_incident::incident::max_severity(members) >= o.at_least.unwrap_or(dl)
+                && count >= o.count.unwrap_or(dc)
+        }
+        _ => members.iter().any(|m| {
+            let (level, min) = open_for(&m.alert.source);
+            m.alert.severity >= level && count >= min
+        }),
+    }
+}
+
+/// Why a session has not opened yet: its severity or its count.
+fn why_not_opened(spec: &virca_incident::grouping::Spec, members: &[Member], open_for: OpenFor) -> String {
+    let top = virca_incident::incident::max_severity(members);
+    let count = virca_incident::incident::count(members);
+    let (dl, dc) = members.first().map(|m| open_for(&m.alert.source)).unwrap_or((Severity::Warning, 1));
+    let level = spec.open.as_ref().and_then(|o| o.at_least).unwrap_or(dl);
+    let min = spec.open.as_ref().and_then(|o| o.count).unwrap_or(dc);
+    if top < level {
+        format!("below the open level: {} < {}", top.as_str(), level.as_str())
+    } else {
+        format!("below the open count: {count} alert(s) < {min}")
+    }
+}
+
+/// Until when a session takes new alerts after one at `last_ms`.
+fn session_until(t: virca_incident::grouping::TimeRule, start_ms: i64, last_ms: i64) -> i64 {
+    use virca_incident::grouping::TimeRule;
+    match t {
+        TimeRule::Session { gap_ms, max_ms } => (last_ms + gap_ms).min(start_ms + max_ms),
+        TimeRule::Window { ms } => virca_incident::grouping::window_start(last_ms, ms) + ms,
+    }
+}
+
+fn alert_line(m: &Member) -> String {
+    format!(
+        "{} {} {} from {}{}",
+        m.alert.severity.as_str(),
+        m.alert.name,
+        if m.alert.host.is_empty() { String::new() } else { format!("on {}", m.alert.host) },
+        m.alert.source,
+        if m.alert.status == "resolved" { " (sender says resolved)" } else { "" }
+    )
+}
+
+fn log_at(db: &Connection, iid: i64, kind: &str, text: &str, now: i64) {
+    let _ = db.execute(
+        "INSERT INTO incident_log (incident_id, ms, kind, text) VALUES (?1,?2,?3,?4)",
+        params![iid, now, kind, text],
+    );
+}
+
+/// What happened to one alert: the incident it went into (0: none) and a note for its trace.
+#[derive(Default)]
+struct Placed {
+    incident: i64,
+    note: String,
+    /// The incident opened with this alert (notify and choose a response).
+    opened: bool,
+    /// Its highest severity rose while open (choose again).
+    rose: bool,
+    /// It came back after closing automatically.
+    recurred: bool,
+    /// Incidents mode: its sender reopened it after we closed it (no automatic response).
+    reopened_held: bool,
+}
+
+/// Puts one alert into its incident under `rule`: joins the open session of its name and key while
+/// its time holds, reopens one closed automatically within incident.reopen.min, or starts a new one.
+fn place(
+    st: &Store,
+    c: &Conf,
+    rule: &GroupRule,
+    a: &Alert,
+    ms: i64,
+    open_for: OpenFor,
+    now: i64,
+) -> anyhow::Result<Placed> {
+    use virca_incident::incident as inc;
+    let time = rule.spec.time_rule(c.gap_ms(), c.max_ms());
+    let key = rule.spec.key(&rule.name, a, time, ms);
+    let by = rule.spec.by_values(a);
+    let db = st.db.lock().unwrap();
+    let open: Option<(i64, String, i64, i64, String, i64)> = db
+        .query_row(
+            "SELECT id, members, opened, session_until_ms, max_severity, session_start_ms FROM incident WHERE name=?1 AND group_key=?2 AND session_open=1",
+            params![rule.name, key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()?;
+    if let Some((iid, members, opened, until, sev, start)) = open {
+        if ms < until {
+            let mut m: Vec<Member> = serde_json::from_str(&members).unwrap_or_default();
+            let before = m.len();
+            let was = Severity::parse(&sev).unwrap_or_default();
+            inc::merge(&mut m, a.clone(), ms);
+            let top = inc::max_severity(&m);
+            let now_opens = opened == 0 && opens(&rule.spec, &m, open_for);
+            let title = if rule.spec.title.is_some() { None } else { Some(inc::title(&m)) };
+            db.execute(
+                "UPDATE incident SET members=?2, count=?3, max_severity=?4, last_alert_ms=?5, session_until_ms=?6,
+                   title=COALESCE(?7, title), opened=MAX(opened, ?8), opened_ms=CASE WHEN ?8=1 AND opened=0 THEN ?9 ELSE opened_ms END
+                 WHERE id=?1",
+                params![
+                    iid,
+                    serde_json::to_string(&m)?,
+                    inc::count(&m) as i64,
+                    top.as_str(),
+                    ms,
+                    session_until(time, start, ms),
+                    title,
+                    now_opens as i64,
+                    now
+                ],
+            )?;
+            if m.len() > before {
+                log_at(&db, iid, "alert", &alert_line(m.last().expect("added")), now);
             }
+            if now_opens {
+                log_at(&db, iid, "opened", &format!("opened: {} reached the open level", top.as_str()), now);
+            }
+            rulesets::count_hit(&db, rulesets::Kind::Grouping, rule.id, false, now);
+            let note = match (opened != 0 || now_opens, m.len() > before) {
+                (false, _) => why_not_opened(&rule.spec, &m, open_for),
+                (true, false) => "repeat: the same alert again, counted in the incident".into(),
+                (true, true) => String::new(),
+            };
+            return Ok(Placed {
+                incident: iid,
+                note,
+                opened: now_opens,
+                rose: opened != 0 && top > was,
+                recurred: false,
+                ..Default::default()
+            });
+        }
+        // Its time ran out: that session ends, this alert starts another.
+        db.execute("UPDATE incident SET session_open=0 WHERE id=?1", [iid])?;
+    }
+    // Closed automatically a moment ago: the same problem again, so open that incident again.
+    if c.reopen_min > 0 {
+        let back: Option<(i64, String)> = db
+            .query_row(
+                "SELECT id, members FROM incident WHERE name=?1 AND group_key=?2 AND state='resolved' AND resolved_auto=1
+                 AND resolved_ms >= ?3 ORDER BY id DESC LIMIT 1",
+                params![rule.name, key, ms - c.reopen_min * 60_000],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((iid, members)) = back {
+            let mut m: Vec<Member> = serde_json::from_str(&members).unwrap_or_default();
+            inc::merge(&mut m, a.clone(), ms);
+            db.execute(
+                "UPDATE incident SET members=?2, count=?3, max_severity=?4, last_alert_ms=?5, session_start_ms=?5, session_until_ms=?6,
+                   session_open=1, recurred=recurred+1, state='open', resolved_ms=0, resolved_by='', resolved_auto=0, resolved_note='',
+                   resolved_members='[]'
+                 WHERE id=?1",
+                params![iid, serde_json::to_string(&m)?, inc::count(&m) as i64, inc::max_severity(&m).as_str(), ms, session_until(time, ms, ms)],
+            )?;
+            log_at(
+                &db,
+                iid,
+                "recurred",
+                &format!("came back within {} min of closing: {}", c.reopen_min, alert_line(m.last().expect("member"))),
+                now,
+            );
+            rulesets::count_hit(&db, rulesets::Kind::Grouping, rule.id, false, now);
+            return Ok(Placed {
+                incident: iid,
+                note: "recurred: reopened the incident it came back to".into(),
+                opened: false,
+                rose: false,
+                recurred: true,
+                ..Default::default()
+            });
+        }
+    }
+    // A new incident, linked to the previous one with the same name and values.
+    let by_json = serde_json::to_string(&by)?;
+    let prev: Option<(i64, i64, i64)> = db
+        .query_row(
+            "SELECT id, root_id, created_ms FROM incident WHERE name=?1 AND by_values=?2 ORDER BY id DESC LIMIT 1",
+            params![rule.name, by_json],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let mut m: Vec<Member> = Vec::new();
+    inc::merge(&mut m, a.clone(), ms);
+    let opened = opens(&rule.spec, &m, open_for);
+    let title = rule.spec.title_for(a, &by).unwrap_or_else(|| inc::title(&m));
+    db.execute(
+        "INSERT INTO incident (name, group_key, by_values, attrs, grouping_id, grouping_version, title, max_severity, count, opened, opened_ms,
+                               root_id, prev_id, members, created_ms, last_alert_ms, session_start_ms, session_open, session_until_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14,?15,?15,1,?16)",
+        params![
+            rule.name,
+            key,
+            by_json,
+            serde_json::to_string(&rule.spec.attrs)?,
+            rule.id,
+            rule.version,
+            title,
+            inc::max_severity(&m).as_str(),
+            inc::count(&m) as i64,
+            opened as i64,
+            if opened { now } else { 0 },
+            prev.map(|p| p.0).unwrap_or(0),
+            serde_json::to_string(&m)?,
+            now,
+            ms,
+            session_until(time, ms, ms)
+        ],
+    )?;
+    let iid = db.last_insert_rowid();
+    // One chain (one Slack thread) while the same name and values keep coming back within a day.
+    let root = prev.filter(|p| now - p.2 < c.max_ms()).map(|p| p.1).unwrap_or(iid);
+    db.execute("UPDATE incident SET root_id=?2 WHERE id=?1", params![iid, root])?;
+    log_at(&db, iid, "alert", &alert_line(&m[0]), now);
+    log_at(
+        &db,
+        iid,
+        "grouping",
+        &format!("grouping rule {} v{} ({})", rule.name, rule.version, rule.spec.summary()),
+        now,
+    );
+    if let Some((p, _, _)) = prev {
+        log_at(&db, iid, "continued", &format!("follows incident #{p} (same name and values)"), now);
+    }
+    if opened {
+        log_at(&db, iid, "opened", &format!("opened: {} reached the open level", inc::max_severity(&m).as_str()), now);
+    }
+    rulesets::count_hit(&db, rulesets::Kind::Grouping, rule.id, true, now);
+    let note = if opened { String::new() } else { why_not_opened(&rule.spec, &m, open_for) };
+    Ok(Placed { incident: iid, note, opened, ..Default::default() })
+}
+
+/// The grouping rule that takes an alert (alerts mode): the first of the source's own rules that
+/// matches, else the source's default grouping (an incident named after the source, attr
+/// `source`), else the first shared rule that matches (the catch-all last).
+pub(crate) fn pick_rule(rules: &[GroupRule], a: &Alert, rcv: &Receive) -> Option<GroupRule> {
+    // A webhook source's own rules first (only it can own rules; a built-in source has none).
+    if let Some(r) = rules.iter().filter(|r| r.owner == a.source && !r.owner.is_empty()).find(|r| r.spec.matches(a)) {
+        return Some(r.clone());
+    }
+    // Then its default grouping: an incident named after the source, attr `source`.
+    if let Some(g) = &rcv.group_default {
+        let spec = virca_incident::grouping::Spec {
+            by: g.by.clone(),
+            time: g.time.clone(),
+            attrs: [("source".to_string(), a.source.clone())].into(),
+            ..Default::default()
         };
-        let minute = {
-            use chrono::Timelike;
-            let t = chrono::Local::now();
-            t.hour() * 60 + t.minute()
-        };
-        // A sender's resolved events close what they resolve; they do not open incidents.
-        let (resolved, mut items): (Vec<Item>, Vec<Item>) =
-            items.into_iter().partition(|(_, a, _)| a.status == "resolved");
-        intake::watcher::carry_newest_report(items.iter_mut().map(|(_, a, _)| a));
-        // Which bundle each received alert went into (same key rule as `bundle`).
-        let item_keys: Vec<(i64, String)> = items
-            .iter()
-            .map(|(id, a, _)| {
-                (*id, if a.group_key.is_empty() { format!("solo:{}", a.fingerprint) } else { a.group_key.clone() })
-            })
+        return Some(GroupRule { id: 0, name: a.source.clone(), owner: a.source.clone(), version: 0, spec });
+    }
+    // Then the shared rules, the catch-all last.
+    rules.iter().filter(|r| r.owner.is_empty()).find(|r| r.spec.matches(a)).cloned()
+}
+
+/// Groups the waiting alerts into incidents (grouping rules, sessions, reopening), ends sessions
+/// whose time ran out, applies senders' resolved events, and hands newly opened incidents to the
+/// response rules. Returns how many incidents opened.
+fn group_alerts(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u64> {
+    let (items, rules, overrides, receive) = {
+        let db = st.db.lock().unwrap();
+        let mut q = db.prepare("SELECT id, received_ms, alert FROM alert_item WHERE done=0 ORDER BY id LIMIT ?1")?;
+        let items: Vec<(i64, i64, Alert)> = q
+            .query_map([c.tick_max], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?
+            .flatten()
+            .filter_map(|(id, ms, j)| serde_json::from_str::<Alert>(&j).ok().map(|a| (id, ms, a)))
             .collect();
-        // A repeat of an alert (same fingerprint) in the same window is counted, not a new member.
-        let mut seen_fp: std::collections::HashSet<(String, String)> = Default::default();
-        let repeats: Vec<i64> = items
-            .iter()
-            .filter(|(_, a, _)| !seen_fp.insert((a.group_key.clone(), a.fingerprint.clone())))
-            .map(|(id, _, _)| *id)
-            .collect();
-        let mut made_for: HashMap<String, i64> = HashMap::new();
-        let mut not_opened: HashMap<String, String> = HashMap::new();
-        for b in bundle(items.into_iter().map(|(_, a, ms)| (a, ms)).collect()) {
-            let opens = b.opens(rule_for);
-            if !opens {
-                not_opened.insert(b.group_key.clone(), why_not_opened(&b, rule_for));
-            }
-            let hit: Vec<&rules::Rule> = if opens { rules::matching(&rules, &b, minute) } else { Vec::new() };
-            let notify = opens && (hit.is_empty() || hit.iter().any(|r| r.actions.iter().any(|a| a.notify.is_some())));
-            let id = save_incident(st, c, &b, win, opens, &hit, now)?;
-            made_for.insert(b.group_key.clone(), id);
-            if opens {
-                let hosts: Vec<String> =
-                    b.members.iter().map(|m| m.alert.host.clone()).filter(|h| !h.is_empty()).collect();
-                crate::ai_approver::note_incident(s, &hosts, id, now);
-            }
-            if opens {
-                made += 1;
-                let db = st.db.lock().unwrap();
-                for r in &hit {
-                    for (i, a) in r.actions.iter().enumerate() {
-                        actions::queue(&db, c, id, &b, &r.name, i, a, now);
-                    }
-                }
-            }
-            if notify {
-                emit_opened(s, st, id, &b, &hit);
+        let mut ov: BTreeMap<String, SourceOverrides> = BTreeMap::new();
+        let mut rcv: BTreeMap<String, Receive> = BTreeMap::new();
+        for (_, _, a) in &items {
+            if !ov.contains_key(&a.source) {
+                let src = source(&db, &a.source)?;
+                let o = src.as_ref().map(|x| x.overrides.clone()).unwrap_or_default();
+                rcv.insert(
+                    a.source.clone(),
+                    src.map(|x| receive_of(&db, &x.adapter, &x.overrides)).unwrap_or_default(),
+                );
+                ov.insert(a.source.clone(), o);
             }
         }
+        (items, group_rules(&db), ov, rcv)
+    };
+    let receive_for = |src: &str| receive.get(src).cloned().unwrap_or_default();
+    let mut items = items;
+    intake::watcher::carry_newest_report(
+        items.iter_mut().filter(|(_, _, a)| a.status != "resolved").map(|(_, _, a)| a),
+    );
+    let open_for = |src: &str| {
+        let o = overrides.get(src);
+        (o.and_then(|x| x.open_level).unwrap_or(c.open_level), o.and_then(|x| x.min_count).unwrap_or(c.min_count))
+    };
+    let mut made = 0u64;
+    let mut resolved: Vec<(i64, Alert)> = Vec::new();
+    for (item, ms, a) in items {
+        let rcv = receive_for(&a.source);
+        let placed = if rcv.mode == adapter::Mode::Incidents {
+            // The sender's own incident, one to one: grouping rules do not apply.
+            sender::place(s, st, rcv.close, &a, ms, now)?
+        } else if a.status == "resolved" {
+            // A sender's resolved event closes what it resolves; it opens nothing.
+            resolved.push((item, a));
+            continue;
+        } else {
+            match pick_rule(&rules, &a, &rcv) {
+                Some(rule) => place(st, c, &rule, &a, ms, &open_for, now)?,
+                None => Placed { note: "no grouping rule took it: recorded only".into(), ..Default::default() },
+            }
+        };
         {
             let db = st.db.lock().unwrap();
-            for (item, key) in &item_keys {
-                if let Some(iid) = made_for.get(key) {
-                    let note = match (not_opened.get(key), repeats.contains(item)) {
-                        (Some(why), _) => why.clone(),
-                        (None, true) => "repeat: the same alert again in this window, counted in the incident".into(),
-                        (None, false) => String::new(),
-                    };
-                    db.execute(
-                        "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
-                        params![item, iid, note],
-                    )?;
-                }
-            }
+            db.execute(
+                "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+                params![item, placed.incident, placed.note],
+            )?;
+            db.execute("UPDATE alert_item SET done=1 WHERE id=?1", [item])?;
         }
-        // After this window's incidents exist: a firing and its resolve in one window close it too.
-        let refs: Vec<(usize, &Alert)> = resolved.iter().enumerate().map(|(i, (_, a, _))| (i, a)).collect();
-        let matched = lifecycle::apply_resolved(s, st, &refs)?;
-        {
-            let db = st.db.lock().unwrap();
-            for (i, (item, _, _)) in resolved.iter().enumerate() {
-                let hit = matched.iter().find(|(m, _)| *m == i).map(|(_, iid)| *iid);
-                let note = match hit {
-                    Some(iid) => format!("resolved: closes its alert in incident #{iid}"),
-                    None => {
-                        "resolved: no open incident has this alert (or it fired again since), nothing to close".into()
-                    }
-                };
-                db.execute(
-                    "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
-                    params![item, hit.unwrap_or(0), note],
-                )?;
-            }
-            db.execute("UPDATE alert_item SET done=1 WHERE done=0 AND window_ms=?1", [win])?;
+        if placed.opened {
+            made += 1;
+            let hosts = actions::hosts_of_incident(st, placed.incident);
+            crate::ai_approver::note_incident(s, &hosts, placed.incident, now);
+            responses::on_opened(s, st, placed.incident, now);
+        } else if placed.rose {
+            responses::on_severity_rise(s, st, placed.incident, now);
+        } else if placed.recurred {
+            lifecycle::emit_recurred(s, st, placed.incident);
+            responses::on_recurred(s, st, placed.incident, now);
+        } else if placed.reopened_held {
+            sender::emit_reopened(s, st, placed.incident);
         }
+    }
+    // Quiet long enough, or past its max or window: the session ends; the incident stays as it is.
+    st.db
+        .lock()
+        .unwrap()
+        .execute("UPDATE incident SET session_open=0 WHERE session_open=1 AND session_until_ms <= ?1", [now])?;
+    let refs: Vec<(usize, &Alert)> = resolved.iter().enumerate().map(|(i, (_, a))| (i, a)).collect();
+    let manual = |src: &str| receive_for(src).close == adapter::Close::Manual;
+    let matched = lifecycle::apply_resolved(s, st, &refs, &manual)?;
+    let db = st.db.lock().unwrap();
+    for (i, (item, _)) in resolved.iter().enumerate() {
+        let hit = matched.iter().find(|(m, _)| *m == i).map(|(_, iid)| *iid);
+        let note = match hit {
+            Some(iid) => format!("resolved: closes its alert in incident #{iid}"),
+            None => "resolved: no open incident has this alert (or it fired again since), nothing to close".into(),
+        };
+        db.execute(
+            "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
+            params![item, hit.unwrap_or(0), note],
+        )?;
+        db.execute("UPDATE alert_item SET done=1 WHERE id=?1", [item])?;
     }
     Ok(made)
 }
 
-/// Why a bundle did not open an incident: its severity or its count.
-fn why_not_opened(b: &virca_incident::incident::Bundle, rule_for: impl Fn(&str) -> OpenRule) -> String {
-    let m = b.members.iter().max_by_key(|m| m.alert.severity);
-    let Some(m) = m else { return "below: no alerts".into() };
-    let r = rule_for(&m.alert.source);
-    if m.alert.severity < r.open_level {
-        format!("below the open level: {} < {}", m.alert.severity.as_str(), r.open_level.as_str())
-    } else {
-        format!("below min_count: {} alert(s) < {}", b.count, r.min_count)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn save_incident(
-    st: &Store,
-    c: &Conf,
-    b: &virca_incident::incident::Bundle,
-    win: i64,
-    opened: bool,
-    hit: &[&rules::Rule],
-    now: i64,
-) -> anyhow::Result<i64> {
-    let db = st.db.lock().unwrap();
-    // The same group key again within action.rerun.min continues the earlier chain (one Slack thread).
-    let prev: Option<(i64, i64)> = db
-        .query_row(
-            "SELECT id, root_id FROM incident WHERE group_key=?1 AND opened=1 AND created_ms >= ?2 ORDER BY id DESC LIMIT 1",
-            params![b.group_key, now - c.rerun_min * 60_000],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-        .filter(|_| opened);
-    let names: Vec<&str> = hit.iter().map(|r| r.name.as_str()).collect();
-    db.execute(
-        "INSERT INTO incident (window_ms, group_key, title, max_severity, count, opened, root_id, prev_id, rules, members, created_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,0,?7,?8,?9,?10)",
-        params![
-            win,
-            b.group_key,
-            b.title(),
-            b.max_severity.as_str(),
-            b.count as i64,
-            opened as i64,
-            prev.map(|p| p.0).unwrap_or(0),
-            serde_json::to_string(&names)?,
-            serde_json::to_string(&b.members)?,
-            now
-        ],
-    )?;
-    let id = db.last_insert_rowid();
-    let root = prev.map(|p| p.1).unwrap_or(id);
-    db.execute("UPDATE incident SET root_id=?2 WHERE id=?1", params![id, root])?;
-    let log = |kind: &str, text: String| {
-        let _ = db.execute(
-            "INSERT INTO incident_log (incident_id, ms, kind, text) VALUES (?1,?2,?3,?4)",
-            params![id, now, kind, text],
-        );
-    };
-    for m in &b.members {
-        log(
-            "alert",
-            format!(
-                "{} {} {} from {}{}{}",
-                m.alert.severity.as_str(),
-                m.alert.name,
-                if m.alert.host.is_empty() { String::new() } else { format!("on {}", m.alert.host) },
-                m.alert.source,
-                if m.count > 1 { format!(" ×{}", m.count) } else { String::new() },
-                if m.alert.status == "resolved" { " (sender says resolved)" } else { "" }
-            ),
-        );
-    }
-    if let Some((p, _)) = prev {
-        log("continued", format!("continues incident #{p} (same group key within {} min)", c.rerun_min));
-    }
-    if opened {
-        if hit.is_empty() {
-            log("rule", "no rule matched: default notify".into());
-        }
-        for r in hit {
-            // Flows and AI actions run as their own Run-as tokens.
-            let acts: Vec<String> = r
-                .actions
-                .iter()
-                .map(|a| match (a.ai_action(), a.flow_action()) {
-                    (Some(ai), _) => format!("ai (as {})", ai.run_as()),
-                    (_, Some(f)) => format!("flow {} (as {})", f.name, f.run_as()),
-                    _ => a.kind().to_string(),
-                })
-                .collect();
-            log("rule", format!("{} -> {}", r.name, acts.join(", ")));
-        }
-    } else {
-        log("below", "below the open level or count: recorded only".into());
-    }
-    Ok(id)
-}
-
-/// Notification attributes of an incident: hosts, the rules that hit, sources, severity, alert labels.
-fn incident_attrs(
-    members: &[virca_incident::incident::Member],
-    rules: Vec<String>,
-    severity: &str,
-) -> crate::notify::Attrs {
-    let set = |f: &dyn Fn(&virca_incident::incident::Member) -> Vec<String>| -> Vec<String> {
+/// Notification attributes of an incident: hosts, the response rules that ran, sources, severity,
+/// alert labels.
+pub(crate) fn incident_attrs(members: &[Member], rules: Vec<String>, severity: &str) -> crate::notify::Attrs {
+    let set = |f: &dyn Fn(&Member) -> Vec<String>| -> Vec<String> {
         let mut v: Vec<String> = members.iter().flat_map(f).filter(|x| !x.is_empty()).collect();
         v.sort();
         v.dedup();
@@ -1573,49 +2026,40 @@ fn incident_attrs(
     }
 }
 
-/// `to` destinations and the highest `level` of the hit rules' notify actions.
-fn notify_options(hit: &[&rules::Rule]) -> (Vec<crate::notify::Dest>, Option<&'static str>) {
-    let mut to: Vec<crate::notify::Dest> = Vec::new();
-    let mut level: Option<&'static str> = None;
-    for n in hit.iter().flat_map(|r| r.actions.iter()).filter_map(|a| a.notify_action()) {
-        for (kind, target) in n.dests() {
-            let d = crate::notify::Dest { kind, target };
-            if !to.contains(&d) {
-                to.push(d);
-            }
-        }
-        if let Some(l) = n.level.as_deref().and_then(|l| rules::NOTIFY_LEVELS.iter().find(|x| **x == l)) {
-            let rank = |x: &str| rules::NOTIFY_LEVELS.iter().position(|y| *y == x);
-            if level.is_none_or(|cur| rank(l) > rank(cur)) {
-                level = Some(l);
-            }
-        }
-    }
-    (to, level)
-}
-
-/// The level of incident.opened: from the incident's severity, raised (never lowered) by a rule's
-/// `notify: {level}`, so a rule cannot quietly drop an incident below a notification rule's min_level.
-fn opened_level(severity: Severity, set: Option<&'static str>) -> &'static str {
+/// The level of incident.opened: from the incident's severity, raised (never lowered) by the
+/// response's `notify: {level}`, so a rule cannot quietly drop an incident below a notification
+/// rule's min_level.
+fn opened_level(severity: Severity, set: Option<&str>) -> &'static str {
+    use virca_incident::response::NOTIFY_LEVELS;
     let from_severity = match severity {
         Severity::Critical => "critical",
         Severity::Major | Severity::Warning => "warning",
         _ => "info",
     };
-    let rank = |x: &str| rules::NOTIFY_LEVELS.iter().position(|y| *y == x);
-    match set {
+    let rank = |x: &str| NOTIFY_LEVELS.iter().position(|y| *y == x);
+    match set.and_then(|l| NOTIFY_LEVELS.iter().find(|x| **x == l)) {
         Some(l) if rank(l) > rank(from_severity) => l,
         _ => from_severity,
     }
 }
 
-fn emit_opened(s: &State, st: &Store, id: i64, b: &virca_incident::incident::Bundle, hit: &[&rules::Rule]) {
-    let root: i64 =
-        st.db.lock().unwrap().query_row("SELECT root_id FROM incident WHERE id=?1", [id], |r| r.get(0)).unwrap_or(id);
-    let (to, set_level) = notify_options(hit);
-    let level = opened_level(b.max_severity, set_level);
-    let mut lines: Vec<String> = b
-        .members
+/// Notification `incident.opened`: always sent (the notification rules decide who gets it), plus the
+/// destinations and level the chosen response's notify steps add.
+fn emit_opened(s: &State, st: &Store, iid: i64, to: Vec<crate::notify::Dest>, level: Option<&str>) {
+    let row: Option<(i64, String, String, String, String)> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT root_id, title, max_severity, members, name FROM incident WHERE id=?1", [iid], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()
+        .ok()
+        .flatten();
+    let Some((root, title, sev, members, name)) = row else { return };
+    let members: Vec<Member> = serde_json::from_str(&members).unwrap_or_default();
+    let sev = Severity::parse(&sev).unwrap_or_default();
+    let mut lines: Vec<String> = members
         .iter()
         .take(10)
         .map(|m| {
@@ -1629,26 +2073,34 @@ fn emit_opened(s: &State, st: &Store, id: i64, b: &virca_incident::incident::Bun
             )
         })
         .collect();
-    if b.members.len() > 10 {
-        lines.push(format!("… and {} more", b.members.len() - 10));
+    if members.len() > 10 {
+        lines.push(format!("… and {} more", members.len() - 10));
     }
-    let attrs = incident_attrs(&b.members, hit.iter().map(|r| r.name.clone()).collect(), b.max_severity.as_str());
-    let title = if root == id {
-        format!("Incident #{id}: {}", b.title())
+    let responses: Vec<String> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT responses FROM incident WHERE id=?1", [iid], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    let attrs = incident_attrs(&members, responses, sev.as_str());
+    let head = if root == iid {
+        format!("Incident #{iid} {name}")
     } else {
-        format!("Incident #{id} (continues #{root}): {}", b.title())
+        format!("Incident #{iid} {name} (continues #{root})")
     };
     let _ = crate::notify::emit(
         s,
         crate::notify::Event {
             kind: "incident.opened".into(),
-            level: level.into(),
-            title,
+            level: opened_level(sev, level).into(),
+            title: format!("{head}: {title}"),
             text: lines.join("\n"),
-            link: "settings/alert".into(),
+            link: format!("incidents/{iid}"),
             attrs,
             people: Vec::new(),
-            key: format!("incident:{root}:{id}"),
+            key: format!("incident:{root}:{iid}"),
             chat_card_posted: false,
             to,
         },
@@ -1670,12 +2122,15 @@ fn purge(st: &Store, c: &Conf, now: i64) {
     }
     if c.incident_keep_days > 0 {
         let cut = now - c.incident_keep_days * day;
-        let _ = db.execute(
-            "DELETE FROM incident_log WHERE incident_id IN (SELECT id FROM incident WHERE created_ms < ?1)",
-            [cut],
-        );
-        let _ = db.execute("DELETE FROM incident WHERE created_ms < ?1", [cut]);
+        for t in ["incident_log", "incident_action", "incident_response_run"] {
+            let _ = db.execute(
+                &format!("DELETE FROM {t} WHERE incident_id IN (SELECT id FROM incident WHERE created_ms < ?1 AND session_open=0)"),
+                [cut],
+            );
+        }
+        let _ = db.execute("DELETE FROM incident WHERE created_ms < ?1 AND session_open=0", [cut]);
     }
+    rulesets::purge_stats(&db, now);
     // Only the newest delivery can come again; a generous tail is kept by write order, not by clock.
     let _ = db.execute("DELETE FROM watcher_seen WHERE rowid <= (SELECT MAX(rowid) FROM watcher_seen) - 10000", []);
 }
@@ -1684,19 +2139,26 @@ fn purge(st: &Store, c: &Conf, now: i64) {
 
 pub const MCP_TOOLS: &[&str] = &[
     "list_event_sources",
-    "preview_incident_rules",
-    "validate_incident_rules",
+    "list_grouping",
+    "propose_grouping",
+    "save_grouping",
+    "reorder_grouping",
+    "delete_grouping",
+    "list_responses",
+    "propose_response",
+    "save_response",
+    "reorder_responses",
+    "put_response_defaults",
     "create_event_source",
     "revoke_event_source",
+    "update_event_source",
+    "reissue_event_source_token",
+    "set_event_source_enabled",
     "set_incident_processor",
     "list_event_adapters",
     "get_event_adapter",
     "put_event_adapter",
     "test_event_adapter",
-    "get_incident_rules",
-    "put_incident_rules",
-    "incident_rules_history",
-    "revert_incident_rules",
     "get_incident_status",
     "list_incidents",
     "list_alerts",
@@ -1710,29 +2172,29 @@ pub fn mcp_tools() -> Vec<Value> {
     let s = json!({"type": "string"});
     let n = json!({"type": "integer"});
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
-    vec![
-        t("list_event_sources", "Event sources (monitoring systems that send events): channel and its config without secrets (webhook: URL /api/hook/event/<source>, signed), adapter, overrides, last event.", json!({}), &[]),
-        t("list_event_adapters", "Adapter definitions (YAML mappings from a product's event body to alerts in the common form): name, version, built-in or edited. 'native' takes the common form as is.", json!({}), &[]),
+    let mut out = vec![
+        t("list_event_sources", "Event sources: builtin ones (VIRCA's own events, grouped by the shared rules; enabled = switched on, never revoked) and webhook sources (one per tool) with their channel config without secrets (URL /api/hook/event/<source>, signed, token_hint), adapter, overrides, receive (mode alerts|incidents, close sender|manual, group_default in effect), grouping_rules (how many grouping rules the source owns; list_grouping with source=<name>), last event.", json!({}), &[]),
+        t("list_event_adapters", "Adapter definitions (YAML mappings from a product's event body to alerts in the common form): name, version, built-in or edited, and defaults (mode, close, group_default; incidents: true when it can read a sender's incidents). 'native' takes the common form as is. incident-webhook takes incidents with state changes from any tool (id, title, status, severity, service, host, labels, url).", json!({}), &[]),
         t("get_event_adapter", "One adapter definition with its YAML and versions.", json!({"name": s}), &["name"]),
         t("put_event_adapter", "Save a new version of an adapter definition (YAML; its name must match). Needs event.manage. Try it first with test_event_adapter.", json!({"name": s, "yaml": s}), &["name", "yaml"]),
-        t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, group key and the VIRCA host it matches. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
-        t("get_incident_rules", "The incident rules (YAML: conditions + actions, first match wins unless continue: true) and the processor setting (on/off).", json!({}), &[]),
-        t("put_incident_rules", "Save the incident rules (the whole YAML list). Needs incident.rules. Actions: notify: {to?: [{slack|slack_dm|email|webhook|mcp: target}], level?: info|warning|critical} (notification incident.opened, sent by the notification rules plus the to destinations, level only raises the level from the incident severity, never lowers it; to or level also needs notify.manage), record, flow: {name, run_as, params?} (a reviewed ActionFlow; it gets params incident (JSON, alerts as data), incident_id, host, hosts) and ai: {guide, run_as} (the AI agent handles the incident with this guide). flow and ai run as their run_as MCP token (required; your own or an admin-issued one): its role decides, its level caps what they start (above it refused), and a role with a level needs one approval (saving the rule is it when the Run-as level is within your own level); at most once per group key and rule within action.rerun.min. Check with preview_incident_rules first.", json!({"yaml": s, "note": s}), &["yaml"]),
-        t("validate_incident_rules", "Check incident rules (YAML) with the same parser as put_incident_rules, without saving: {ok, errors: [{line, msg}], warnings (rules that can never match after a catch-all when: {} without continue: true), fixed_yaml?, fixes}. fixed_yaml is the rules in the fixed format (2-space indentation, actions listed under do:, keys in the order name, when, do, continue) with mechanical mistakes fixed (tabs, indentation, a bare action line at the top level, do as a map, a missing when or name, a misspelled key such as run-as or flows), and fixes lists what changed by line; errors and warnings then refer to fixed_yaml. Save it with put_incident_rules only when the person agrees. Needs incident.rules.", json!({"yaml": s}), &["yaml"]),
-        t("preview_incident_rules", "Replay the last 7 days of incidents against incident rules (YAML) without doing anything: per rule how many incidents it would match, examples, and what it would do. Needs incident.view.", json!({"yaml": s}), &["yaml"]),
-        t("incident_rules_history", "Earlier versions of the incident rules.", json!({}), &[]),
-        t("revert_incident_rules", "Save an earlier version of the incident rules again. Needs incident.rules.", json!({"version": n}), &["version"]),
-        t("get_incident_status", "The incident pipeline: processor on/off, health of its four tasks (writer, processor, actions, ai) and watchdog warnings, in-flight actions, queued events, alerts in open windows, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
-        t("list_incidents", "Incidents (alerts of one time window with the same group key), newest first: title, highest severity, count, sources, matched rules, whether it was notified, what its flow / ai actions did, chain (root/prev). Filters: from_ms, to_ms, q (host, group key or title text), source, severity (at least), opened (true hides record-only bundles). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}}), &[]),
-        t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, group key, fingerprint, window, and what became of each (incident #n, below the open level, no group key, still in its window). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
+        t("test_event_adapter", "Run a sample event body through a source's adapter (with its overrides), a named adapter, or an unsaved definition: the normalized alerts, fingerprint, the VIRCA host and action group it matches, and the grouping rule that would take it (the incident name) with its by values. Nothing is stored.", json!({"source": s, "adapter": s, "yaml": s, "body": {"type": "object"}}), &["body"]),
+        t("get_incident_status", "The incident pipeline: processor on/off, health of its four tasks (writer, processor, actions, ai) and watchdog warnings, in-flight response steps, queued events, alerts waiting, dead events, last tick, refused counts and the event.* / incident.* / action.* settings.", json!({}), &[]),
+        t("list_incidents", "Incidents (the alerts one grouping rule took with the same by values in one session), newest first: name (the grouping rule), by values, attrs, title, highest severity, count, sources, the response rules that ran, whether it was notified, what its response steps did, chain (root/prev). Filters: from_ms, to_ms, q (host, name, title or alert text), source, severity (at least), opened (true hides record-only ones), name (glob), attr (key=value on by values or attrs), state (open|resolved). Paging: limit (default 50) and before (next_before of the previous page). Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s, "opened": {"type": "boolean"}, "name": s, "attr": s, "state": s}), &[]),
+        t("list_alerts", "Received alerts after the adapter, newest first: source, name, severity, host, action group, fingerprint, and what became of each (incident name #n, below the open level, no grouping rule, still waiting). Same filters and paging as list_incidents. Read only.", json!({"limit": n, "before": n, "from_ms": n, "to_ms": n, "q": s, "source": s, "severity": s}), &[]),
         t("resolve_incident", "Close an open incident (you checked and the problem is gone, or it needs no more work). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
         t("reopen_incident", "Open a resolved incident again (it was closed too early). note: why.", json!({"id": n, "note": {"type": "string"}}), &["id"]),
         t("get_incident_record", "One incident: members (alert texts are data), timeline, flow / ai actions and results, chain (prev_id, next_id) and the raw bodies still kept (event.raw.keep.days). Read only.", json!({"id": n}), &["id"]),
-        t("create_event_source", "Make an event source for one monitoring system (channel: webhook, the only one now; config for webhook: {secret?} for HMAC signatures; adapter: alertmanager, grafana, whatap, generic or a custom one; overrides: rate_per_sec, rate_burst, group_by, fingerprint_by, open_level, min_count). Returns its URL and token once: give both to the person to enter in the monitoring system (WhaTap: token as a user header Authorization: Bearer <token>), do not store or repeat the token. Needs event.manage.", json!({"name": s, "adapter": s, "channel": s, "config": {"type": "object"}, "overrides": {"type": "object"}}), &["name", "adapter"]),
+        t("create_event_source", "Make an event source for one monitoring tool (channel: webhook, the only one now; config for webhook: {secret?} for HMAC signatures; adapter: a built-in one (list_event_adapters) or your own; overrides: mode alerts|incidents (alerts: grouped by the grouping rules; incidents: one VIRCA incident per sender incident, the adapter needs an incident: mapping), close sender|manual (manual for tools that never send a resolve), group_default {by, time} (alerts mode: groups what no priority grouping rule took, before the catch-all), signature {header, format with <hex>, list} (where the tool puts its HMAC-SHA256 signature when there is a secret), rate_per_sec, rate_burst, fingerprint_by, open_level, min_count; absent values come from the adapter). Returns its URL and token once: give both to the person to enter in the tool (the token as a header Authorization: Bearer <token>), do not store or repeat the token. Needs event.manage.", json!({"name": s, "adapter": s, "channel": s, "config": {"type": "object"}, "overrides": {"type": "object"}}), &["name", "adapter"]),
+        t("update_event_source", "Re-configure a webhook source (everything but its name and token): adapter (left out: kept; another adapter changes how events map and their fingerprints; mode incidents needs one with an incident: mapping), clear_secret: true removes the HMAC secret (a secret is never sent through MCP: setting or replacing one is done by the person on the Web UI's Event page, Receiving tab), and the overrides, which are replaced as a whole (each one left out goes back to the adapter's or the global default): mode alerts|incidents, close sender|manual, group_default {by, time} (alerts mode), signature {header, format with <hex>, list}, rate_per_sec, rate_burst, fingerprint_by, open_level, min_count. Read list_event_sources first and pass the overrides you keep. The token stays (reissue_event_source_token). Same checks as create_event_source; audited. Needs event.manage.", json!({"name": s, "adapter": s, "clear_secret": {"type": "boolean"}, "mode": s, "close": s, "group_default": {"type": "object"}, "signature": {"type": "object"}, "rate_per_sec": {"type": "number"}, "rate_burst": {"type": "number"}, "fingerprint_by": {"type": "array", "items": s}, "open_level": s, "min_count": n}), &["name"]),
+        t("reissue_event_source_token", "Issue a new token for a webhook source: the old token stops working at once. Returns the new token once: give it to the person to enter in the tool (Authorization: Bearer <token>); never store, log or repeat it. Needs event.manage.", json!({"name": s}), &["name"]),
         t("revoke_event_source", "Revoke an event source: its channel stops taking events at once (webhook: the token is refused). Needs event.manage.", json!({"name": s}), &["name"]),
+        t("set_event_source_enabled", "Switch a built-in event source (actionbook: info/warn/fatal from books; watcher: AI schedule findings) on or off. Off, its events are dropped at intake (not queued, no alerts, no incidents) until it is switched on again; its settings stay. Webhook sources are not switched: revoke_event_source removes one. Audited. Needs event.manage.", json!({"name": s, "enabled": {"type": "boolean"}}), &["name", "enabled"]),
         t("set_incident_processor", "Turn the incident processor on or off. Rule actions run as their own run_as tokens. Needs incident.rules.", json!({"enabled": {"type": "boolean"}}), &["enabled"]),
         t("reprocess_dead_events", "Put dead events (bodies the adapter could not read event.retry.max times) back in the queue: one by id, or all when id is left out. Needs event.manage.", json!({"id": n}), &[]),
-    ]
+    ];
+    out.extend(grouping::mcp_tools());
+    out.extend(responses::mcp_tools());
+    out
 }
 
 pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Value> {
@@ -1756,15 +2218,6 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
             test_adapter(s, p, &b)
         }
-        "get_incident_rules" => get_rules(s, p),
-        "put_incident_rules" => put_rules(s, p, &st("yaml"), &st("note")),
-        "incident_rules_history" => rules_history(p),
-        "validate_incident_rules" => validate_rules(p, &st("yaml")),
-        "preview_incident_rules" => {
-            p.need("incident.view")?;
-            actions::preview(&st("yaml"))
-        }
-        "revert_incident_rules" => revert_rules(s, p, a.get("version").and_then(Value::as_i64).unwrap_or(0)),
         "get_incident_status" => status(s, p),
         "list_incidents" => views::list_incidents(s, p, &views::ViewQuery::from_args(a)),
         "list_alerts" => views::list_alerts(p, &views::ViewQuery::from_args(a)),
@@ -1778,12 +2231,45 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
             create_source(s, p, &b)
         }
         "revoke_event_source" => revoke_source(s, p, &st("name")),
+        "reissue_event_source_token" => reissue_token(s, p, &st("name")),
+        "set_event_source_enabled" => {
+            let on = a
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "enabled: true or false"))?;
+            set_builtin_enabled(s, p, &st("name"), on)
+        }
+        "update_event_source" => {
+            let mut b = a.clone();
+            if let Some(o) = b.as_object_mut() {
+                o.remove("name");
+                // MCP never carries a secret value: it can only remove one.
+                if o.contains_key("secret") {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "a secret is not sent through MCP: the person sets it on the Event page (Receiving tab)",
+                    ));
+                }
+                if o.remove("clear_secret").and_then(|v| v.as_bool()) == Some(true) {
+                    o.insert("secret".into(), json!(""));
+                }
+            }
+            let edit: SourceEdit =
+                serde_json::from_value(b).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+            update_source(s, p, &st("name"), &edit)
+        }
         "set_incident_processor" => {
             let b: ProcessorSetting =
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
             set_processor(s, p, &b)
         }
         "reprocess_dead_events" => reprocess(s, p, a.get("id").and_then(Value::as_i64)),
+        "list_grouping" | "propose_grouping" | "save_grouping" | "reorder_grouping" | "delete_grouping" => {
+            grouping::mcp_call(s, p, name, a)
+        }
+        "list_responses" | "propose_response" | "save_response" | "reorder_responses" | "put_response_defaults" => {
+            responses::mcp_call(s, p, name, a)
+        }
         _ => Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}"))),
     }
 }
@@ -1795,12 +2281,12 @@ type S = AxState<Arc<State>>;
 #[derive(Deserialize)]
 struct YamlBody {
     yaml: String,
-    #[serde(default)]
-    note: String,
 }
 
 pub fn routes() -> Router<Arc<State>> {
     Router::new()
+        .merge(grouping::routes())
+        .merge(responses::routes())
         .route("/api/hook/event/:source", post(intake::webhook::hook))
         .route(
             "/api/event-sources",
@@ -1810,6 +2296,32 @@ pub fn routes() -> Router<Arc<State>> {
                 list_sources().map(Json)
             })
             .post(|AxState(s): S, a: Auth, Json(b): Json<NewSource>| async move { create_source(&s, &(&a).into(), &b).map(Json) }),
+        )
+        .route(
+            "/api/event-sources/:name",
+            patch(|AxState(s): S, a: Auth, Path(name): Path<String>, Json(b): Json<SourceEdit>| async move {
+                update_source(&s, &(&a).into(), &name, &b).map(Json)
+            }),
+        )
+        .route(
+            "/api/event-sources/:name/recent",
+            get(|a: Auth, Path(name): Path<String>| async move { source_recent(&(&a).into(), &name).map(Json) }),
+        )
+        .route(
+            "/api/event-sources/:name/token",
+            post(|AxState(s): S, a: Auth, Path(name): Path<String>| async move { reissue_token(&s, &(&a).into(), &name).map(Json) }),
+        )
+        .route(
+            "/api/event-sources/:name/enable",
+            post(|AxState(s): S, a: Auth, Path(name): Path<String>| async move {
+                set_builtin_enabled(&s, &(&a).into(), &name, true).map(Json)
+            }),
+        )
+        .route(
+            "/api/event-sources/:name/disable",
+            post(|AxState(s): S, a: Auth, Path(name): Path<String>| async move {
+                set_builtin_enabled(&s, &(&a).into(), &name, false).map(Json)
+            }),
         )
         .route(
             "/api/event-sources/:name/revoke",
@@ -1837,28 +2349,6 @@ pub fn routes() -> Router<Arc<State>> {
             .put(|AxState(s): S, a: Auth, Path(name): Path<String>, Json(b): Json<YamlBody>| async move {
                 put_adapter(&s, &(&a).into(), &name, &b.yaml).map(Json)
             }),
-        )
-        .route(
-            "/api/incident-rules",
-            get(|AxState(s): S, a: Auth| async move { get_rules(&s, &(&a).into()).map(Json) })
-                .put(|AxState(s): S, a: Auth, Json(b): Json<YamlBody>| async move { put_rules(&s, &(&a).into(), &b.yaml, &b.note).map(Json) }),
-        )
-        .route(
-            "/api/incident-rules/validate",
-            post(|a: Auth, Json(b): Json<YamlBody>| async move { validate_rules(&(&a).into(), &b.yaml).map(Json) }),
-        )
-        .route(
-            "/api/incident-rules/preview",
-            post(|a: Auth, Json(b): Json<YamlBody>| async move {
-                let p: Principal = (&a).into();
-                p.need("incident.view")?;
-                actions::preview(&b.yaml).map(Json)
-            }),
-        )
-        .route("/api/incident-rules/history", get(|a: Auth| async move { rules_history(&(&a).into()).map(Json) }))
-        .route(
-            "/api/incident-rules/revert/:version",
-            post(|AxState(s): S, a: Auth, Path(v): Path<i64>| async move { revert_rules(&s, &(&a).into(), v).map(Json) }),
         )
         .route(
             "/api/incident-processor",
@@ -1915,28 +2405,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::secrets::init_for_test();
-        let c = Conf { tick_sec: 10, window_min: 1, ..Default::default() };
+        let c = Conf { tick_sec: 10, ..Default::default() };
         let _ = open_at(&dir.join("incidents.db"), c);
         Arc::new(State::for_test())
     }
 
-    #[test]
-    fn validate_returns_the_fixed_format_never_saves_and_needs_the_edit_permission() {
-        let s = State::for_test();
-        let admin = Principal::for_test(&s, "boss", "admin", false);
-        let viewer = Principal::for_test(&s, "v", "viewer", false);
-        let yaml = "- name: a\n  when: {}\n  do:\n    - notify: {}\n- ai: {guide: look, run_as: ops}\n";
-        let v = validate_rules(&admin, yaml).unwrap();
-        assert_eq!(v["ok"], false);
-        assert!(rules::parse(v["fixed_yaml"].as_str().unwrap()).is_ok(), "{v}");
-        assert_eq!(v["fixes"][0]["line"], 5, "{v}");
-        assert!(v["fixes"][0]["msg"].as_str().unwrap().contains("moved into the do of rule a"), "{v}");
-        assert_eq!(validate_rules(&viewer, yaml).unwrap_err().0, StatusCode::FORBIDDEN);
-        assert!(MCP_TOOLS.contains(&"validate_incident_rules"));
+    /// Replaces the grouping and response rules (YAML lists of {name, ...definition}) without the
+    /// save checks; an empty grouping list keeps the catch-all by host.
+    pub(super) fn set_rules(grouping: &str, responses: &str) {
+        let st = STORE.get().unwrap();
+        let db = st.db.lock().unwrap();
+        for (k, yaml, starter) in [
+            (rulesets::Kind::Grouping, grouping, "- name: other\n  when: {}\n  by: [host]\n"),
+            (rulesets::Kind::Response, responses, "- name: default\n  when: {}\n  do: [notify: {}]\n"),
+        ] {
+            db.execute(&format!("DELETE FROM {}", k.table()), []).unwrap();
+            let yaml = if yaml.trim().is_empty() { starter } else { yaml };
+            let items: Vec<Value> = serde_yaml::from_str(yaml).unwrap();
+            for v in items {
+                let (name, enabled, note, spec) = grouping::import_item(&v).unwrap();
+                let r = rulesets::create(&db, k, &name, &spec, &note, None, "test", 0).unwrap();
+                if !enabled {
+                    rulesets::set_enabled(&db, k, r.id, r.version, false, "test", 0).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
-    fn two_sources_same_host_one_window_make_one_incident() {
+    fn two_sources_same_host_in_one_session_make_one_incident() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let admin = Principal::for_test(&s, "boss", "admin", false);
@@ -1949,12 +2446,13 @@ mod tests {
             "alert_item",
             "event_in",
             "event_source",
-            "incident_rules",
+            "incident_response_run",
             "alert_trace",
             "event_raw",
         ] {
             st.db.lock().unwrap().execute(&format!("DELETE FROM {t}"), []).unwrap();
         }
+        set_rules("", "");
         create_source(
             &s,
             &admin,
@@ -1963,7 +2461,7 @@ mod tests {
                 adapter: "whatap".into(),
                 channel: "webhook".into(),
                 config: Value::Null,
-                overrides: SourceOverrides { group_by: vec!["host".into()], ..Default::default() },
+                overrides: SourceOverrides::default(),
             },
         )
         .unwrap();
@@ -1975,7 +2473,7 @@ mod tests {
                 adapter: "alertmanager".into(),
                 channel: "webhook".into(),
                 config: Value::Null,
-                overrides: SourceOverrides { group_by: vec!["host".into()], ..Default::default() },
+                overrides: SourceOverrides::default(),
             },
         )
         .unwrap();
@@ -1993,15 +2491,8 @@ mod tests {
         )
         .unwrap();
         intake::write_batch(st, &[intake::webhook::event("am", b"not json", t0 + 4000)]).unwrap();
-        // Window still open: alerts are parsed but no incident yet.
+        // No window to wait for: the session incident exists at once and takes alerts while they come.
         tick_once(&s, t0 + 30_000).unwrap();
-        assert_eq!(
-            views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap()["incidents"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
-        );
         tick_once(&s, t0 + 61_000).unwrap();
         tick_once(&s, t0 + 62_000).unwrap();
         let v = views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap();
@@ -2015,7 +2506,8 @@ mod tests {
         // Every received alert says where it went.
         let al = views::list_alerts(&admin, &views::ViewQuery::default()).unwrap();
         assert!(al["alerts"].as_array().unwrap().iter().all(|x| x["incident_id"] == list[0]["id"]), "{al}");
-        assert_eq!(list[0]["rules"], json!(["everything"]));
+        assert_eq!(list[0]["responses"], json!(["default"]));
+        assert_eq!((list[0]["name"].as_str(), list[0]["by"]["host"].as_str()), (Some("other"), Some("web1")));
         let dead = status(&s, &admin).unwrap()["dead"].as_array().unwrap().len();
         assert_eq!(dead, 1, "bad body is a dead letter after 3 tries");
         assert_eq!(reprocess(&s, &admin, None).unwrap()["requeued"], json!(1));
@@ -2030,199 +2522,11 @@ mod tests {
         assert!(key.starts_with("incident:"));
     }
 
-    /// incidents.db as the first release created it (before incident.state and alert_trace.note).
-    const FIRST_RELEASE_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS event_source (
-  name        TEXT PRIMARY KEY,
-  channel     TEXT NOT NULL,
-  adapter     TEXT NOT NULL,
-  overrides   TEXT NOT NULL DEFAULT '{}',
-  created_by  TEXT NOT NULL DEFAULT '',
-  created_ms  INTEGER NOT NULL DEFAULT 0,
-  last_ms     INTEGER NOT NULL DEFAULT 0,
-  revoked     INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS event_channel_webhook (
-  source      TEXT PRIMARY KEY,
-  token_hash  TEXT NOT NULL,
-  secret      TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS event_in (
-  id           INTEGER PRIMARY KEY,
-  source       TEXT NOT NULL,
-  channel      TEXT NOT NULL,
-  received_ms  INTEGER NOT NULL,
-  content_type TEXT NOT NULL DEFAULT '',
-  meta         TEXT NOT NULL DEFAULT '{}',
-  raw          BLOB NOT NULL,
-  tries        INTEGER NOT NULL DEFAULT 0,
-  error        TEXT NOT NULL DEFAULT '',
-  dead         INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS event_in_dead ON event_in(dead, id);
-CREATE TABLE IF NOT EXISTS alert_item (
-  id          INTEGER PRIMARY KEY,
-  window_ms   INTEGER NOT NULL,
-  received_ms INTEGER NOT NULL,
-  alert       TEXT NOT NULL,
-  done        INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS alert_item_open ON alert_item(done, window_ms);
-CREATE TABLE IF NOT EXISTS event_adapter (
-  name        TEXT NOT NULL,
-  version     INTEGER NOT NULL,
-  yaml        TEXT NOT NULL,
-  builtin     INTEGER NOT NULL DEFAULT 0,
-  by          TEXT NOT NULL DEFAULT '',
-  ms          INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (name, version)
-);
-CREATE TABLE IF NOT EXISTS incident_rules (
-  version     INTEGER PRIMARY KEY AUTOINCREMENT,
-  yaml        TEXT NOT NULL,
-  by          TEXT NOT NULL DEFAULT '',
-  ms          INTEGER NOT NULL DEFAULT 0,
-  note        TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS incident (
-  id           INTEGER PRIMARY KEY,
-  window_ms    INTEGER NOT NULL,
-  group_key    TEXT NOT NULL,
-  title        TEXT NOT NULL,
-  max_severity TEXT NOT NULL,
-  count        INTEGER NOT NULL,
-  opened       INTEGER NOT NULL,
-  root_id      INTEGER NOT NULL,
-  prev_id      INTEGER NOT NULL DEFAULT 0,
-  rules        TEXT NOT NULL DEFAULT '[]',
-  members      TEXT NOT NULL DEFAULT '[]',
-  created_ms   INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS incident_key ON incident(group_key, created_ms);
-CREATE TABLE IF NOT EXISTS incident_log (
-  id           INTEGER PRIMARY KEY,
-  incident_id  INTEGER NOT NULL,
-  ms           INTEGER NOT NULL,
-  kind         TEXT NOT NULL,
-  text         TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS incident_log_by ON incident_log(incident_id);
-CREATE TABLE IF NOT EXISTS incident_action (
-  id           INTEGER PRIMARY KEY,
-  incident_id  INTEGER NOT NULL,
-  rule         TEXT NOT NULL,
-  idx          INTEGER NOT NULL,
-  kind         TEXT NOT NULL,
-  spec         TEXT NOT NULL,
-  group_key    TEXT NOT NULL,
-  status       TEXT NOT NULL,
-  ref          TEXT NOT NULL DEFAULT '',
-  result       TEXT NOT NULL DEFAULT '',
-  created_ms   INTEGER NOT NULL,
-  started_ms   INTEGER NOT NULL DEFAULT 0,
-  ended_ms     INTEGER NOT NULL DEFAULT 0,
-  UNIQUE (incident_id, rule, idx)
-);
-CREATE INDEX IF NOT EXISTS incident_action_open ON incident_action(status, kind);
-CREATE INDEX IF NOT EXISTS incident_action_key ON incident_action(group_key, rule, kind, created_ms);
-CREATE TABLE IF NOT EXISTS event_raw (
-  id           INTEGER PRIMARY KEY,
-  source       TEXT NOT NULL,
-  channel      TEXT NOT NULL DEFAULT '',
-  received_ms  INTEGER NOT NULL,
-  content_type TEXT NOT NULL DEFAULT '',
-  raw          BLOB NOT NULL
-);
-CREATE INDEX IF NOT EXISTS event_raw_ms ON event_raw(received_ms);
-CREATE TABLE IF NOT EXISTS alert_trace (
-  item_id     INTEGER PRIMARY KEY,
-  raw_id      INTEGER NOT NULL DEFAULT 0,
-  incident_id INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS alert_trace_incident ON alert_trace(incident_id);
-CREATE TABLE IF NOT EXISTS incident_state (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-";
-
     #[test]
-    fn first_release_file_gets_the_new_columns_and_closes_a_window_once() {
-        // Its own store, but notifications and incident ids still meet the other tests'.
-        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("vserv-incidents-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("incidents.db");
-        let t0 = 1_800_000_000_000i64;
-        {
-            let old = Connection::open(&path).unwrap();
-            old.execute_batch(FIRST_RELEASE_SCHEMA).unwrap();
-            old.execute(
-                "INSERT INTO incident (window_ms, group_key, title, max_severity, count, opened, root_id, created_ms)
-                 VALUES (0, 'old', 'old one', 'critical', 1, 1, 1, 0)",
-                [],
-            )
-            .unwrap();
-            let a = virca_incident::Alert {
-                source: "s".into(),
-                name: "disk full".into(),
-                status: "firing".into(),
-                severity: Severity::Critical,
-                host: "web1".into(),
-                fingerprint: "f".into(),
-                group_key: "web1".into(),
-                ..Default::default()
-            };
-            old.execute(
-                "INSERT INTO alert_item (window_ms, received_ms, alert) VALUES (?1, ?1, ?2)",
-                params![t0, serde_json::to_string(&a).unwrap()],
-            )
-            .unwrap();
-            old.execute("INSERT INTO alert_trace (item_id) VALUES (1)", []).unwrap();
-        }
-        crate::secrets::init_for_test();
-        let c = Conf { tick_sec: 10, window_min: 1, ..Default::default() };
-        let st = Store { db: Mutex::new(open_db(&path).unwrap()), conf: c.clone() };
-        // A second open finds the columns already there.
-        drop(open_db(&path).unwrap());
-        {
-            let db = st.db.lock().unwrap();
-            let has = |t: &str, col: &str| -> bool {
-                db.query_row("SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name=?2", params![t, col], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .unwrap()
-                    == 1
-            };
-            for col in ["state", "resolved_ms", "resolved_by", "resolved_note", "resolved_members"] {
-                assert!(has("incident", col), "incident.{col}");
-            }
-            assert!(has("alert_trace", "note"));
-            let state: String = db.query_row("SELECT state FROM incident WHERE id=1", [], |r| r.get(0)).unwrap();
-            assert_eq!(state, "open", "an incident opened before the column existed stays open");
-        }
-        let s = State::for_test();
-        assert_eq!(close_windows(&s, &st, &c, t0 + 120_000).unwrap(), 1);
-        assert_eq!(close_windows(&s, &st, &c, t0 + 130_000).unwrap(), 0, "the window is not processed again");
-        let db = st.db.lock().unwrap();
-        let done: i64 = db.query_row("SELECT done FROM alert_item WHERE id=1", [], |r| r.get(0)).unwrap();
-        assert_eq!(done, 1);
-        let n: i64 = db.query_row("SELECT COUNT(*) FROM incident WHERE group_key='web1'", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 1);
-    }
-
-    #[test]
-    fn rules_and_adapters_are_versioned_and_checked() {
+    fn adapters_are_versioned_and_checked() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
         let admin = Principal::for_test(&s, "boss", "admin", false);
-        let viewer = Principal::for_test(&s, "v", "viewer", false);
-        assert!(put_rules(&s, &viewer, DEFAULT_RULES, "").is_err());
-        assert!(put_rules(&s, &admin, "- name: x\n  do: [{ai: {guide: ''}}]\n", "").unwrap_err().1.contains("guide"));
-        let v1 = put_rules(&s, &admin, DEFAULT_RULES, "first").unwrap()["version"].as_i64().unwrap();
-        put_rules(&s, &admin, "- name: quiet\n  do: [{record: {}}]\n", "").unwrap();
-        revert_rules(&s, &admin, v1).unwrap();
-        assert_eq!(get_rules(&s, &admin).unwrap()["yaml"], json!(DEFAULT_RULES));
         assert!(put_adapter(&s, &admin, "custom", "name: other\nfields: {name: a}\n")
             .unwrap_err()
             .1
@@ -2234,6 +2538,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .as_i64()
             .unwrap();
         assert_eq!(v2, v1 + 1, "each save is a new version");
+        // The grouping rule it would go into (the starter catch-all, by host).
+        set_rules("", "");
         let t = test_adapter(
             &s,
             &admin,
@@ -2246,6 +2552,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         )
         .unwrap();
         assert_eq!(t["alerts"][0]["alert"]["name"], json!("x"));
+        assert_eq!(t["alerts"][0]["grouping"]["rule"], json!("other"), "{t}");
     }
 
     #[test]
@@ -2295,14 +2602,19 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .collect();
         assert!(!cols.iter().any(|c| c == "token_hash" || c == "secret"), "{cols:?}");
         let listed = list_sources().unwrap();
-        assert_eq!(listed["sources"][0]["config"], json!({"url": "/api/hook/event/g1", "signed": true}));
+        let g1 = listed["sources"].as_array().unwrap().iter().find(|x| x["name"] == "g1").cloned().unwrap();
+        assert_eq!(
+            (g1["config"]["url"].as_str(), g1["config"]["signed"].as_bool()),
+            (Some("/api/hook/event/g1"), Some(true))
+        );
+        assert!(g1["config"]["token_hint"].as_str().unwrap().starts_with("vevt_…"), "a hint, never the token");
         // After the queue the channel is only a label.
         intake::write_batch(
             st,
             &[intake::webhook::event("g1", br#"{"title": "x", "host": "h1", "severity": "warning"}"#, 1_000)],
         )
         .unwrap();
-        parse_queue(st, &st.conf).unwrap();
+        parse_queue(&s, st, &st.conf).unwrap();
         let a: String = st.db.lock().unwrap().query_row("SELECT alert FROM alert_item", [], |r| r.get(0)).unwrap();
         let a: Value = serde_json::from_str(&a).unwrap();
         assert_eq!(a["labels"]["channel"], json!("webhook"));
@@ -2317,16 +2629,21 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert_eq!(defined.len(), MCP_TOOLS.len(), "a routed tool has no definition");
     }
 
-    /// One WhaTap alert for web1 in the window starting at `w`, then the ticks that close it.
+    /// One WhaTap alert for web1 received at `w + 1s`, then the tick that groups it. Alerts more than
+    /// incident.session.gap.min apart make separate incidents.
     fn incident_at(s: &State, w: i64, level: &str) {
         let st = STORE.get().unwrap();
         let wt = json!({"pcode": "1", "oid": "9", "oname": "web1", "title": "CPU high", "level": level, "status": "on", "metricName": "cpu"});
         intake::write_batch(st, &[intake::webhook::event("wt", wt.to_string().as_bytes(), w + 1000)]).unwrap();
-        tick_once(s, w + 61_000).unwrap();
-        tick_once(s, w + 62_000).unwrap();
+        tick_once(s, w + 2_000).unwrap();
     }
 
-    fn fresh(s: &State, rules_yaml: &str) -> (Principal, i64) {
+    /// Eleven minutes: longer than the default session gap.
+    const APART: i64 = 11 * 60_000;
+
+    /// A clean incident store with source wt, the catch-all grouping by host and these response
+    /// rules (empty: the starter default that notifies).
+    fn fresh(s: &State, responses_yaml: &str) -> (Principal, i64) {
         let st = STORE.get().unwrap();
         for t in [
             "incident",
@@ -2336,6 +2653,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             "event_in",
             "event_source",
             "incident_state",
+            "incident_response_run",
             "alert_trace",
             "event_raw",
         ] {
@@ -2351,7 +2669,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
                 adapter: "whatap".into(),
                 channel: "webhook".into(),
                 config: Value::Null,
-                overrides: SourceOverrides { group_by: vec!["host".into()], ..Default::default() },
+                overrides: SourceOverrides::default(),
             },
         )
         .unwrap();
@@ -2374,7 +2692,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             s.store.set_token_owner(id, "boss").unwrap();
         }
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
-        put_rules(s, &admin, rules_yaml, "").unwrap();
+        set_rules("", responses_yaml);
         (admin, 1_800_000_000_000i64)
     }
 
@@ -2646,6 +2964,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             subject: "fx".into(),
             run_as: "mcp:tx".into(),
             params: [("hosts".to_string(), "h-web,h-free".to_string())].into_iter().collect(),
+            host: None,
         };
         // The ungrouped host counts: the strictest of web (critical) and the default (minor).
         assert_eq!(run_as::groups(&s, &act), vec!["".to_string(), "web".to_string()]);
@@ -2706,6 +3025,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
             subject: "fy".into(),
             run_as: "mcp:tx".into(),
             params: hosts.map(|h| ("hosts".to_string(), h.to_string())).into_iter().collect(),
+            host: None,
         }
     }
 
@@ -2803,10 +3123,9 @@ CREATE TABLE IF NOT EXISTS incident_state (
         }
         let setter = Principal::for_test(&s, "boss", "setter", false);
         let check = |flow: &str, params: &str| {
-            let yaml = format!(
-                "- name: r\n  when: {{}}\n  do:\n    - flow: {{name: {flow}, run_as: tx, params: {{{params}}}}}\n"
-            );
-            run_as::check_actions(&s, &setter, &rules::parse(&yaml).unwrap(), &[])
+            let yaml = format!("when: {{}}\ndo:\n  - flow: {{name: {flow}, run_as: tx, params: {{{params}}}}}\n");
+            let spec = virca_incident::response::parse_spec(&yaml).unwrap();
+            run_as::check_rule(&s, &setter, "r", &spec, &Default::default(), None)
         };
         // Explicit hosts and selectors: compared on the groups they resolve to.
         check("by_hosts", "hosts: h-db").unwrap();
@@ -2818,6 +3137,35 @@ CREATE TABLE IF NOT EXISTS incident_state (
         for (f, p) in [("by_hosts", ""), ("by_hosts", "hosts: \"group:none\""), ("by_host", "host: h-db")] {
             assert!(check(f, p).unwrap_err().1.contains("on web"), "{f} {p}");
         }
+    }
+
+    /// Saves response rule `name` (new, or a new version of it) through the API's checks.
+    fn save_response(s: &State, p: &Principal, name: &str, spec: &str) -> ApiResult<Value> {
+        let st = STORE.get().unwrap();
+        let cur = rulesets::by_name(&st.db.lock().unwrap(), rulesets::Kind::Response, name).unwrap();
+        let body = grouping::RuleBody {
+            name: name.into(),
+            spec: json!(spec),
+            version: cur.as_ref().map(|r| r.version).unwrap_or(0),
+            ..Default::default()
+        };
+        match cur {
+            Some(r) => responses::update(s, p, r.id, &body),
+            None => responses::create(s, p, &body),
+        }
+    }
+
+    /// A step row of a response run, made by hand: (incident, response, kind, spec, status).
+    fn put_action(iid: i64, response: &str, kind: &str, spec: &str, status: &str) -> i64 {
+        let st = STORE.get().unwrap();
+        let db = st.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO incident_action (incident_id, run_id, response, round, phase, idx, kind, spec, group_key, status, created_ms)
+             VALUES (?1, 0, ?2, 1, 'do', (SELECT COUNT(*) + 1 FROM incident_action WHERE run_id=0), ?3, ?4, 'g', ?5, 0)",
+            params![iid, response, kind, spec, status],
+        )
+        .unwrap();
+        db.last_insert_rowid()
     }
 
     /// A rule editor with every admin permission but level normal: it cannot set a Run as above that.
@@ -2850,24 +3198,24 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let _ = s.store.create_user("someone", "x", "operator", 0);
         tok("not_mine", "someone");
         let rule = |run_as: &str| {
-            format!("- name: disk\n  when: {{}}\n  do:\n    - ai: {{guide: \"fix disk\", run_as: {run_as}}}\n")
+            format!("when: {{incident: other}}\ndo:\n  - ai: {{guide: \"fix disk\", run_as: {run_as}}}\n")
         };
         let set_run_max = |role: &str, max: &str| {
             s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max=?2 WHERE name=?1", [role, max]).unwrap();
         };
         // Run-as follows the schedule rules: your own token, or an admin-issued one with tokens.manage.
-        let e = put_rules(&s, &admin, &rule("not_mine"), "").unwrap_err();
+        let e = save_response(&s, &admin, "disk", &rule("not_mine")).unwrap_err();
         assert!(e.1.contains("disk") && e.1.contains("your own MCP tokens"), "{}", e.1);
         // No per-rule severity: the field is refused.
-        let old = "- name: d\n  when: {}\n  do:\n    - ai: {guide: g, run_as: inc_ai, ai_max_severity: minor}\n";
-        assert!(put_rules(&s, &admin, old, "").unwrap_err().1.contains("ai_max_severity"));
+        let old = "when: {incident: other}\ndo:\n  - ai: {guide: g, run_as: inc_ai, ai_max_severity: minor}\n";
+        assert!(save_response(&s, &admin, "d", old).unwrap_err().1.contains("ai_max_severity"));
 
         // No escalation: an editor at normal cannot set a Run as that runs up to warning.
         set_run_max("ai-operator", "warning");
-        let e = put_rules(&s, &editor(&s), &rule("inc_ai"), "").unwrap_err();
+        let e = save_response(&s, &editor(&s), "disk", &rule("inc_ai")).unwrap_err();
         assert!(e.1.contains("above your own level"), "{}", e.1);
         // An admin can; nothing waits for approval, and the change is audited.
-        put_rules(&s, &admin, &rule("inc_ai"), "").unwrap();
+        save_response(&s, &admin, "disk", &rule("inc_ai")).unwrap();
         assert!(s
             .store
             .audit_recent(5)
@@ -2875,28 +3223,18 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .iter()
             .any(|a| a.action == "incident.run_as" && a.detail.contains("inc_ai")));
         // Saved as it was, the rule is not checked again; changing what it does is, like a new one.
-        put_rules(&s, &editor(&s), &rule("inc_ai"), "").unwrap();
+        save_response(&s, &editor(&s), "disk", &rule("inc_ai")).unwrap();
         let other = rule("inc_ai").replace("fix disk", "wipe disk");
-        let e = put_rules(&s, &editor(&s), &other, "").unwrap_err();
+        let e = save_response(&s, &editor(&s), "disk", &other).unwrap_err();
         assert!(e.1.contains("above your own level"), "{}", e.1);
-        let st = STORE.get().unwrap();
-        let spec = r#"{"guide":"fix disk","run_as":"inc_ai"}"#;
-        st.db
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (9,'disk',0,'ai',?1,'g','running',0)",
-                [spec],
-            )
-            .unwrap();
-        let aid = st.db.lock().unwrap().last_insert_rowid();
+        let aid = put_action(9, "disk", "ai", r#"{"guide":"fix disk","run_as":"inc_ai"}"#, "running");
         let p = actions::incident_run_principal(&s, aid, "mcp:inc_ai", 9).unwrap();
         assert_eq!(p.mcp_audit_actor(), "mcp:inc_ai (incident #9, ai agent)");
         assert_eq!(p.role, "ai-operator", "the token's role");
         let sev = |x| crate::content::LiveSeverity::for_test(x);
         let gate = |p: &Principal, x| p.run_gate(&s, "b", sev(x), &[]);
         match gate(&p, actionbook::Severity::Warning).unwrap() {
-            crate::api_ops::RunGate::Start(Some(rule)) => assert!(rule.contains("incident rule disk"), "{rule}"),
+            crate::api_ops::RunGate::Start(Some(rule)) => assert!(rule.contains("response rule disk"), "{rule}"),
             other => panic!("{other:?}"),
         }
         // What it starts names the rule and the action's own Run as; a handoff from it stays unattended.
@@ -2919,9 +3257,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert!(s.store.add_mcp_token("look_ai", "h_look", "viewer", "boss", now_ms()).unwrap());
         let id = s.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "look_ai").unwrap().id;
         s.store.set_token_owner(id, "boss").unwrap();
-        put_rules(&s, &admin, &rule("look_ai"), "").unwrap();
-        // An AI action names the token it acts as: no silent fallback to the processor.
-        let e = put_rules(&s, &admin, "- name: d\n  when: {}\n  do:\n    - ai: {guide: \"look\"}\n", "").unwrap_err();
+        save_response(&s, &admin, "disk", &rule("look_ai")).unwrap();
+        // An AI step names the token it acts as (on the step, the rule or the defaults).
+        let e =
+            save_response(&s, &admin, "d", "when: {incident: other}\ndo:\n  - ai: {guide: \"look\"}\n").unwrap_err();
         assert!(e.1.contains("run_as"), "{}", e.1);
     }
 
@@ -2931,15 +3270,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = setup();
         let (admin, _) = fresh(&s, "[]\n");
         let st = STORE.get().unwrap();
-        st.db
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms) VALUES (7,'r',0,'ai','{\"guide\":\"g\",\"run_as\":\"boss_ai\"}','g','running',0)",
-                [],
-            )
-            .unwrap();
-        let aid = st.db.lock().unwrap().last_insert_rowid();
+        let aid = put_action(7, "r", "ai", r#"{"guide":"g","run_as":"boss_ai"}"#, "running");
         let check = || actions::incident_run_principal(&s, aid, "mcp:boss_ai", 7);
         assert!(check().is_ok(), "{:?}", check().err());
 
@@ -2970,21 +3301,22 @@ CREATE TABLE IF NOT EXISTS incident_state (
     }
 
     #[test]
-    fn flow_action_runs_once_per_rerun_window_and_reports_failure() {
+    fn a_response_runs_once_per_incident_and_reports_failure() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let s = setup();
-        let (admin, t0) =
-            fresh(&s, "- name: fix\n  when: {}\n  do:\n    - flow: {name: no_such_flow, run_as: boss_ai}\n");
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(
+            &s,
+            "- name: fix\n  when: {incident: other}\n  do:\n    - flow: {name: no_such_flow, run_as: boss_ai}\n",
+        );
         incident_at(&s, t0, "Critical");
+        // The same problem two minutes later joins the same incident: the response does not run again.
         incident_at(&s, t0 + 120_000, "Critical");
-        let rows = action_rows();
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        assert_eq!(rows[0].1, "queued");
-        assert_eq!(rows[1].1, "skipped");
-        assert!(rows[1].2.contains("rerun window"), "{rows:?}");
+        assert!(action_rows().is_empty(), "steps start in the action loop");
         // The action loop starts the flow as its Run-as token; a missing flow fails and says so.
         actions::pass(&s, now_ms()).unwrap();
+        actions::pass(&s, now_ms()).unwrap();
         let rows = action_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].1, "failed");
         assert!(rows[0].2.contains("no_such_flow"), "{rows:?}");
         let handled: i64 = s
@@ -2998,6 +3330,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let rec = incident_one(&s, &admin, rows[0].0).unwrap();
         assert_eq!(rec["actions"][0]["status"], json!("failed"));
         assert!(rec["timeline"].to_string().contains("flow no_such_flow queued"));
+        assert_eq!(rec["response_runs"][0]["outcome"], json!("failed"));
+        assert_eq!(rec["response_runs"][0]["state"], json!("done"), "no on: failed, so it ends");
         // The list has the shape of the generated IncidentList; a failed action has no outcome (null).
         let list = views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap();
         crate::ts_bindings::assert_shape(&list, "IncidentList");
@@ -3012,111 +3346,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
                 crate::ts_bindings::assert_shape(r, "IncidentRun");
             }
         }
-        assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
-    }
-
-    #[test]
-    fn a_flow_action_keeps_waiting_while_its_approval_is_starting() {
-        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let s = Arc::new(setup());
-        let (_, t0) = fresh(&s, "[]\n");
-        incident_at(&s, t0, "Critical");
-        let sql = |q: &str| s.store.db.lock().unwrap().execute(q, []).unwrap();
-        sql("INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms)
-             VALUES ('ap-starting', 'flow', 'f', 1, 'major', 'mcp:boss_ai', 'mcp', 'approved_starting', 1)");
-        STORE
-            .get()
-            .unwrap()
-            .db
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, ref, created_ms)
-                 SELECT MAX(id), 'r', 0, 'flow', '{}', 'g', 'approval', 'approval:ap-starting', 0 FROM incident",
-                [],
-            )
-            .unwrap();
-        actions::pass(&s, now_ms()).unwrap();
-        assert_eq!(action_rows()[0].1, "approval");
-        sql("UPDATE approval SET status='approved', target='fw-1' WHERE id='ap-starting'");
-        actions::pass(&s, now_ms()).unwrap();
-        assert_eq!(action_rows()[0].1, "running");
-    }
-
-    #[test]
-    fn an_approved_flow_that_already_ended_is_handled_in_the_same_pass() {
-        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let s = Arc::new(setup());
-        let (_, t0) = fresh(&s, "[]\n");
-        incident_at(&s, t0, "Critical");
-        for (idx, (run, status)) in [("fw-done", "completed"), ("fw-slow", "timeout")].into_iter().enumerate() {
-            let ap = format!("ap-{run}");
-            let db = s.store.db.lock().unwrap();
-            db.execute(
-                "INSERT INTO flow_run (fw_exid, name, version, status, requester, created_ms) VALUES (?1,'f',1,?2,'u',1)",
-                [run, status],
-            )
-            .unwrap();
-            db.execute(
-                "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms, target)
-                 VALUES (?1, 'flow', 'f', 1, 'major', 'mcp:boss_ai', 'mcp', 'approved', 1, ?2)",
-                [ap.as_str(), run],
-            )
-            .unwrap();
-            drop(db);
-            STORE
-                .get()
-                .unwrap()
-                .db
-                .lock()
-                .unwrap()
-                .execute(
-                    "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, ref, created_ms)
-                     SELECT MAX(id), 'r', ?1, 'flow', '{}', 'g', 'approval', 'approval:' || ?2, 0 FROM incident",
-                    rusqlite::params![idx as i64, ap],
-                )
-                .unwrap();
-        }
-        // One pass: approval to running to the flow's end, a timeout included.
-        actions::pass(&s, now_ms()).unwrap();
-        let status: Vec<String> = action_rows().into_iter().map(|r| r.1).collect();
-        assert_eq!(status, ["done", "failed"]);
-    }
-
-    /// Rules saved before run_as was required keep working: every rule applies, and only the
-    /// actions without run_as fail, saying why.
-    #[test]
-    fn stored_rules_without_run_as_keep_every_rule_and_fail_only_those_actions() {
-        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let s = Arc::new(setup());
-        let (admin, t0) = fresh(&s, "[]\n");
-        let yaml = "- name: look\n  when: {}\n  do: [{ai: {guide: x}}]\n  continue: true\n\
-                    - name: fix\n  when: {}\n  do: [{flow: {name: f}}]\n  continue: true\n\
-                    - name: keep\n  when: {}\n  do: [{record: {}}]\n  continue: true\n\
-                    - name: tell\n  when: {}\n  do: [{notify: {}}]\n";
-        assert!(put_rules(&s, &admin, yaml, "").is_err(), "saving stays strict");
-        STORE
-            .get()
-            .unwrap()
-            .db
-            .lock()
-            .unwrap()
-            .execute("INSERT INTO incident_rules (yaml, by, ms) VALUES (?1, 'old', 0)", [yaml])
-            .unwrap();
-        assert_eq!(rules_using_flow("f"), ["fix"]);
-        incident_at(&s, t0, "Critical");
-        let list = views::list_incidents(&s, &admin, &views::ViewQuery::default()).unwrap();
-        assert_eq!(list["incidents"][0]["rules"], json!(["look", "fix", "keep", "tell"]), "{list}");
-        let rows = action_rows();
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _in_rt = rt.enter();
-        actions::pass(&s, now_ms()).unwrap();
-        assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
-        let rows = action_rows();
-        assert!(rows.iter().all(|r| r.1 == "failed"), "{rows:?}");
-        assert!(rows.iter().any(|r| r.2.contains("flow f names no run_as token")), "{rows:?}");
-        assert!(rows.iter().any(|r| r.2.contains("the AI action names no run_as token")), "{rows:?}");
+        assert!(outcomes.contains(&(json!("failed"), json!("failed"))), "{outcomes:?}");
     }
 
     /// A flow action runs as its Run-as token, within the token's level; its start is audited as the
@@ -3130,8 +3360,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
         crate::content::save_script(&s, "flow", "triage", src, "boss").unwrap();
         let f = s.store.book("flow", "triage", None).unwrap().unwrap();
         crate::api_ops::review_flow(&s, &admin, "triage", &f.sha256, "ok").unwrap();
-        let yaml = "- name: tri\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
-        put_rules(&s, &admin, yaml, "").unwrap();
+        save_response(&s, &admin, "tri", "when: {incident: other}\ndo:\n  - flow: {name: triage, run_as: boss_ai}\n")
+            .unwrap();
         incident_at(&s, t0, "Critical");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _in_rt = rt.enter();
@@ -3140,7 +3370,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         // The tiny flow may already have finished by the time the same pass follows it.
         assert!(matches!(rows[0].1.as_str(), "running" | "done"), "{rows:?}");
         let rec = incident_one(&s, &admin, rows[0].0).unwrap();
-        assert!(rec["timeline"].to_string().contains("flow triage (as mcp:boss_ai)"), "{}", rec["timeline"]);
+        assert!(rec["timeline"].to_string().contains("flow triage queued (as mcp:boss_ai)"), "{}", rec["timeline"]);
         assert!(rec["timeline"].to_string().contains("started as mcp:boss_ai"), "{}", rec["timeline"]);
         let actor: String = s
             .store
@@ -3155,8 +3385,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
 
         // No escalation: an editor at normal cannot move the action to a Run as at major.
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
-        let moved = "- name: tri2\n  when: {}\n  do:\n    - flow: {name: triage, run_as: boss_ai}\n";
-        assert!(put_rules(&s, &editor(&s), moved, "").unwrap_err().1.contains("above your own level"));
+        let moved = "when: {incident: other2}\ndo:\n  - flow: {name: triage, run_as: boss_ai}\n";
+        assert!(save_response(&s, &editor(&s), "tri2", moved).unwrap_err().1.contains("above your own level"));
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
     }
 
@@ -3225,14 +3455,8 @@ CREATE TABLE IF NOT EXISTS incident_state (
             )
             .unwrap();
         health::writer_fill(3500, 4096);
-        st.db
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, created_ms, started_ms) VALUES (5,'r',0,'ai','{}','g','running',0,1)",
-                [],
-            )
-            .unwrap();
+        let aid = put_action(5, "r", "ai", "{}", "running");
+        st.db.lock().unwrap().execute("UPDATE incident_action SET started_ms=1 WHERE id=?1", [aid]).unwrap();
         let keys: Vec<String> = health::problems(&s, now).into_iter().map(|p| p.0).collect();
         assert!(keys.contains(&"queue_full".to_string()), "{keys:?}");
         assert!(keys.contains(&"writer_full".to_string()), "{keys:?}");
@@ -3276,11 +3500,11 @@ CREATE TABLE IF NOT EXISTS incident_state (
             pipeline::trace(&s, &admin, &pipeline::TraceQuery { event: Some(raw), ..Default::default() }).unwrap();
         let names: Vec<&str> =
             by_event["stages"].as_array().unwrap().iter().map(|x| x["stage"].as_str().unwrap()).collect();
-        assert_eq!(names, ["received", "adapter", "grouping", "incident", "rules", "actions"], "{by_event}");
+        assert_eq!(names, ["received", "adapter", "grouping", "incident", "responses", "actions"], "{by_event}");
         let st_of =
             |v: &Value, n: &str| v["stages"].as_array().unwrap().iter().find(|x| x["stage"] == n).cloned().unwrap();
         assert!(st_of(&by_event, "incident")["text"].as_str().unwrap().contains(&format!("incident #{iid} opened")));
-        assert!(st_of(&by_event, "rules")["text"].as_str().unwrap().contains("crit"));
+        assert!(st_of(&by_event, "responses")["text"].as_str().unwrap().contains("crit"));
         let by_incident =
             pipeline::trace(&s, &admin, &pipeline::TraceQuery { incident: Some(iid), ..Default::default() }).unwrap();
         assert_eq!(st_of(&by_incident, "received")["data"]["events"], json!([raw]));
@@ -3333,12 +3557,13 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let h = pipeline::harness(&s, &admin).unwrap();
         assert_eq!(h["intake"]["sources"][0]["name"], "wt");
         assert!(h["grouping"]["open_level"].is_string() && h["actions"]["ai_max"].is_number());
-        let a = &h["rules"]["rules"][0]["actions"];
+        let a = &h["responses"]["rules"][0]["acts"];
         assert_eq!(
             a[0],
             json!({"kind": "flow", "subject": "triage", "run_as": "mcp:boss_ai", "role": "boss-ai", "run_max": "normal"})
         );
-        assert_eq!(a[1], json!({"kind": "notify"}));
+        assert_eq!(a.as_array().unwrap().len(), 1, "only steps that act as someone");
+        assert_eq!(h["grouping"]["rules"][0]["name"], "other");
     }
 
     /// A group key's AI session moving to another VPILOT carries the incident's timeline.
@@ -3351,7 +3576,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let st = STORE.get().unwrap();
         let iid: i64 = st.db.lock().unwrap().query_row("SELECT MAX(id) FROM incident", [], |r| r.get(0)).unwrap();
         let t = actions::incident_handover(st, iid);
-        assert!(t.contains("continues on another VPILOT") && t.contains("CPU high") && t.contains("- rule: r"), "{t}");
+        assert!(
+            t.contains("continues on another VPILOT") && t.contains("CPU high") && t.contains("- response: response r"),
+            "{t}"
+        );
     }
 
     /// Configures a local model (no call is made unless a test runs the job).
@@ -3368,12 +3596,13 @@ CREATE TABLE IF NOT EXISTS incident_state (
             fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Check the CPU; restart nothing.\", run_as: boss_ai}\n");
         builtin_on(&s);
         incident_at(&s, t0, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
         let p = actions::incident_run_principal(&s, job.aid, "mcp:boss_ai", job.incident_id).unwrap();
         assert_eq!(p.incident, Some(job.incident_id));
         assert_eq!(p.who(), "mcp:boss_ai", "it acts as the rule's run_as token");
         let card = crate::ai::context::card_for(&s, &p);
-        assert!(card.contains("Scope: incident (rule=look)"), "the card is scoped to this incident: {card}");
+        assert!(card.contains("Scope: incident (response=look)"), "the card is scoped to this incident: {card}");
         let g = incident_call(&s, &p, "get_incident", &json!({})).unwrap();
         assert_eq!(g["guide"], json!("Check the CPU; restart nothing."));
         assert_eq!(g["alerts"][0]["name"], json!("CPU high"));
@@ -3431,6 +3660,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         s.store.set_pilot_setting("llm.provider", "openai", "boss", now_ms()).unwrap();
         s.store.set_pilot_setting("llm.base_url", &base, "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         let job = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("an AI action to claim");
         let iid = job.incident_id;
         tokio::runtime::Runtime::new().unwrap().block_on(actions::run_ai(&s, job));
@@ -3459,10 +3689,13 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM ai_turn WHERE consumer='incident'"), 2);
         assert_eq!(count(&pilot, "SELECT COUNT(*) FROM run_checkpoint WHERE key LIKE 'inc:%'"), 1);
         drop(pilot);
-        // The agent checked and found it recovered: the incident is closed by that run.
+        // The agent checked and found it recovered: the step is resolved, and the response (no on:
+        // resolved of its own) closes the incident.
+        actions::pass(&s, now_ms()).unwrap();
         let rec = incident_one(&s, &admin, iid).unwrap();
         assert_eq!(rec["state"], "resolved", "{rec}");
-        assert_eq!(rec["resolved_by"], actor);
+        assert_eq!(rec["resolved_by"], "response look");
+        assert_eq!(rec["response_runs"][0]["outcome"], "resolved");
     }
 
     #[test]
@@ -3523,6 +3756,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let s = setup();
         let (admin, t0) = fresh(&s, "- name: look\n  when: {}\n  do:\n    - ai: {guide: \"Look.\", run_as: boss_ai}\n");
         incident_at(&s, t0, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none(), "nothing runs without an AI profile");
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
@@ -3538,6 +3772,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         builtin_on(&s);
         s.store.set_setting("ai.enabled", "false", "boss", now_ms()).unwrap();
         incident_at(&s, t0, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         assert!(actions::claim_ai(&s, &Conf::default(), now_ms()).is_none());
         let rows = action_rows();
         assert_eq!(rows[0].1, "failed");
@@ -3546,18 +3781,31 @@ CREATE TABLE IF NOT EXISTS incident_state (
     }
 
     #[test]
-    fn preview_counts_matches_without_side_effects() {
+    fn response_preview_counts_choices_without_side_effects() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (_admin, t0) = fresh(&s, "- name: quiet\n  when: {}\n  do:\n    - record: {}\n");
+        let (admin, t0) = fresh(&s, "- name: quiet\n  when: {}\n  do: [record: {}]\n");
         incident_at(&s, t0, "Critical");
-        incident_at(&s, t0 + 120_000, "Warning");
+        incident_at(&s, t0 + APART, "Warning");
         let before = action_rows().len();
-        let v = actions::preview("- name: crit\n  when: {severity: {at_least: critical}}\n  do: [{flow: {name: x, run_as: boss_ai}}]\n- name: rest\n  when: {}\n  do: [{record: {}}]\n").unwrap();
-        assert_eq!(v["incidents_checked"], json!(2));
-        assert_eq!(v["rules"][0]["incidents"], json!(1));
-        assert_eq!(v["rules"][0]["would"], json!(["flow x"]));
+        let cand = grouping::Proposed {
+            name: "crit".into(),
+            spec: json!("when: {severity: {at_least: critical}}\ndo: [record: {}]\n"),
+            enabled: true,
+        };
+        let v = responses::preview(
+            &admin,
+            &responses::PreviewBody { rules: None, candidate: Some(cand), before: Some("quiet".into()) },
+        )
+        .unwrap();
+        assert_eq!(v["incidents"], json!(2), "{v}");
+        assert_eq!(
+            (v["rules"][0]["name"].as_str(), v["rules"][0]["incidents"].as_i64()),
+            (Some("crit"), Some(1)),
+            "{v}"
+        );
         assert_eq!(v["rules"][1]["incidents"], json!(1));
+        assert_eq!(v["moves"][0], json!({"from": "quiet", "to": "crit", "incidents": 1}));
         assert_eq!(action_rows().len(), before, "preview does nothing");
     }
 
@@ -3565,13 +3813,18 @@ CREATE TABLE IF NOT EXISTS incident_state (
     fn views_filter_and_page() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let (admin, t0) = fresh(&s, "- name: quiet\n  when: {}\n  do:\n    - record: {}\n");
+        let (admin, t0) = fresh(&s, "- name: quiet\n  when: {}\n  do: [record: {}]\n");
         incident_at(&s, t0, "Critical");
-        incident_at(&s, t0 + 120_000, "Warning");
-        incident_at(&s, t0 + 240_000, "Info");
+        incident_at(&s, t0 + APART, "Warning");
+        incident_at(&s, t0 + 2 * APART, "Info");
         let q = |f: views::ViewQuery| views::list_incidents(&s, &admin, &f).unwrap();
         let all = q(views::ViewQuery::default());
-        assert_eq!(all["incidents"].as_array().unwrap().len(), 3, "the Info bundle is recorded too");
+        assert_eq!(all["incidents"].as_array().unwrap().len(), 3, "the Info session is recorded too");
+        let n = |f: views::ViewQuery| q(f)["incidents"].as_array().unwrap().len();
+        assert_eq!(n(views::ViewQuery { name: "oth*".into(), ..Default::default() }), 3);
+        assert_eq!(n(views::ViewQuery { name: "disk".into(), ..Default::default() }), 0);
+        assert_eq!(n(views::ViewQuery { attr: "host=web1".into(), ..Default::default() }), 3);
+        assert_eq!(n(views::ViewQuery { attr: "host=web2".into(), ..Default::default() }), 0);
         assert_eq!(
             q(views::ViewQuery { opened: true, ..Default::default() })["incidents"].as_array().unwrap().len(),
             2
@@ -3596,7 +3849,10 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let al = views::list_alerts(&admin, &views::ViewQuery { source: "wt".into(), ..Default::default() }).unwrap();
         let al = al["alerts"].as_array().unwrap();
         assert_eq!(al.len(), 3);
-        assert!(al.iter().any(|a| a["outcome"].as_str().unwrap().starts_with("below the open level")), "{al:?}");
+        assert!(
+            al.iter().any(|a| a["outcome"].as_str().unwrap().contains("not opened: below the open level")),
+            "{al:?}"
+        );
         let viewer = Principal::for_test(&s, "v", "viewer", false);
         assert!(views::list_alerts(&viewer, &views::ViewQuery::default()).is_err(), "needs incident.view");
     }
@@ -3612,7 +3868,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
     fn notify_to_level_and_rule_attrs() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let s = setup();
-        let yaml = "- name: page-ops\n  when: {}\n  do:\n    - notify:\n        to: [{email: ops@example.com}, {mcp: boss}]\n        level: critical\n  continue: true\n- name: also\n  when: {}\n  do:\n    - notify: {level: info}\n";
+        let yaml = "- name: page-ops\n  when: {}\n  do:\n    - notify:\n        to: [{email: ops@example.com}, {mcp: boss}]\n        level: critical\n";
         let (admin, t0) = fresh(&s, yaml);
         incident_at(&s, t0, "Warning");
         let (id, level, attrs): (i64, String, String) = s
@@ -3626,9 +3882,9 @@ CREATE TABLE IF NOT EXISTS incident_state (
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .unwrap();
-        assert_eq!(level, "critical", "the highest level of the hit rules wins over the severity");
+        assert_eq!(level, "critical", "the response's notify level wins over the severity");
         let a: crate::notify::Attrs = serde_json::from_str(&attrs).unwrap();
-        assert_eq!(a.rules, ["page-ops", "also"]);
+        assert_eq!(a.rules, ["page-ops"]);
         assert_eq!(a.sources, ["wt"]);
         assert_eq!(a.severity, "warning");
         assert!(a.alert_labels.iter().any(|l| l == "metricName=cpu"), "{:?}", a.alert_labels);
@@ -3645,13 +3901,14 @@ CREATE TABLE IF NOT EXISTS incident_state (
         // Destinations and levels need notify.manage too, for any principal; destinations must exist.
         let mut p = Principal::for_test(&s, "boss", "admin", false);
         p.perms.set.remove("notify.manage");
-        let e = put_rules(&s, &p, yaml, "").unwrap_err();
+        let paging = "when: {incident: x}\ndo:\n  - notify: {to: [{email: ops@example.com}], level: critical}\n";
+        let e = save_response(&s, &p, "page", paging).unwrap_err();
         assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("notify.manage"), "{}", e.1);
-        put_rules(&s, &p, "- name: plain\n  when: {}\n  do: [{notify: {}}]\n", "").unwrap();
-        let e = put_rules(&s, &admin, "- name: hook\n  when: {}\n  do: [{notify: {to: [{webhook: nope}]}}]\n", "")
+        save_response(&s, &p, "plain", "when: {incident: x}\ndo: [{notify: {}}]\n").unwrap();
+        let e = save_response(&s, &admin, "hook", "when: {incident: x}\ndo: [{notify: {to: [{webhook: nope}]}}]\n")
             .unwrap_err();
         assert!(e.1.starts_with("hook: notify.to: webhook: no webhook named nope"), "{}", e.1);
-        assert!(put_rules(&s, &admin, "- name: who\n  when: {}\n  do: [{notify: {to: [{slack_dm: ghost}]}}]\n", "")
+        assert!(save_response(&s, &admin, "who", "when: {incident: x}\ndo: [{notify: {to: [{slack_dm: ghost}]}}]\n")
             .is_err());
     }
 
@@ -3677,8 +3934,9 @@ CREATE TABLE IF NOT EXISTS incident_state (
         s.store.revoke_mcp_token(id("rev")).unwrap();
         s.store.set_token_owner(id("of_off"), "off").unwrap();
         s.store.set_token_owner(id("of_ghost"), "ghost").unwrap();
+        let _ = fresh(&s, "");
         let yaml = |kind: &str, who: &str| {
-            format!("- name: r\n  when: {{}}\n  do: [{{notify: {{to: [{{{kind}: '{who}'}}]}}}}]\n")
+            format!("when: {{incident: other}}\ndo: [{{notify: {{to: [{{{kind}: '{who}'}}]}}}}]\n")
         };
         let mut ok_versions = Vec::new();
         for (kind, who) in [
@@ -3688,22 +3946,25 @@ CREATE TABLE IF NOT EXISTS incident_state (
             ("mcp", "mcp:of_off"),
             ("slack_dm", "mcp:of_ghost"),
         ] {
-            let v = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_or_else(|e| panic!("{who}: {}", e.1));
+            let v = save_response(&s, &admin, "r", &yaml(kind, who)).unwrap_or_else(|e| panic!("{who}: {}", e.1));
             ok_versions.push(v["version"].as_i64().unwrap());
         }
         for (kind, who) in [("mcp", "mcp:rev"), ("slack_dm", "ghost"), ("mcp", "mcp:nobody")] {
-            let e = put_rules(&s, &admin, &yaml(kind, who), "").unwrap_err();
+            let e = save_response(&s, &admin, "r", &yaml(kind, who)).unwrap_err();
             assert!(e.0 == StatusCode::BAD_REQUEST && e.1.contains("no user or token"), "{who}: {}", e.1);
         }
         // Reverting to a saved version runs the same check: still accepted for an inactive principal,
         // refused once the token it names is revoked.
+        let rid = rulesets::by_name(&STORE.get().unwrap().db.lock().unwrap(), rulesets::Kind::Response, "r")
+            .unwrap()
+            .unwrap()
+            .id;
         for v in &ok_versions {
-            revert_rules(&s, &admin, *v).unwrap_or_else(|e| panic!("revert v{v}: {}", e.1));
+            responses::revert(&s, &admin, rid, *v).unwrap_or_else(|e| panic!("revert v{v}: {}", e.1));
         }
         s.store.revoke_mcp_token(id("exp")).unwrap();
-        let e = revert_rules(&s, &admin, ok_versions[2]).unwrap_err();
+        let e = responses::revert(&s, &admin, rid, ok_versions[2]).unwrap_err();
         assert!(e.1.contains("no user or token mcp:exp"), "{}", e.1);
-        put_rules(&s, &admin, DEFAULT_RULES, "").unwrap();
     }
 
     #[test]
@@ -3724,13 +3985,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
         let (admin, t0) = fresh(&s, "[]\n");
         // The Run-as role runs up to major here; an admin sets it (its level covers major).
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='major' WHERE name='boss-ai'", []).unwrap();
-        put_rules(
-            &s,
-            &admin,
-            "- name: ai_fix\n  when: {}\n  do:\n    - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai}\n",
-            "",
-        )
-        .unwrap();
+        save_response(&s, &admin, "ai_fix", "when: {incident: other}\ndo:\n  - ai: {guide: \"Inspect web1 and run check_cpu if needed.\", run_as: boss_ai}\n").unwrap();
 
         // Register a host + an actionbook of severity major (above the default no-approval level):
         // within the rule's cap it starts without a per-run approval, and `link_run` records it.
@@ -3826,6 +4081,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
 
         // Incident #1
         incident_at(&s, t0, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         let job1 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 1");
         rt.block_on(actions::run_ai(&s, job1));
 
@@ -3842,16 +4098,16 @@ CREATE TABLE IF NOT EXISTS incident_state (
             .lock()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%incident rule ai_fix as mcp:boss_ai within its Run-as level major%'",
+                "SELECT COUNT(*) FROM audit_log WHERE action='run.no_approval' AND detail LIKE '%response rule ai_fix as mcp:boss_ai within its Run-as level major%'",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(no_approval, 1, "the cap's rule is recorded");
 
-        // Incident #2 for the same group_key (bypass rerun window by advancing created_ms of action 1)
-        STORE.get().unwrap().db.lock().unwrap().execute("UPDATE incident_action SET created_ms=0", []).unwrap();
-        incident_at(&s, t0 + 120_000, "Critical");
+        // Incident #2 for the same name and key, after the first session went quiet.
+        incident_at(&s, t0 + APART, "Critical");
+        actions::pass(&s, now_ms()).unwrap();
         let job2 = actions::claim_ai(&s, &Conf::default(), now_ms()).expect("claim builtin job 2");
         rt.block_on(actions::run_ai(&s, job2));
 
@@ -3873,7 +4129,7 @@ CREATE TABLE IF NOT EXISTS incident_state (
 
         let msgs2 = reqs[2]["messages"].as_array().unwrap();
         assert!(msgs2.len() >= 6, "expected continued group_key history in Incident #2, got {} msgs", msgs2.len());
-        assert!(msgs2.last().unwrap()["content"].as_str().unwrap().contains("same group key"));
+        assert!(msgs2.last().unwrap()["content"].as_str().unwrap().contains("same name and key"));
 
         // Each incident AI model call is audited once for the incident processor.
         let calls: Vec<_> = s.store.audit_recent(500).unwrap().into_iter().filter(|a| a.action == "ai.call").collect();
@@ -3884,5 +4140,1529 @@ CREATE TABLE IF NOT EXISTS incident_state (
             "{calls:?}"
         );
         assert!(calls.iter().any(|a| a.detail.contains("in=100 out=30")), "{calls:?}");
+    }
+
+    // ---- grouping, sessions and responses (the redesign's milestones) --------------------------
+
+    /// A source `nat` that takes the common form as it is (adapter native).
+    fn native_source(s: &State, admin: &Principal) {
+        let src = NewSource {
+            name: "nat".into(),
+            adapter: "native".into(),
+            channel: "webhook".into(),
+            config: Value::Null,
+            overrides: SourceOverrides::default(),
+        };
+        create_source(s, admin, &src).unwrap();
+    }
+
+    /// Alerts in the common form received at `ms`, then the tick that groups them.
+    fn send(s: &State, ms: i64, alerts: Value) {
+        let st = STORE.get().unwrap();
+        intake::write_batch(st, &[intake::webhook::event("nat", alerts.to_string().as_bytes(), ms)]).unwrap();
+        tick_once(s, ms + 1000).unwrap();
+    }
+
+    fn alert(name: &str, host: &str, sev: &str) -> Value {
+        json!({"name": name, "host": host, "severity": sev})
+    }
+
+    fn vhost(s: &State, name: &str, group: &str) {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                 VALUES ('v-' || ?1, ?1, 'linux', '', '', '', '', ?2, 'accepted', 0, 'ok')",
+                params![name, group],
+            )
+            .unwrap();
+    }
+
+    /// Every incident, oldest first.
+    fn incidents_now(s: &State, admin: &Principal) -> Vec<Value> {
+        let mut v = views::list_incidents(s, admin, &views::ViewQuery { limit: 500, ..Default::default() }).unwrap()
+            ["incidents"]
+            .as_array()
+            .unwrap()
+            .clone();
+        v.reverse();
+        v
+    }
+
+    const MIN: i64 = 60_000;
+
+    #[test]
+    fn a_session_takes_alerts_until_it_is_quiet_for_the_gap_or_past_its_max() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        send(&s, t0 + 5 * MIN, json!([alert("Disk", "web1", "warning")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!((v.len(), v[0]["count"].as_i64()), (1, Some(2)), "five minutes later: the same incident");
+        // Eleven quiet minutes: the session ended; the next alert starts a new incident, linked to it.
+        send(&s, t0 + 16 * MIN, json!([alert("CPU", "web1", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1]["prev_id"], v[0]["id"]);
+        assert_eq!(v[0]["session_open"], json!(false), "the first session ended");
+        assert_eq!(v[0]["state"], json!("open"), "a quiet session does not close the incident");
+        // A rule's own max: alerts keep coming, but past 15 minutes a new incident starts.
+        set_rules("- name: capped\n  when: {}\n  by: [host]\n  time: {gap: 10m, max: 15m}\n", "");
+        let t1 = t0 + 60 * MIN;
+        for m in [0, 8, 14] {
+            send(&s, t1 + m * MIN, json!([alert("CPU", "web2", "critical")]));
+        }
+        send(&s, t1 + 16 * MIN, json!([alert("CPU", "web2", "critical")]));
+        let capped: Vec<Value> = incidents_now(&s, &admin).into_iter().filter(|i| i["name"] == "capped").collect();
+        assert_eq!(capped.len(), 2, "{capped:?}");
+        assert_eq!(capped[0]["count"], json!(3));
+    }
+
+    #[test]
+    fn alerts_group_by_the_virca_action_group_of_their_host() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        native_source(&s, &admin);
+        vhost(&s, "web-01", "web");
+        vhost(&s, "web-02", "web");
+        vhost(&s, "db-01", "db");
+        set_rules(
+            "- name: web-tier\n  when: {action_group: web}\n  by: [action_group]\n  time: {gap: 10m, max: 4h}\n  attrs: {tier: web}\n  title: \"web tier: {{name}}\"\n- name: other\n  when: {}\n  by: [host]\n",
+            "",
+        );
+        send(
+            &s,
+            t0,
+            json!([
+                alert("CPU", "web-01", "critical"),
+                alert("Disk", "web-02", "warning"),
+                alert("CPU", "db-01", "critical"),
+                alert("CPU", "elsewhere", "critical")
+            ]),
+        );
+        let v = incidents_now(&s, &admin);
+        let web: Vec<&Value> = v.iter().filter(|i| i["name"] == "web-tier").collect();
+        assert_eq!(web.len(), 1, "{v:?}");
+        assert_eq!(
+            (web[0]["count"].as_i64(), web[0]["by"].clone(), web[0]["attrs"].clone()),
+            (Some(2), json!({"action_group": "web"}), json!({"tier": "web"}))
+        );
+        assert_eq!(web[0]["title"], json!("web tier: CPU"));
+        let other: Vec<String> =
+            v.iter().filter(|i| i["name"] == "other").map(|i| i["by"]["host"].as_str().unwrap().to_string()).collect();
+        assert_eq!(other, ["db-01", "elsewhere"], "a host outside the web group, and one VIRCA does not know");
+        // The alert keeps the action group it was matched with; an unknown host has none.
+        let al = views::list_alerts(&admin, &views::ViewQuery::default()).unwrap();
+        let ag =
+            |h: &str| al["alerts"].as_array().unwrap().iter().find(|a| a["host"] == h).unwrap()["action_group"].clone();
+        assert_eq!((ag("web-01"), ag("elsewhere")), (json!("web"), json!("")));
+    }
+
+    #[test]
+    fn one_service_on_twenty_hosts_is_one_incident() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        native_source(&s, &admin);
+        set_rules("- name: app-5xx\n  when: {name: {match: \"*5xx*\"}}\n  by: [name, service]\n  time: {gap: 15m}\n- name: other\n  when: {}\n  by: [host]\n", "");
+        let many: Vec<Value> = (1..=20).map(|i| json!({"name": "HTTP 5xx", "host": format!("app-{i:02}"), "service": "shop", "severity": "critical"})).collect();
+        send(&s, t0, json!(many));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(
+            (v[0]["count"].as_i64(), v[0]["by"].clone()),
+            (Some(20), json!({"name": "HTTP 5xx", "service": "shop"}))
+        );
+        let one = incident_one(&s, &admin, v[0]["id"].as_i64().unwrap()).unwrap();
+        assert_eq!(one["members"].as_array().unwrap().len(), 20);
+    }
+
+    #[test]
+    fn a_fixed_window_groups_by_the_clock() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        native_source(&s, &admin);
+        set_rules("- name: batch-hourly\n  when: {name: {match: \"Batch*Failed\"}}\n  by: []\n  time: {window: 1h}\n- name: other\n  when: {}\n  by: [host]\n", "");
+        let h = 3_600_000;
+        let h0 = t0 - t0 % h + h;
+        send(&s, h0 + 5 * MIN, json!([alert("BatchAFailed", "a", "critical")]));
+        send(&s, h0 + 55 * MIN, json!([alert("BatchBFailed", "b", "critical")]));
+        send(&s, h0 + 61 * MIN, json!([alert("BatchAFailed", "a", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert_eq!(v[0]["count"], json!(2), "one incident per clock hour, whatever the host");
+        assert_eq!(v[0]["session_open"], json!(false), "its hour is over");
+    }
+
+    #[test]
+    fn an_incident_closed_automatically_reopens_when_it_recurs_and_runs_only_on_recurred() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) =
+            fresh(&s, "- name: watch\n  when: {}\n  do: [record: {}]\n  on: {recurred: [notify: {level: warning}]}\n");
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        let st = STORE.get().unwrap();
+        let a = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        lifecycle::resolve(&s, st, a, "source:nat", "every alert resolved", true).unwrap();
+        // On the test clock it closed a minute after it opened.
+        st.db.lock().unwrap().execute("UPDATE incident SET resolved_ms=?2 WHERE id=?1", params![a, t0 + MIN]).unwrap();
+        // Thirty minutes later the same name and key: the same incident opens again.
+        send(&s, t0 + 30 * MIN, json!([alert("CPU", "web1", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(
+            (v[0]["id"].as_i64(), v[0]["state"].as_str(), v[0]["recurred"].as_i64()),
+            (Some(a), Some("open"), Some(1))
+        );
+        actions::pass(&s, now_ms()).unwrap();
+        let rec = incident_one(&s, &admin, a).unwrap();
+        let steps: Vec<(String, String)> = rec["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x["phase"].as_str().unwrap().to_string(), x["kind"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            steps,
+            [("do".to_string(), "record".to_string()), ("on:recurred".to_string(), "notify".to_string())],
+            "the do steps do not run again"
+        );
+        assert!(rec["timeline"].to_string().contains("came back within 60 min"));
+        // Closed by a person, it stays closed: the next alert is a new incident.
+        set_state(&s, &admin, a, true, "done").unwrap();
+        send(&s, t0 + 40 * MIN, json!([alert("CPU", "web1", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 2);
+        assert_ne!(v[1]["id"].as_i64(), Some(a));
+    }
+
+    #[test]
+    fn an_open_incident_keeps_the_grouping_rule_version_it_was_made_with() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        let st = STORE.get().unwrap();
+        let other = rulesets::by_name(&st.db.lock().unwrap(), rulesets::Kind::Grouping, "other").unwrap().unwrap();
+        let body = grouping::RuleBody {
+            name: "other".into(),
+            spec: json!("when: {}\nby: [host]\ntitle: \"{{host}} trouble\"\n"),
+            version: other.version,
+            ..Default::default()
+        };
+        grouping::update(&s, &admin, other.id, &body).unwrap();
+        send(&s, t0 + MIN, json!([alert("Disk", "web1", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 1);
+        let rec = incident_one(&s, &admin, v[0]["id"].as_i64().unwrap()).unwrap();
+        assert_eq!((rec["grouping_version"].as_i64(), rec["count"].as_i64()), (Some(other.version), Some(2)));
+        // A new incident follows the new version.
+        send(&s, t0 + 20 * MIN, json!([alert("CPU", "web1", "critical")]));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(
+            (
+                v[1]["title"].as_str(),
+                incident_one(&s, &admin, v[1]["id"].as_i64().unwrap()).unwrap()["grouping_version"].as_i64()
+            ),
+            (Some("web1 trouble"), Some(other.version + 1))
+        );
+    }
+
+    #[test]
+    fn grouping_rules_are_records_with_order_versions_shadow_checks_and_permissions() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let body =
+            |name: &str, spec: &str| grouping::RuleBody { name: name.into(), spec: json!(spec), ..Default::default() };
+        let disk =
+            grouping::create(&s, &admin, &body("disk-full", "when: {name: {match: \"HostDisk*\"}}\nby: [host]\n"))
+                .unwrap();
+        let narrow = grouping::create(
+            &s,
+            &admin,
+            &body("disk-db", "when: {name: {match: \"HostDisk*\"}, host: db-01}\nby: [host]\n"),
+        )
+        .unwrap();
+        let l = grouping::list(&admin, "").unwrap();
+        let names: Vec<&str> = l["rules"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["disk-full", "disk-db", "other"], "new rules go just above the catch-all");
+        assert_eq!(l["rules"][1]["shadowed_by"], json!("disk-full"), "disk-db can never match below disk-full");
+        assert_eq!(l["rules"][2]["catch_all"], json!(true));
+        // The whole order at once, with the order version; a stale version is a conflict.
+        let v = l["order_version"].as_i64().unwrap();
+        let other = l["rules"][2]["id"].as_i64().unwrap();
+        let ids = vec![narrow["id"].as_i64().unwrap(), disk["id"].as_i64().unwrap(), other];
+        grouping::reorder(&s, &admin, &grouping::OrderBody { ids: ids.clone(), version: v, ..Default::default() })
+            .unwrap();
+        assert_eq!(
+            grouping::reorder(&s, &admin, &grouping::OrderBody { ids, version: v, ..Default::default() })
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        let l = grouping::list(&admin, "").unwrap();
+        assert!(l["rules"][1]["shadowed_by"].is_null(), "narrow first: nothing hides it now");
+        // A rule's own version guards edits.
+        let up = |version: i64| grouping::RuleBody {
+            version,
+            ..body("disk-full", "when: {name: {match: \"HostDisk*|Disk*\"}}\nby: [host]\n")
+        };
+        grouping::update(&s, &admin, disk["id"].as_i64().unwrap(), &up(1)).unwrap();
+        assert_eq!(
+            grouping::update(&s, &admin, disk["id"].as_i64().unwrap(), &up(1)).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        // Seeing needs incident.view, changing incident.grouping (incident.rules is not enough).
+        let mut rules_only = Principal::for_test(&s, "kim", "viewer", false);
+        rules_only.perms.set.extend(["incident.view".to_string(), "incident.rules".to_string()]);
+        assert!(grouping::list(&rules_only, "").is_ok());
+        assert_eq!(
+            grouping::create(&s, &rules_only, &body("x", "when: {source: x}\n")).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        let n = Principal::for_test(&s, "nobody", "viewer", false);
+        assert_eq!(grouping::list(&n, "").unwrap_err().0, StatusCode::FORBIDDEN);
+        // A rename warns about the response rules that use the name, and changes them on request.
+        save_response(&s, &admin, "disk-clean", "when: {incident: disk-full}\ndo: [record: {}]\n").unwrap();
+        let cur = grouping::list(&admin, "").unwrap()["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "disk-full")
+            .cloned()
+            .unwrap();
+        let rename = |name: &str, version: i64, update_responses: bool| grouping::RuleBody {
+            version,
+            update_responses,
+            ..body(name, "when: {name: {match: \"HostDisk*|Disk*\"}}\nby: [host]\n")
+        };
+        let w = grouping::update(
+            &s,
+            &admin,
+            cur["id"].as_i64().unwrap(),
+            &rename("disk-low", cur["version"].as_i64().unwrap(), false),
+        )
+        .unwrap();
+        assert!(w["warnings"].to_string().contains("disk-clean"), "{w}");
+        let w = grouping::update(
+            &s,
+            &admin,
+            cur["id"].as_i64().unwrap(),
+            &rename("disk-full", w["version"].as_i64().unwrap(), false),
+        )
+        .unwrap();
+        let w = grouping::update(
+            &s,
+            &admin,
+            cur["id"].as_i64().unwrap(),
+            &rename("disk-space", w["version"].as_i64().unwrap(), true),
+        )
+        .unwrap();
+        assert!(w["warnings"].to_string().contains("disk-clean now uses disk-space"), "{w}");
+        assert_eq!(responses::referencing("disk-space"), ["disk-clean"]);
+        // Deleting warns too; the catch-all stays.
+        let gone = grouping::delete(&s, &admin, cur["id"].as_i64().unwrap(), w["version"].as_i64().unwrap()).unwrap();
+        assert!(gone["warnings"].to_string().contains("disk-clean"));
+        assert_eq!(grouping::delete(&s, &admin, other, 1).unwrap_err().0, StatusCode::BAD_REQUEST);
+        // Every change is audited with old -> new.
+        let acts: Vec<String> = s.store.audit_recent(50).unwrap().into_iter().map(|a| a.action).collect();
+        for a in [
+            "incident.grouping.create",
+            "incident.grouping.reorder",
+            "incident.grouping.update",
+            "incident.grouping.delete",
+        ] {
+            assert!(acts.iter().any(|x| x == a), "{a}: {acts:?}");
+        }
+        // The MCP tools take the same path: propose needs only incident.view, save incident.grouping.
+        let p = mcp_call(
+            &s,
+            &rules_only,
+            "propose_grouping",
+            &json!({"name": "svc", "spec": "when: {service: shop}\nby: [service]\n"}),
+        )
+        .unwrap();
+        assert_eq!((p["valid"].as_bool(), p["saved"].as_bool()), (Some(true), Some(false)), "{p}");
+        assert!(mcp_call(&s, &rules_only, "save_grouping", &json!({"name": "svc", "spec": "when: {service: shop}\n"}))
+            .is_err());
+        mcp_call(
+            &s,
+            &admin,
+            "save_grouping",
+            &json!({"name": "svc", "spec": "when: {service: shop}\nby: [service]\n"}),
+        )
+        .unwrap();
+        let e = mcp_call(&s, &admin, "save_grouping", &json!({"name": "svc", "spec": "when: {service: shop}\n"}))
+            .unwrap_err();
+        assert!(e.1.contains("pass version"), "{}", e.1);
+    }
+
+    #[test]
+    fn a_grouping_preview_replays_seven_days_and_says_which_alerts_move() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        native_source(&s, &admin);
+        let t = now_ms() - 3_600_000;
+        send(
+            &s,
+            t,
+            json!([
+                alert("HostDiskFull", "web1", "critical"),
+                alert("HostDiskFull", "web2", "critical"),
+                alert("CPU", "web1", "critical")
+            ]),
+        );
+        let cand = grouping::Proposed {
+            name: "disk-full".into(),
+            spec: json!("when: {name: {match: \"HostDisk*\"}}\nby: []\n"),
+            enabled: true,
+        };
+        let v = grouping::preview(
+            &admin,
+            &grouping::PreviewBody { rules: None, candidate: Some(cand), before: None, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(v["moves"], json!([{"from": "other", "to": "disk-full", "alerts": 2}]), "{v}");
+        let disk = v["rules"].as_array().unwrap().iter().find(|r| r["name"] == "disk-full").cloned().unwrap();
+        assert_eq!(
+            (disk["alerts"].as_i64(), disk["incidents"].as_i64()),
+            (Some(2), Some(1)),
+            "by: [] makes one incident"
+        );
+        assert_eq!(v["candidate"]["would_match"], json!(2));
+        // Below the catch-all it would take nothing: the preview names who takes its alerts.
+        let rules = vec![
+            grouping::Proposed { name: "other".into(), spec: json!({"when": {}, "by": ["host"]}), enabled: true },
+            grouping::Proposed {
+                name: "disk-full".into(),
+                spec: json!({"when": {"name": "HostDisk*"}}),
+                enabled: true,
+            },
+        ];
+        let v = grouping::preview(
+            &admin,
+            &grouping::PreviewBody { rules: Some(rules), candidate: None, before: None, ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(v["rules"][1]["alerts"], json!(0));
+        assert!(v["moves"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_first_matching_response_runs_and_a_rising_severity_chooses_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: crit\n  when: {severity: {at_least: critical}}\n  do: [record: {}]\n- name: rest\n  when: {}\n  do: [record: {}]\n");
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "warning")]));
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        assert_eq!(incident_one(&s, &admin, id).unwrap()["responses"], json!(["rest"]));
+        send(&s, t0 + MIN, json!([alert("Disk", "web1", "critical")]));
+        assert_eq!(
+            incident_one(&s, &admin, id).unwrap()["responses"],
+            json!(["rest", "crit"]),
+            "critical now: crit runs too"
+        );
+        send(&s, t0 + 2 * MIN, json!([alert("Disk", "web1", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        let rec = incident_one(&s, &admin, id).unwrap();
+        assert_eq!(rec["responses"], json!(["rest", "crit"]), "each rule once per incident");
+        assert_eq!(rec["response_runs"].as_array().unwrap().len(), 2);
+        assert!(rec["response_runs"].as_array().unwrap().iter().all(|r| r["state"] == "done"));
+    }
+
+    fn ask_rows(s: &State) -> Vec<(i64, String, String, String)> {
+        let db = s.store.db.lock().unwrap();
+        let mut q = db.prepare("SELECT id, requester, text, source FROM ask ORDER BY id").unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().flatten().collect()
+    }
+
+    #[test]
+    fn values_fill_steps_an_if_skips_and_a_missing_value_fails_the_step() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rule = "- name: look\n  when: {}\n  do:\n    - ask: {text: \"{{by.host}} needs a look\", as: boss}\n    - record: {}\n      if: \"{{steps.1.status}} == done\"\n    - record: {}\n      if: \"{{steps.1.status}} == failed\"\n";
+        let (admin, t0) = fresh(&s, rule);
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        let asks = ask_rows(&s);
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(
+            (asks[0].1.as_str(), asks[0].2.as_str(), asks[0].3.clone()),
+            ("boss", "\"web1\" needs a look", format!("incident:{id}")),
+            "values from outside go in as data"
+        );
+        // The ask ends; the next steps run or are skipped by their if.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE ask SET status='done', result='looked at it' WHERE id=?1", [asks[0].0])
+            .unwrap();
+        actions::pass(&s, now_ms()).unwrap();
+        let rec = incident_one(&s, &admin, id).unwrap();
+        let st: Vec<&str> = rec["actions"].as_array().unwrap().iter().map(|a| a["status"].as_str().unwrap()).collect();
+        assert_eq!(st, ["done", "done", "skipped"], "{}", rec["actions"]);
+        assert_eq!(rec["response_runs"][0]["outcome"], json!("unchanged"));
+        // A value the incident does not have fails the step (and the rest), and on: failed follows.
+        set_rules("", "- name: miss\n  when: {}\n  do:\n    - ask: {text: \"{{alert.labels.service}} is down\", as: boss}\n    - record: {}\n  on: {failed: [record: {}]}\n");
+        send(&s, t0 + 30 * MIN, json!([alert("Disk", "web2", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        let id2 = incidents_now(&s, &admin).last().unwrap()["id"].as_i64().unwrap();
+        let rec = incident_one(&s, &admin, id2).unwrap();
+        let steps: Vec<(String, String, String)> = rec["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                (
+                    a["phase"].as_str().unwrap().to_string(),
+                    a["status"].as_str().unwrap().to_string(),
+                    a["result"].to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(steps.len(), 2, "{steps:?}");
+        assert_eq!((steps[0].1.as_str(), steps[1].0.as_str()), ("failed", "on:failed"));
+        assert!(steps[0].2.contains("missing value alert.labels.service"), "{steps:?}");
+        assert_eq!(ask_rows(&s).len(), 1, "no ask was made with a hole in it");
+    }
+
+    #[test]
+    fn a_step_above_the_run_as_level_is_refused_and_an_ask_takes_it_to_approvals() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rule = "- name: fix\n  when: {}\n  run_as: boss_ai\n  do: [book: {name: big}]\n  on:\n    refused: [ask: {text: \"{{incident.title}}: the fix is above the level\"}]\n";
+        let (admin, t0) = fresh(&s, rule);
+        native_source(&s, &admin);
+        let nb = crate::repo::NewBook {
+            kind: "book",
+            name: "big",
+            content: "ACTION \"Big\" { STEP \"s\" { ok(); } }",
+            sha256: "big",
+            title: "big",
+            description: "",
+            severity: "major",
+            valid: true,
+            last_error: "",
+            by: "boss",
+        };
+        s.store.add_book(&nb, now_ms()).unwrap();
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(actions::start_books(&s));
+        actions::pass(&s, now_ms()).unwrap();
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        let rec = incident_one(&s, &admin, id).unwrap();
+        assert_eq!(rec["actions"][0]["status"], json!("refused"), "{}", rec["actions"]);
+        assert!(rec["actions"][0]["result"].to_string().contains("above the run limit"), "{}", rec["actions"][0]);
+        assert_eq!(rec["response_runs"][0]["outcome"], json!("refused"));
+        assert_eq!(rec["actions"][1]["phase"], json!("on:refused"));
+        // The ask is not unattended: its requester's level and approver chain decide.
+        let asks = ask_rows(&s);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].1, "mcp:boss_ai");
+        assert!(asks[0].2.contains("CPU high") || asks[0].2.contains("CPU"), "{asks:?}");
+        let p = crate::ask::ask_principal(&s, "mcp:boss_ai", "boss-ai", asks[0].0);
+        let gate =
+            p.run_gate(&s, "big", crate::content::LiveSeverity::for_test(actionbook::Severity::Major), &[]).unwrap();
+        assert_eq!(gate, crate::api_ops::RunGate::Approval, "through an ask the run waits in Approvals");
+    }
+
+    #[test]
+    fn a_resolved_outcome_closes_unless_on_resolved_says_otherwise_and_escalate_follows_up() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: check\n  when: {}\n  do: [ask: {text: \"check it\", as: boss}]\n");
+        native_source(&s, &admin);
+        let finish = |result: &str| {
+            actions::pass(&s, now_ms()).unwrap();
+            let id = ask_rows(&s).last().unwrap().0;
+            s.store
+                .db
+                .lock()
+                .unwrap()
+                .execute("UPDATE ask SET status='done', result=?2 WHERE id=?1", params![id, result])
+                .unwrap();
+            actions::pass(&s, now_ms()).unwrap();
+        };
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        finish("cleaned the logs\nresolved: true");
+        let a = incidents_now(&s, &admin)[0].clone();
+        assert_eq!((a["state"].as_str(), a["responses"].clone()), (Some("resolved"), json!(["check"])), "{a}");
+        assert_eq!(
+            incident_one(&s, &admin, a["id"].as_i64().unwrap()).unwrap()["resolved_by"],
+            json!("response check")
+        );
+        // With on: resolved, that decides (here: only a record), and the incident stays open.
+        set_rules(
+            "",
+            "- name: check\n  when: {}\n  do: [ask: {text: \"check it\", as: boss}]\n  on: {resolved: [record: {}]}\n",
+        );
+        send(&s, t0 + 3 * 60 * MIN, json!([alert("CPU", "web3", "critical")]));
+        finish("resolved: true");
+        assert_eq!(incidents_now(&s, &admin).last().unwrap()["state"], json!("open"));
+        // escalate: notify, with no on: unchanged, sends incident.handled at warning.
+        set_rules("", "- name: check\n  when: {}\n  do: [ask: {text: \"check it\", as: boss}]\n");
+        let before: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notify_event WHERE kind='incident.handled' AND level='warning'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        send(&s, t0 + 6 * 60 * MIN, json!([alert("CPU", "web4", "critical")]));
+        finish(r#"{"summary": "still high", "escalate": "notify"}"#);
+        let rec = incident_one(&s, &admin, incidents_now(&s, &admin).last().unwrap()["id"].as_i64().unwrap()).unwrap();
+        assert_eq!(rec["actions"][1]["phase"], json!("on:unchanged"), "{}", rec["actions"]);
+        assert_eq!(rec["actions"][1]["kind"], json!("notify"));
+        let after: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM notify_event WHERE kind='incident.handled' AND level='warning'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(after > before);
+    }
+
+    #[test]
+    fn response_rules_need_incident_rules_and_a_book_step_within_the_run_as_level() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let mut grouping_only = Principal::for_test(&s, "kim", "viewer", false);
+        grouping_only.perms.set.extend(["incident.view".to_string(), "incident.grouping".to_string()]);
+        let e = save_response(&s, &grouping_only, "r", "when: {incident: other}\ndo: [record: {}]\n").unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN);
+        for (name, sev) in [("small", "normal"), ("large", "critical")] {
+            let nb = crate::repo::NewBook {
+                kind: "book",
+                name,
+                content: "ACTION \"X\" { STEP \"s\" { ok(); } }",
+                sha256: name,
+                title: name,
+                description: "",
+                severity: sev,
+                valid: true,
+                last_error: "",
+                by: "boss",
+            };
+            s.store.add_book(&nb, now_ms()).unwrap();
+        }
+        save_response(&s, &admin, "ok", "when: {incident: other}\ndo: [book: {name: small, run_as: boss_ai}]\n")
+            .unwrap();
+        let e = save_response(
+            &s,
+            &admin,
+            "too-big",
+            "when: {incident: other}\ndo: [book: {name: large, run_as: boss_ai}]\n",
+        )
+        .unwrap_err();
+        assert!(e.1.contains("above what mcp:boss_ai runs"), "{}", e.1);
+        let e =
+            save_response(&s, &admin, "ghost", "when: {incident: other}\ndo: [book: {name: nope, run_as: boss_ai}]\n")
+                .unwrap_err();
+        assert!(e.1.contains("no ActionBook nope"), "{}", e.1);
+        assert_eq!(rules_using_book("small"), ["ok"]);
+        // Defaults give every rule its run_as; changing them is checked and versioned.
+        responses::put_defaults(
+            &s,
+            &admin,
+            &responses::DefaultsBody { spec: json!({"run_as": "boss_ai"}), version: 0 },
+        )
+        .unwrap();
+        save_response(&s, &admin, "plain", "when: {incident: x}\ndo: [book: {name: small}]\n").unwrap();
+        assert!(
+            rules_running_as("boss_ai").contains(&"plain".to_string())
+                && rules_running_as("boss_ai").contains(&"defaults".to_string())
+        );
+        assert_eq!(
+            responses::put_defaults(&s, &admin, &responses::DefaultsBody { spec: json!({}), version: 0 })
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        let l = responses::list(&admin).unwrap();
+        assert!(l["warnings"].to_string().contains("no grouping rule makes incidents named x"), "{}", l["warnings"]);
+    }
+
+    /// The actions loop sleeps until there is work: a pass with nothing queued does not wake it again.
+    #[test]
+    fn an_idle_actions_pass_does_not_wake_the_loop() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // Take a wake left by earlier work, then run an idle pass.
+            actions::wake();
+            actions::wait_wake_for_test(std::time::Duration::from_millis(10)).await;
+            actions::start_books(&s).await;
+            assert!(
+                !actions::wait_wake_for_test(std::time::Duration::from_millis(50)).await,
+                "an idle pass must not signal the loop (it would spin)"
+            );
+        });
+    }
+
+    // ---- receiving modes: alerts | incidents, close sender | manual, group_default -------------
+
+    fn make_source(s: &State, admin: &Principal, name: &str, adapter: &str, overrides: SourceOverrides) {
+        let src = NewSource {
+            name: name.into(),
+            adapter: adapter.into(),
+            channel: "webhook".into(),
+            config: Value::Null,
+            overrides,
+        };
+        create_source(s, admin, &src).unwrap();
+    }
+
+    /// One event from `source` at `ms`, then a tick.
+    fn send_to(s: &State, source: &str, ms: i64, body: Value) {
+        let st = STORE.get().unwrap();
+        intake::write_batch(st, &[intake::webhook::event(source, body.to_string().as_bytes(), ms)]).unwrap();
+        tick_once(s, ms + 1000).unwrap();
+    }
+
+    fn timeline_of(s: &State, admin: &Principal, id: i64) -> String {
+        incident_one(s, admin, id).unwrap()["timeline"].to_string()
+    }
+
+    #[test]
+    fn an_incidents_source_makes_one_incident_per_sender_id_and_updates_it() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) =
+            fresh(&s, "- name: shop\n  when: {incident: checkout, attrs: {team: shop}}\n  do: [record: {}]\n");
+        make_source(&s, &admin, "inc", "incident-webhook", SourceOverrides::default());
+        let msg = |id: &str, status: &str, title: &str| {
+            json!({"id": id, "title": title, "status": status, "severity": "warning", "service": "Checkout",
+                   "team": "shop", "url": format!("https://tool.example/{id}"), "actor": "kim"})
+        };
+        send_to(&s, "inc", t0, msg("A-1", "open", "Checkout errors"));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 1, "{v:?}");
+        let a = v[0].clone();
+        assert_eq!(
+            (a["name"].as_str(), a["mode"].as_str(), a["sender_key"].as_str(), a["attrs"]["team"].as_str()),
+            (Some("checkout"), Some("incidents"), Some("A-1"), Some("shop"))
+        );
+        assert_eq!(a["responses"], json!(["shop"]), "response rules choose by name and attrs");
+        let id = a["id"].as_i64().unwrap();
+        // An update and an acknowledgement: the same incident, shown only.
+        send_to(&s, "inc", t0 + MIN, msg("A-1", "acknowledged", "Checkout errors at 50%"));
+        let v = incidents_now(&s, &admin);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0]["title"].as_str(), v[0]["ack_by"].as_str()), (Some("Checkout errors at 50%"), Some("kim")));
+        assert!(v[0]["ack_ms"].as_i64().unwrap() > 0);
+        assert_eq!(v[0]["responses"], json!(["shop"]), "an ack changes no response");
+        assert!(timeline_of(&s, &admin, id).contains("acknowledged at inc by kim"));
+        // A new sender id is a new incident.
+        send_to(&s, "inc", t0 + 2 * MIN, msg("B-7", "open", "Payments slow"));
+        assert_eq!(incidents_now(&s, &admin).len(), 2);
+        // Resolved at the sender closes it; a resolve again is only recorded.
+        send_to(&s, "inc", t0 + 3 * MIN, msg("A-1", "resolved", "Checkout errors at 50%"));
+        let one = incident_one(&s, &admin, id).unwrap();
+        assert_eq!((one["state"].as_str(), one["resolved_by"].as_str()), (Some("resolved"), Some("source:inc")));
+        send_to(&s, "inc", t0 + 4 * MIN, msg("A-1", "resolved", "Checkout errors at 50%"));
+        let al = views::list_alerts(&admin, &views::ViewQuery::default()).unwrap();
+        assert!(al["alerts"][0]["outcome"].to_string().contains("recorded only"), "{}", al["alerts"][0]);
+        assert_eq!(incidents_now(&s, &admin).len(), 2, "no new incident from the second resolve");
+    }
+
+    #[test]
+    fn a_sender_update_after_we_closed_it_reopens_it_with_the_automatic_response_held() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rules = "- name: crit\n  when: {severity: {at_least: critical}}\n  do: [ask: {text: \"critical now\", as: boss}]\n- name: look\n  when: {}\n  do: [ask: {text: \"look at it\", as: boss}]\n";
+        let (admin, t0) = fresh(&s, rules);
+        make_source(&s, &admin, "inc", "incident-webhook", SourceOverrides::default());
+        let msg = |status: &str, sev: &str| json!({"id": "X", "title": "Disk full", "status": status, "severity": sev, "service": "db"});
+        send_to(&s, "inc", t0, msg("open", "warning"));
+        actions::pass(&s, now_ms()).unwrap();
+        assert_eq!(ask_rows(&s).len(), 1, "the response ran");
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        // We close it; the sender still has it open and sends an update.
+        set_state(&s, &admin, id, true, "fixed by hand").unwrap();
+        send_to(&s, "inc", t0 + MIN, msg("open", "warning"));
+        let one = incident_one(&s, &admin, id).unwrap();
+        assert_eq!((one["state"].as_str(), one["held"].as_bool()), (Some("open"), Some(true)));
+        assert!(one["timeline"].to_string().contains("reopened by sender"), "{}", one["timeline"]);
+        let kinds: Vec<String> = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT kind FROM notify_event WHERE kind LIKE 'incident.%' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(kinds.contains(&"incident.reopened".to_string()), "{kinds:?}");
+        // Even a rise to critical starts nothing on its own.
+        send_to(&s, "inc", t0 + 2 * MIN, msg("open", "critical"));
+        actions::pass(&s, now_ms()).unwrap();
+        let one = incident_one(&s, &admin, id).unwrap();
+        assert_eq!(ask_rows(&s).len(), 1, "no book, flow, ai or ask step runs: {}", one["timeline"]);
+        assert_eq!(one["responses"], json!(["look"]), "no response is chosen again");
+        assert!(one["timeline"].to_string().contains("automatic response held"));
+        // People still can: a person may resolve it, and it stays held.
+        set_state(&s, &admin, id, true, "done").unwrap();
+        assert_eq!(incident_one(&s, &admin, id).unwrap()["held"], json!(true));
+    }
+
+    #[test]
+    fn a_held_incident_skips_the_runner_steps_still_waiting_in_its_responses() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rules = "- name: two\n  when: {}\n  do:\n    - ask: {text: \"first\", as: boss}\n    - ask: {text: \"second\", as: boss}\n";
+        let (admin, t0) = fresh(&s, rules);
+        make_source(&s, &admin, "inc", "incident-webhook", SourceOverrides::default());
+        let msg = |status: &str| json!({"id": "Y", "title": "Queue stuck", "status": status, "severity": "major"});
+        send_to(&s, "inc", t0, msg("open"));
+        actions::pass(&s, now_ms()).unwrap();
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        set_state(&s, &admin, id, true, "by hand").unwrap();
+        send_to(&s, "inc", t0 + MIN, msg("open"));
+        // The first ask ends; the second would have been asked next.
+        let first = ask_rows(&s)[0].0;
+        s.store.db.lock().unwrap().execute("UPDATE ask SET status='done', result='ok' WHERE id=?1", [first]).unwrap();
+        actions::pass(&s, now_ms()).unwrap();
+        assert_eq!(ask_rows(&s).len(), 1);
+        let steps = incident_one(&s, &admin, id).unwrap()["actions"].clone();
+        assert_eq!(steps[1]["status"], json!("skipped"), "{steps}");
+    }
+
+    #[test]
+    fn a_manual_alerts_source_is_never_closed_by_its_resolves() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        let manual = SourceOverrides { close: Some(adapter::Close::Manual), ..Default::default() };
+        make_source(&s, &admin, "cron", "native", manual);
+        send_to(&s, "cron", t0, json!({"name": "Backup failed", "host": "db1", "severity": "major"}));
+        let id = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        send_to(
+            &s,
+            "cron",
+            t0 + MIN,
+            json!({"name": "Backup failed", "host": "db1", "severity": "major", "status": "resolved"}),
+        );
+        let one = incident_one(&s, &admin, id).unwrap();
+        assert_eq!(one["state"], json!("open"));
+        assert!(one["timeline"].to_string().contains("closes manually"), "{}", one["timeline"]);
+        // A person closes it.
+        set_state(&s, &admin, id, true, "checked").unwrap();
+        assert_eq!(incident_one(&s, &admin, id).unwrap()["state"], json!("resolved"));
+    }
+
+    /// A webhook source's alert goes to the source's own rules first, then its default grouping,
+    /// then the shared rules; a built-in source's alert goes to the shared rules.
+    #[test]
+    fn a_webhook_source_s_own_rules_come_first_then_its_default_grouping_then_the_shared_rules() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        set_rules(
+            "- name: disk\n  when: {name: {match: \"Disk*\"}}\n  by: [host]\n- name: other\n  when: {}\n  by: [host]\n",
+            "",
+        );
+        let gd = adapter::GroupDefault { by: vec!["service".into()], time: None };
+        make_source(&s, &admin, "app", "native", SourceOverrides { group_default: Some(gd), ..Default::default() });
+        make_source(&s, &admin, "plain", "native", SourceOverrides::default());
+        let own = grouping::RuleBody {
+            name: "app-5xx".into(),
+            spec: json!("when: {name: {match: \"HTTP 5xx\"}}\nby: [name]\n"),
+            source: "app".into(),
+            ..Default::default()
+        };
+        let created = grouping::create(&s, &admin, &own).unwrap();
+        assert_eq!(created["source"], json!("app"));
+        send_to(
+            &s,
+            "app",
+            t0,
+            json!([{"name": "HTTP 5xx", "host": "a1", "service": "shop"}, {"name": "HTTP 5xx", "host": "a2", "service": "shop"},
+                   {"name": "CPU high", "host": "a1", "service": "shop"}, {"name": "DiskFull", "host": "a1", "service": "shop"}]),
+        );
+        send_to(
+            &s,
+            "plain",
+            t0 + 1000,
+            json!([{"name": "HTTP 5xx", "host": "b1", "service": "shop"}, {"name": "DiskFull", "host": "b1"}]),
+        );
+        let v = incidents_now(&s, &admin);
+        let by_name = |n: &str| v.iter().filter(|i| i["name"] == n).cloned().collect::<Vec<_>>();
+        let own = by_name("app-5xx");
+        assert_eq!(
+            (own.len(), own[0]["count"].as_i64(), own[0]["sources"].clone()),
+            (1, Some(2), json!(["app"])),
+            "{v:?}"
+        );
+        // Not taken by its own rules: its default grouping, before any shared rule (even disk).
+        let app = by_name("app");
+        assert_eq!(
+            (app.len(), app[0]["count"].as_i64(), app[0]["attrs"].clone()),
+            (1, Some(2), json!({"source": "app"}))
+        );
+        // Another source never meets app's rules: the shared rules.
+        assert_eq!(by_name("disk").len(), 1);
+        assert_eq!(by_name("other")[0]["sources"], json!(["plain"]));
+        // A built-in source cannot own rules; an unknown one neither.
+        STORE.get().unwrap().db.lock().unwrap().execute("INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES ('watcher','watcher','native','vserv',0)", []).unwrap();
+        let bad = |source: &str| grouping::RuleBody {
+            name: "x1".into(),
+            spec: json!("when: {source: x}\n"),
+            source: source.into(),
+            ..Default::default()
+        };
+        assert!(grouping::create(&s, &admin, &bad("watcher")).unwrap_err().1.contains("built-in source"));
+        assert_eq!(grouping::create(&s, &admin, &bad("nope")).unwrap_err().0, StatusCode::NOT_FOUND);
+        // Lists are separate: the shared list does not show app's rules but counts them.
+        let shared = grouping::list(&admin, "").unwrap();
+        assert!(!shared["rules"].to_string().contains("app-5xx"));
+        assert_eq!(shared["source_rules"], json!({"app": 1}));
+        assert_eq!(grouping::list(&admin, "app").unwrap()["rules"][0]["name"], json!("app-5xx"));
+        // The adapter test follows the same order.
+        let t = test_adapter(
+            &s,
+            &admin,
+            &TestBody {
+                source: "app".into(),
+                adapter: String::new(),
+                yaml: String::new(),
+                body: json!({"name": "HTTP 5xx", "service": "shop"}),
+            },
+        )
+        .unwrap();
+        assert_eq!(t["alerts"][0]["grouping"]["rule"], json!("app-5xx"));
+        // MCP: the replay keeps to the source: a rule in app's list moves app's disk alert only.
+        let spec = json!("when: {name: {match: \"Disk*\"}}\nby: [host]\n");
+        let v = mcp_call(&s, &admin, "propose_grouping", &json!({"name": "app-disk", "spec": spec, "source": "app"}))
+            .unwrap();
+        assert_eq!(v["preview"]["moves"], json!([{"from": "app", "to": "app-disk", "alerts": 1}]), "{v}");
+        mcp_call(&s, &admin, "save_grouping", &json!({"name": "app-disk", "spec": spec, "source": "app"})).unwrap();
+        let l = mcp_call(&s, &admin, "list_grouping", &json!({"source": "app"})).unwrap();
+        let names: Vec<_> = l["rules"].as_array().unwrap().iter().map(|r| r["name"].clone()).collect();
+        assert_eq!(names, vec![json!("app-5xx"), json!("app-disk")]);
+        assert_eq!(
+            mcp_call(&s, &admin, "list_event_sources", &json!({})).unwrap()["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["name"] == "app")
+                .unwrap()["grouping_rules"],
+            json!(2)
+        );
+        // Revoking the source deletes its own rules with it.
+        let r = revoke_source(&s, &admin, "app").unwrap();
+        assert_eq!(r["grouping_rules_deleted"], json!(["app-5xx", "app-disk"]));
+        assert!(grouping::list(&admin, "").unwrap()["source_rules"].as_object().unwrap().is_empty());
+    }
+
+    /// A webhook source gets a new token at once; a built-in source is switched off and on instead
+    /// of revoked.
+    #[test]
+    fn a_source_token_is_reissued_and_a_built_in_source_is_disabled_not_revoked() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let st = STORE.get().unwrap();
+        let src = NewSource {
+            name: "tool".into(),
+            adapter: "generic".into(),
+            channel: "webhook".into(),
+            config: Value::Null,
+            overrides: SourceOverrides::default(),
+        };
+        let old = create_source(&s, &admin, &src).unwrap()["token"].as_str().unwrap().to_string();
+        let valid = |tok: &str| -> bool {
+            st.db
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM event_channel_webhook WHERE source='tool' AND token_hash=?1",
+                    [crate::auth::token_hash(tok)],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                == 1
+        };
+        assert!(valid(&old));
+        let v = reissue_token(&s, &admin, "tool").unwrap();
+        let new = v["token"].as_str().unwrap().to_string();
+        assert!(valid(&new) && !valid(&old), "the old token stops working at once");
+        assert!(v["token_hint"].as_str().unwrap().ends_with(&new[new.len() - 4..]));
+        let listed = list_sources().unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == "tool")
+            .cloned()
+            .unwrap();
+        assert_eq!(listed["config"]["token_hint"], v["token_hint"]);
+        let viewer = Principal::for_test(&s, "vi", "viewer", false);
+        assert_eq!(reissue_token(&s, &viewer, "tool").unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(
+            mcp_call(&s, &admin, "reissue_event_source_token", &json!({"name": "tool"})).unwrap()["token"].is_string()
+        );
+        // The audit names the hint, never the token.
+        let audit = s.store.audit_recent(10).unwrap();
+        let line = audit.iter().find(|a| a.action == "event.source.token").unwrap();
+        assert!(!line.detail.contains(&new), "the audit line holds the token");
+        assert!(line.detail.starts_with("vevt_…"), "the audit line holds the hint");
+        // Built-in sources: no token, no revoke; disabled, their events are dropped at intake.
+        STORE.get().unwrap().db.lock().unwrap().execute("INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES ('watcher','watcher','native','vserv',0)", []).unwrap();
+        assert!(reissue_token(&s, &admin, "watcher").unwrap_err().1.contains("built-in"));
+        assert!(revoke_source(&s, &admin, "watcher").unwrap_err().1.contains("disable it instead"));
+        set_builtin_enabled(&s, &admin, "watcher", false).unwrap();
+        let w = list_sources().unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == "watcher")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (w["builtin"].as_bool(), w["enabled"].as_bool()),
+            (Some(true), Some(false)),
+            "still listed, switched off"
+        );
+        assert!(source(&st.db.lock().unwrap(), "watcher").unwrap().is_none(), "intake drops its events");
+        set_builtin_enabled(&s, &admin, "watcher", true).unwrap();
+        assert!(source(&st.db.lock().unwrap(), "watcher").unwrap().is_some());
+        assert_eq!(set_builtin_enabled(&s, &admin, "tool", false).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    /// An adapter of your own for a tool that wraps each change in an envelope: `only:` keeps the
+    /// messages that are about the incident itself and skips the rest.
+    const ENVELOPE_ADAPTER: &str = r#"
+name: envelope
+mode: incidents
+only: {path: event.data.kind, in: [incident]}
+fields:
+  name:     {path: event.data.title}
+  severity: {path: event.data.urgency, map: {high: critical, low: warning}, default: warning}
+incident:
+  key:    {path: event.data.id}
+  name:   {path: event.data.service}
+  attrs:  {priority: {path: event.data.priority}}
+  state:  {path: event.data.status}
+  states: {open: [triggered], ack: [acknowledged], resolved: [resolved]}
+  url:    {path: event.data.link}
+  actor:  {path: event.by}
+"#;
+
+    #[test]
+    fn an_incident_adapter_reads_state_changes_and_only_skips_other_messages() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let msg = |kind: &str, status: &str, by: Value| {
+            json!({"event": {"type": format!("incident.{status}"), "by": by,
+                "data": {"id": "INC-2", "kind": kind, "status": status, "title": "Checkout errors",
+                    "service": "Checkout API", "priority": "P1", "urgency": "high",
+                    "link": "https://tool.example/incidents/INC-2"}}})
+        };
+        let run = |body: Value| {
+            test_adapter(
+                &s,
+                &admin,
+                &TestBody { source: String::new(), adapter: String::new(), yaml: ENVELOPE_ADAPTER.into(), body },
+            )
+            .unwrap()
+        };
+        let t = run(msg("incident", "triggered", Value::Null));
+        assert_eq!(t["receive"]["mode"], json!("incidents"));
+        let a = &t["alerts"][0];
+        assert_eq!(
+            (a["incident"]["key"].as_str(), a["incident"]["state"].as_str(), a["incident"]["name"].as_str()),
+            (Some("INC-2"), Some("open"), Some("checkout-api"))
+        );
+        assert_eq!(
+            (a["alert"]["name"].as_str(), a["alert"]["severity"].as_str()),
+            (Some("Checkout errors"), Some("critical"))
+        );
+        assert_eq!(a["incident"]["attrs"], json!({"priority": "P1"}));
+        assert_eq!(a["incident"]["url"], json!("https://tool.example/incidents/INC-2"));
+        assert!(a["grouping"].is_null() && a["note"].as_str().unwrap().contains("grouping rules are skipped"));
+        let ack = run(msg("incident", "acknowledged", json!("kim")));
+        assert_eq!(
+            (ack["alerts"][0]["incident"]["state"].as_str(), ack["alerts"][0]["incident"]["actor"].as_str()),
+            (Some("ack"), Some("kim"))
+        );
+        // A state the adapter does not list is an update: no state change.
+        assert_eq!(run(msg("incident", "escalated", Value::Null))["alerts"][0]["incident"]["state"], json!(""));
+        assert_eq!(run(msg("incident", "resolved", Value::Null))["alerts"][0]["incident"]["state"], json!("resolved"));
+        // A note about the incident is not the incident: nothing to update.
+        assert_eq!(run(msg("note", "triggered", Value::Null))["alerts"], json!([]));
+    }
+
+    #[test]
+    fn the_incident_webhook_preset_takes_the_documented_shape() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let run = |body: Value| {
+            test_adapter(
+                &s,
+                &admin,
+                &TestBody { source: String::new(), adapter: "incident-webhook".into(), yaml: String::new(), body },
+            )
+            .unwrap()["alerts"][0]
+                .clone()
+        };
+        let a = run(
+            json!({"id": "INC-42", "title": "Checkout errors", "status": "acknowledged", "severity": "critical",
+            "service": "checkout", "host": "web-01", "labels": {"team": "shop"}, "url": "https://tool.example/incidents/42", "actor": "kim"}),
+        );
+        assert_eq!(
+            (
+                a["incident"]["key"].as_str(),
+                a["incident"]["state"].as_str(),
+                a["incident"]["name"].as_str(),
+                a["incident"]["actor"].as_str()
+            ),
+            (Some("INC-42"), Some("ack"), Some("checkout"), Some("kim"))
+        );
+        assert_eq!(
+            (
+                a["alert"]["host"].as_str(),
+                a["alert"]["labels"]["team"].as_str(),
+                a["incident"]["attrs"]["team"].as_str()
+            ),
+            (Some("web-01"), Some("shop"), Some("shop"))
+        );
+        // Common words for states and priorities work as well.
+        let state = |status: &str, sev: &str| {
+            let v =
+                run(json!({"id": "7", "title": "Host is down", "status": status, "severity": sev, "service": "api"}));
+            (
+                v["incident"]["state"].as_str().unwrap_or("").to_string(),
+                v["alert"]["severity"].as_str().unwrap_or("").to_string(),
+            )
+        };
+        assert_eq!(state("Triggered", "P2"), ("open".to_string(), "major".to_string()));
+        assert_eq!(state("ALERT", "high"), ("open".to_string(), "critical".to_string()));
+        assert_eq!(state("ok", "low"), ("resolved".to_string(), "minor".to_string()));
+        assert_eq!(state("closed", "p5"), ("resolved".to_string(), "normal".to_string()));
+    }
+
+    #[test]
+    fn a_source_cannot_use_incidents_mode_with_an_adapter_that_has_no_incident_map() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let src = NewSource {
+            name: "bad".into(),
+            adapter: "alertmanager".into(),
+            channel: "webhook".into(),
+            config: Value::Null,
+            overrides: SourceOverrides { mode: Some(adapter::Mode::Incidents), ..Default::default() },
+        };
+        let e = create_source(&s, &admin, &src).unwrap_err();
+        assert!(e.1.contains("does not say where the sender's incident is"), "{}", e.1);
+        let gd = NewSource {
+            name: "bad2".into(),
+            adapter: "incident-webhook".into(),
+            channel: "webhook".into(),
+            config: Value::Null,
+            overrides: SourceOverrides {
+                group_default: Some(adapter::GroupDefault { by: vec!["host".into()], time: None }),
+                ..Default::default()
+            },
+        };
+        assert!(create_source(&s, &admin, &gd).unwrap_err().1.contains("group_default is for mode alerts"));
+        // The grouping preview leaves incidents-mode sources out and says so.
+        make_source(&s, &admin, "tool", "incident-webhook", SourceOverrides::default());
+        let st = STORE.get().unwrap();
+        let body = json!({"id": "P1", "title": "x", "status": "triggered", "severity": "minor", "service": "svc"});
+        intake::write_batch(st, &[intake::webhook::event("tool", body.to_string().as_bytes(), now_ms() - 60_000)])
+            .unwrap();
+        tick_once(&s, now_ms()).unwrap();
+        let v = grouping::preview(&admin, &grouping::PreviewBody::default()).unwrap();
+        assert_eq!(v["left_out"], json!({"alerts": 1, "sources": ["tool"]}), "{v}");
+    }
+
+    /// The built-in ai-setup role sets up incidents itself: a source, grouping and response rules.
+    #[test]
+    fn an_ai_setup_token_creates_a_source_and_saves_grouping_and_response_rules() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let _ = fresh(&s, "");
+        let p = Principal::for_test(&s, "mcp:setup_ai", "ai-setup", false);
+        let src = mcp_call(
+            &s,
+            &p,
+            "create_event_source",
+            &json!({"name": "tool", "adapter": "incident-webhook", "overrides": {"close": "manual"}}),
+        )
+        .unwrap();
+        assert_eq!(src["receive"], json!({"mode": "incidents", "close": "manual"}), "{src}");
+        assert!(src["token"].as_str().unwrap().starts_with(SOURCE_TOKEN_PREFIX));
+        let g = mcp_call(
+            &s,
+            &p,
+            "save_grouping",
+            &json!({"name": "web-tier", "spec": "when: {action_group: web}\nby: [action_group]\n"}),
+        )
+        .unwrap();
+        assert_eq!(g["name"], json!("web-tier"));
+        let r = mcp_call(
+            &s,
+            &p,
+            "save_response",
+            &json!({"name": "web", "spec": "when: {incident: web-tier}\ndo: [record: {}]\n"}),
+        )
+        .unwrap();
+        assert_eq!(r["name"], json!("web"));
+        mcp_call(&s, &p, "set_incident_processor", &json!({"enabled": true})).unwrap();
+        // A plain viewer still cannot.
+        let v = Principal::for_test(&s, "vi", "viewer", false);
+        assert!(mcp_call(&s, &v, "create_event_source", &json!({"name": "x", "adapter": "generic"})).is_err());
+    }
+
+    /// A source's receiving and signature settings change later; the token stays and it is audited.
+    #[test]
+    fn a_source_s_receiving_and_signature_settings_can_be_edited() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        make_source(&s, &admin, "tool", "generic", SourceOverrides::default());
+        let edit = SourceEdit {
+            close: Some(adapter::Close::Manual),
+            group_default: Some(adapter::GroupDefault { by: vec!["service".into()], time: None }),
+            signature: Some(adapter::Signature {
+                header: "X-Tool-Signature".into(),
+                format: "v1=<hex>".into(),
+                list: true,
+            }),
+            ..Default::default()
+        };
+        let v = update_source(&s, &admin, "tool", &edit).unwrap();
+        assert_eq!(v["receive"], json!({"mode": "alerts", "close": "manual", "group_default": {"by": ["service"]}}));
+        let listed = list_sources().unwrap()["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["name"] == "tool")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (listed["builtin"].as_bool(), listed["overrides"]["signature"]["header"].as_str()),
+            (Some(false), Some("X-Tool-Signature"))
+        );
+        // Back to the adapter's settings: nothing given.
+        let v = update_source(&s, &admin, "tool", &SourceEdit::default()).unwrap();
+        assert_eq!(v["receive"], json!({"mode": "alerts", "close": "sender"}));
+        // The same checks as creating one.
+        let e = update_source(
+            &s,
+            &admin,
+            "tool",
+            &SourceEdit { mode: Some(adapter::Mode::Incidents), ..Default::default() },
+        )
+        .unwrap_err();
+        assert!(e.1.contains("does not say where the sender's incident is"), "{}", e.1);
+        let viewer = Principal::for_test(&s, "vi", "viewer", false);
+        assert_eq!(update_source(&s, &viewer, "tool", &SourceEdit::default()).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(update_source(&s, &admin, "nope", &SourceEdit::default()).unwrap_err().0, StatusCode::NOT_FOUND);
+        let audit: Vec<String> = s.store.audit_recent(20).unwrap().into_iter().map(|a| a.action).collect();
+        assert!(audit.iter().any(|a| a == "event.source.update"), "{audit:?}");
+        // The MCP tool takes the same path.
+        let v = mcp_call(&s, &admin, "update_event_source", &json!({"name": "tool", "close": "manual"})).unwrap();
+        assert_eq!(v["receive"]["close"], json!("manual"));
+        assert!(mcp_call(&s, &viewer, "update_event_source", &json!({"name": "tool"})).is_err());
+    }
+
+    /// ai-setup switches built-in sources and deletes grouping rules over MCP, with the same checks
+    /// as the Web UI.
+    #[test]
+    fn ai_setup_switches_built_in_sources_and_deletes_grouping_rules_over_mcp() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let st = STORE.get().unwrap();
+        let ai = Principal::for_test(&s, "mcp:setup_ai", "ai-setup", true);
+        let viewer = Principal::for_test(&s, "vi", "viewer", false);
+        let operator = Principal::for_test(&s, "op", "operator", false);
+        st.db.lock().unwrap().execute("INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES ('watcher','watcher','native','vserv',0)", []).unwrap();
+        make_source(&s, &admin, "tool", "generic", SourceOverrides::default());
+        // set_event_source_enabled: off drops events at intake, on brings them back.
+        let off = mcp_call(&s, &ai, "set_event_source_enabled", &json!({"name": "watcher", "enabled": false})).unwrap();
+        assert_eq!(off["enabled"], json!(false));
+        assert!(source(&st.db.lock().unwrap(), "watcher").unwrap().is_none(), "intake drops its events");
+        mcp_call(&s, &ai, "set_event_source_enabled", &json!({"name": "watcher", "enabled": true})).unwrap();
+        assert!(source(&st.db.lock().unwrap(), "watcher").unwrap().is_some());
+        let audit: Vec<String> = s.store.audit_recent(10).unwrap().into_iter().map(|a| a.action).collect();
+        assert!(
+            audit.contains(&"event.source.disable".to_string()) && audit.contains(&"event.source.enable".to_string())
+        );
+        let e = mcp_call(&s, &ai, "set_event_source_enabled", &json!({"name": "tool", "enabled": false})).unwrap_err();
+        assert!(
+            e.0 == StatusCode::BAD_REQUEST && e.1.contains("revoke_event_source"),
+            "a webhook source is revoked, not switched: {}",
+            e.1
+        );
+        assert_eq!(
+            mcp_call(&s, &ai, "set_event_source_enabled", &json!({"name": "nope", "enabled": false})).unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        assert!(
+            mcp_call(&s, &ai, "set_event_source_enabled", &json!({"name": "watcher"})).is_err(),
+            "enabled is required"
+        );
+        assert_eq!(
+            mcp_call(&s, &viewer, "set_event_source_enabled", &json!({"name": "watcher", "enabled": false}))
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        // delete_grouping: by name and the version read; never the catch-all.
+        set_rules(
+            "- name: disk\n  when: {name: {match: \"Disk*\"}}\n  by: [host]\n- name: other\n  when: {}\n  by: [host]\n",
+            "",
+        );
+        let own = grouping::RuleBody {
+            name: "tool-5xx".into(),
+            spec: json!("when: {name: x}\n"),
+            source: "tool".into(),
+            ..Default::default()
+        };
+        grouping::create(&s, &admin, &own).unwrap();
+        let version_of = |list: &str, n: &str| -> i64 {
+            grouping::list(&admin, list).unwrap()["rules"].as_array().unwrap().iter().find(|r| r["name"] == n).unwrap()
+                ["version"]
+                .as_i64()
+                .unwrap()
+        };
+        let v = version_of("", "disk");
+        assert_eq!(
+            mcp_call(&s, &ai, "delete_grouping", &json!({"name": "disk", "version": v + 1})).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            mcp_call(&s, &operator, "delete_grouping", &json!({"name": "disk", "version": v})).unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        let d = mcp_call(&s, &ai, "delete_grouping", &json!({"name": "disk", "version": v})).unwrap();
+        assert_eq!(d["deleted"], json!("disk"));
+        assert!(s
+            .store
+            .audit_recent(5)
+            .unwrap()
+            .iter()
+            .any(|a| a.action == "incident.grouping.delete" && a.target == "disk"));
+        let e = mcp_call(&s, &ai, "delete_grouping", &json!({"name": "other", "version": version_of("", "other")}))
+            .unwrap_err();
+        assert!(e.1.contains("catch-all"), "{}", e.1);
+        // A source's rule is found in its own list only.
+        let v = version_of("tool", "tool-5xx");
+        assert_eq!(
+            mcp_call(&s, &ai, "delete_grouping", &json!({"name": "tool-5xx", "version": v})).unwrap_err().0,
+            StatusCode::NOT_FOUND
+        );
+        mcp_call(&s, &ai, "delete_grouping", &json!({"name": "tool-5xx", "version": v, "source": "tool"})).unwrap();
+        assert!(grouping::list(&admin, "tool").unwrap()["rules"].as_array().unwrap().is_empty());
+    }
+
+    /// A response rule whose book host comes from event content gets a warning when it is checked and
+    /// saved (MCP and Web UI share the same check); the incident's grouping key does not.
+    #[test]
+    fn a_book_host_from_event_content_warns_when_the_rule_is_checked_and_saved() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let _ = s.store.add_mcp_token("ops_ai", "h-ops", "ai-operator", "boss", 0);
+        let book = "ACTION \"clean\" {\n  STEP \"run\" {\n    ok(\"done\");\n  }\n}\n";
+        crate::api_ops::save_book(&s, &admin, "book", "clean_logs", book).unwrap();
+        let spec = |host: &str| {
+            format!("when: {{incident: disk}}\nrun_as: ops_ai\ndo:\n  - book: {{name: clean_logs, host: {host}}}\n")
+        };
+        let warned = |v: &Value| v["warnings"].to_string().contains("sender controls");
+        let v = mcp_call(
+            &s,
+            &admin,
+            "propose_response",
+            &json!({"name": "disk-clean", "spec": spec(r#""{{alert.labels.instance}}""#)}),
+        )
+        .unwrap();
+        assert!(warned(&v), "{v}");
+        let v = mcp_call(
+            &s,
+            &admin,
+            "save_response",
+            &json!({"name": "disk-clean", "spec": spec(r#""{{alert.labels.instance}}""#)}),
+        )
+        .unwrap();
+        assert!(warned(&v), "{v}");
+        let v =
+            mcp_call(&s, &admin, "propose_response", &json!({"name": "disk-clean2", "spec": spec(r#""{{by.host}}""#)}))
+                .unwrap();
+        assert!(!warned(&v), "{v}");
+    }
+
+    /// The setup checklist counts webhook sources only: the built-in ones always exist.
+    #[test]
+    fn the_incidents_setup_step_counts_webhook_sources_not_the_built_in_ones() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "");
+        let st = STORE.get().unwrap();
+        let step = || crate::setup::step_state(&s, "incidents");
+        // Only the built-in sources, which have sent events: still todo.
+        st.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms, last_ms) VALUES
+                   ('actionbook','actionbook','native','vserv',0,0), ('watcher','watcher','native','vserv',0,5);
+                 UPDATE event_source SET revoked=1 WHERE name='actionbook';
+                 DELETE FROM event_source WHERE channel='webhook';",
+            )
+            .unwrap();
+        set_rules("- name: other\n  when: {}\n  by: [host]\n", "");
+        set_processor(&s, &admin, &ProcessorSetting { enabled: false }).unwrap();
+        let f = setup_facts(&s);
+        assert_eq!((f.sources, f.used, f.rules), (0, 0, 0));
+        assert_eq!(f.builtins, vec![("actionbook".to_string(), false), ("watcher".to_string(), true)]);
+        let (state, facts) = step();
+        assert_eq!(state, "todo", "{facts}");
+        assert!(facts.contains("built-in: actionbook off, watcher on"), "{facts}");
+        // A webhook source that has sent, the processor on and a rule (a source's own counts): done.
+        make_source(&s, &admin, "tool", "generic", SourceOverrides::default());
+        send_to(&s, "tool", t0, json!([{"name": "x", "host": "h1"}]));
+        let own = grouping::RuleBody {
+            name: "tool-x".into(),
+            spec: json!("when: {name: x}\n"),
+            source: "tool".into(),
+            ..Default::default()
+        };
+        grouping::create(&s, &admin, &own).unwrap();
+        set_processor(&s, &admin, &ProcessorSetting { enabled: true }).unwrap();
+        let (state, facts) = step();
+        assert_eq!(state, "done", "{facts}");
+        let f = setup_facts(&s);
+        assert_eq!((f.sources, f.used, f.processor_on), (1, 1, true));
+        assert!(f.rules >= 1, "the source's own rule counts");
+        assert!(facts.starts_with("1 webhook source(s), 1 have sent events"), "{facts}");
+    }
+
+    /// A webhook source is re-configured whole: adapter, secret (write-only) and every override.
+    /// No response, list, audit line or MCP result carries the secret.
+    #[test]
+    fn a_source_is_reconfigured_whole_and_its_secret_never_comes_back() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let st = STORE.get().unwrap();
+        const OLD: &str = "old-aaaa-1111";
+        const NEW: &str = "new-secret-77c0de";
+        let src = NewSource {
+            name: "tool".into(),
+            adapter: "generic".into(),
+            channel: "webhook".into(),
+            config: json!({"secret": OLD}),
+            overrides: SourceOverrides::default(),
+        };
+        let mut seen = vec![create_source(&s, &admin, &src).unwrap()];
+        let sealed = || -> String {
+            let v: String = st
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT secret FROM event_channel_webhook WHERE source='tool'", [], |r| r.get(0))
+                .unwrap();
+            if v.is_empty() {
+                v
+            } else {
+                crate::secrets::open(&v).unwrap()
+            }
+        };
+        assert_eq!(sealed(), OLD);
+        // Everything at once: another adapter, a new secret and each override.
+        let edit = SourceEdit {
+            adapter: Some("native".into()),
+            secret: Some(NEW.into()),
+            rate_per_sec: Some(5.0),
+            rate_burst: Some(20.0),
+            fingerprint_by: vec!["name".into(), "labels.job".into()],
+            open_level: Some(Severity::Major),
+            min_count: Some(3),
+            ..Default::default()
+        };
+        let v = update_source(&s, &admin, "tool", &edit).unwrap();
+        seen.push(v.clone());
+        assert_eq!((v["adapter"].as_str(), v["signed"].as_bool()), (Some("native"), Some(true)));
+        assert_eq!(sealed(), NEW, "the new secret is what signatures are checked with");
+        let got = source(&st.db.lock().unwrap(), "tool").unwrap().unwrap();
+        assert_eq!(got.adapter, "native");
+        assert_eq!(
+            (got.overrides.rate_per_sec, got.overrides.rate_burst, got.overrides.min_count, got.overrides.open_level),
+            (Some(5.0), Some(20.0), Some(3), Some(Severity::Major))
+        );
+        assert_eq!(got.overrides.fingerprint_by, vec!["name".to_string(), "labels.job".to_string()]);
+        // Left out: the secret and adapter stay; the overrides go back to the defaults.
+        let v = update_source(&s, &admin, "tool", &SourceEdit::default()).unwrap();
+        seen.push(v.clone());
+        assert_eq!((v["adapter"].as_str(), v["signed"].as_bool()), (Some("native"), Some(true)));
+        assert_eq!(v["overrides"], json!({}));
+        assert_eq!(sealed(), NEW);
+        // "" removes it.
+        let v = update_source(&s, &admin, "tool", &SourceEdit { secret: Some(String::new()), ..Default::default() })
+            .unwrap();
+        assert_eq!(v["signed"], json!(false));
+        assert_eq!(sealed(), "");
+        // Checked like create.
+        for bad in [
+            SourceEdit { adapter: Some("nope".into()), ..Default::default() },
+            SourceEdit { rate_per_sec: Some(0.0), ..Default::default() },
+            SourceEdit { rate_burst: Some(f64::INFINITY), ..Default::default() },
+            SourceEdit { min_count: Some(0), ..Default::default() },
+            SourceEdit { fingerprint_by: vec!["a b".into()], ..Default::default() },
+        ] {
+            assert_eq!(update_source(&s, &admin, "tool", &bad).unwrap_err().0, StatusCode::BAD_REQUEST, "{bad:?}");
+        }
+        st.db.lock().unwrap().execute("INSERT OR IGNORE INTO event_source (name, channel, adapter, created_by, created_ms) VALUES ('watcher','watcher','native','vserv',0)", []).unwrap();
+        assert!(update_source(&s, &admin, "watcher", &SourceEdit::default()).unwrap_err().1.contains("built-in"));
+        // The audit says set / replaced / cleared, never the value.
+        let audit: Vec<_> =
+            s.store.audit_recent(50).unwrap().into_iter().filter(|a| a.action == "event.source.update").collect();
+        let details: Vec<&str> = audit.iter().map(|a| a.detail.as_str()).collect();
+        assert!(details.contains(&"secret replaced") && details.contains(&"secret cleared"), "{details:?}");
+        assert!(audit.iter().any(|a| a.new_value.as_deref().unwrap_or("").contains("\"adapter\":\"native\"")));
+        seen.push(serde_json::to_value(&audit).unwrap());
+        seen.push(list_sources().unwrap());
+        seen.push(mcp_call(&s, &admin, "list_event_sources", &json!({})).unwrap());
+        seen.push(source_recent(&admin, "tool").unwrap());
+        // MCP removes a secret but never takes one.
+        assert!(mcp_call(&s, &admin, "update_event_source", &json!({"name": "tool", "secret": "x"})).is_err());
+        update_source(&s, &admin, "tool", &SourceEdit { secret: Some(OLD.into()), ..Default::default() }).unwrap();
+        let v = mcp_call(&s, &admin, "update_event_source", &json!({"name": "tool", "clear_secret": true})).unwrap();
+        assert_eq!((v["signed"].as_bool(), sealed()), (Some(false), String::new()));
+        seen.push(v);
+        let all = serde_json::to_string(&seen).unwrap();
+        assert!(!all.contains(OLD), "the old secret leaked into a response");
+        assert!(!all.contains(NEW), "the new secret leaked into a response");
     }
 }

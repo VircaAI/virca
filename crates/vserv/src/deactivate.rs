@@ -124,7 +124,7 @@ pub fn token_blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
         }
     }
     for r in crate::incidents::rules_running_as(name) {
-        out.push(item("rule", &r, format!("incident rule {r} runs as it"), "#incidents/rules"));
+        out.push(item("rule", &r, format!("response rule {r} runs as it"), "#settings/incidentrules"));
     }
     uplines_of(s, &me, &mut out)?;
     if crate::ai_approver::is_on(s, name) {
@@ -153,7 +153,7 @@ pub struct Transfer {
     /// New upper approver for every account whose upper approver this one is.
     #[serde(default)]
     pub upper_approver: String,
-    /// New Run as (a user or `mcp:<token>`; an AI schedule or incident rule needs a token) for the
+    /// New Run as (a user or `mcp:<token>`; an AI schedule or response rule needs a token) for the
     /// listed schedules and rules, checked like any Run-as change (no escalation).
     #[serde(default)]
     pub run_as: String,
@@ -238,6 +238,7 @@ fn move_schedules(s: &State, p: &Principal, who: &str, b: &Transfer, done: &mut 
 pub fn transfer_user(s: &State, p: &Principal, name: &str, b: &Transfer) -> ApiResult<Value> {
     p.need("users.manage")?;
     s.store.user(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no user {name}")))?;
+    crate::guard::may_change_user(s, p, name)?;
     let mut done = vec![];
     move_common(s, p, name, b, &mut done)?;
     move_schedules(s, p, name, b, &mut done)?;
@@ -265,6 +266,7 @@ fn token_by_id(s: &State, id: i64) -> ApiResult<crate::repo::McpToken> {
 pub fn transfer_token(s: &State, p: &Principal, id: i64, b: &Transfer) -> ApiResult<Value> {
     p.need("tokens.manage")?;
     let t = token_by_id(s, id)?;
+    crate::guard::may_change_token(s, p, &t)?;
     let me = format!("mcp:{}", t.name);
     let mut done = vec![];
     move_common(s, p, &me, b, &mut done)?;

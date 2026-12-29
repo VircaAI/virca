@@ -11,8 +11,9 @@ import { UI_CONTRACT } from "../../../contracts";
 import { parseHash } from "../../../router/hashRouter";
 import { SettingsLayout } from "../SettingsLayout";
 import { AskSourcesPage } from "./AskSourcesPage";
-import { EventSourcesPage } from "./EventSourcesPage";
-import { IncidentRulesPage, insertAction, ruleNames } from "./IncidentRulesPage";
+import { EventSourcesPage, receiveOverrides, receiveText } from "./EventSourcesPage";
+import { appendStep, ResponseDefaults, RuleSet, stepYaml } from "./IncidentRuleSet";
+import { IncidentRulesPage } from "./IncidentRulesPage";
 import { NotificationsSettingsPage } from "./NotificationsSettingsPage";
 
 vi.mock("../../../components/editor/LazyCodeEditor", async (importOriginal) => {
@@ -76,6 +77,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  // The Event page keeps the open source in the hash.
+  window.history.replaceState(null, "", "#");
 });
 
 describe("Settings -> Integrations (PR8)", () => {
@@ -116,7 +119,7 @@ describe("Settings -> Integrations (PR8)", () => {
         return jsonResponse({
           processor: { enabled: true, principal: "admin" },
           queued: 0,
-          in_open_windows: 0,
+          waiting_alerts: 0,
           dead: [],
           last_tick_ms: Date.now() - 1000,
           last_tick_took_ms: 4,
@@ -126,12 +129,12 @@ describe("Settings -> Integrations (PR8)", () => {
           rejected_full_total: 0,
           settings: {
             tick_sec: 15,
-            window_ms: 60_000,
-            group_by: ["host"],
+            session_gap_min: 10,
+            session_max_hours: 24,
+            reopen_min: 60,
             fingerprint_by: ["name", "host"],
             open_level: "warning",
             min_count: 1,
-            rerun_min: 30,
             rate_per_sec: 10,
             rate_burst: 50,
             queue_max: 5000,
@@ -437,6 +440,9 @@ describe("Settings -> Integrations (PR8)", () => {
           url: `/api/hook/event/${body.name}`,
         });
       }
+      if (url.includes("/api/incidents/grouping")) {
+        return jsonResponse({ rules: [], order_version: 0, warnings: [] });
+      }
       if (url.endsWith("/api/event-sources/existing_whatap/revoke") && method === "POST") {
         revokedEvent.push("existing_whatap");
         eventSources = eventSources.filter((s) => s.name !== "existing_whatap");
@@ -453,7 +459,7 @@ describe("Settings -> Integrations (PR8)", () => {
         return jsonResponse({
           processor: { enabled: false, principal: "" },
           queued: 0,
-          in_open_windows: 0,
+          waiting_alerts: 0,
           dead: [],
           last_tick_ms: 0,
           last_tick_took_ms: 0,
@@ -463,12 +469,12 @@ describe("Settings -> Integrations (PR8)", () => {
           rejected_full_total: 0,
           settings: {
             tick_sec: 15,
-            window_ms: 60_000,
-            group_by: ["host"],
+            session_gap_min: 10,
+            session_max_hours: 24,
+            reopen_min: 60,
             fingerprint_by: ["name"],
             open_level: "warning",
             min_count: 1,
-            rerun_min: 30,
             rate_per_sec: 10,
             rate_burst: 50,
             queue_max: 5000,
@@ -516,14 +522,21 @@ describe("Settings -> Integrations (PR8)", () => {
     fireEvent.change(screen.getByLabelText("Source name"), { target: { value: "whatap_shop" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
+    // The new source opens on its own grouping rules, the token shown once on top.
     await waitFor(() => {
       expect(screen.getByTestId("event-created-token-banner")).toHaveTextContent("vevt_one_time_event_token_999");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Fill in example" }));
+    expect(screen.getByRole("tab", { name: "Grouping" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Connection" }));
     expect(screen.getByTestId("event-curl-example")).toHaveTextContent("vevt_one_time_event_token_999");
+    expect(screen.getByTestId("event-curl-example")).toHaveTextContent("/api/hook/event/whatap_shop");
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(screen.queryByTestId("event-created-token-banner")).toBeNull();
 
-    const evtRevokeBtns = screen.getAllByRole("button", { name: "Revoke" });
-    fireEvent.click(evtRevokeBtns[0]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByLabelText("Open existing_whatap"));
+    const whatap = await screen.findByRole("dialog", { name: "Webhook source existing_whatap" });
+    fireEvent.click(within(whatap).getByRole("button", { name: "Revoke" }));
     await waitFor(() => {
       expect(screen.getByText("Revoke event source existing_whatap?")).toBeInTheDocument();
     });
@@ -533,169 +546,416 @@ describe("Settings -> Integrations (PR8)", () => {
     });
   });
 
-  it("IncidentRulesPage runs validation, preview, and version revert", async () => {
+  it("IncidentRulesPage lists grouping rules in order, moves one up and saves the order with its version", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
-    let currentVersion = 2;
-    let currentYaml = "- name: notify-all\n  when: {}\n  do:\n    - notify: {}\n";
-
+    const rule = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
+      id, name, priority: id * 10, enabled: true, version: 1, note: "", catch_all: false,
+      yaml: "when: {}\nby: [host]\n", summary: `${name} summary`,
+      stats: { hits_7d: 3, incidents_7d: 1, hits_30d: 3, incidents_30d: 1, last_hit_ms: 0 },
+      updated_by: "admin", updated_ms: 0, used_by_responses: [], ...extra,
+    });
+    let order = [rule(1, "disk-full"), rule(2, "disk-db", { shadowed_by: "disk-full" }), rule(3, "other", { catch_all: true })];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = (init?.method || "GET").toUpperCase();
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ method, url, body });
+      if (url.endsWith("/api/incident-status")) return jsonResponse({ processor: { enabled: true } });
+      if (url.endsWith("/api/incidents/grouping") && method === "GET") {
+        return jsonResponse({ rules: order, order_version: 7, warnings: [] });
+      }
+      if (url.endsWith("/api/incidents/grouping/order") && method === "PUT") {
+        const ids = (body as { ids: number[] }).ids;
+        order = ids.map((id) => order.find((r) => r.id === id)!);
+        return jsonResponse({ order_version: 8, order: order.map((r) => r.name) });
+      }
+      if (url.endsWith("/api/incidents/grouping/preview")) {
+        return jsonResponse({
+          days: 7, alerts: 10, no_rule: { now: 0, proposed: 0 }, candidate: null,
+          rules: [{ name: "disk-db", alerts: 2, incidents: 1, alerts_now: 0, incidents_now: 0 }],
+          moves: [{ from: "disk-full", to: "disk-db", alerts: 2 }],
+        });
+      }
+      return jsonResponse({ tokens: [] });
+    });
+    renderWithProviders(<IncidentRulesPage me={ADMIN_ME} />);
+    await screen.findByTestId("rule-disk-db");
+    expect(screen.getByText("never matches: disk-full above takes its alerts")).toBeInTheDocument();
+    expect(screen.getByText("catch-all")).toBeInTheDocument();
+    // The catch-all has no move or delete buttons; it stays last.
+    expect(screen.queryByRole("button", { name: "Move other up" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete other" })).toBeNull();
 
-      if (url.endsWith("/api/incident-rules") && method === "GET") {
+    fireEvent.click(screen.getByRole("button", { name: "Move disk-db up" }));
+    const list = screen.getByRole("list", { name: "Grouping rules" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.getAttribute("data-testid"))).toEqual(["rule-disk-db", "rule-disk-full", "rule-other"]);
+    // Moving a rule below the catch-all is not possible.
+    fireEvent.click(screen.getByRole("button", { name: "Move disk-full down" }));
+    expect(within(list).getAllByRole("listitem").map((li) => li.getAttribute("data-testid"))).toEqual(["rule-disk-db", "rule-disk-full", "rule-other"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByRole("list", { name: "Moves" })).toHaveTextContent("disk-full → disk-db: 2");
+    fireEvent.click(screen.getByRole("button", { name: "Save order" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/incidents/grouping/order"))).toBe(true));
+    expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ ids: [2, 1, 3], version: 7 });
+  });
+
+  it("IncidentRulesPage edits a response rule with a step builder, previews and saves with its version", async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ method, url, body });
+      if (url.endsWith("/api/incident-status")) return jsonResponse({ processor: { enabled: true } });
+      if (url.endsWith("/api/incidents/grouping")) return jsonResponse({ rules: [], order_version: 0, warnings: [] });
+      if (url.endsWith("/api/incidents/responses") && method === "GET") {
         return jsonResponse({
-          version: currentVersion,
-          yaml: currentYaml,
-          processor: { enabled: true, principal: "admin" },
+          rules: [{
+            id: 4, name: "disk-clean", priority: 10, enabled: true, version: 3, note: "", catch_all: false,
+            yaml: "when:\n  incident: disk-full\ndo:\n  - notify: {}\n", summary: "disk-full -> notify",
+            stats: { hits_7d: 2, incidents_7d: 2, hits_30d: 2, incidents_30d: 2, last_hit_ms: 0 }, run_as: [],
+            updated_by: "admin", updated_ms: 0,
+          }],
+          order_version: 1, warnings: ["x: no grouping rule makes incidents named y"], defaults_yaml: "run_as: ops_ai\n", defaults_version: 2,
         });
       }
-      if (url.endsWith("/api/incident-rules/history") && method === "GET") {
-        return jsonResponse({
-          history: [
-            {
-              version: 2,
-              yaml: currentYaml,
-              by: "admin",
-              ms: Date.now() - 60_000,
-              note: "current rules",
-            },
-            {
-              version: 1,
-              yaml: "- name: disk-triage\n  when: {}\n  do:\n    - notify: {}\n",
-              by: "alice",
-              ms: Date.now() - 3_600_000,
-              note: "initial rules",
-            },
-          ],
-        });
+      if (url.endsWith("/api/incidents/responses/preview")) {
+        return jsonResponse({ days: 7, incidents: 4, rules: [{ name: "disk-clean", incidents: 2, examples: [42] }], moves: [], no_rule: 2, note: "Chosen as the incidents were when they opened; nothing runs." });
       }
-      if (url.endsWith("/api/users")) {
-        return jsonResponse([{ username: "admin", disabled: false }]);
+      if (url.endsWith("/api/incidents/responses/4") && method === "PUT") {
+        return jsonResponse({ id: 4, name: "disk-clean", version: 4, warnings: [] });
       }
-      if (url.endsWith("/api/incident-rules/validate") && method === "POST") {
-        return jsonResponse({ ok: true, errors: [], warnings: [], fixes: [] });
+      return jsonResponse({ tokens: [] });
+    });
+    renderWithProviders(<IncidentRulesPage me={ADMIN_ME} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Responses" }));
+    await screen.findByTestId("rule-disk-clean");
+    expect(screen.getByText("x: no grouping rule makes incidents named y")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "YAML" }));
+    expect(screen.getByLabelText("Response defaults YAML")).toHaveValue("run_as: ops_ai\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit disk-clean" }));
+    fireEvent.change(screen.getByLabelText("Step"), { target: { value: "book" } });
+    fireEvent.change(screen.getByLabelText("Name", { selector: "#step-subject" }), { target: { value: "clean_logs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+    expect(screen.getByLabelText("Rule YAML")).toHaveValue("when:\n  incident: disk-full\ndo:\n  - notify: {}\n  - book: {name: clean_logs}\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByTestId("rule-preview")).toHaveTextContent("Last 7 days: 4 incidents as they opened");
+    expect(screen.getByRole("button", { name: "#42" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/incidents/responses/4"))).toBe(true));
+    const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/api/incidents/responses/4"))!;
+    expect(put.body).toMatchObject({ name: "disk-clean", version: 3, spec: expect.stringContaining("book: {name: clean_logs}") });
+  });
+});
+
+describe("event source receiving modes", () => {
+  it("the preset fills mode, close and group_default, stays editable and sends only what differs", async () => {
+    const posts: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/api/event-sources") && method === "POST") {
+        posts.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ name: "tool", token: "vevt_x", url: "/api/hook/event/tool", adapter: "incident-webhook" });
       }
-      if (url.endsWith("/api/incident-rules/preview") && method === "POST") {
-        return jsonResponse({
-          days: 7,
-          incidents_checked: 5,
-          rules: [{ name: "notify-all", incidents: 4, examples: [42, 43], would: ["notify"] }],
-          no_rule: { incidents: 1, examples: [44], would: ["notify"] },
-          note: "Counts use past incidents without simulating approvals.",
-        });
+      if (url.endsWith("/api/event-sources")) {
+        return jsonResponse({ sources: [{ name: "am", channel: "webhook", adapter: "alertmanager", overrides: {}, config: {},
+          receive: { mode: "alerts", close: "sender" }, created_by: "admin", created_ms: 0, last_ms: 0 }] });
       }
-      if (url.endsWith("/api/incident-rules/revert/1") && method === "POST") {
-        currentVersion = 3;
-        currentYaml = "- name: disk-triage\n  when: {}\n  do:\n    - notify: {}\n";
-        return jsonResponse({ version: 3 });
+      if (url.endsWith("/api/event-adapters")) {
+        return jsonResponse({ adapters: [
+          { name: "alertmanager", version: 1, description: "", builtin: true, by: "library", ms: 0,
+            defaults: { mode: "alerts", close: "sender", group_default: null, incidents: false } },
+          { name: "incident-webhook", version: 1, description: "", builtin: true, by: "library", ms: 0,
+            defaults: { mode: "incidents", close: "sender", group_default: null, incidents: true } },
+        ] });
+      }
+      if (url.endsWith("/api/incident-status")) {
+        return jsonResponse({ processor: { enabled: true }, queued: 0, waiting_alerts: 0, dead: [], last_tick_ms: 0, last_tick_took_ms: 0,
+          parsed_total: 0, incidents_total: 0, rejected_rate_total: 0, rejected_full_total: 0, settings: { tick_sec: 60 } });
       }
       return jsonResponse({});
     });
+    renderWithProviders(<EventSourcesPage me={ADMIN_ME} />);
+    expect(await screen.findByText("alerts · close: sender")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /New source/i }));
+    fireEvent.change(screen.getByLabelText("Source name"), { target: { value: "tool" } });
+    fireEvent.change(screen.getByLabelText("Preset (adapter)"), { target: { value: "incident-webhook" } });
+    expect(screen.getByLabelText("Mode")).toHaveValue("incidents");
+    expect(screen.queryByLabelText("By")).toBeNull();
+    // Editable: this tool never sends a resolve, so its incidents close manually.
+    fireEvent.change(screen.getByLabelText("Closed by"), { target: { value: "manual" } });
+    // It signs its requests in a header of its own, with several values while it rotates its secret.
+    fireEvent.change(screen.getByLabelText(/HMAC secret/), { target: { value: "s3cret" } });
+    fireEvent.change(screen.getByLabelText("Signature header"), { target: { value: "X-Tool-Signature" } });
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "v1=<hex>" } });
+    fireEvent.click(screen.getByLabelText("several values (rotation)"));
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({
+      name: "tool",
+      adapter: "incident-webhook",
+      config: { secret: "s3cret" },
+      overrides: { close: "manual", signature: { header: "X-Tool-Signature", format: "v1=<hex>", list: true } },
+    });
+    expect((posts[0].overrides as Record<string, unknown>).mode).toBeUndefined();
+  });
 
+  it("an alerts source's group_default is filled in and sent", () => {
+    const d = { mode: "alerts" as const, close: "sender" as const, group_default: null };
+    expect(receiveOverrides({ ...d, group_default: { by: ["service"], time: { gap: "15m" } } }, d)).toEqual({
+      group_default: { by: ["service"], time: { gap: "15m" } },
+    });
+    expect(receiveOverrides({ mode: "incidents", close: "sender", group_default: { by: ["host"] } }, d)).toEqual({ mode: "incidents" });
+    expect(receiveText({ mode: "alerts", close: "manual", group_default: { by: ["service"] } })).toBe("alerts · close: manual · group_default by service");
+  });
+});
+
+describe("event sources: edit, built-in rows and default grouping", () => {
+  const adapters = {
+    adapters: [
+      { name: "generic", version: 1, description: "", builtin: true, by: "library", ms: 0,
+        defaults: { mode: "alerts", close: "sender", group_default: null, incidents: false } },
+    ],
+  };
+  const status = { processor: { enabled: true }, queued: 0, waiting_alerts: 0, dead: [], last_tick_ms: 0, last_tick_took_ms: 0,
+    parsed_total: 0, incidents_total: 0, rejected_rate_total: 0, rejected_full_total: 0, settings: { tick_sec: 60 } };
+
+  it("edits a source's receiving settings with a session or window choice; built-in sources are switched, not edited", async () => {
+    const patches: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "PATCH") {
+        patches.push({ url, body: JSON.parse(String(init?.body)) });
+        return jsonResponse({ name: "tool", receive: { mode: "alerts", close: "manual" } });
+      }
+      if (method === "POST") {
+        posts.push(url);
+        if (url.endsWith("/token")) return jsonResponse({ name: "tool", token: "vevt_fresh_token_7777", url: "/api/hook/event/tool" });
+        return jsonResponse({});
+      }
+      if (url.includes("/api/incidents/grouping")) return jsonResponse({ rules: [], order_version: 0, warnings: [] });
+      if (url.endsWith("/recent")) return jsonResponse({ name: "watcher", alerts_7d: 12 });
+      if (url.endsWith("/api/event-sources")) {
+        return jsonResponse({ sources: [
+          { name: "tool", channel: "webhook", adapter: "generic", overrides: {}, config: { url: "/api/hook/event/tool", token_hint: "vevt_…ab12" },
+            builtin: false, enabled: true, grouping_rules: 2,
+            receive: { mode: "alerts", close: "sender" }, created_by: "admin", created_ms: 0, last_ms: 0 },
+          { name: "watcher", channel: "watcher", adapter: "native", overrides: {}, config: { built_in: "AI schedule findings" }, builtin: true,
+            enabled: true, receive: { mode: "alerts", close: "sender" }, created_by: "vserv", created_ms: 0, last_ms: 0 },
+        ] });
+      }
+      if (url.endsWith("/api/event-adapters")) return jsonResponse(adapters);
+      if (url.endsWith("/api/incident-status")) return jsonResponse(status);
+      return jsonResponse({});
+    });
+    renderWithProviders(<EventSourcesPage me={ADMIN_ME} />);
+    await screen.findByText("alerts · close: sender");
+    // The processor is switched on the Incident rules page; here only a link.
+    expect(screen.queryByLabelText("Incident processor enabled")).toBeNull();
+    expect(screen.getByRole("link", { name: /Turn the processor on or off/ })).toHaveAttribute("href", "#settings/incidentrules");
+    // Built-in sources: a switch, no token and no revoke.
+    const builtins = screen.getByRole("table", { name: "Built-in sources" });
+    expect(within(builtins).getByText("watcher")).toBeInTheDocument();
+    fireEvent.click(within(builtins).getByRole("switch", { name: "watcher enabled" }));
+    await waitFor(() => expect(posts).toContain("/api/event-sources/watcher/disable"));
+    const webhooks = screen.getByRole("table", { name: "Webhook sources" });
+    expect(within(webhooks).queryByText("watcher")).toBeNull();
+    // A built-in row opens its own detail: switch, last event, alerts in 7 days, the shared rules.
+    fireEvent.click(within(builtins).getByLabelText("Open watcher"));
+    expect(window.location.hash).toBe("#settings/event/watcher");
+    const bi = await screen.findByRole("dialog", { name: "Built-in source watcher" });
+    expect(await within(bi).findByTestId("builtin-recent")).toHaveTextContent("12");
+    expect(within(bi).getByRole("link", { name: "shared grouping rules" })).toHaveAttribute("href", "#settings/incidentrules");
+    fireEvent.click(within(bi).getAllByRole("button", { name: "Close" }).at(-1)!);
+    expect(window.location.hash).toBe("#settings/event");
+    // The whole row opens it, also from the keyboard; the hash keeps it.
+    fireEvent.keyDown(within(webhooks).getByLabelText("Open tool"), { key: "Enter" });
+    expect(window.location.hash).toBe("#settings/event/tool");
+    const dialog = await screen.findByRole("dialog", { name: "Webhook source tool" });
+    // Connection: the hint only; a new token is shown once and fills the example.
+    expect(within(dialog).getByTestId("token-hint")).toHaveTextContent("vevt_…ab12");
+    expect(within(dialog).getByTestId("event-curl-example")).toHaveTextContent("TOKEN='<token>'");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Issue new token" }));
+    expect(screen.getByText("The current token stops working immediately; update the sending tool with the new one.")).toBeInTheDocument();
+    // The panels hold their own controls: not a tab stop, no panel-wide focus ring.
+    expect(within(dialog).getByRole("tabpanel", { name: "Connection" })).toHaveAttribute("tabindex", "-1");
+    fireEvent.click(screen.getAllByRole("button", { name: "Issue new token" }).at(-1)!);
+    await waitFor(() => expect(posts).toContain("/api/event-sources/tool/token"));
+    expect(await within(dialog).findByTestId("event-created-token-banner")).toHaveTextContent("vevt_fresh_token_7777");
+    expect(within(dialog).getByTestId("event-curl-example")).toHaveTextContent("vevt_fresh_token_7777");
+    fireEvent.click(within(dialog).getByRole("tab", { name: /Receiving/ }));
+    fireEvent.change(within(dialog).getByLabelText("Closed by"), { target: { value: "manual" } });
+    fireEvent.change(within(dialog).getByLabelText("Group by"), { target: { value: "service" } });
+    // A session and a window do not mix: only the chosen one's fields show.
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "session" } });
+    expect(within(dialog).getByLabelText(/^Gap/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/^Window/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText(/^Gap/), { target: { value: "15m" } });
+    fireEvent.change(within(dialog).getByLabelText("Time"), { target: { value: "window" } });
+    expect(within(dialog).queryByLabelText(/^Gap/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText(/^Window/), { target: { value: "1h" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].url).toContain("/api/event-sources/tool");
+    expect(patches[0].body).toEqual({ adapter: "generic", close: "manual", group_default: { by: ["service"], time: { window: "1h" } } });
+  });
+
+  it("re-configures a source whole: adapter with a warning, write-only secret, limits with defaults and resets", async () => {
+    const patches: Array<Record<string, unknown>> = [];
+    let signed = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (method === "PATCH") {
+        const b = JSON.parse(String(init?.body));
+        patches.push(b);
+        if (b.secret !== undefined) signed = b.secret !== "";
+        return jsonResponse({ name: "tool", adapter: b.adapter, signed });
+      }
+      if (url.endsWith("/api/event-sources")) {
+        return jsonResponse({ sources: [
+          { name: "tool", channel: "webhook", adapter: "generic", builtin: false, enabled: true, grouping_rules: 0,
+            overrides: { rate_per_sec: 5, min_count: 3 }, config: { url: "/api/hook/event/tool", signed, token_hint: "vevt_…ab12" },
+            receive: { mode: "alerts", close: "sender" }, created_by: "admin", created_ms: 0, last_ms: 0 },
+        ] });
+      }
+      if (url.endsWith("/api/event-adapters")) {
+        return jsonResponse({ adapters: [
+          { name: "generic", version: 1, description: "", builtin: true, by: "library", ms: 0, defaults: { mode: "alerts", close: "sender", group_default: null, incidents: false } },
+          { name: "incident-webhook", version: 1, description: "", builtin: true, by: "library", ms: 0, defaults: { mode: "incidents", close: "sender", group_default: null, incidents: true } },
+        ] });
+      }
+      if (url.endsWith("/api/incident-status")) {
+        return jsonResponse({ ...status, settings: { tick_sec: 60, rate_per_sec: 100, rate_burst: 1000, fingerprint_by: ["source", "name", "host"], open_level: "warning", min_count: 1 } });
+      }
+      return jsonResponse({});
+    });
+    // A deep link opens the source straight away.
+    window.history.replaceState(null, "", "#settings/event/tool");
+    renderWithProviders(<EventSourcesPage me={ADMIN_ME} />);
+    const dialog = await screen.findByRole("dialog", { name: "Webhook source tool" });
+    // A stored secret is never filled into the example.
+    expect(within(dialog).getByTestId("event-curl-example")).toHaveTextContent("SECRET='<secret>'");
+    fireEvent.click(within(dialog).getByRole("tab", { name: /Receiving/ }));
+    // Another adapter: values at the old adapter's defaults follow the new one, with a warning.
+    fireEvent.change(within(dialog).getByLabelText("Adapter"), { target: { value: "incident-webhook" } });
+    expect(within(dialog).getByTestId("adapter-change-warning")).toHaveTextContent("fingerprints change");
+    expect(within(dialog).getByLabelText("Mode")).toHaveValue("incidents");
+    // Limits show the global default; a reset goes back to it.
+    expect(within(dialog).getByLabelText("Rate (events per second)")).toHaveValue("5");
+    expect(within(dialog).getByText("Rate default:")).toHaveTextContent("100");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset Rate to the default" }));
+    expect(within(dialog).getByLabelText("Rate (events per second)")).toHaveValue("");
+    fireEvent.change(within(dialog).getByLabelText("Open at level"), { target: { value: "major" } });
+    // The secret is write-only: replace it with one typed here.
+    expect(within(dialog).getByText(/HMAC secret: set \(never shown\)/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByLabelText("Replace"));
+    fireEvent.change(within(dialog).getByLabelText("New secret"), { target: { value: "typed-here-123" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]).toEqual({ adapter: "incident-webhook", open_level: "major", min_count: 3, secret: "typed-here-123" });
+    // Only a secret typed in this session fills the example.
+    fireEvent.click(await within(dialog).findByRole("tab", { name: "Connection" }));
+    expect(within(dialog).getByTestId("event-curl-example")).toHaveTextContent("SECRET='typed-here-123'");
+  });
+
+  it("the shared grouping list links the webhook sources that own rules and names incidents-mode sources", async () => {
+    const rule = (id: number, name: string, catchAll: boolean) => ({
+      id, name, priority: id * 10, enabled: true, version: 1, note: "", catch_all: catchAll, yaml: "when: {}\n",
+      summary: name, stats: { hits_7d: 0, incidents_7d: 0, hits_30d: 0, incidents_30d: 0, last_hit_ms: 0 },
+      updated_by: "admin", updated_ms: 0, used_by_responses: [],
+    });
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      urls.push(url);
+      if (url.endsWith("/api/incident-status")) return jsonResponse({ processor: { enabled: true } });
+      if (url.endsWith("/api/incidents/grouping")) {
+        return jsonResponse({ rules: [rule(1, "disk", false), rule(2, "other", true)], order_version: 1, warnings: [], source_rules: { app: 2 } });
+      }
+      if (url.endsWith("/api/event-sources")) {
+        return jsonResponse({ sources: [
+          { name: "app", builtin: false, receive: { mode: "alerts", close: "sender" } },
+          { name: "tool", builtin: false, receive: { mode: "incidents", close: "sender" } },
+          { name: "watcher", builtin: true, receive: { mode: "alerts", close: "sender" } },
+        ] });
+      }
+      return jsonResponse({ tokens: [] });
+    });
     renderWithProviders(<IncidentRulesPage me={ADMIN_ME} />);
+    const links = await screen.findByTestId("source-rule-links");
+    expect(links).toHaveTextContent("Webhook sources have their own grouping rules: app (2).");
+    expect(within(links).getByRole("link", { name: "app" })).toHaveAttribute("href", "#settings/event");
+    const list = screen.getByRole("list", { name: "Grouping rules" });
+    expect(Array.from(list.children).map((li) => li.getAttribute("data-testid"))).toEqual(["rule-disk", "rule-other"]);
+    expect(screen.getByTestId("incidents-mode-sources")).toHaveTextContent("tool");
+    expect(urls.some((u) => u.includes("source="))).toBe(false);
+  });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("code-editor-input")).toHaveValue(currentYaml);
+  it("a source's own grouping tab asks for that source's list and saves rules on it", async () => {
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.includes("/api/incidents/grouping") && method === "POST") return jsonResponse({ name: "app-5xx", version: 1 });
+      if (url.includes("/api/incidents/grouping")) return jsonResponse({ rules: [], order_version: 0, warnings: [], source: "app" });
+      return jsonResponse({ tokens: [] });
     });
-    expect(screen.getByTestId("editor-wrapper")).toHaveAttribute("data-language", "yaml");
+    renderWithProviders(<RuleSet kind="grouping" me={ADMIN_ME} source="app" />);
+    expect(await screen.findByText("Grouping rules of app")).toBeInTheDocument();
+    expect(calls.some((c) => c.url.endsWith("/api/incidents/grouping?source=app"))).toBe(true);
+    expect(screen.getByText(/No rules of its own: app's alerts go to its default grouping, then the shared rules/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "app-5xx" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    expect(calls.find((c) => c.method === "POST")!.body).toMatchObject({ name: "app-5xx", source: "app" });
+  });
 
-    // 1) Validate
-    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-    await waitFor(() => {
-      expect(screen.getByText("Valid.")).toHaveAttribute("role", "status");
+  it("the response defaults are a form: Run as, notify to and level, with a warning when a step has no Run as", async () => {
+    const puts: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.endsWith("/api/incidents/responses/defaults") && method === "PUT") {
+        puts.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ defaults: {}, defaults_version: 3, warnings: [] });
+      }
+      if (url.endsWith("/api/incidents/responses")) {
+        return jsonResponse({ rules: [], order_version: 1, defaults: {}, defaults_yaml: "{}\n", defaults_version: 2,
+          warnings: ["fix: its book step(s) have no run_as and there is no default Run as: they fail when they run"] });
+      }
+      return jsonResponse({ tokens: [] });
     });
-    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/incident-rules/validate"))).toBe(true);
-
-    // 2) Preview
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("incident-rules-preview")).toHaveTextContent(
-        "Preview: last 7 days, 5 incidents checked",
-      );
-    });
-    expect(screen.getByRole("button", { name: "#42" })).toBeInTheDocument();
-    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/incident-rules/preview"))).toBe(true);
-
-    // 3) Revert to v1
-    fireEvent.click(screen.getByRole("button", { name: "Revert" }));
-    await waitFor(() => {
-      expect(screen.getByText("Revert incident rules to v1?")).toBeInTheDocument();
-    });
-    const confirmRevertBtns = screen.getAllByRole("button", { name: "Revert" });
-    fireEvent.click(confirmRevertBtns[confirmRevertBtns.length - 1]);
-
-    await waitFor(() => {
-      expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/incident-rules/revert/1"))).toBe(true);
+    renderWithProviders(<ResponseDefaults me={ADMIN_ME} />);
+    expect(await screen.findByRole("list", { name: "Run as missing" })).toHaveTextContent("fix: its book step(s) have no run_as");
+    fireEvent.change(screen.getByLabelText("Notify to"), { target: { value: "slack:#ops, email:oncall@example.com" } });
+    fireEvent.change(screen.getByLabelText("Notify level"), { target: { value: "warning" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({
+      spec: { notify: { to: [{ slack: "#ops" }, { email: "oncall@example.com" }], level: "warning" } },
+      version: 2,
     });
   });
 });
 
-describe("incident rules: Add and Validate with a fix", () => {
-  const current = "- name: notify-all\n  when: {}\n  do:\n    - notify: {}\n";
-
-  it("inserts an action as valid YAML: into a rule's do, or as a new rule", () => {
-    const line = '    - ai: {guide: "Look", run_as: ops}';
-    expect(insertAction(current, "notify-all", line)).toBe(`${current}${line}\n`);
-    expect(insertAction(current, "", line)).toBe(`${current}- name: rule-1\n  when: {}\n  do:\n${line}\n`);
-    expect(insertAction("", "", line)).toBe(`- name: rule-1\n  when: {}\n  do:\n${line}\n`);
-    // A rule whose do is inline cannot take a line: it gets a new rule instead.
-    expect(insertAction("- name: a\n  do: [{notify: {}}]\n", "a", line)).toContain("- name: rule-1");
-    // It goes after the last action, before the keys and rules that follow do:.
-    const next = "- name: b\n  when: {}\n  do:\n    - record: {}\n";
-    expect(insertAction(`${current}  continue: true\n${next}`, "notify-all", line)).toBe(`${current}${line}\n  continue: true\n${next}`);
-    // A list at the indentation of do: keeps it.
-    expect(insertAction("- name: a\n  do:\n  - notify: {}\n  when: {}\n", "a", line)).toBe(
-      `- name: a\n  do:\n  - notify: {}\n  ${line.trim()}\n  when: {}\n`,
-    );
-    // An empty do: gets its first action; a guide written as a block stays whole.
-    expect(insertAction("- name: a\n  do:\n  continue: true\n", "a", line)).toBe(`- name: a\n  do:\n${line}\n  continue: true\n`);
-    const block = "- name: a\n  do:\n    - ai:\n        run_as: ops\n        guide: |\n          look\n\n          # then report\n";
-    expect(insertAction(`${block}  continue: true\n`, "a", line)).toBe(`${block}${line}\n  continue: true\n`);
-    // A do written as a map cannot take a list item either.
-    expect(insertAction("- name: a\n  do:\n    notify: {}\n", "a", line)).toContain("- name: rule-1");
-    expect(ruleNames(`${current}- name: "b"\n`)).toEqual(["notify-all", "b"]);
-  });
-
-  it("Add validates at once; Validate replaces the text with the fixed format and Undo restores it", async () => {
-    const fixed = "- name: notify-all\n  when: {}\n  do:\n    - notify: {}\n    - ai: {guide: x, run_as: ops}\n";
-    const calls: Array<{ url: string; body?: { yaml?: string } }> = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = String(input);
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      calls.push({ url, body });
-      if (url.endsWith("/api/incident-rules") && (init?.method ?? "GET").toUpperCase() === "GET") return jsonResponse({ version: 1, yaml: current, processor: { enabled: false } });
-      if (url.endsWith("/api/incident-rules/validate")) {
-        const bare = String(body?.yaml).includes("\n- ai:");
-        return jsonResponse(bare
-          ? { ok: false, errors: [], warnings: [], fixed_yaml: fixed, fixes: [{ line: 5, msg: "the bare ai action moved into the do of rule notify-all" }] }
-          : { ok: true, errors: [], warnings: [], fixes: [] });
-      }
-      if (url.endsWith("/api/incident-rules/history")) return jsonResponse({ history: [] });
-      return jsonResponse({ tokens: [], approvals: [] });
-    });
-    renderWithProviders(<IncidentRulesPage me={ADMIN_ME} />);
-    const editor = await screen.findByTestId("code-editor-input");
-    await waitFor(() => expect(editor).toHaveValue(current));
-
-    fireEvent.change(screen.getByLabelText("Add to"), { target: { value: "notify-all" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/validate"))).toHaveLength(1));
-    const added = String(calls.find((c) => c.url.endsWith("/validate"))?.body?.yaml);
-    expect(added.startsWith(current)).toBe(true);
-    expect(added.split("\n")[4]).toMatch(/^ {4}- ai: \{guide: /);
-    expect(await screen.findByText("Valid.")).toBeInTheDocument();
-
-    const bare = `${current}- ai: {guide: x, run_as: ops}\n`;
-    fireEvent.change(editor, { target: { value: bare } });
-    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-    await waitFor(() => expect(editor).toHaveValue(fixed));
-    expect(screen.getByRole("list", { name: "Changes" })).toHaveTextContent("line 5: the bare ai action moved into the do of rule notify-all");
-    expect(screen.queryByRole("button", { name: "Apply fix" })).toBeNull();
-    expect(calls.filter((c) => c.url.endsWith("/api/incident-rules") && c.body)).toHaveLength(0); // nothing saved
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(editor).toHaveValue(bare));
+describe("response rule steps", () => {
+  it("writes a step and adds it at the end of do:, or starts do: before on:", () => {
+    expect(stepYaml("ai", "Fix the disk", "ops_ai")).toBe('  - ai: {guide: "Fix the disk", run_as: ops_ai}');
+    expect(stepYaml("ask", "", "boss")).toBe('  - ask: {text: "{{incident.title}}: please look", as: boss}');
+    expect(stepYaml("notify", "ignored", "ops_ai")).toBe("  - notify: {}");
+    const rule = "when: {}\ndo:\n  - notify: {}\non:\n  failed: [record: {}]\n";
+    expect(appendStep(rule, "  - record: {}")).toBe("when: {}\ndo:\n  - notify: {}\n  - record: {}\non:\n  failed: [record: {}]\n");
+    expect(appendStep("when: {}\non:\n  failed: []\n", "  - record: {}")).toBe("when: {}\ndo:\n  - record: {}\non:\n  failed: []\n");
+    expect(appendStep("when: {}\n", "  - record: {}")).toBe("when: {}\ndo:\n  - record: {}\n");
   });
 });
 

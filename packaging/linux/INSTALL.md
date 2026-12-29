@@ -219,12 +219,13 @@ Written with every setting and its default on first start. Edit it, then `bin/vi
 | `event.rate.per_sec` / `event.rate.burst` | `100` / `1000` | Events per second a source may send (the webhook answers 429 with Retry-After beyond); a source can override |
 | `event.queue.max`, `event.body.max_kb` | `100000`, `1024` | Queue cap (webhook: 503 with Retry-After) and body size limit (413) for events, e.g. `/api/hook/event/<source>` |
 | `event.commit.ms`, `event.retry.max`, `event.raw.keep.days` | `20`, `3`, `7` | Queue group commit, adapter retries before a dead event, days the raw bodies stay |
-| `incident.tick.sec`, `incident.window.min` | `60`, `1` | How often the incident processor runs (min 10 s), and the time window whose alerts become one incident per group key |
-| `incident.group.by`, `incident.fingerprint.by` | `host`, `source,name,host` | Group key and in-window repeat key (sources and adapters can override) |
+| `incident.tick.sec` | `60` | How often the incident processor runs (min 10 s); how alerts group is set by the grouping rules (Settings -> Incident rules) |
+| `incident.session.gap.min`, `incident.session.max.hours` | `10`, `24` | A grouping rule's session (unless the rule sets its own `time`): it takes alerts of its key until quiet this long, and for at most this long |
+| `incident.reopen.min`, `incident.fingerprint.by` | `60`, `source,name,host` | An incident closed automatically reopens when its key comes back within these minutes; the repeat key of one alert (sources and adapters can override) |
 | `incident.open_level`, `incident.min_count`, `incident.tick.max`, `incident.keep.days` | `warning`, `1`, `50000`, `90` | When a bundle is an incident, events taken per tick, days incidents stay |
-| `action.rerun.min`, `action.flow.max` | `30`, `4` | Minutes before the same rule acts again for the same group key; ActionFlows running at once |
+| `action.flow.max` | `4` | ActionFlows that response rules run at once |
 | `action.ai.max` / `action.ai.timeout` | 2 / 900 | Built-in incident AI agents at once, seconds per handling |
-| `action.ai.session.hours` | 24 | Within the hours an incident with the same group key continues the AI agent's conversation |
+| `action.ai.session.hours` | 24 | Within the hours an incident with the same name and key continues the AI agent's conversation |
 
 AI itself (model profiles, API keys, routes, budgets) is set in the VPILOT console (`<VSERV address>/pilot/`, linked from the Web UI for `pilot.view`), not in this file; VPILOT (`bin/vpilot`, started with vserv) keeps them in `pilot-data/pilot.db` and calls the model API directly; VSERV holds no key, and no AI CLI is installed on the server. If VPILOT is not running, AI work waits or is refused with "ai unavailable" (`bin/virca.sh status vpilot`). Without an AI profile (or older shared `llm.*` settings an earlier version saved), new Ask requests are refused and incident AI actions fail with "ai not configured". A connection test or model list in VPILOT console → AI settings reaches the provider even before a profile is saved. What VSERV sends to a model provider, and how to keep it on your network: [Data sent to an AI model provider](https://virca.ai/docs/security-model/#data-sent-to-an-ai-model-provider).
 

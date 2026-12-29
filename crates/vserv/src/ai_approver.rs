@@ -1172,6 +1172,7 @@ pub fn get_policy(s: &State, p: &Principal, name: &str) -> ApiResult<Value> {
 /// audited old -> new by the overlay store). Only people change it.
 pub fn put_policy(s: &State, p: &Principal, name: &str, b: &PolicyBody) -> ApiResult<Value> {
     p.need(PERM)?;
+    crate::guard::may_configure_decisions(p)?;
     let t = live_supervisor(s, name)?;
     let pol = crate::ai_policy::Policy { items: b.items.clone() };
     crate::ai_policy::validate(&pol).map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
@@ -1393,6 +1394,7 @@ pub struct TokenBody {
 /// new as the setting `ai_approver.on.<token>`). Only ai-supervisor tokens can be AI approvers.
 pub fn set_token(s: &State, p: &Principal, name: &str, b: &TokenBody) -> ApiResult<Value> {
     p.need(PERM)?;
+    crate::guard::may_configure_decisions(p)?;
     let t = name.trim().trim_start_matches("mcp:");
     let live = s.store.mcp_tokens()?.into_iter().any(|x| x.name == t && s.store.token_live(&x, now_ms()));
     if !live {

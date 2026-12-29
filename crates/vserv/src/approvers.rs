@@ -448,6 +448,7 @@ pub(crate) fn validate_upper(s: &State, principal: &str, approvers: &[String]) -
 
 pub fn set_approvers(s: &State, p: &Principal, principal: &str, approvers: &[String]) -> ApiResult<Value> {
     require_admin_web(p)?;
+    crate::guard::may_set_approvers_of(s, p, principal)?;
     let list = validate_upper(s, principal, approvers)?;
     let before = s.store.approvers_of(principal)?;
     s.store.set_approvers(principal, &list, &p.who(), now_ms())?;
@@ -489,6 +490,12 @@ pub fn approver_of(s: &State, user: &str) -> anyhow::Result<Vec<Value>> {
 
 pub fn replace(s: &State, p: &Principal, from: &str, to: &str) -> ApiResult<Value> {
     require_admin_web(p)?;
+    // Each chain it rewrites is checked as if set alone: not the caller's own, not an admin's.
+    for (principal, approver) in s.store.approver_pairs()? {
+        if approver == from {
+            crate::guard::may_set_approvers_of(s, p, &principal)?;
+        }
+    }
     if !to.is_empty() {
         check_users(s, &[to.to_string()])?;
     }
@@ -519,6 +526,7 @@ pub(crate) fn validate_default_entries(s: &State, entries: &[String]) -> ApiResu
 
 pub fn set_default(s: &State, p: &Principal, entries: &[String]) -> ApiResult<Value> {
     require_admin_web(p)?;
+    crate::guard::may_set_default_approvers(s, p)?;
     let list = validate_default_entries(s, entries)?;
     s.store.set_setting(DEFAULT_KEY, &serde_json::to_string(&list).unwrap_or_default(), &p.who(), now_ms())?;
     Ok(json!({"default_approvers": list}))

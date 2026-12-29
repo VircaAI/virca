@@ -31,6 +31,7 @@ mod flow_durable;
 mod flow_reviews;
 mod groups;
 mod grpc;
+mod guard;
 mod ids;
 mod incidents;
 mod inspect;

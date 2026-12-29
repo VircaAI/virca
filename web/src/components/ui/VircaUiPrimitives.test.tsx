@@ -245,6 +245,13 @@ describe("VIRCA Astryx adapters", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Active" }));
     check("Active");
     expect(screen.getByText("Active hosts")).toBeVisible();
+    // The panel is not a tab stop and draws no focus ring; the tab buttons stay focusable.
+    const panel = screen.getByRole("tabpanel", { name: "Active" });
+    expect(panel).toHaveAttribute("tabindex", "-1");
+    expect(panel).toHaveClass("outline-none");
+    panel.focus();
+    expect(document.activeElement).toBe(panel);
+    expect(screen.getByRole("tab", { name: "Active" })).not.toHaveAttribute("tabindex", "-1");
   });
 
   it("forwards tab and segment selection", () => {

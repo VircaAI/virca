@@ -212,6 +212,14 @@ pub(super) fn create_channel(db: &Connection, channel: &str, source: &str, confi
     }
 }
 
+/// A new token for a source's channel (shown once); the old one stops working at once.
+pub(super) fn reissue_channel(db: &Connection, channel: &str, source: &str) -> Result<Value, String> {
+    match channel {
+        "webhook" => webhook::reissue(db, source),
+        other => Err(format!("{other} has no token to issue")),
+    }
+}
+
 /// What a source's channel looks like now, without secrets (for source lists).
 pub(super) fn describe_channel(db: &Connection, channel: &str, source: &str) -> Value {
     match channel {
@@ -223,6 +231,19 @@ pub(super) fn describe_channel(db: &Connection, channel: &str, source: &str) -> 
 }
 
 /// Removes a source's channel config (before a revoked name is used again).
+/// Sets (`Some`) or clears (`None`) a source channel's HMAC secret; it is never read back.
+pub(super) fn set_channel_secret(
+    db: &Connection,
+    channel: &str,
+    source: &str,
+    secret: Option<&str>,
+) -> Result<(), String> {
+    match channel {
+        "webhook" => webhook::set_secret(db, source, secret),
+        other => Err(format!("{other} has no secret")),
+    }
+}
+
 pub(super) fn drop_channel(db: &Connection, source: &str) {
     let _ = webhook::drop(db, source);
 }

@@ -40,6 +40,10 @@ export function Tabs({
 
 const TabContext = createContext<{ id: string; value: string; items: TabItem[] } | null>(null);
 
+/**
+ * The selected tab's panel. Panels hold their own controls, so the panel is not a tab stop and
+ * draws no focus ring of its own (tabIndex -1: focusable from code only); the tab buttons keep theirs.
+ */
 export function TabContent({ value, className, children }: {
   value: string;
   className?: string;
@@ -49,8 +53,9 @@ export function TabContent({ value, className, children }: {
   if (!tabs) throw new Error("TabContent requires a Tabs parent.");
   if (tabs.value !== value) return null;
   return (
-    <div role="tabpanel" id={`${tabs.id}-${value}`} tabIndex={0}
-      aria-label={tabs.items.find((item) => item.value === value)?.label} className={className}>
+    <div role="tabpanel" id={`${tabs.id}-${value}`} tabIndex={-1}
+      aria-label={tabs.items.find((item) => item.value === value)?.label}
+      className={className ? `outline-none ${className}` : "outline-none"}>
       {children}
     </div>
   );

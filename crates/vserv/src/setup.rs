@@ -49,6 +49,13 @@ fn has_role(roles: &str, r: &str) -> bool {
     crate::perms::split_roles(roles).iter().any(|x| x == r)
 }
 
+/// A step's state and facts, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn step_state(s: &State, key: &str) -> (String, String) {
+    let st = steps(s).unwrap().into_iter().find(|x| x.key == key).unwrap();
+    (st.state.to_string(), st.facts)
+}
+
 fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
     let now = virca_proto::now_ms();
     let hosts = s.store.list()?;
@@ -115,13 +122,13 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
             next: if hosts.is_empty() {
                 format!("Install vgent on a server and start it pointing at this vserv (port {}); it then appears in Hosts.", s.settings.vgent_port)
             } else if pending > 0 {
-                format!("{pending} host(s) wait to be accepted: a person accepts them in the Web UI (Hosts).")
+                format!("{pending} host(s) wait to be accepted: list them (list_hosts), ask the person which are theirs, and accept those (accept_host); reject the ones they do not know.")
             } else {
                 "Look at the hosts (list_hosts, get_host_info) to plan groups.".into()
             },
-            tools: &["list_hosts", "get_host_info", "inspect_host"],
-            person: "New hosts are accepted when they connect (vgent.auto.register); remove unknown ones in Hosts.",
-            perms: &["view"],
+            tools: &["list_hosts", "get_host_info", "inspect_host", "accept_host"],
+            person: "Say which waiting hosts are yours; remove unknown inactive ones in Hosts.",
+            perms: &["view", "host.accept"],
         },
         Step {
             key: "groups",
@@ -153,7 +160,7 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 if no_upper.is_empty() { "none".to_string() } else { no_upper.join(", ") }
             ),
             next: if supervisors == 0 {
-                "Ask who should decide - only a username: accounts have no display name or email, so do not ask for them; propose a person supervisor account (propose_change kind invite_user {username, roles: operator,supervisor}) who decides the operators' and AI tokens' requests. The upper approver of this setup token is fixed to the admin who made it; do not propose changing it. Applying it makes the confirming admin that person's upper approver. Once applied, tell the person to sign in as that supervisor for daily decisions.".into()
+                "Ask who should decide - only a username: accounts have no display name or email, so do not ask for them; propose a person supervisor account (propose_change kind invite_user {username, roles: operator,supervisor}) who decides the operators' and AI tokens' requests: a role that decides is beyond your own permissions, so an admin confirms it. The upper approver of this setup token is fixed to the admin who made it; do not propose changing it. Applying it makes the confirming admin that person's upper approver. Once applied, tell the person to sign in as that supervisor for daily decisions.".into()
             } else if !no_upper.is_empty() {
                 "Done. Do not propose upper approvers now: tell the person once that those listed go to the default approvers, and that an upper approver can be set later (Users -> Upper approver).".into()
             } else {
@@ -207,12 +214,14 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 "Each role has one level (get_role_limits): its own runs at or below it start without approval, above it \
                  they wait for an approver, and as an approver it decides requests at or below it. List the action groups \
                  (list_action_groups) and ask which differ: development groups where operators may run up to warning without \
-                 waiting, or production where only normal runs start at once and supervisors decide less. Raising what runs \
-                 without approval is a person's decision: propose it with propose_change kind role_limits."
+                 waiting, or production where only normal runs start at once and supervisors decide less. Set the levels of \
+                 custom roles up to your own directly (apply_change kind role_limits, the role's whole list); the built-in \
+                 roles' levels (operator, supervisor, ...) and any level above your own are a person's decision: propose \
+                 them with propose_change kind role_limits."
                     .into()
             },
-            tools: &["get_reference", "get_role_limits", "propose_change"],
-            person: "Check or edit the levels in Admin -> Roles and permissions (per role: the default and action group levels).",
+            tools: &["get_reference", "get_role_limits", "apply_change", "propose_change"],
+            person: "Confirm levels above the setup token's own in Settings -> Proposals, or edit them in Admin -> Roles and permissions.",
             perms: &["roles.manage"],
         },
         Step {
@@ -271,10 +280,10 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 os_mix,
                 groups.len()
             ),
-            next: format!("Ask which servers join and what they do (OS, role: web, AP, DB, cache, queue, container). 1) Install VGENT on each: unpack the vgent package for its OS and run bin/virca.sh start --vserv <this server's ip>:{port} (Windows: bin\\virca.ps1 start -Vserv ...) (port {port} must be reachable); 2) the person accepts it in Hosts if auto register is off; 3) look at it with match_library(host) (inspect_host for details) and confirm its software and what it does for the business; 4) put it in a group: an existing one for the same work, or a new OS + business group (create_action_group, which asks to deploy base), then set_host_config; add the software it runs with install_library(addon, group), so the files are asked to be deployed (a supervisor decides); 5) once deployed, run the library ActionBooks on it and explain the findings (analysis), and propose new functions or ActionBooks for what the library does not cover; 6) if the new role needs other levels, set its level per action group on Roles and permissions.", port = s.settings.vgent_port),
-            tools: &["list_hosts", "match_library", "inspect_host", "install_library", "list_action_groups", "update_action_group", "set_host_config", "create_action_group", "list_actionbooks", "execute", "get_execution_report", "create_actionbook"],
-            person: "Install VGENT on the new server (bin/virca.sh start --vserv <ip>:<server.port>); accept it in Hosts when asked; decide the deploy requests.",
-            perms: &["group.manage"],
+            next: format!("Ask which servers join and what they do (OS, role: web, AP, DB, cache, queue, container). 1) Install VGENT on each: unpack the vgent package for its OS and run bin/virca.sh start --vserv <this server's ip>:{port} (Windows: bin\\virca.ps1 start -Vserv ...) (port {port} must be reachable); 2) if auto register is off, accept it (accept_host) once the person confirms it is theirs; 3) look at it with match_library(host) (inspect_host for details) and confirm its software and what it does for the business; 4) put it in a group: an existing one for the same work, or a new OS + business group (create_action_group, which asks to deploy base), then set_host_config; add the software it runs with install_library(addon, group), so the files are asked to be deployed (a supervisor decides); 5) once deployed, run the library ActionBooks on it and explain the findings (analysis), and propose new functions or ActionBooks for what the library does not cover; 6) if the new role needs other levels, set them per action group (apply_change kind role_limits for a custom role up to your own level; a built-in role's levels or a higher level: propose it).", port = s.settings.vgent_port),
+            tools: &["list_hosts", "accept_host", "match_library", "inspect_host", "install_library", "list_action_groups", "update_action_group", "set_host_config", "create_action_group", "list_actionbooks", "execute", "get_execution_report", "create_actionbook", "apply_change"],
+            person: "Install VGENT on the new server (bin/virca.sh start --vserv <ip>:<server.port>); say which hosts are yours; decide the deploy requests.",
+            perms: &["group.manage", "host.accept"],
         },
         Step {
             key: "people",
@@ -288,26 +297,32 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 tokens.len(),
                 if no_upper.is_empty() { "none".to_string() } else { no_upper.join(", ") }
             ),
-            next: "Start with list_people and summarise who can do what: roles, approval chains, gaps (no approver), temporary accounts, tokens unused for long or past their owner. Then do what the person asks, one change at a time, as proposals they confirm in Settings -> Proposals: invite people (invite_user; the confirming admin becomes their upper approver), change roles, end dates or disable leavers (change_user), set who decides for whom (upper_approver; people to their lead, leads to an admin, AI tokens to their owner or an AI supervisor), the default approvers (default_approvers). Passwords and revoking tokens are done by a person in the Web UI (Users, Tokens).".into(),
-            tools: &["list_people", "propose_change", "list_proposals", "get_role_limits"],
-            person: "Confirm proposals in Settings -> Proposals and set first passwords; revoke tokens or reset passwords in Users / Tokens.",
-            perms: &["settings.propose"],
+            next: "Start with list_people and summarise who can do what: roles, approval chains, gaps (no approver), temporary accounts, tokens unused for long or past their owner. Then do what the person asks, one change at a time, directly with apply_change: invite people (invite_user; the person sets their password from a one-time link an admin sends from Users), change roles, end dates or disable leavers (change_user), set who decides for whom (upper_approver; people to their lead, leads to an admin, AI tokens to their owner or an AI supervisor), the default approvers (default_approvers); make roles (save_role) and AI tokens (issue_token: the value once, for the person; revoke_token). You give nothing beyond your own permissions and level, and never change your own account, token or chain, nor an admin's. viewer and roles within your own you give directly; operator, ai-operator and supervisor hold flow.review or run.approve (decisions you do not hold), so propose them (propose_change invite_user or change_user) and an admin confirms in Settings -> Proposals.".into(),
+            tools: &["list_people", "apply_change", "save_role", "issue_token", "revoke_token", "propose_change", "list_proposals", "get_role_limits"],
+            person: "Send invite links and set first passwords in Users; confirm proposals for roles that decide in Settings -> Proposals.",
+            perms: &["users.manage", "roles.manage", "tokens.manage", "approvers.manage"],
         },
         {
-            let (sources, used, on, rules_version) = crate::incidents::setup_facts(s);
+            let f = crate::incidents::setup_facts(s);
+            let (sources, used, on, rules) = (f.sources, f.used, f.processor_on, f.rules);
+            let builtins = if f.builtins.is_empty() {
+                "none yet".to_string()
+            } else {
+                f.builtins.iter().map(|(n, e)| format!("{n} {}", if *e { "on" } else { "off" })).collect::<Vec<_>>().join(", ")
+            };
             Step {
                 key: "incidents",
                 title: "Take events from monitoring and handle incidents (optional)",
                 required: false,
-                state: state(sources > 0 && used > 0 && on && rules_version > 0, sources > 0 || on || rules_version > 0),
+                state: state(sources > 0 && used > 0 && on && rules > 0, sources > 0 || on || rules > 0),
                 facts: format!(
-                    "{sources} event source(s), {used} have sent events; incident processor {}; incident rules version {rules_version}",
+                    "{sources} webhook source(s), {used} have sent events; built-in: {builtins}; incident processor {}; {rules} grouping and response rule(s) besides the starter catch-alls",
                     if on { "on" } else { "off" }
                 ),
-                next: "Ask which monitoring systems should send events (WhaTap, Prometheus Alertmanager, Grafana, other). For each: create_event_source(name, adapter; channel webhook) and give the person the URL and the token once to enter there (WhaTap: Webhook JSON with the default template and the token as a user header Authorization: Bearer <token>); never repeat the token. If a product's event body differs, write or adjust an adapter (it turns events into alerts) (put_event_adapter) and check it with test_event_adapter on a sample the person pastes. Agree how alerts group into incidents: the group key (default host) and window (incident.window.min in vserv.conf). Then write the incident rules with the person (put_incident_rules: notify for what people must hear, record for noise; flow: {name, run_as} for a reviewed ActionFlow that checks or fixes, ai: {guide, run_as} for the AI agent to look, act within the guide and report; run_as is an MCP token whose role decides what the action may do, e.g. one with the ai-operator role, which a person creates in Account -> My AI tokens or proposes with propose_change; check with preview_incident_rules) and make sure a notification rule sends incident.* to the team's Slack channel (put_notify_rule). Finally turn the incident processor on (set_incident_processor). Check with get_incident_status and list_incidents after the first events arrive.".into(),
-                tools: &["create_event_source", "list_event_sources", "put_event_adapter", "test_event_adapter", "get_incident_rules", "put_incident_rules", "set_incident_processor", "get_incident_status", "list_incidents", "put_notify_rule"],
-                person: "Enter the URL and token in the monitoring system; create the AI tokens rule actions run as (role ai-operator); open port 7801's /api/hook/ path to the monitoring system through a TLS proxy if it is outside this machine.",
-                perms: &["event.manage", "incident.rules"],
+                next: "Run the three incident setup prompts in order, each with the person. setup_incident_source: per monitoring tool, what it sends, a sample payload, the adapter or incident-webhook, mode, close, group_default, then create_event_source and check the first events; change a source later with update_event_source, replace a lost token with reissue_event_source_token, remove one with revoke_event_source; the HMAC secret is typed by the person on the Event page (never sent through MCP); VIRCA's built-in sources (actionbook, watcher) are switched with set_event_source_enabled. setup_incident_grouping: grouping rules from the alerts that arrived, checked with propose_grouping against the last 7 days; rules for one tool go on its source (source param), shared rules are for the built-in sources and grouping across sources; reorder_grouping and delete_grouping (turning a rule off is the reversible choice). setup_incident_response: response rules per incident name (notify, book, flow, ai or ask and the on: outcomes, the run_as token a person creates), propose_response then save_response, then the notification rule for incident.*: preview_notify_rule, then put_notify_rule. Turn the incident processor on (set_incident_processor) and check with get_incident_status and list_incidents after the first events arrive.".into(),
+                tools: &["create_event_source", "update_event_source", "reissue_event_source_token", "revoke_event_source", "set_event_source_enabled", "list_event_sources", "list_event_adapters", "put_event_adapter", "test_event_adapter", "list_alerts", "list_grouping", "propose_grouping", "save_grouping", "reorder_grouping", "delete_grouping", "list_responses", "propose_response", "save_response", "reorder_responses", "put_response_defaults", "set_incident_processor", "get_incident_status", "list_incidents", "preview_notify_rule", "put_notify_rule"],
+                person: "Enter the URL and token in the monitoring system; set the HMAC secret on the Event page when the tool signs requests; create the AI tokens response steps run as (role ai-operator); open port 7801's /api/hook/ path to the monitoring system through the firewall when it is outside.",
+                perms: &["event.manage", "incident.grouping", "incident.rules", "notify.manage"],
             }
         },
         {
@@ -482,7 +497,7 @@ pub fn optional_prompt(s: &State, name: &str) -> Option<String> {
 
 pub const LEAD: &str = "Lead the user through setup one step at a time: say in two or three lines what is done and \
 what comes next, ask before you change anything, do the step with the listed tools, then call get_setup_status \
-again. When a step is the person's (accepting hosts, applying proposals, approving, creating tokens, passwords), \
+again. When a step is the person's (secret values, first passwords, approvals and other decisions, roles that decide), \
 say exactly where in the Web UI to do it and wait. Never try to work around a permission. The required steps \
 build the base: hosts, groups, deciders, functions, books, role levels, notifications, daily tokens. Do not start \
 optional steps on your own: when the required ones are done, list each item of `later` with its command (for example \
@@ -507,7 +522,8 @@ pub fn mcp_instructions(s: &State, p: &Principal) -> String {
     format!(
         " This is the admin's management token: setup is done, and settings and administration go through it. When \
          the user greets you or asks what you can do, show this menu in a few lines: {}; /mcp__virca__setup to check \
-         the whole setup again. Changes are proposals the admin confirms in Settings -> Proposals. Daily work (writing \
+         the whole setup again. It makes setup changes directly with its own permissions (nothing beyond them); secret values \
+         and first passwords are the person's, on the web, and roles that decide are proposed for an admin. Daily work (writing \
          functions and ActionBooks, asking for runs) belongs to each person's own operator token, not this one. The \
          token is temporary on purpose: when it ends, the admin extends it in MCP -> Tokens -> Temporary (same token, \
          nothing to re-add).",
@@ -586,6 +602,17 @@ mod tests {
         let guide = crate::reference::get("setup").to_string();
         assert!(guide.contains("get_role_limits"), "{guide}");
         assert!(guide.contains("install_library"));
+        // ... and the incidents step the same way as the checklist.
+        for t in
+            ["setup_incident_source", "set_event_source_enabled", "delete_grouping", "put_notify_rule", "source param"]
+        {
+            assert!(guide.contains(t), "the setup reference should name {t}");
+        }
+        let inc = steps(&s).unwrap().into_iter().find(|st| st.key == "incidents").unwrap();
+        for t in ["source param", "set_event_source_enabled", "update_event_source", "Event page", "put_notify_rule"] {
+            assert!(inc.next.contains(t), "the incidents step should name {t}: {}", inc.next);
+        }
+        assert!(inc.perms.contains(&"notify.manage") && inc.person.contains("HMAC secret"));
     }
 
     #[test]

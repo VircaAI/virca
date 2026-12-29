@@ -514,11 +514,28 @@ pub fn update(s: &State, p: &Principal, b: &SettingsBody) -> ApiResult<Value> {
             None => Ok(None),
         }
     };
+    // Invite links are built from the web URL: whoever sets it decides where an invite (a sign-in)
+    // goes, so only an admin changes it.
+    if clean_web_url.as_deref().is_some_and(|v| web_url(s).as_deref().unwrap_or("") != v) && !p.perms.is_admin() {
+        return Err(err(StatusCode::FORBIDDEN, "the web URL (where invite links point) is changed only by an admin"));
+    }
     let sealed_bot = seal(b.bot_token.as_ref())?;
     let sealed_app = seal(b.app_token.as_ref())?;
     let sealed_signing = seal(b.signing_secret.as_ref())?;
     let now = now_ms();
     let actor = p.who();
+    // The tokens go only to the API they were entered for (`guard::destination_changed`): a new API
+    // base clears them; a person enters them again (in this change or later).
+    if clean_api_base.as_deref().is_some_and(|v| {
+        let new = if v.is_empty() { DEFAULT_API_BASE } else { v };
+        crate::guard::destination_changed(&api_base(s), new)
+    }) {
+        s.store.set_setting(BOT_TOKEN, "", &actor, now)?;
+        s.store.set_setting(APP_TOKEN, "", &actor, now)?;
+        s.store.set_setting(SIGNING_SECRET, "", &actor, now)?;
+        clear_cached_workspace(s, &actor, now)?;
+        s.store.audit(&actor, "chat.secrets_cleared", "slack", "the API base changed: enter the tokens again", now);
+    }
     if let Some(parsed) = parsed_mode {
         s.store.set_setting(MODE, parsed.as_str(), &actor, now)?;
     }
@@ -1347,6 +1364,15 @@ pub fn admin_link_user(s: &State, p: &Principal, b: &AdminLinkBody) -> ApiResult
     let display_name = if !b.display_name.trim().is_empty() { b.display_name.trim().to_string() } else { cached_name };
     let slack_email = if !b.slack_email.trim().is_empty() { b.slack_email.trim().to_string() } else { cached_email };
 
+    // A Slack link acts as the account with no end: a temporary actor cannot leave one behind, and
+    // nobody links (or takes the link of) an account they may not change (`guard`).
+    crate::guard::may_outlive(s, p, 0)?;
+    if !b.create_user && username != p.who() {
+        crate::guard::may_change_user(s, p, username)?;
+    }
+    if let Some(other) = linked_user(s, slack_user).filter(|o| o != username) {
+        crate::guard::may_change_user(s, p, &other)?;
+    }
     let mut generated_password: Option<String> = None;
     let mut invite_info: Option<(String, Option<String>, i64, bool)> = None;
     if b.create_user {
@@ -1768,7 +1794,7 @@ pub fn post_dm(s: &State, slack_user: &str, text: &str) -> Result<(), String> {
 }
 
 /// An incident message in a channel: the chain's first incident starts a message, continued
-/// incidents (same group key within action.rerun.min) reply in its thread.
+/// incidents (the next session of the same name and key) reply in its thread.
 pub fn incident_post(s: &State, channel: &str, root: &str, first: bool, text: &str) -> Result<(), String> {
     if !configured(s) {
         return Err("Slack is not connected (Settings -> Chat)".into());
@@ -3775,6 +3801,7 @@ pub fn routes() -> Router<Arc<State>> {
             "/api/chat/links/:user",
             delete(|AxState(s): S, a: Auth, Path(user): Path<String>| async move {
                 a.need("users.manage")?;
+                crate::guard::may_change_user(&s, &(&a).into(), &user)?;
                 unlink(&s, &user, &a.user.username).map(Json)
             }),
         )

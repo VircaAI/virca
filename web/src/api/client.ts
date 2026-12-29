@@ -150,6 +150,8 @@ export const api = {
     apiRequest<T>("POST", path, { ...opts, body }),
   put: <T = unknown>(path: string, body?: unknown, opts?: Omit<RequestOptions, "body">) =>
     apiRequest<T>("PUT", path, { ...opts, body }),
+  patch: <T = unknown>(path: string, body?: unknown, opts?: Omit<RequestOptions, "body">) =>
+    apiRequest<T>("PATCH", path, { ...opts, body }),
   del: <T = unknown>(path: string, body?: unknown, opts?: Omit<RequestOptions, "body">) =>
     apiRequest<T>("DELETE", path, { ...opts, body }),
 };

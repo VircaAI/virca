@@ -5,6 +5,8 @@
 name: whatap
 version: 1
 description: WhaTap Webhook JSON with the default template
+mode: alerts      # each alert, grouped by the grouping rules
+close: sender     # the sender resolves each alert
 labels: [pcode, projectName, oid, oname, okind, onode, metricName, metricValue, metricThreshold, uuid]
 fields:
   name:        {first: [title, metricName]}
@@ -17,4 +19,3 @@ fields:
   description: {path: message}
   starts_ms:   {path: time, time: auto}
 fingerprint: [pcode, oid, metricName]
-group_by: [group, host]

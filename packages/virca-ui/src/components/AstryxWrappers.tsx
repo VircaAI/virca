@@ -96,12 +96,15 @@ export function VircaDialog({
   purpose = "info", variant = "standard", testId, children,
 }: VircaDialogProps) {
   const descriptionId = useId();
+  const titleId = useId();
+  // An explicit dialog role and name, so assistive technology (and tests) find it by its title.
   return (
     <Dialog isOpen={open} onOpenChange={onOpenChange} width={width} maxHeight={maxHeight}
-      purpose={purpose} variant={variant} data-testid={testId}
+      purpose={purpose} variant={variant} data-testid={testId} role="dialog" aria-modal="true"
+      aria-labelledby={titleId}
       aria-describedby={description != null ? descriptionId : undefined}>
       <Layout
-        header={<DialogHeader title={title} onOpenChange={onOpenChange}
+        header={<DialogHeader title={<span id={titleId}>{title}</span>} onOpenChange={onOpenChange}
           subtitle={description != null && <span id={descriptionId}>{description}</span>} />}
         footer={footer != null && <LayoutFooter>{footer}</LayoutFooter>}>
         <LayoutContent>{children}</LayoutContent>

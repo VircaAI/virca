@@ -514,6 +514,14 @@ async fn console(
             return (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, format!("{last}/"))]).into_response();
         }
     };
+    // VPILOT's program log and database are admin tools: log.read and db.manage, as in VSERV
+    // (pilot.manage changes the AI settings only).
+    if target.starts_with("/pilot/api/logs") && !auth.has("log.read") {
+        return console_error(StatusCode::FORBIDDEN, "missing permission log.read");
+    }
+    if target.starts_with("/pilot/api/admin") && !auth.has("db.manage") {
+        return console_error(StatusCode::FORBIDDEN, "missing permission db.manage");
+    }
     let Ok(pool) = pool(&s) else {
         return console_error(StatusCode::SERVICE_UNAVAILABLE, "no VPILOT is configured");
     };
@@ -962,15 +970,28 @@ pub(crate) mod tests {
         let (st, h, _) = send(&app, "GET", "/pilot/1", Some(&admin), &[], None).await;
         assert_eq!((st, h["location"].to_str().unwrap()), (axum::http::StatusCode::TEMPORARY_REDIRECT, "1/"));
 
-        // ai-setup may look but not change; a change needs the CSRF token.
+        // ai-setup changes the AI settings too (pilot.manage); a change needs the CSRF token.
         let (st, _, v) = send(&app, "GET", "/pilot/1/api/settings", Some(&setup), &[], None).await;
-        assert_eq!((st, v["can_edit"].clone()), (axum::http::StatusCode::OK, json!(false)));
+        assert_eq!((st, v["can_edit"].clone()), (axum::http::StatusCode::OK, json!(true)));
         let change = json!({"ask_wait_timeout_hours": 5, "api_key": "sk-test-never-in-vserv-9876"});
         let put = |c: &'static str| [("x-csrf-token", c)];
         let setup_csrf: &'static str = Box::leak(setup_csrf.into_boxed_str());
         let st =
-            send(&app, "PUT", "/pilot/1/api/settings", Some(&setup), &put(setup_csrf), Some(change.clone())).await.0;
-        assert_eq!(st, axum::http::StatusCode::FORBIDDEN);
+            send(&app, "PUT", "/pilot/1/api/settings", Some(&setup), &[], Some(json!({"ask_wait_timeout_hours": 4})))
+                .await
+                .0;
+        assert_eq!(st, axum::http::StatusCode::FORBIDDEN, "no CSRF token");
+        let st = send(
+            &app,
+            "PUT",
+            "/pilot/1/api/settings",
+            Some(&setup),
+            &put(setup_csrf),
+            Some(json!({"ask_wait_timeout_hours": 4})),
+        )
+        .await
+        .0;
+        assert_eq!(st, axum::http::StatusCode::OK);
         let st = send(&app, "PUT", "/pilot/1/api/settings", Some(&admin), &[], Some(change.clone())).await.0;
         assert_eq!(st, axum::http::StatusCode::FORBIDDEN, "no CSRF token");
         let csrf: &'static str = Box::leak(csrf.into_boxed_str());

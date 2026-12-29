@@ -222,6 +222,12 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
         ));
     }
     let ca = b.ca_path.as_deref().map(str::trim);
+    let existing = rows(s).into_iter().find(|r| r.name == name);
+    // A CA file is a path on the VSERV host: only an admin names one, so nobody probes files with it.
+    let ca_changed = ca.is_some_and(|c| existing.as_ref().map_or(!c.is_empty(), |r| r.ca_path != c));
+    if ca_changed && !p.perms.is_admin() {
+        return Err(err(StatusCode::FORBIDDEN, "CA file: only an admin sets it"));
+    }
     if let Some(c) = ca.filter(|c| !c.is_empty()) {
         if !std::path::Path::new(c).is_absolute() {
             return Err(err(StatusCode::BAD_REQUEST, "CA file: an absolute path on the VSERV host"));
@@ -229,16 +235,24 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
         vpilot::tls::load_ca(std::path::Path::new(c))
             .map_err(|e| err(StatusCode::BAD_REQUEST, format!("CA file: {e:#}")))?;
     }
-    let existing = rows(s).into_iter().find(|r| r.name == name);
     let secret = b.secret.as_deref().map(str::trim).filter(|v| !v.is_empty());
     if secret.is_some_and(|v| v.len() < 16 || v.len() > 256) {
         return Err(err(StatusCode::BAD_REQUEST, "secret: 16 to 256 characters (the VPILOT's pilot.secret)"));
     }
+    // The secret goes only where it was entered for: a new address, CA or pin clears it
+    // (`guard::destination_changed`), and the VPILOT stays off until a person enters it again.
+    let moved = existing.as_ref().is_some_and(|r| {
+        crate::guard::destination_changed(&r.addr, addr)
+            || ca_changed
+            || fp.as_deref().is_some_and(|f| f != r.fingerprint)
+    });
+    let cleared = moved && secret.is_none();
     let sealed = match secret {
         Some(v) => crate::secrets::seal(v).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+        None if cleared => String::new(),
         None => existing.as_ref().map(|r| r.secret_sealed.clone()).unwrap_or_default(),
     };
-    if sealed.is_empty() {
+    if sealed.is_empty() && !cleared {
         return Err(err(StatusCode::BAD_REQUEST, "secret: set the VPILOT's shared secret (its pilot.secret)"));
     }
     // A new address forgets the pinned certificate unless one is given.
@@ -250,7 +264,7 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
     };
     let ca_path =
         ca.map(str::to_string).unwrap_or_else(|| existing.as_ref().map(|r| r.ca_path.clone()).unwrap_or_default());
-    let enabled = b.enabled.unwrap_or_else(|| existing.as_ref().is_none_or(|r| r.enabled));
+    let enabled = !cleared && b.enabled.unwrap_or_else(|| existing.as_ref().is_none_or(|r| r.enabled));
     let now = now_ms();
     s.store
         .db
@@ -267,6 +281,9 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
     let mut new = history_line(addr, enabled, &fingerprint, &ca_path);
     if secret.is_some() && existing.is_some() {
         new.push_str(" · secret changed");
+    }
+    if cleared {
+        new.push_str(" · secret cleared (destination changed): enter it again");
     }
     let action = if existing.is_some() { "vpilot.update" } else { "vpilot.add" };
     let what = format!(

@@ -709,7 +709,7 @@ pub struct SettingHistoryQuery {
 
 /// Configuration with its own versioned history; Settings history links to it.
 const OWN_HISTORY: &[(&str, &str, &str)] = &[
-    ("Incident rules", "Versions with diff and revert", "#settings/incidentrules"),
+    ("Incident rules", "Each grouping and response rule: versions with diff and revert", "#settings/incidentrules"),
     ("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness"),
 ];
 

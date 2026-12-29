@@ -149,9 +149,10 @@ export function ProposalsPage(_props: { me: MeResponse }) {
           <div>
             <CardTitle>Proposals</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Changes requested by principals with <code className="font-mono">settings.propose</code> (such as an{" "}
-              <code className="font-mono">ai-setup</code> token). Nothing changes until a person with the required
-              permission confirms and applies it.
+              Changes requested by principals with <code className="font-mono">settings.propose</code>, for what is
+              beyond their own permissions (an <code className="font-mono">ai-setup</code> token proposes a role that
+              decides or a level above its own). Nothing changes until a person with the required permission confirms
+              and applies it.
             </p>
           </div>
         </CardHeader>

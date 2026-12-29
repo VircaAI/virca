@@ -151,7 +151,7 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         "warning",
         "incident.view",
         true,
-        "Alerts of one time window with the same group key made an incident",
+        "A grouping rule's alerts reached the open level and made an incident",
     ),
     (
         "incident.resolved",
@@ -253,7 +253,7 @@ pub struct Attrs {
     pub origin: String,
     #[serde(default)]
     pub trial: bool,
-    /// Incidents: names of the incident rules that hit.
+    /// Incidents: names of the response rules that ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
     /// Incidents: alert sources.
@@ -283,7 +283,7 @@ pub struct Event {
     pub key: String,
     /// True when an interactive Slack channel card was already queued/posted for this request (`O4`).
     pub chat_card_posted: bool,
-    /// Destinations named by the source itself (incident rules' `notify.to`), next to what the rules pick.
+    /// Destinations named by the source itself (a response rule's `notify.to`), next to what the rules pick.
     pub to: Vec<Dest>,
 }
 
@@ -304,7 +304,7 @@ pub struct Filter {
     /// manual | schedule | flow | mcp
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub origins: Vec<String>,
-    /// Incident rule names; `*` patterns.
+    /// Response rule names that ran on an incident; `*` patterns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
     /// Alert sources of an incident.
@@ -550,7 +550,7 @@ fn check_rule(s: &State, p: &Principal, r: &Rule, mode: DestMode<'_>) -> ApiResu
 /// How principal destinations (`slack_dm`, `mcp`, and `email` naming a user) are checked.
 #[derive(Clone, Copy)]
 enum DestMode<'a> {
-    /// The principal exists (incident rules and the incident processor).
+    /// The principal exists (response rules and the incident processor).
     IncidentExists,
     /// A notification rule edit: destinations equal to ones the stored rule already had (each used
     /// at most once) are kept as they are; every other principal must be live at `now`.
@@ -978,6 +978,23 @@ pub fn set_connection(s: &State, p: &Principal, b: &ConnBody) -> ApiResult<Value
     let seal =
         |v: &str| crate::secrets::seal(v.trim()).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
     if let Some(m) = &b.smtp {
+        // The password goes only to the server it was entered for (`guard::destination_changed`):
+        // a new host, port, TLS mode or user clears it unless a new one comes with the change.
+        let cur = smtp(s);
+        let moved = m.host.as_deref().is_some_and(|v| crate::guard::destination_changed(&cur.host, v))
+            || m.tls.as_deref().is_some_and(|v| crate::guard::destination_changed(&cur.tls, v))
+            || m.user.as_deref().is_some_and(|v| crate::guard::destination_changed(&cur.user, v))
+            || m.port.is_some_and(|v| v != cur.port);
+        if moved && !cur.password.is_empty() && m.password.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            s.store.set_setting(SMTP_PASSWORD, "", &by, now)?;
+            s.store.audit(
+                &by,
+                "notify.smtp.password_cleared",
+                "smtp",
+                "the mail server changed: enter the password again",
+                now,
+            );
+        }
         if let Some(t) = m.tls.as_deref() {
             if !["tls", "starttls", "none"].contains(&t) {
                 return Err(bad("tls is tls, starttls or none"));
@@ -1015,11 +1032,30 @@ pub fn set_connection(s: &State, p: &Principal, b: &ConnBody) -> ApiResult<Value
             if !(url.starts_with("https://") || url.starts_with("http://")) {
                 return Err(bad(format!("{name}: url starts with https:// or http://")));
             }
+            // The signing key goes only to the URL it was entered for (`guard::destination_changed`).
+            let moved = old.is_some_and(|o| crate::guard::destination_changed(&o.url, &url));
             let secret = match w.secret.as_deref().map(str::trim) {
                 Some("") => String::new(),
                 Some(v) => seal(v)?,
+                None if moved => String::new(),
                 None => old.map(|o| o.secret.clone()).unwrap_or_default(),
             };
+            if let Some(o) = old.filter(|_| moved) {
+                let what = if !o.secret.is_empty() && w.secret.is_none() {
+                    "signing key cleared: enter it again"
+                } else if secret.is_empty() {
+                    "unsigned"
+                } else {
+                    "signed"
+                };
+                s.store.audit(
+                    &by,
+                    "notify.webhook.url",
+                    &name,
+                    &format!("{} -> {} ({what})", masked(&o.url), masked(&url)),
+                    now,
+                );
+            }
             out.push(Webhook { name, url, secret });
         }
         s.store.set_setting(WEBHOOKS, &serde_json::to_string(&out).unwrap_or_default(), &by, now)?;
@@ -2463,7 +2499,7 @@ pub fn mcp_tools() -> Vec<Value> {
     let s = json!({"type": "string"});
     let n = json!({"type": "integer"});
     let obj = json!({"type": "object"});
-    let rule_doc = "rule: {id?, name, enabled?, events: [kind or pattern like run.* or *], min_level?: info|warning|critical, include?: filter, exclude?: filter, include_trial?: bool, to: [{kind: slack|slack_dm|email|webhook|mcp, target: channel id | principal | mail address | webhook name}] (mcp = the principal's feed: the Web bell for people, list_notification_feed for tokens), digest?: ''|minute|10min|hour|day (minute / 10min: what comes within that window goes as one message), digest_hour?: 0-23 (daily, local time, default 9)}. filter: {groups?, tags?, books? (* patterns), labels? (book labels), requesters? (* patterns, mcp:*), origins?: manual|schedule|flow|mcp, rules? (incident rule names that hit, * patterns), sources? (alert sources), alert_labels? (incident alert labels key=value, * patterns)}. Trial work (book @labels test/experimental or @notify = mine) is left out unless include_trial.";
+    let rule_doc = "rule: {id?, name, enabled?, events: [kind or pattern like run.* or *], min_level?: info|warning|critical, include?: filter, exclude?: filter, include_trial?: bool, to: [{kind: slack|slack_dm|email|webhook|mcp, target: channel id | principal | mail address | webhook name}] (mcp = the principal's feed: the Web bell for people, list_notification_feed for tokens), digest?: ''|minute|10min|hour|day (minute / 10min: what comes within that window goes as one message), digest_hour?: 0-23 (daily, local time, default 9)}. filter: {groups?, tags?, books? (* patterns), labels? (book labels), requesters? (* patterns, mcp:*), origins?: manual|schedule|flow|mcp, rules? (response rule names that ran on the incident, * patterns), sources? (alert sources), alert_labels? (incident alert labels key=value, * patterns)}. Trial work (book @labels test/experimental or @notify = mine) is left out unless include_trial.";
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
     vec![
         t("list_notification_feed", "Your notification feed (shown as Web in the Web UI for people): notifications delivered to you (destination mcp, or things that concern you that cannot be muted). Pass since = next_since from the last call to get only new ones.", json!({"since": n, "limit": n}), &[]),
@@ -3838,5 +3874,47 @@ mod tests {
                 .map(|n| format!("account.expiring:{n}:{soon}"))
                 .collect();
         assert_eq!(warned(), want);
+    }
+
+    /// notify.manage alone (rules, not channels) never sees a channel secret: the settings view masks
+    /// webhook URLs and shows only that a password or signing key is set.
+    #[test]
+    fn notify_manage_alone_never_sees_a_channel_secret() {
+        crate::secrets::init_for_test();
+        let st = State::for_test();
+        const HOOK_PATH: &str = "T0KEN-in-path-91c2";
+        const HOOK_KEY: &str = "hook-aaaa-1111";
+        const SMTP_PW: &str = "smtp-aaaa-1111";
+        const BOT: &str = "xoxb-bot-token-33f9";
+        let hooks = serde_json::to_string(&json!([{"name": "ops", "url": format!("https://hooks.example.com/services/{HOOK_PATH}?k=1"), "secret": crate::secrets::seal(HOOK_KEY).unwrap()}])).unwrap();
+        st.store.set_setting(WEBHOOKS, &hooks, "admin", 1).unwrap();
+        st.store.set_setting(SMTP_HOST, "mail.example.com", "admin", 1).unwrap();
+        st.store.set_setting(SMTP_PASSWORD, &crate::secrets::seal(SMTP_PW).unwrap(), "admin", 1).unwrap();
+        st.store.set_setting("chat.slack.bot_token", &crate::secrets::seal(BOT).unwrap(), "admin", 1).unwrap();
+        let rules_only = crate::perms::Role {
+            name: "notify-rules".into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "notify.manage".into()],
+            run_max: String::new(),
+            builtin: false,
+        };
+        st.store.put_role(&rules_only, "admin", 1).unwrap();
+        let ai = Principal::for_test(&st, "mcp:rules_ai", "notify-rules", true);
+        assert!(ai.has("notify.manage") && !ai.has("notify.connect"));
+        let seen = [view(&st, &ai).unwrap(), mcp_call(&st, &ai, "get_notify_settings", &json!({})).unwrap().unwrap()];
+        let all = serde_json::to_string(&seen).unwrap();
+        // The failure message names which one, never its value.
+        for (what, secret) in
+            [("webhook path", HOOK_PATH), ("webhook key", HOOK_KEY), ("smtp password", SMTP_PW), ("bot token", BOT)]
+        {
+            assert!(!all.contains(secret), "the {what} leaked into the settings view");
+        }
+        assert_eq!(seen[0]["webhooks"][0]["url"], json!("https://hooks.example.com/…"));
+        assert_eq!(
+            (seen[0]["webhooks"][0]["signed"].as_bool(), seen[0]["smtp"]["password_set"].as_bool()),
+            (Some(true), Some(true))
+        );
+        // Channels stay with notify.connect.
+        assert_eq!(set_connection(&st, &ai, &ConnBody::default()).unwrap_err().0, StatusCode::FORBIDDEN);
     }
 }

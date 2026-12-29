@@ -31,9 +31,9 @@ interface TaskHealth {
 export interface PipelineStatus {
   processor: { enabled: boolean };
   queued: number;
-  in_open_windows: number;
+  waiting_alerts: number;
   dead: { id: number; source: string; received_ms: number; tries: number; error: string }[];
-  in_flight: { id: number; incident_id: number; rule: string; kind: string; status: string; ref: string; started_ms: number }[];
+  in_flight: { id: number; incident_id: number; response: string; kind: string; status: string; ref: string; started_ms: number }[];
   health: {
     tasks: TaskHealth[];
     warnings: { key: string; since_ms: number; text: string }[];
@@ -63,9 +63,17 @@ export interface PipelineHarness {
     commit_ms: number;
     retry_max: number;
   };
-  adapters: { fingerprint_by: string[]; group_by: string[] };
-  grouping: { window_min: number; tick_sec: number; group_by: string[]; open_level: string; min_count: number; rerun_min: number };
-  rules: { version: number; processor_on: boolean; rules: { name: string; when: unknown; continue?: boolean; actions: RuleAction[] }[] };
+  adapters: { fingerprint_by: string[] };
+  grouping: {
+    tick_sec: number;
+    session_gap_min: number;
+    session_max_hours: number;
+    reopen_min: number;
+    open_level: string;
+    min_count: number;
+    rules: { name: string; enabled: boolean; version: number; catch_all: boolean; summary: string }[];
+  };
+  responses: { processor_on: boolean; rules: { name: string; enabled: boolean; version: number; when: unknown; acts: RuleAction[] }[] };
   actions: { flow_max: number; ai_max: number; ai_timeout_sec: number; ai_session_hours: number; raw_keep_days: number; incident_keep_days: number };
 }
 
@@ -187,23 +195,22 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
         <CardHeader>
           <div>
             <CardTitle>2. Adapters</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">Each source's adapter turns an event into alerts with a fingerprint and a group key.</p>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">Each source's adapter turns an event into alerts with a fingerprint; the host's VIRCA action group is added.</p>
           </div>
           <a className="text-xs text-[var(--accent)]" href="#settings/event">Adapters →</a>
         </CardHeader>
         <CardBody className="space-y-3">
           <div className="overflow-x-auto" role="region" aria-label="Adapters" tabIndex={0}>
             <table className="virca-table">
-              <thead><tr><th>Source</th><th>Adapter</th><th>Fingerprint by</th><th>Group by</th></tr></thead>
+              <thead><tr><th>Source</th><th>Adapter</th><th>Fingerprint by</th></tr></thead>
               <tbody>
                 {h.intake.sources.map((s) => {
-                  const ov = s.overrides as { fingerprint_by?: string[]; group_by?: string[] };
+                  const ov = s.overrides as { fingerprint_by?: string[] };
                   return (
                     <tr key={s.name}>
                       <td className="font-mono text-xs">{s.name}</td>
                       <td>{s.adapter}</td>
                       <td>{(ov.fingerprint_by?.length ? ov.fingerprint_by : h.adapters.fingerprint_by).join(", ")}</td>
-                      <td>{(ov.group_by?.length ? ov.group_by : h.adapters.group_by).join(", ")}</td>
                     </tr>
                   );
                 })}
@@ -217,36 +224,51 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
         <CardHeader>
           <div>
             <CardTitle>3. Grouping</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">When a time window ends, its alerts with the same group key make one incident, if it reaches the open level and count.</p>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">The first grouping rule that matches takes the alert; alerts with the same rule and by values join one session, which opens an incident when it reaches the open level and count.</p>
           </div>
+          <a className="text-xs text-[var(--accent)]" href="#settings/incidentrules">Grouping rules →</a>
         </CardHeader>
-        <CardBody>
+        <CardBody className="space-y-3">
           <Kv rows={[
-            ["Window", `${h.grouping.window_min} min (processor tick ${h.grouping.tick_sec} s)`],
-            ["Group key", h.grouping.group_by.join(", ")],
+            ["Session", `ends after ${h.grouping.session_gap_min} min without alerts, at most ${h.grouping.session_max_hours} h (unless a rule sets its own)`],
+            ["Reopen", `an incident closed automatically reopens within ${h.grouping.reopen_min} min`],
             ["Open level", h.grouping.open_level],
             ["Min count", h.grouping.min_count],
-            ["Rerun window", `${h.grouping.rerun_min} min`],
+            ["Processor tick", `${h.grouping.tick_sec} s`],
           ]} />
+          <div className="overflow-x-auto" role="region" aria-label="Grouping rules" tabIndex={0}>
+            <table className="virca-table">
+              <thead><tr><th>#</th><th>Rule</th><th>Definition</th></tr></thead>
+              <tbody>
+                {h.grouping.rules.map((r, i) => (
+                  <tr key={r.name}>
+                    <td>{i + 1}</td>
+                    <td className={`font-mono text-xs ${r.enabled ? "" : "line-through"}`}>{r.name} v{r.version}{r.catch_all ? " (catch-all)" : ""}</td>
+                    <td className="font-mono text-xs">{r.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </CardBody>
       </Card>
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>4. Rules</CardTitle>
+            <CardTitle>4. Responses</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Version {h.rules.version || "default"} · processor {h.rules.processor_on ? "on" : "off"}. Checked top-down; flow and AI actions run as their Run-as token.
+              Processor {h.responses.processor_on ? "on" : "off"}. The first response rule that matches runs; book, flow and AI steps act as their Run-as token and are refused above its level.
             </p>
           </div>
           <a className="text-xs text-[var(--accent)]" href="#settings/incidentrules">Incident rules →</a>
         </CardHeader>
         <CardBody className="p-0">
-          <div className="overflow-x-auto" role="region" aria-label="Rules" tabIndex={0}>
+          <div className="overflow-x-auto" role="region" aria-label="Response rules" tabIndex={0}>
             <table className="virca-table">
-              <thead><tr><th>#</th><th>Rule</th><th>Action</th><th>Run as</th><th>Runs up to</th><th>Now</th></tr></thead>
+              <thead><tr><th>#</th><th>Rule</th><th>Step</th><th>Run as</th><th>Runs up to</th><th>Now</th></tr></thead>
               <tbody>
-                {h.rules.rules.flatMap((r, i) =>
-                  r.actions.map((a, j) => (
+                {h.responses.rules.flatMap((r, i) =>
+                  r.acts.map((a, j) => (
                     <tr key={`${r.name}-${j}`}>
                       <td>{j === 0 ? i + 1 : ""}</td>
                       <td className="font-mono text-xs">{j === 0 ? r.name : ""}</td>
@@ -274,7 +296,7 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
             ["Flows at once", h.actions.flow_max],
             ["AI at once", h.actions.ai_max],
             ["AI timeout", `${h.actions.ai_timeout_sec} s`],
-            ["AI session", `${h.actions.ai_session_hours} h per group key`],
+            ["AI session", `${h.actions.ai_session_hours} h per incident name and key`],
             ["Kept", `raw events ${h.actions.raw_keep_days} d, incidents ${h.actions.incident_keep_days} d`],
           ]} />
         </CardBody>
@@ -316,7 +338,7 @@ function TasksTab({ st, canReprocess }: { st: PipelineStatus; canReprocess: bool
           <div>
             <CardTitle>Tasks</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Processor {st.processor.enabled ? "on" : "off"} · {st.queued} queued · {st.in_open_windows} alerts in open windows ·
+              Processor {st.processor.enabled ? "on" : "off"} · {st.queued} queued · {st.waiting_alerts} alerts waiting ·
               the watchdog checks every {st.health.watchdog_sec} s.
             </p>
           </div>
@@ -352,12 +374,12 @@ function TasksTab({ st, canReprocess }: { st: PipelineStatus; canReprocess: bool
           ) : (
             <div className="overflow-x-auto" role="region" aria-label="Actions in flight" tabIndex={0}>
               <table className="virca-table">
-                <thead><tr><th>Incident</th><th>Rule</th><th>Kind</th><th>Status</th><th>Since</th></tr></thead>
+                <thead><tr><th>Incident</th><th>Response</th><th>Kind</th><th>Status</th><th>Since</th></tr></thead>
                 <tbody>
                   {st.in_flight.map((a) => (
                     <tr key={a.id}>
                       <td><a href={`#incidents/${a.incident_id}`}>#{a.incident_id}</a></td>
-                      <td className="font-mono text-xs">{a.rule}</td>
+                      <td className="font-mono text-xs">{a.response}</td>
                       <td>{a.kind}</td>
                       <td>{a.status}</td>
                       <td>{a.started_ms ? ago(a.started_ms) : "-"}</td>
@@ -427,7 +449,7 @@ function TraceTab() {
           <CardTitle>Trace</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
             Follow one event, alert or incident through the stages: received, adapter, grouping, incident (or why none
-            opened), rules and actions.
+            opened), responses and actions.
           </p>
         </div>
       </CardHeader>
@@ -516,7 +538,7 @@ export function IncidentPipelinePage({ me }: RoutePageProps) {
             <div>
               <CardTitle>Incident pipeline</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                Event → adapter → alert → grouping → incident → rules → actions. Four background tasks move events along:
+                Event → adapter → alert → grouping → incident → responses → actions. Four background tasks move events along:
                 the queue writer, the processor tick, the alert actions loop and the AI starts.
               </p>
             </div>

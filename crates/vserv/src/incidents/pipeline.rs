@@ -2,7 +2,7 @@
 
 //! The Incident pipeline page's data: the effective configuration of every stage (`harness`) and
 //! one event's, alert's or incident's way through the stages (`trace`). Read-only; editing stays on
-//! the Event sources and Incident rules pages. Task health is in the status API ([`super::health`]).
+//! the Event sources and Incident rules (Grouping, Responses) pages. Task health is in the status API ([`super::health`]).
 //!
 //! The trace reads what the pipeline keeps anyway: the raw body (`event_raw`, kept
 //! `event.raw.keep.days`), each alert and the incident it went into with the reason when it opened
@@ -18,46 +18,46 @@ pub(crate) fn harness(s: &State, p: &Principal) -> ApiResult<Value> {
     let c = &st.conf;
     let sources = list_sources()?["sources"].clone();
     let db = st.db.lock().unwrap();
-    let (version, yaml) = current_rules(&db);
-    let parsed = rules::parse_stored(&yaml).map(|(r, _)| r).unwrap_or_default();
-    let rules_view: Vec<Value> = parsed
-        .iter()
+    let grouping: Vec<Value> = rulesets::list(&db, rulesets::Kind::Grouping)
+        .unwrap_or_default()
+        .into_iter()
         .map(|r| {
-            let acts: Vec<Value> = r
-                .actions
-                .iter()
-                .map(|a| {
-                    let act = a
-                        .ai_action()
-                        .map(|x| run_as::Act::ai(&x))
-                        .or_else(|| a.flow_action().map(|f| run_as::Act::flow(&f)));
-                    match act {
-                        Some(act) => {
-                            let max = run_as::run_max(s, &act);
-                            let role = Principal::load(s, &act.run_as).map(|p| p.role).unwrap_or_default();
-                            let mut v = json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as,
-                                   "role": role, "run_max": max.map(|m| m.as_str()).unwrap_or("")});
-                            if let Some(why) = run_as::refused_now(s, &act) {
-                                v["refused_now"] = json!(why);
-                            }
-                            v
-                        }
-                        None => json!({"kind": a.kind()}),
+            let spec: Option<virca_incident::grouping::Spec> = serde_json::from_value(r.spec.clone()).ok();
+            json!({"name": r.name, "enabled": r.enabled, "version": r.version, "catch_all": r.catch_all(),
+                   "summary": spec.as_ref().map(|x| x.summary()).unwrap_or_default()})
+        })
+        .collect();
+    let (defaults, _) = responses::defaults_in(&db);
+    let resp_rules = rulesets::list(&db, rulesets::Kind::Response).unwrap_or_default();
+    drop(db);
+    let responses_view: Vec<Value> = resp_rules
+        .into_iter()
+        .map(|r| {
+            let spec: virca_incident::response::Spec = serde_json::from_value(r.spec.clone()).unwrap_or_default();
+            let acts: Vec<Value> = run_as::Act::of_rule(&spec, &defaults)
+                .into_iter()
+                .map(|act| {
+                    let max = run_as::run_max(s, &act);
+                    let role = Principal::load(s, &act.run_as).map(|p| p.role).unwrap_or_default();
+                    let mut v = json!({"kind": act.kind, "subject": act.subject, "run_as": act.run_as,
+                           "role": role, "run_max": max.map(|m| m.as_str()).unwrap_or("")});
+                    if let Some(why) = run_as::refused_now(s, &act) {
+                        v["refused_now"] = json!(why);
                     }
+                    v
                 })
                 .collect();
-            json!({"name": r.name, "when": serde_json::to_value(&r.when).unwrap_or(Value::Null),
-                   "continue": r.cont, "actions": acts})
+            json!({"name": r.name, "enabled": r.enabled, "version": r.version, "when": spec.when, "acts": acts})
         })
         .collect();
     Ok(json!({
         "intake": {"channels": intake::CHANNELS, "sources": sources, "rate_per_sec": c.rate_per_sec,
                    "rate_burst": c.rate_burst, "queue_max": c.queue_max, "body_max_kb": c.body_max_kb,
                    "commit_ms": c.commit_ms, "retry_max": c.retry_max},
-        "adapters": {"fingerprint_by": c.keys.fingerprint_by, "group_by": c.keys.group_by},
-        "grouping": {"window_min": c.window_min, "tick_sec": c.tick_sec, "group_by": c.keys.group_by,
-                     "open_level": c.open_level.as_str(), "min_count": c.min_count, "rerun_min": c.rerun_min},
-        "rules": {"version": version, "rules": rules_view, "processor_on": processor_on(s)},
+        "adapters": {"fingerprint_by": c.keys.fingerprint_by},
+        "grouping": {"tick_sec": c.tick_sec, "session_gap_min": c.session_gap_min, "session_max_hours": c.session_max_hours,
+                     "reopen_min": c.reopen_min, "open_level": c.open_level.as_str(), "min_count": c.min_count, "rules": grouping},
+        "responses": {"rules": responses_view, "defaults": defaults, "processor_on": processor_on(s)},
         "actions": {"flow_max": c.flow_max, "ai_max": c.ai_max, "ai_timeout_sec": c.ai_timeout_sec,
                     "ai_session_hours": c.ai_session_hours, "raw_keep_days": c.raw_keep_days,
                     "incident_keep_days": c.incident_keep_days},
@@ -85,13 +85,13 @@ fn stage(name: &str, ok: bool, text: impl Into<String>, data: Value) -> Value {
 /// Alerts of one raw event (or one alert item), with where each went.
 fn alerts_where(db: &Connection, clause: &str, id: i64) -> Vec<Value> {
     let sql = format!(
-        "SELECT i.id, i.window_ms, i.alert, t.incident_id, t.note, t.raw_id FROM alert_item i JOIN alert_trace t ON t.item_id = i.id WHERE {clause} ORDER BY i.id LIMIT 200"
+        "SELECT i.id, i.received_ms, i.alert, t.incident_id, t.note, t.raw_id FROM alert_item i JOIN alert_trace t ON t.item_id = i.id WHERE {clause} ORDER BY i.id LIMIT 200"
     );
     let Ok(mut q) = db.prepare(&sql) else { return vec![] };
     q.query_map([id], |r| {
         let a: Value = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null);
-        Ok(json!({"id": r.get::<_, i64>(0)?, "window_ms": r.get::<_, i64>(1)?, "name": a["name"], "severity": a["severity"],
-                  "status": a["status"], "host": a["host"], "fingerprint": a["fingerprint"], "group_key": a["group_key"],
+        Ok(json!({"id": r.get::<_, i64>(0)?, "received_ms": r.get::<_, i64>(1)?, "name": a["name"], "severity": a["severity"],
+                  "status": a["status"], "host": a["host"], "fingerprint": a["fingerprint"], "action_group": a["action_group"],
                   "source": a["source"], "incident_id": r.get::<_, i64>(3)?, "note": r.get::<_, String>(4)?,
                   "event_id": r.get::<_, i64>(5)?}))
     })
@@ -101,16 +101,7 @@ fn alerts_where(db: &Connection, clause: &str, id: i64) -> Vec<Value> {
 
 fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
     let row = db
-        .query_row(
-            "SELECT id, group_key, window_ms, title, max_severity, count, opened, rules, state, resolved_by FROM incident WHERE id=?1",
-            [iid],
-            |r| {
-                Ok(json!({"id": r.get::<_, i64>(0)?, "group_key": r.get::<_, String>(1)?, "window_ms": r.get::<_, i64>(2)?,
-                    "title": r.get::<_, String>(3)?, "max_severity": r.get::<_, String>(4)?, "count": r.get::<_, i64>(5)?,
-                    "opened": r.get::<_, i64>(6)? != 0, "rules": serde_json::from_str::<Value>(&r.get::<_, String>(7)?).unwrap_or(json!([])),
-                    "state": r.get::<_, String>(8)?, "resolved_by": r.get::<_, String>(9)?}))
-            },
-        )
+        .query_row(&format!("SELECT {INCIDENT_COLS} FROM incident WHERE id=?1"), [iid], incident_row)
         .optional()
         .ok()
         .flatten();
@@ -122,12 +113,16 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
         "grouping",
         true,
         format!(
-            "window {} · group key {} · {} alert(s)",
-            fmt_ms(inc["window_ms"].as_i64().unwrap_or(0)),
-            inc["group_key"].as_str().unwrap_or(""),
-            inc["count"]
+            "{} v{} · by {} · {} alert(s) · session {} (last alert {})",
+            inc["name"].as_str().unwrap_or(""),
+            inc["grouping_version"],
+            inc["by"],
+            inc["count"],
+            if inc["session_open"].as_bool() == Some(true) { "open" } else { "ended" },
+            fmt_ms(inc["last_alert_ms"].as_i64().unwrap_or(0))
         ),
-        json!({"window_ms": inc["window_ms"], "group_key": inc["group_key"], "count": inc["count"]}),
+        json!({"name": inc["name"], "by": inc["by"], "attrs": inc["attrs"], "group_key": inc["group_key"], "count": inc["count"],
+               "recurred": inc["recurred"]}),
     ));
     let mut log_q = db.prepare("SELECT ms, kind, text FROM incident_log WHERE incident_id=?1 ORDER BY id").ok();
     let timeline: Vec<Value> = log_q
@@ -142,8 +137,7 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
         .unwrap_or_default();
     let opened = inc["opened"].as_bool().unwrap_or(false);
     if !opened {
-        let why = timeline.iter().find(|t| t["kind"] == "below").map(|t| t["text"].as_str().unwrap_or("").to_string());
-        out.push(stage("incident", false, why.unwrap_or_else(|| "recorded only: it did not open".into()), inc.clone()));
+        out.push(stage("incident", false, "recorded only: below the open level, it has not opened", inc.clone()));
         return;
     }
     out.push(stage(
@@ -157,15 +151,15 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
         ),
         inc.clone(),
     ));
-    let rule_lines: Vec<&Value> = timeline.iter().filter(|t| t["kind"] == "rule").collect();
+    let rule_lines: Vec<&Value> = timeline.iter().filter(|t| t["kind"] == "response").collect();
     out.push(stage(
-        "rules",
+        "responses",
         !rule_lines.is_empty(),
         rule_lines.iter().map(|t| t["text"].as_str().unwrap_or("")).collect::<Vec<_>>().join("; "),
-        json!({"matched": inc["rules"]}),
+        json!({"responses": inc["responses"], "runs": actions::response_runs_of(db, iid)}),
     ));
     let mut aq = db
-        .prepare("SELECT id, rule, kind, spec, status, ref, result, started_ms, ended_ms FROM incident_action WHERE incident_id=?1 ORDER BY id")
+        .prepare("SELECT id, response, kind, spec, status, ref, result, started_ms, ended_ms, phase, idx, outcome FROM incident_action WHERE incident_id=?1 ORDER BY id")
         .ok();
     let acts: Vec<Value> = aq
         .as_mut()
@@ -174,14 +168,16 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
                 let aid: i64 = r.get(0)?;
                 let kind: String = r.get(2)?;
                 let rf: String = r.get(5)?;
-                // Where to look further: the flow run, the approval, or the AI trace in the VPILOT console.
+                // Where to look further: the run, the ask, or the AI trace in the VPILOT console.
                 let link = match kind.as_str() {
-                    "flow" if rf.starts_with("approval:") => "#approvals".to_string(),
                     "flow" if !rf.is_empty() => format!("#runs/flow/{rf}"),
+                    "book" if !rf.is_empty() => format!("#runs/exec/{rf}"),
+                    "ask" if !rf.is_empty() => format!("#ask/{}", rf.trim_start_matches("ask:")),
                     "ai" => format!("pilot:#traces/inc_{iid}_{aid}"),
                     _ => String::new(),
                 };
-                Ok(json!({"id": aid, "rule": r.get::<_, String>(1)?, "kind": kind,
+                Ok(json!({"id": aid, "response": r.get::<_, String>(1)?, "kind": kind, "phase": r.get::<_, String>(9)?,
+                          "step": r.get::<_, i64>(10)?, "outcome": r.get::<_, String>(11)?,
                           "spec": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null),
                           "status": r.get::<_, String>(4)?, "ref": rf, "result": r.get::<_, String>(6)?,
                           "started_ms": r.get::<_, i64>(7)?, "ended_ms": r.get::<_, i64>(8)?, "link": link}))
@@ -194,7 +190,7 @@ fn incident_stages(s: &State, db: &Connection, iid: i64, out: &mut Vec<Value>) {
     out.push(stage(
         "actions",
         !acts.iter().any(|a| a["status"] == "failed"),
-        if acts.is_empty() { "no flow or AI action".to_string() } else { format!("{} action(s)", acts.len()) },
+        if acts.is_empty() { "no response steps".to_string() } else { format!("{} step(s)", acts.len()) },
         json!({"actions": acts, "timeline": timeline}),
     ));
 }

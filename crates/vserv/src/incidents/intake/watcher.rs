@@ -64,14 +64,14 @@ pub(super) fn delivery_key(e: &Event) -> Option<String> {
     Some(format!("{obs_id}|{}|{fingerprint}|{status}", body["starts_ms"].as_i64().unwrap_or(0)))
 }
 
-/// Gives every watcher alert of one window the newest `obs_id` among those that become the same
-/// incident member (same group and fingerprint; the fingerprint alone does not tell hosts apart):
-/// the window keeps one of them, whichever arrived last, and a later resolve is compared with its
+/// Gives every watcher alert of one tick the newest `obs_id` among those that become the same
+/// incident member (same host and fingerprint; the fingerprint alone does not tell hosts apart):
+/// the incident keeps one of them, whichever arrived last, and a later resolve is compared with its
 /// label.
 pub fn carry_newest_report<'a>(alerts: impl Iterator<Item = &'a mut virca_incident::Alert>) {
     let obs_id = |a: &virca_incident::Alert| a.labels.get("obs_id").and_then(|v| v.parse::<i64>().ok());
     let alerts: Vec<_> = alerts.filter(|a| a.source == SOURCE).collect();
-    let member = |a: &virca_incident::Alert| (a.group_key.clone(), a.fingerprint.clone());
+    let member = |a: &virca_incident::Alert| (a.host.clone(), a.fingerprint.clone());
     let mut newest: std::collections::HashMap<(String, String), i64> = Default::default();
     for a in &alerts {
         if let Some(id) = obs_id(a) {
