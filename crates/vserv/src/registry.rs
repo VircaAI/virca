@@ -19,6 +19,8 @@ pub struct AuthSettings {
     pub lockout_ms: i64,
     pub policy: PasswordPolicy,
     pub secure_cookie: bool,
+    /// Where the Web UI goes after sign-out; None = its own sign-in form.
+    pub signed_out_path: Option<String>,
 }
 
 pub type Outbound = mpsc::Sender<Result<Envelope, tonic::Status>>;
@@ -154,6 +156,7 @@ impl State {
                 lockout_ms: 15 * 60_000,
                 policy: PasswordPolicy { min_length: 8, reject_common: false },
                 secure_cookie: false,
+                signed_out_path: None,
             },
         )
     }

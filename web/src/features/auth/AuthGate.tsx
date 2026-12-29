@@ -22,6 +22,14 @@ type AuthState =
   | { phase: "error"; message: string }
   | { phase: "authenticated"; me: MeResponse };
 
+/**
+ * True for a path that stays on this site. Checked here too, so a wrong server value cannot send the
+ * browser elsewhere: it reads "\\" as "/" and drops tabs and newlines, so "/\\host" acts like "//host".
+ */
+function isSameSitePath(path: unknown): path is string {
+  return typeof path === "string" && /^\/(?!\/)[^\\\s]*$/.test(path);
+}
+
 export function AuthGate({
   children,
 }: {
@@ -119,14 +127,19 @@ export function AuthGate({
   }, [queryClient]);
 
   const onLogout = useCallback(async () => {
+    let next: unknown;
     try {
-      await api.post("/api/logout", undefined, { suppressUnauthorized: true });
+      const res = await api.post<{ signed_out_path?: string } | undefined>("/api/logout", undefined, {
+        suppressUnauthorized: true,
+      });
+      next = res?.signed_out_path;
     } catch {
       // ignore logout transport errors
     }
     setCsrfToken("");
     queryClient.clear();
     setState({ phase: "login" });
+    if (isSameSitePath(next)) window.location.assign(next);
   }, [queryClient]);
 
   const refreshMe = useCallback(async () => {

@@ -519,7 +519,10 @@ async fn login(
 async fn logout(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Response> {
     s.store.delete_session(&a.token_hash)?;
     s.store.audit(&a.user.username, "logout", &a.user.username, "", now_ms());
-    let mut res = StatusCode::NO_CONTENT.into_response();
+    let mut res = match &s.auth.signed_out_path {
+        Some(path) => Json(json!({ "signed_out_path": path })).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    };
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(&s, "", 0));
     Ok(res)
 }
@@ -1425,6 +1428,25 @@ mod tests {
 
         assert_eq!(c.call("POST", "/api/logout", None).await.0, StatusCode::NO_CONTENT);
         assert_eq!(c.call("GET", "/api/me", None).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Without `auth.signed_out_path` the answer has no body; with it, the body carries the path.
+    #[tokio::test]
+    async fn logout_carries_the_signed_out_path_only_when_set() {
+        for path in [None, Some("/start")] {
+            let mut state = State::for_test();
+            state.auth.signed_out_path = path.map(String::from);
+            let mut c = Client::new(Arc::new(state), "127.0.0.1:5000");
+            c.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+            assert_eq!(c.login("admin", "password").await, StatusCode::OK);
+            let want = match path {
+                None => (StatusCode::NO_CONTENT, serde_json::Value::Null),
+                Some(p) => (StatusCode::OK, json!({ "signed_out_path": p })),
+            };
+            assert_eq!(c.call("POST", "/api/logout", None).await, want);
+            assert_eq!(c.cookie.as_deref().and_then(|v| v.split_once('=')).map(|(_, v)| v), Some(""), "cookie cleared");
+            assert_eq!(c.call("GET", "/api/me", None).await.0, StatusCode::UNAUTHORIZED);
+        }
     }
 
     /// Audit paging: newest first, each filter, limit clamping, the actions list, and audit.read.

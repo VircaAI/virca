@@ -96,6 +96,37 @@ describe("AuthGate", () => {
     expect(await screen.findByText("Sign in to VIRCA")).toBeInTheDocument();
     expect(screen.getByText(/Session ended/i)).toBeInTheDocument();
   });
+
+  /** Signs out against a server that answers `logout`, and returns the page loads that followed. */
+  async function signOut(logout: Response) {
+    const assign = vi.fn();
+    // jsdom does not let a test replace location.assign itself.
+    vi.stubGlobal("location", { hash: "#overview", pathname: "/", search: "", assign });
+    fetchMock
+      .mockResolvedValueOnce(jsonRes({ needs_setup: false }))
+      .mockResolvedValueOnce(jsonRes({ username: "admin", csrf: "csrf-3", welcome_seen: true }))
+      .mockResolvedValueOnce(logout);
+    renderWithQuery(<AuthGate>{({ onLogout }) => <button onClick={() => void onLogout()}>Sign out</button>}</AuthGate>);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Sign in to VIRCA")).toBeInTheDocument();
+    return assign.mock.calls;
+  }
+
+  it("loads the signed-out path the server names after sign-out", async () => {
+    expect(await signOut(jsonRes({ signed_out_path: "/start" }))).toEqual([["/start"]]);
+  });
+
+  it("stays on the sign-in form when sign-out names no path", async () => {
+    expect(await signOut(new Response(null, { status: 204 }))).toEqual([]);
+  });
+
+  it.each(["", "start", "//evil.example", "/\\evil.example", "/\t/evil.example", "https://evil.example", 7])(
+    "ignores the signed-out path %j",
+    async (path) => {
+      expect(await signOut(jsonRes({ signed_out_path: path }))).toEqual([]);
+    },
+  );
+
   it("checks setup before an encoded invite, redeems once and clears the hash before signing in", async () => {
     window.history.replaceState(null, "", "#invite/a%2Fb%252Fc");
     const calls: string[] = [];

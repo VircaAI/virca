@@ -93,6 +93,10 @@ auth.lockout.minutes=15
 auth.password.min.length=8
 # true = reject common passwords (recommended in production)
 auth.password.common.reject=false
+# Where the Web UI goes after sign-out, for an install with its own entry page (for example /start).
+# Only a path on this site, used as is: include the prefix when a proxy serves the Web UI under one.
+# Empty = the sign-in form.
+auth.signed_out_path=
 # vserv does not serve TLS itself: put a TLS (HTTPS) proxy in front of the Web UI and set true to
 # mark the login cookie Secure.
 http.secure_cookie=false
