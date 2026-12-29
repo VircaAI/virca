@@ -4,10 +4,10 @@
 
 | Version | Security fixes |
 |---|---|
-| 0.1.x | yes |
-| older | no |
+| Latest release | yes |
+| Older releases | no |
 
-Fixes go into the latest `0.1.x` patch release. Upgrade to it before you report, if you can.
+Security fixes go into the latest release series. Upgrade to the latest release before you report, if you can.
 
 ## Reporting a vulnerability
 

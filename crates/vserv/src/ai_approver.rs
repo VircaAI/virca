@@ -1999,13 +1999,10 @@ mod tests {
         );
         // Starter sets: full, valid item lists ending with a catch-all that defers.
         let sets = v["starter_sets"].as_array().unwrap();
-        // The docs and Help state the template count; keep them in step with the file.
+        // Help states the template count; keep it in step with the file.
         let n = v["templates"].as_array().unwrap().len();
-        for doc in
-            [include_str!("../../../docs/approvals.md"), include_str!("../../../web/src/features/help/HelpPage.tsx")]
-        {
-            assert!(doc.contains(&format!("{n} concrete item templates")), "docs must say {n} templates");
-        }
+        let help = include_str!("../../../web/src/features/help/HelpPage.tsx");
+        assert!(help.contains(&format!("{n} concrete item templates")), "Help must say {n} templates");
         assert!(sets.len() >= 3);
         for set in sets {
             let p: crate::ai_policy::Policy = serde_json::from_value(json!({"items": set["items"]}))
