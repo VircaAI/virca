@@ -78,6 +78,13 @@ struct Row {
 /// A successful use renews the token.
 pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
     let hash = crate::auth::token_hash(token);
+    let (p, ttl_ms) = resolve(s, &hash)?;
+    renew(s, &hash, ttl_ms)?;
+    Ok(p)
+}
+
+/// The principal and idle lifetime of the live token stored as `hash`. Changes nothing.
+fn resolve(s: &State, hash: &str) -> Result<(Principal, i64), String> {
     let row: Option<Row> = s
         .store
         .db
@@ -85,7 +92,7 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
         .unwrap()
         .query_row(
             "SELECT kind, ask_id, run_id, ref, subject, username, ttl_ms, expires_ms FROM run_token WHERE token_hash=?1",
-            [&hash],
+            [hash],
             |r| {
                 Ok(Row {
                     kind: r.get(0)?,
@@ -133,13 +140,28 @@ pub fn principal(s: &State, token: &str) -> Result<Principal, String> {
         }
         other => return Err(format!("unknown run token kind {other}")),
     };
-    let _ = s
+    Ok((p, row.ttl_ms))
+}
+
+/// Extends a token that is still live. One that was revoked or expired since [`resolve`] read it
+/// stays so, and that use is refused.
+fn renew(s: &State, hash: &str, ttl_ms: i64) -> Result<(), String> {
+    let now = now_ms();
+    let n = s
         .store
         .db
         .lock()
         .unwrap()
-        .execute("UPDATE run_token SET expires_ms=?2 WHERE token_hash=?1", params![hash, now + row.ttl_ms]);
-    Ok(p)
+        .execute(
+            "UPDATE run_token SET expires_ms=?2 WHERE token_hash=?1 AND expires_ms>0 AND expires_ms>?3",
+            params![hash, now + ttl_ms, now],
+        )
+        .map_err(|e| format!("could not renew the run token: {e}"))?;
+    if n == 1 {
+        Ok(())
+    } else {
+        Err("the run this token was issued for has ended".into())
+    }
 }
 
 /// Ends the tokens of an ask (all its runs, or one run) on `db` (callers hold the store lock).
@@ -163,7 +185,28 @@ pub fn revoke(s: &State, token: &str) {
         .execute("UPDATE run_token SET expires_ms=0 WHERE token_hash=?1", [crate::auth::token_hash(token)]);
 }
 
-/// Ends the tokens of a Web AI chat run (canceled).
+/// Who a Web AI chat run's token acts for (the thread's owner).
+pub fn thread_owner(s: &State, run_id: &str) -> Option<String> {
+    s.store
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT username FROM run_token WHERE kind='thread' AND ref=?1", [run_id], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Web AI chat runs that still hold a live token.
+pub fn live_thread_runs(s: &State) -> Vec<String> {
+    let db = s.store.db.lock().unwrap();
+    let Ok(mut q) = db.prepare("SELECT DISTINCT ref FROM run_token WHERE kind='thread' AND expires_ms>?1") else {
+        return Vec::new();
+    };
+    q.query_map([now_ms()], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+/// Ends the tokens of a Web AI chat run (stopped).
 pub fn revoke_thread(s: &State, run_id: &str) {
     let _ = s
         .store
@@ -261,6 +304,25 @@ mod tests {
         drop(held);
         assert!(principal(&s, &token).err().unwrap().contains("has ended"), "ended with its run");
         assert_eq!(actor_label(&s, &token).as_deref(), Some("alice"), "still known for the refusal audit");
+    }
+
+    #[test]
+    fn a_renewal_after_a_concurrent_revoke_does_not_bring_the_token_back() {
+        let s = state();
+        let t = issue(&s, RunRef::Thread { run_id: "run_t3", owner: "alice" }, 60_000).unwrap();
+        let hash = crate::auth::token_hash(&t);
+        // A use read the live token; the run ends before that use renews it.
+        let (_, ttl_ms) = resolve(&s, &hash).unwrap();
+        revoke_thread(&s, "run_t3");
+        assert!(renew(&s, &hash, ttl_ms).unwrap_err().contains("has ended"), "that use is refused");
+        let exp: i64 =
+            s.store.db.lock().unwrap().query_row("SELECT expires_ms FROM run_token", [], |r| r.get(0)).unwrap();
+        assert_eq!(exp, 0, "still ended");
+        assert!(principal(&s, &t).err().unwrap().contains("has ended"));
+
+        // Nor does one that expired meanwhile.
+        s.store.db.lock().unwrap().execute("UPDATE run_token SET expires_ms=1", []).unwrap();
+        assert!(renew(&s, &hash, ttl_ms).is_err());
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! set (with severities) is what later runs are compared against.
 
 use axum::http::StatusCode;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use virca_proto::now_ms;
@@ -31,6 +31,11 @@ CREATE INDEX IF NOT EXISTS schedule_observation_by_schedule ON schedule_observat
 CREATE TABLE IF NOT EXISTS schedule_watch (
   schedule_id     TEXT PRIMARY KEY,
   no_report_ask   INTEGER NOT NULL DEFAULT 0   -- the run that finished without reporting (told once), 0: none
+);
+CREATE TABLE IF NOT EXISTS watcher_outbox (
+  id     INTEGER PRIMARY KEY AUTOINCREMENT,  -- the order of observations (the event's obs_id label)
+  at_ms  INTEGER NOT NULL,
+  body   TEXT NOT NULL                       -- an alert event still to be queued for incidents
 );
 ";
 
@@ -145,45 +150,70 @@ pub fn schedule_of(i: &crate::ask::Ask) -> Option<String> {
 pub fn record(s: &State, schedule_id: &str, ask_id: i64, a: &Value) -> ApiResult<Observation> {
     let (status, summary, findings) = parse(a)?;
     let fp = fingerprint(&findings);
-    let now = now_ms();
+    // A failed lookup refuses the report: stored without it, the watcher's events would be lost.
+    let sch = s.store.schedule(schedule_id)?;
     // The previous run's observation, to compare with.
     let prev = recent(s, schedule_id, 2)?.into_iter().find(|o| o.ask_id != ask_id);
-    let o = store(s, schedule_id, ask_id, now, &status, &summary, &findings, &fp)?;
+    let watcher = sch.as_ref().map(|x| x.name.as_str());
+    let o = store(s, schedule_id, watcher, ask_id, &status, &summary, &findings, &fp)?;
+    crate::incidents::intake::watcher::wake();
     let _ = s.store.db.lock().unwrap().execute("DELETE FROM schedule_watch WHERE schedule_id=?1", [schedule_id]);
-    if let Ok(Some(sch)) = s.store.schedule(schedule_id) {
-        notify_change(s, &sch, prev.as_ref(), &o);
+    if let Some(sch) = &sch {
+        notify_change(s, sch, prev.as_ref(), &o);
     }
     Ok(o)
 }
 
+/// Writes the observation and, for the schedule named `watcher`, the alert events of what changed,
+/// in one transaction.
 #[allow(clippy::too_many_arguments)]
 fn store(
     s: &State,
     schedule_id: &str,
+    watcher: Option<&str>,
     ask_id: i64,
-    now: i64,
     status: &str,
     summary: &str,
     findings: &[Finding],
     fp: &str,
 ) -> ApiResult<Observation> {
-    let db = s.store.db.lock().unwrap();
+    let mut conn = s.store.db.lock().unwrap();
+    let db = conn.transaction().map_err(anyhow::Error::from)?;
+    let now = now_ms();
+    // What the watcher said last: this run's own earlier report when it reports again. Reports are
+    // ordered by id, which grows with every write; the clock can tie or go back.
+    let said: Vec<Finding> = db
+        .query_row(
+            "SELECT findings FROM schedule_observation WHERE schedule_id=?1 ORDER BY id DESC LIMIT 1",
+            [schedule_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(anyhow::Error::from)?
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    // A run that reports again replaces its row, so that report takes a new id too.
+    db.execute("DELETE FROM schedule_observation WHERE ask_id=?1", [ask_id]).map_err(anyhow::Error::from)?;
     db.execute(
         "INSERT INTO schedule_observation (schedule_id, ask_id, at_ms, status, summary, findings, fingerprint)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(ask_id) DO UPDATE SET at_ms=?3, status=?4, summary=?5, findings=?6, fingerprint=?7",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![schedule_id, ask_id, now, status, summary, serde_json::to_string(&findings).unwrap_or_default(), fp],
     )
     .map_err(anyhow::Error::from)?;
+    let id = db.last_insert_rowid();
     db.execute(
         "DELETE FROM schedule_observation WHERE schedule_id=?1 AND id NOT IN
            (SELECT id FROM schedule_observation WHERE schedule_id=?1 ORDER BY id DESC LIMIT ?2)",
         params![schedule_id, KEEP_PER_SCHEDULE],
     )
     .map_err(anyhow::Error::from)?;
-    let id = db
-        .query_row("SELECT id FROM schedule_observation WHERE ask_id=?1", [ask_id], |r| r.get(0))
-        .map_err(anyhow::Error::from)?;
+    if let Some(name) = watcher {
+        for event in crate::incidents::intake::watcher::bodies(name, schedule_id, ask_id, &said, findings, now) {
+            db.execute("INSERT INTO watcher_outbox (at_ms, body) VALUES (?1, ?2)", params![now, event.to_string()])
+                .map_err(anyhow::Error::from)?;
+        }
+    }
+    db.commit().map_err(anyhow::Error::from)?;
     Ok(Observation {
         id,
         schedule_id: schedule_id.into(),
@@ -242,12 +272,7 @@ fn lines(label: &str, fs: &[Finding]) -> String {
 
 /// Sends `schedule.observation` when the observation differs from the previous run's.
 fn notify_change(s: &State, sch: &crate::schedules::Schedule, prev: Option<&Observation>, cur: &Observation) {
-    let change = compare(prev, cur);
-    crate::incidents::intake::watcher::send(
-        crate::incidents::intake::watcher::bodies(&sch.name, &sch.id, cur.ask_id, &change, cur.at_ms),
-        cur.at_ms,
-    );
-    let (what, level, text) = match change {
+    let (what, level, text) = match compare(prev, cur) {
         Change::Same => return,
         Change::Changed { new, worse, gone } => {
             let lvl = if level_rank(&cur.status) >= level_rank("warning") { "warning" } else { "info" };
@@ -474,6 +499,72 @@ mod tests {
             matches!(compare(Some(&a), &obs(&[("disk", "notice")])), Change::Improved { ref gone } if gone.is_empty())
         );
         assert!(matches!(compare(Some(&two), &none), Change::Recovered { ref gone } if gone.len() == 2));
+    }
+
+    #[test]
+    fn a_report_queues_the_events_of_what_changed_since_the_last_one() {
+        let s = State::for_test();
+        let report = |ask_id: i64, fs: &[(&str, &str)]| {
+            let o = obs(fs);
+            store(&s, "sid", Some("disk_watch"), ask_id, "ok", "s", &o.findings, &o.fingerprint).unwrap();
+        };
+        report(1, &[("disk", "warning")]);
+        report(2, &[("disk", "notice")]);
+        report(3, &[]);
+        // A run that reports again is compared with its own earlier report.
+        report(4, &[("mem", "critical")]);
+        report(4, &[]);
+        let db = s.store.db.lock().unwrap();
+        let mut q = db.prepare("SELECT body FROM watcher_outbox ORDER BY id").unwrap();
+        let queued: Vec<String> = q
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|b| {
+                let v: Value = serde_json::from_str(&b.unwrap()).unwrap();
+                format!("{} {}", v["labels"]["key"].as_str().unwrap(), v["status"].as_str().unwrap())
+            })
+            .collect();
+        assert_eq!(queued, ["disk firing", "disk resolved", "mem firing", "mem resolved"]);
+    }
+
+    /// The next report is compared with the one written last, even when the clock ties or went back.
+    #[test]
+    fn a_report_is_compared_with_the_last_written_one_not_the_latest_clock() {
+        let s = State::for_test();
+        let report = |ask_id: i64, fs: &[(&str, &str)]| {
+            let o = obs(fs);
+            store(&s, "sid", Some("disk_watch"), ask_id, "ok", "s", &o.findings, &o.fingerprint).unwrap();
+        };
+        report(1, &[("disk", "critical")]);
+        // The clock goes back: the first report looks newer than everything after it.
+        s.store.db.lock().unwrap().execute("UPDATE schedule_observation SET at_ms=at_ms+3600000", []).unwrap();
+        report(2, &[]);
+        report(3, &[("disk", "critical")]);
+        let db = s.store.db.lock().unwrap();
+        let mut q = db.prepare("SELECT body FROM watcher_outbox ORDER BY id").unwrap();
+        let queued: Vec<String> = q
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|b| serde_json::from_str::<Value>(&b.unwrap()).unwrap()["status"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(queued, ["firing", "resolved", "firing"]);
+    }
+
+    #[test]
+    fn a_report_whose_schedule_cannot_be_read_is_refused_not_stored_without_its_events() {
+        let s = State::for_test();
+        s.store.db.lock().unwrap().execute_batch("ALTER TABLE schedule RENAME TO schedule_away").unwrap();
+        let report = json!({"status": "critical", "summary": "disk full",
+                            "findings": [{"key": "disk", "severity": "critical"}]});
+        assert!(record(&s, "sid", 1, &report).is_err());
+        let stored: i64 = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM schedule_observation", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, 0);
     }
 
     #[test]

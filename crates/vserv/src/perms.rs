@@ -461,12 +461,27 @@ impl Store {
     }
 
     pub fn put_role(&self, r: &Role, by: &str, now: i64) -> anyhow::Result<()> {
-        let db = self.db.lock().unwrap();
-        db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let before: Option<(String, String)> = tx
+            .query_row("SELECT permissions, run_max FROM role_def WHERE name=?1", [&r.name], |x| {
+                Ok((x.get(0)?, x.get(1)?))
+            })
+            .optional()?;
+        tx.execute(
             "INSERT INTO role_def (name, description, permissions, builtin, updated_by, updated_ms, run_max) VALUES (?1,?2,?3,0,?4,?5,?6)
              ON CONFLICT(name) DO UPDATE SET description=?2, permissions=?3, updated_by=?4, updated_ms=?5, run_max=?6",
             params![r.name, r.description, serde_json::to_string(&r.permissions)?, by, now, r.run_max],
         )?;
+        let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<_>>();
+        let changed = before.is_some_and(|(permissions, run_max)| {
+            let permissions: Vec<String> = serde_json::from_str(&permissions).unwrap_or_default();
+            set(&permissions) != set(&r.permissions) || run_max != r.run_max
+        });
+        if changed {
+            crate::store::revoke_invites_of_role(&tx, &r.name)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

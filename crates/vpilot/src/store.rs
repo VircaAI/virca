@@ -162,7 +162,16 @@ impl Store {
         c.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
         c.execute_batch(crate::ai::trace_store::SCHEMA)?;
         c.execute_batch(crate::runs::CHECKPOINT_SCHEMA)?;
+        for column in ["gen", "run_id"] {
+            let sql = format!("ALTER TABLE run_checkpoint ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0");
+            if let Err(e) = c.execute(&sql, []) {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(e.into());
+                }
+            }
+        }
         c.execute_batch(crate::threads::SCHEMA)?;
+        crate::threads::supersede_orphaned_waits(&c)?;
         Ok(Store { db: Mutex::new(c) })
     }
 

@@ -1294,15 +1294,47 @@ fn token_prefix(username: &str) -> String {
     username.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
 }
 
-/// A role set fits when everything it can do is within `mine`: its permissions, and its level on
-/// every action group and outside any group (group levels included, not only the defaults).
+/// The ceiling for handing out `roles` (a token, an account, an invite, a link): everything they
+/// can do is within `mine`, their permissions and their level on every action group and outside any
+/// group (group levels included, not only the defaults). A role that is turned off counts with what
+/// it grants once on again, so nothing carries it past the ceiling meanwhile.
 pub(crate) fn roles_within(s: &State, mine: &crate::perms::Perms, roles: &str) -> Result<(), String> {
+    roles_within_on(&s.store.db.lock().unwrap(), mine, roles)
+}
+
+/// [`roles_within`] on a connection the caller holds (inside its transaction).
+pub(crate) fn roles_within_on(
+    db: &rusqlite::Connection,
+    mine: &crate::perms::Perms,
+    roles: &str,
+) -> Result<(), String> {
+    let names = crate::perms::split_roles(roles);
+    for name in &names {
+        let found = db.query_row("SELECT permissions FROM role_def WHERE name=?1", [name], |r| r.get::<_, String>(0));
+        let list =
+            rusqlite::OptionalExtension::optional(found).map_err(|e| format!("could not read the role {name}: {e}"))?;
+        let Some(list) = list else { continue };
+        let list: Vec<String> =
+            serde_json::from_str(&list).map_err(|e| format!("could not read the role {name}: {e}"))?;
+        if let Some(x) = list.iter().find(|x| !mine.set.contains(*x)) {
+            return Err(format!("these roles can do {x}, which you cannot; you cannot give more than you have"));
+        }
+    }
+    level_within(db, mine, &names)
+}
+
+/// Whether what `roles` can do today (turned-off roles left out) is within `mine`: for acting on
+/// behalf of someone who holds them.
+pub(crate) fn roles_within_now(s: &State, mine: &crate::perms::Perms, roles: &str) -> Result<(), String> {
     let p = s.store.perms_of(roles);
     if let Some(x) = p.set.iter().find(|x| !mine.set.contains(*x)) {
-        return Err(format!("these roles can do {x}, which you cannot; a token cannot have more than you"));
+        return Err(format!("these roles can do {x}, which you cannot"));
     }
-    let db = s.store.db.lock().unwrap();
-    if let Some(x) = crate::limits::roles_above(&db, &crate::limits::Scope::Everywhere, &mine.roles, &p.roles) {
+    level_within(&s.store.db.lock().unwrap(), mine, &p.roles)
+}
+
+fn level_within(db: &rusqlite::Connection, mine: &crate::perms::Perms, roles: &[String]) -> Result<(), String> {
+    if let Some(x) = crate::limits::roles_above(db, &crate::limits::Scope::Everywhere, &mine.roles, roles) {
         return Err(format!(
             "these roles have a higher level than yours {} ({} > {})",
             x.place_text(),

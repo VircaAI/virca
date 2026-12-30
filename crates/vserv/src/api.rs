@@ -921,6 +921,7 @@ pub fn add_invited_user(s: &State, p: &crate::api_ops::Principal, username: &str
     auth::check_username(username).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
     let roles = if role.trim().is_empty() { "operator,supervisor".to_string() } else { role.to_string() };
     let roles = s.store.normalize_roles(&roles).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
+    crate::mcp::roles_within(s, &p.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
     if !s.store.create_user(username, crate::store::INVITED_PASSWORD_SENTINEL, &roles, now_ms())? {
         return Err(err(StatusCode::CONFLICT, format!("user {username} already exists")));
     }
@@ -937,18 +938,44 @@ pub fn add_invited_user(s: &State, p: &crate::api_ops::Principal, username: &str
     Ok(roles)
 }
 
-/// Issues a 24-hour one-time password setup link for an active user and sends it by Slack DM when
-/// Slack is connected, the user is linked, and `chat.web_url` is configured.
-pub fn issue_invite_and_notify(s: &State, actor: &str, username: &str) -> ApiResult<serde_json::Value> {
-    let now = now_ms();
-    let Some(u) = s.store.user(username)? else {
+/// The account an invite or a Slack link would hand to someone, read in the transaction that
+/// writes it: it exists, and its roles are within the caller's own.
+pub(crate) fn grantable_user_on(
+    db: &rusqlite::Connection,
+    p: &crate::api_ops::Principal,
+    username: &str,
+) -> ApiResult<crate::store::User> {
+    let Some(u) = crate::store::user_in(db, username).map_err(anyhow::Error::from)? else {
         return Err(err(StatusCode::NOT_FOUND, format!("user {username} not found")));
     };
-    if !u.live(now) {
-        return Err(err(StatusCode::CONFLICT, format!("user {username} is not active")));
-    }
-    let (token, expires_ms) =
-        s.store.create_password_invite(username, actor, crate::store::PASSWORD_INVITE_TTL_MS, now)?;
+    crate::mcp::roles_within_on(db, &p.perms, &u.role).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+    Ok(u)
+}
+
+/// Issues a 24-hour one-time password setup link for an active user and sends it by Slack DM when
+/// Slack is connected, the user is linked, and `chat.web_url` is configured. Whoever holds the link
+/// signs in as that user, so the user's roles must be within the caller's own.
+pub fn issue_invite_and_notify(
+    s: &State,
+    p: &crate::api_ops::Principal,
+    username: &str,
+) -> ApiResult<serde_json::Value> {
+    p.need("users.manage")?;
+    let actor = &p.who();
+    let now = now_ms();
+    // One transaction from the role check to the invite: no role change slips between them.
+    let (token, expires_ms) = {
+        let mut db = s.store.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(anyhow::Error::from)?;
+        if !grantable_user_on(&tx, p, username)?.live(now) {
+            return Err(err(StatusCode::CONFLICT, format!("user {username} is not active")));
+        }
+        let ttl = crate::store::PASSWORD_INVITE_TTL_MS;
+        let invite =
+            crate::store::insert_password_invite(&tx, username, actor, ttl, now).map_err(anyhow::Error::from)?;
+        tx.commit().map_err(anyhow::Error::from)?;
+        invite
+    };
     let invite_path = format!("/#invite/{token}");
     let invite_url = crate::chat::web_url(s).map(|base| format!("{}{}", base.trim_end_matches('/'), invite_path));
     let slack_user = crate::chat::link_of(s, username).map(|x| x.0);
@@ -979,8 +1006,7 @@ async fn send_user_invite(
     a: Auth,
     Path(name): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    a.need("users.manage")?;
-    Ok(Json(issue_invite_and_notify(&s, &a.user.username, &name)?))
+    Ok(Json(issue_invite_and_notify(&s, &(&a).into(), &name)?))
 }
 
 /// Clears a login lockout (too many wrong passwords) before it runs out. Sessions, password and
@@ -1352,9 +1378,344 @@ mod tests {
         let (st, tr) = admin.call("GET", &format!("/api/ai/runs/{run_id}/trace"), None).await;
         assert_eq!(st, StatusCode::OK, "{tr}");
         assert_eq!(tr["summary"]["turns"], 2);
-        // A cancel after the run ended still answers, and ends the run's token.
+        // The token ends with the run, without anyone canceling it.
+        assert!(chat_token_ended(&state, &run_id).await);
+        // A cancel after the run ended still answers.
         let (st, _) = admin.call("POST", &format!("/api/ai/runs/{run_id}/cancel"), None).await;
         assert_eq!(st, StatusCode::OK);
+    }
+
+    async fn chat_token_ended(state: &State, run_id: &str) -> bool {
+        for _ in 0..100 {
+            let expires: i64 = state
+                .store
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT expires_ms FROM run_token WHERE kind='thread' AND ref=?1", [run_id], |r| r.get(0))
+                .unwrap();
+            if expires == 0 {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// The thread once its newest run is in one of `statuses` (or after five seconds).
+    async fn thread_when(c: &mut Client, tid: &str, statuses: &[&str]) -> Value {
+        let mut thread = Value::Null;
+        for _ in 0..100 {
+            thread = c.call("GET", &format!("/api/ai/threads/{tid}"), None).await.1;
+            if statuses.iter().any(|w| thread["latest_run"]["status"] == *w) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        thread
+    }
+
+    async fn chat_admin(state: &Arc<State>, llm: &str) -> (Client, String) {
+        state.store.set_pilot_setting("llm.provider", "openai", "t", 1).unwrap();
+        state.store.set_pilot_setting("llm.base_url", llm, "t", 1).unwrap();
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
+        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+        assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
+        let (st, t) = admin.call("POST", "/api/ai/threads", Some(json!({}))).await;
+        assert_eq!(st, StatusCode::OK, "{t}");
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        (admin, tid)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waiting_chat_run_holds_no_token_takes_no_new_message_and_can_be_canceled() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_text_resp, provider_tool_calls_resp, spawn_mock_llm};
+        crate::secrets::init_for_test();
+        let (base, mock) = spawn_mock_llm(2, |turn, _, _| match turn {
+            0 => {
+                let ask = json!({"question": "Restart web-1?"});
+                (200, provider_tool_calls_resp(Provider::OpenAi, &[("t1", "ask_user", ask)], 10, 5))
+            }
+            _ => (200, provider_text_resp(Provider::OpenAi, "left as it is", 12, 6)),
+        });
+        let state = Arc::new(State::for_test());
+        let (mut admin, tid) = chat_admin(&state, &base).await;
+        let messages = format!("/api/ai/threads/{tid}/messages");
+        let (st, m) = admin.call("POST", &messages, Some(json!({"text": "web-1 is slow"}))).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+        let run_id = m["run_id"].as_str().unwrap().to_string();
+
+        let thread = thread_when(&mut admin, &tid, &["waiting_user"]).await;
+        assert_eq!(thread["latest_run"]["status"], "waiting_user", "{thread}");
+        assert!(chat_token_ended(&state, &run_id).await);
+        let (st, v) = admin.call("POST", &messages, Some(json!({"text": "never mind"}))).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{v}");
+
+        let (st, v) = admin.call("POST", &format!("/api/ai/runs/{run_id}/cancel"), None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let thread = thread_when(&mut admin, &tid, &["canceled"]).await;
+        assert_eq!(thread["latest_run"]["status"], "canceled", "{thread}");
+        let (st, v) = admin.call("POST", &messages, Some(json!({"text": "never mind"}))).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+        let thread = thread_when(&mut admin, &tid, &["completed", "failed"]).await;
+        assert_eq!(thread["latest_run"]["status"], "completed", "{thread}");
+        assert_eq!(mock.join().unwrap().len(), 2);
+    }
+
+    /// The model's answer arrives after the run's token ended: the tools VPILOT answers itself are
+    /// refused like the server's, so the run neither waits for a person nor shows a card.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_virtual_tool_after_the_run_token_ended_neither_waits_nor_shows_a_card() {
+        use crate::llm::Provider;
+        use crate::test_llm::{provider_tool_calls_resp, spawn_mock_llm};
+        crate::secrets::init_for_test();
+        let state = Arc::new(State::for_test());
+        let revoke = state.clone();
+        let (base, mock) = spawn_mock_llm(1, move |_, _, _| {
+            revoke.store.db.lock().unwrap().execute("UPDATE run_token SET expires_ms=0", []).unwrap();
+            let table = json!({"title": "secret rows", "columns": ["a"], "rows": [["1"]]});
+            let ask = json!({"question": "Restart web-1?"});
+            let calls = [("t1", "emit_table", table), ("t2", "ask_user", ask)];
+            (200, provider_tool_calls_resp(Provider::OpenAi, &calls, 10, 5))
+        });
+        let (mut admin, tid) = chat_admin(&state, &base).await;
+        let messages = format!("/api/ai/threads/{tid}/messages");
+        let (st, m) = admin.call("POST", &messages, Some(json!({"text": "web-1 is slow"}))).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+
+        let thread = thread_when(&mut admin, &tid, &["completed", "failed", "waiting_user"]).await;
+        let run = &thread["latest_run"];
+        assert_eq!(
+            (run["status"].as_str(), run["error"].as_str()),
+            (Some("failed"), Some("the run this token was issued for has ended")),
+            "{thread}"
+        );
+        assert!(!thread["messages"].to_string().contains("secret rows"), "{thread}");
+        assert_eq!(mock.join().unwrap().len(), 1);
+    }
+
+    /// VPILOT cannot list the tools, so the run fails before its loop: the run's event stream still
+    /// ends, and with it the run's token.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_that_cannot_list_tools_ends_its_stream_and_its_token() {
+        struct NoTools(crate::pilot_host::InProcessMcp);
+        impl vpilot::mcp::McpTransport for NoTools {
+            fn send<'a>(
+                &'a self,
+                token: &'a str,
+                request: Value,
+            ) -> virca_ai::BoxFuture<'a, Result<Value, vpilot::mcp::McpError>> {
+                if request["method"] == "tools/list" {
+                    return Box::pin(async { Err(vpilot::mcp::McpError::Transport("tools are unavailable".into())) });
+                }
+                self.0.send(token, request)
+            }
+        }
+        crate::secrets::init_for_test();
+        let state = Arc::new(State::for_test());
+        let app = Arc::new(vpilot::app::App::new(state.store.test_pilot.clone(), 4));
+        app.set_mcp(Arc::new(NoTools(crate::pilot_host::InProcessMcp { state: state.clone() })));
+        state.pilot.get().unwrap().replace(vec![("local".into(), crate::pilot_host::Node::Local(app))]);
+        let (mut admin, tid) = chat_admin(&state, "http://127.0.0.1:9").await;
+        let body = json!({"text": "list my hosts"});
+        let (st, m) = admin.call("POST", &format!("/api/ai/threads/{tid}/messages"), Some(body)).await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+        let run_id = m["run_id"].as_str().unwrap().to_string();
+
+        let events = format!("/api/ai/runs/{run_id}/stream");
+        let wait = std::time::Duration::from_secs(10);
+        let (st, _) = tokio::time::timeout(wait, admin.call("GET", &events, None)).await.expect("the stream ends");
+        assert_eq!(st, StatusCode::OK);
+        let thread = thread_when(&mut admin, &tid, &["failed"]).await;
+        assert_eq!(thread["latest_run"]["status"], "failed", "{thread}");
+        assert!(chat_token_ended(&state, &run_id).await);
+    }
+
+    /// The token ends on a cancel even when VPILOT cannot stop the run, for those who may cancel it.
+    #[tokio::test]
+    async fn a_cancel_vpilot_cannot_serve_still_ends_the_token_of_the_callers_run() {
+        let state = Arc::new(State::for_test());
+        state.store.create_user("kim", "h", "operator", 1).unwrap();
+        state.store.create_user("lee", "h", "operator", 1).unwrap();
+        let kim = crate::api_ops::Principal::for_test(&state, "kim", "operator", false);
+        let lee = crate::api_ops::Principal::for_test(&state, "lee", "operator", false);
+        let token = crate::run_token::issue(
+            &state,
+            crate::run_token::RunRef::Thread { run_id: "run_gone", owner: "kim" },
+            crate::run_token::TTL_MS,
+        )
+        .unwrap();
+        assert!(crate::ai::threads::cancel_run(&state, &lee, "run_gone").await.is_err());
+        assert!(crate::run_token::principal(&state, &token).is_ok(), "someone else's run");
+        assert!(crate::ai::threads::cancel_run(&state, &kim, "run_gone").await.is_err());
+        assert!(crate::run_token::principal(&state, &token).is_err());
+    }
+
+    /// Someone who manages users with fewer permissions than an admin gets no account above their
+    /// own through Slack linking or an invite link.
+    #[tokio::test]
+    async fn slack_invites_and_links_stay_within_the_callers_own_roles() {
+        let state = Arc::new(State::for_test());
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
+        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+        assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
+        let role = json!({"name":"onboarder","description":"adds users","permissions":["view","users.manage"]});
+        assert_eq!(admin.call("POST", "/api/roles", Some(role)).await.0, StatusCode::OK);
+        let body = json!({"username":"olly","password":"password1","role":"onboarder"});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        let mut olly = Client::new(state.clone(), "127.0.0.1:5001");
+        assert_eq!(olly.login("olly", "password1").await, StatusCode::OK);
+
+        let invite = |role: &str| json!({"slack_user":"UNEW","username":"eve","create_user":true,"send_invite":true,"role":role});
+        for role in ["admin", "supervisor", ""] {
+            let (st, v) = olly.call("POST", "/api/chat/links", Some(invite(role))).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{role:?}: {v}");
+            assert!(state.store.user("eve").unwrap().is_none(), "{role:?}");
+        }
+        // Nor a Slack member acting as a higher account, or that account's password link.
+        let link = json!({"slack_user":"UME","username":"admin"});
+        assert_eq!(olly.call("POST", "/api/chat/links", Some(link)).await.0, StatusCode::FORBIDDEN);
+        assert!(crate::chat::link_of(&state, "admin").is_none());
+        assert_eq!(olly.call("POST", "/api/users/admin/invite", None).await.0, StatusCode::FORBIDDEN);
+
+        let (st, v) = olly.call("POST", "/api/chat/links", Some(invite("onboarder"))).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(olly.call("POST", "/api/users/eve/invite", None).await.0, StatusCode::OK);
+        let link = json!({"slack_user":"UOLLY","username":"olly"});
+        assert_eq!(olly.call("POST", "/api/chat/links", Some(link)).await.0, StatusCode::OK);
+    }
+
+    /// An admin and a user manager (`onboarder`: users.manage, nothing to run) with their clients.
+    async fn admin_and_onboarder(state: &Arc<State>) -> (Client, Client) {
+        let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
+        admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
+        assert_eq!(admin.login("admin", "password").await, StatusCode::OK);
+        let role = json!({"name":"onboarder","description":"adds users","permissions":["view","users.manage"]});
+        assert_eq!(admin.call("POST", "/api/roles", Some(role)).await.0, StatusCode::OK);
+        let body = json!({"username":"olly","password":"password1","role":"onboarder"});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        let mut olly = Client::new(state.clone(), "127.0.0.1:5001");
+        assert_eq!(olly.login("olly", "password1").await, StatusCode::OK);
+        (admin, olly)
+    }
+
+    #[tokio::test]
+    async fn a_role_change_revokes_the_unused_invite_of_that_account() {
+        let state = Arc::new(State::for_test());
+        let (mut admin, mut olly) = admin_and_onboarder(&state).await;
+        let body = json!({"username":"eve","password":"password1","role":"onboarder"});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        let (st, v) = olly.call("POST", "/api/users/eve/invite", None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let link = v["invite_path"].as_str().unwrap().replace("/#invite/", "/api/invite/");
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::OK);
+
+        // Saying the same roles again keeps it.
+        let same = json!({"role":"onboarder"});
+        assert_eq!(admin.call("PUT", "/api/users/eve", Some(same)).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::OK);
+
+        let promote = json!({"role":"admin"});
+        assert_eq!(admin.call("PUT", "/api/users/eve", Some(promote)).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::NOT_FOUND);
+        let password = json!({"password":"taken-over-1"});
+        assert_eq!(olly.call("POST", &link, Some(password)).await.0, StatusCode::NOT_FOUND);
+        let mut thief = Client::new(state.clone(), "127.0.0.1:5002");
+        assert_eq!(thief.login("eve", "taken-over-1").await, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Whichever of a promotion and an invite comes first, no usable invite for an account above the
+    /// inviter is left: the role check and the invite share one transaction.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invite_racing_a_promotion_never_survives_it() {
+        let state = Arc::new(State::for_test());
+        admin_and_onboarder(&state).await;
+        state.store.create_user("eve", "h", "onboarder", 1).unwrap();
+        let olly = crate::api_ops::Principal::for_test(&state, "olly", "onboarder", false);
+        for round in 0..200 {
+            state.store.update_user("eve", None, Some("onboarder"), None).unwrap();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let (s, go) = (state.clone(), start.clone());
+            let promote = std::thread::spawn(move || {
+                go.wait();
+                s.store.update_user("eve", None, Some("admin"), None).unwrap();
+            });
+            start.wait();
+            let _ = issue_invite_and_notify(&state, &olly, "eve");
+            promote.join().unwrap();
+            let open: i64 = state
+                .store
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM password_invite WHERE username='eve' AND used_ms=0", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(open, 0, "round {round}");
+        }
+    }
+
+    /// An invite was allowed by what the account's role could do then: editing the role's
+    /// permissions or levels ends it, so its holder cannot sign in with more than the inviter has.
+    #[tokio::test]
+    async fn editing_a_role_revokes_the_unused_invites_of_its_holders() {
+        let state = Arc::new(State::for_test());
+        let (mut admin, mut olly) = admin_and_onboarder(&state).await;
+        let boss = crate::api_ops::Principal::for_test(&state, "admin", "admin", false);
+        let group = crate::groups::GroupBody {
+            name: "prod".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+        };
+        crate::groups::create(&state, &boss, &group).unwrap();
+        let team = |perms: &[&str]| json!({"name":"team","description":"a team","permissions":perms});
+        assert_eq!(admin.call("POST", "/api/roles", Some(team(&["view"]))).await.0, StatusCode::OK);
+        let body = json!({"username":"eve","password":"password1","role":"team"});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        async fn invite(olly: &mut Client) -> String {
+            let (st, v) = olly.call("POST", "/api/users/eve/invite", None).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            v["invite_path"].as_str().unwrap().replace("/#invite/", "/api/invite/")
+        }
+
+        let link = invite(&mut olly).await;
+        assert_eq!(admin.call("PUT", "/api/roles/team", Some(team(&["view"]))).await.0, StatusCode::OK);
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::OK, "nothing changed");
+        let more = team(&["view", "settings.manage"]);
+        assert_eq!(admin.call("PUT", "/api/roles/team", Some(more)).await.0, StatusCode::OK);
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::NOT_FOUND);
+        let password = json!({"password":"taken-over-1"});
+        assert_eq!(olly.call("POST", &link, Some(password)).await.0, StatusCode::NOT_FOUND);
+
+        assert_eq!(admin.call("PUT", "/api/roles/team", Some(team(&["view"]))).await.0, StatusCode::OK);
+        let link = invite(&mut olly).await;
+        let limits = json!({"limits": [{"action_group": "prod", "level": "major"}]});
+        let (st, v) = admin.call("PUT", "/api/roles/team/group-limits", Some(limits)).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(olly.call("GET", &link, None).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_turned_off_higher_role_still_counts_against_the_ceiling() {
+        let state = Arc::new(State::for_test());
+        let (mut admin, mut olly) = admin_and_onboarder(&state).await;
+        let body = json!({"username":"eve","password":"password1","role":"supervisor"});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        let off = json!({"enabled": false});
+        let (st, v) = admin.call("PUT", "/api/roles/supervisor/enabled", Some(off)).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+
+        let (st, v) = olly.call("POST", "/api/users/eve/invite", None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        let link = json!({"slack_user":"UME","username":"eve"});
+        let (st, v) = olly.call("POST", "/api/chat/links", Some(link)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert!(crate::chat::link_of(&state, "eve").is_none());
+        let body = json!({"username":"mallory","password":"password1","role":"supervisor"});
+        let (st, v) = olly.call("POST", "/api/users", Some(body)).await;
+        assert!(st.is_client_error(), "{st}: {v}");
+        assert!(state.store.user("mallory").unwrap().is_none());
     }
 
     /// The approver dialog reads the stored assignment over this route, so it must be served.

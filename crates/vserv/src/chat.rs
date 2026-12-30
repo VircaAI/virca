@@ -919,8 +919,22 @@ pub(crate) fn link_user_direct(
     slack_email: &str,
     linked_by: &str,
 ) -> anyhow::Result<()> {
-    let now = now_ms();
     let db = s.store.db.lock().unwrap();
+    link_user_on(&db, slack_user, team_id, username, display_name, slack_email, linked_by)?;
+    Ok(())
+}
+
+/// [`link_user_direct`] on a connection the caller holds (inside its transaction).
+fn link_user_on(
+    db: &rusqlite::Connection,
+    slack_user: &str,
+    team_id: &str,
+    username: &str,
+    display_name: &str,
+    slack_email: &str,
+    linked_by: &str,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
     db.execute("DELETE FROM chat_link WHERE slack_user=?1 OR username=?2", rusqlite::params![slack_user, username])?;
     db.execute(
         "INSERT INTO chat_link (slack_user, username, linked_ms, team_id, display_name, slack_email, linked_by)
@@ -1354,22 +1368,34 @@ pub fn admin_link_user(s: &State, p: &Principal, b: &AdminLinkBody) -> ApiResult
             s.store.set_user_expiry(username, expires)?;
             s.store.audit(&p.who(), "user.expiry", username, &format!("{}h", b.expires_hours.unwrap_or(0)), now_ms());
         }
-    } else {
-        let Some(u) = s.store.user(username)? else {
-            return Err(err(StatusCode::NOT_FOUND, format!("user {username} not found")));
-        };
-        if !u.can_act(now_ms()) {
-            return Err(err(StatusCode::CONFLICT, format!("user {username} is not active")));
-        }
     }
 
-    link_user_direct(s, slack_user, &eff_team, username, &display_name, &slack_email, &p.who())?;
+    // The linked Slack member acts as this user (runs, approvals) and the invite signs in as them,
+    // so one transaction re-reads the account, holds it to the caller's ceiling and writes both.
+    let invite = {
+        let actor = p.who();
+        let now = now_ms();
+        let mut db = s.store.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(anyhow::Error::from)?;
+        let u = crate::api::grantable_user_on(&tx, p, username)?;
+        if !b.create_user && !u.can_act(now) {
+            return Err(err(StatusCode::CONFLICT, format!("user {username} is not active")));
+        }
+        link_user_on(&tx, slack_user, &eff_team, username, &display_name, &slack_email, &actor)
+            .map_err(anyhow::Error::from)?;
+        let invite = if b.create_user && b.send_invite {
+            let ttl = crate::store::PASSWORD_INVITE_TTL_MS;
+            Some(crate::store::insert_password_invite(&tx, username, &actor, ttl, now).map_err(anyhow::Error::from)?)
+        } else {
+            None
+        };
+        tx.commit().map_err(anyhow::Error::from)?;
+        invite
+    };
     s.store.audit(&p.who(), "chat.link_admin", username, slack_user, now_ms());
     on_user_changed(s, username);
-    if b.create_user && b.send_invite {
+    if let Some((tok, exp_ms)) = invite {
         let now = now_ms();
-        let (tok, exp_ms) =
-            s.store.create_password_invite(username, &p.who(), crate::store::PASSWORD_INVITE_TTL_MS, now)?;
         let path = format!("/#invite/{tok}");
         let url = web_url(s).map(|base| format!("{}{}", base.trim_end_matches('/'), path));
         let mut dm_sent = false;

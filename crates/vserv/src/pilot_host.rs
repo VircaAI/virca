@@ -117,7 +117,9 @@ impl Pool {
         Some(Self::call_node(&n.node, method, body, timeout).await)
     }
 
-    /// One call to the next VPILOT that answers, skipping `exclude`: the answer and who gave it.
+    /// One call to the next VPILOT that answers, skipping `exclude`: the answer and who gave it. A
+    /// down or busy one is skipped, as is one too old to know the method; when none takes the call, a
+    /// down or busy one is reported first, since it may take it later.
     pub async fn call_pick(
         &self,
         exclude: Option<&str>,
@@ -131,15 +133,18 @@ impl Pool {
         let nodes: Vec<Arc<Named>> = self.snapshot().into_iter().filter(|n| Some(n.name.as_str()) != exclude).collect();
         let n = nodes.len();
         let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut last = (Err(CallError::Unavailable("no VPILOT is enabled".into())), String::new());
+        let (mut down, mut too_old) = (None, None);
         for k in 0..n {
             let named = &nodes[(start + k) % n];
             match Self::call_node(&named.node, method, body.clone(), timeout).await {
-                Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => last = (Err(e), named.name.clone()),
+                Err(e @ (CallError::Unavailable(_) | CallError::Busy)) => down = Some((Err(e), named.name.clone())),
+                Err(e @ CallError::Failed { code: tonic::Code::Unimplemented, .. }) => {
+                    too_old = Some((Err(e), named.name.clone()))
+                }
                 r => return (r, named.name.clone()),
             }
         }
-        last
+        down.or(too_old).unwrap_or_else(|| (Err(CallError::Unavailable("no VPILOT is enabled".into())), String::new()))
     }
 
     /// A streaming call to the named VPILOT; None when it is not in the pool.
@@ -640,12 +645,52 @@ impl McpTransport for InProcessMcp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A VPILOT from before restarted requests had a method of their own.
+    struct BeforeRestarts(vpilot::app::Pilot);
+
+    impl vpilot::server::Handler for BeforeRestarts {
+        fn call<'a>(&'a self, m: &'a str, body: &'a str) -> BoxFuture<'a, Result<String, tonic::Status>> {
+            if m == virca_proto::pilot::method::RUN_ASK_RESTARTED {
+                return Box::pin(async move { Err(tonic::Status::unimplemented(format!("unknown method {m}"))) });
+            }
+            self.0.call(m, body)
+        }
+    }
+
+    /// A server that answers with `handler`, and the node that reaches it (for other modules' tests).
+    pub(crate) async fn serve_fake(
+        handler: Arc<dyn vpilot::server::Handler>,
+    ) -> (Node, tokio::sync::oneshot::Sender<()>) {
+        let secret = "0123456789abcdef0123";
+        let keys = std::env::temp_dir().join(format!("vpilot-keys-{}", uuid::Uuid::new_v4()));
+        let cert = vpilot::tls::load_or_create(&keys).unwrap();
+        let fp = cert.fingerprint.clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            vpilot::server::serve(l, &cert, secret, handler, axum::Router::new(), async {
+                let _ = rx.await;
+            })
+            .await
+            .unwrap();
+        });
+        (remote_node(&addr, secret, Some(fp), Default::default(), Box::new(|_, _| {})), tx)
+    }
+
     /// A VPILOT pilot API server on a free loopback port, in this process.
     async fn start_vpilot(secret: &str) -> (String, String, tokio::sync::oneshot::Sender<()>, std::path::PathBuf) {
+        start_vpilot_as(secret, false).await
+    }
+
+    async fn start_vpilot_as(
+        secret: &str,
+        before_restarts: bool,
+    ) -> (String, String, tokio::sync::oneshot::Sender<()>, std::path::PathBuf) {
         let keys = std::env::temp_dir().join(format!("vpilot-keys-{}", uuid::Uuid::new_v4()));
         let cert = vpilot::tls::load_or_create(&keys).unwrap();
         let fp = cert.fingerprint.clone();
@@ -655,7 +700,11 @@ mod tests {
         let logs = keys.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         inner.set_log_files(Some((logs.clone(), "vpilot".into())));
-        let app = Arc::new(vpilot::app::Pilot(inner.clone()));
+        let app: Arc<dyn vpilot::server::Handler> = if before_restarts {
+            Arc::new(BeforeRestarts(vpilot::app::Pilot(inner.clone())))
+        } else {
+            Arc::new(vpilot::app::Pilot(inner.clone()))
+        };
         let console = vpilot::console::router(inner, secret);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let secret = secret.to_string();
@@ -667,6 +716,54 @@ mod tests {
             .unwrap();
         });
         (addr, fp, tx, logs)
+    }
+
+    /// A restarted request never reaches a VPILOT that would resume its earlier conversation: it goes
+    /// to one that knows the generation, or waits for that one.
+    #[tokio::test]
+    async fn a_restarted_request_skips_a_vpilot_too_old_to_start_it_over() {
+        use crate::vpilot_affinity::{call_or_hand_over, get, record};
+        use virca_proto::pilot::method::RUN_ASK_RESTARTED;
+        use vpilot::client::CallError;
+        crate::secrets::init_for_test();
+        let secret = "0123456789abcdef0123";
+        let (addr, fp, _stop, _) = start_vpilot_as(secret, true).await;
+        let s = State::for_test();
+        let pool = s.pilot.get().unwrap().clone();
+        let remote =
+            |addr: &str, fp: Option<String>| remote_node(addr, secret, fp, Default::default(), Box::new(|_, _| {}));
+        let send = |key: &'static str| call_or_hand_over(&s, key, 0, RUN_ASK_RESTARTED, "{}".into(), None, None);
+
+        pool.replace(vec![("old".into(), remote(&addr, Some(fp.clone())))]);
+        let r = send("ask:1").await;
+        let unimplemented = |a: &Result<String, CallError>| {
+            matches!(a, Err(CallError::Failed { code: tonic::Code::Unimplemented, .. }))
+        };
+        assert!(unimplemented(&r.answer), "{:?}", r.answer);
+        assert!(get(&s, "ask:1").is_none());
+
+        // Its own VPILOT is too old: a current one takes it.
+        record(&s, "ask:1", "old", "", 0);
+        let current = Arc::new(vpilot::app::App::new(Arc::new(vpilot::state::State::for_test()), 4));
+        pool.replace(vec![("old".into(), remote(&addr, Some(fp.clone()))), ("current".into(), Node::Local(current))]);
+        let r = send("ask:1").await;
+        assert_eq!(r.vpilot, "current");
+        assert!(!unimplemented(&r.answer), "{:?}", r.answer);
+
+        // Its own VPILOT is down and only an old one is left: try again later rather than fail.
+        record(&s, "ask:2", "down", "", 0);
+        let pinned = fp.clone();
+        pool.replace(vec![("down".into(), remote("127.0.0.1:1", None)), ("old".into(), remote(&addr, Some(fp)))]);
+        let r = send("ask:2").await;
+        assert!(matches!(r.answer, Err(CallError::Unavailable(_))), "{:?}", r.answer);
+        assert_eq!(get(&s, "ask:2").unwrap().0, "down");
+
+        // Its own VPILOT is too old and there is no other: say so, so the request does not queue forever.
+        record(&s, "ask:3", "old", "", 0);
+        pool.replace(vec![("old".into(), remote(&addr, Some(pinned)))]);
+        let r = send("ask:3").await;
+        assert!(unimplemented(&r.answer), "{:?}", r.answer);
+        assert_eq!((r.vpilot.as_str(), get(&s, "ask:3").unwrap().0.as_str()), ("old", "old"));
     }
 
     #[tokio::test]

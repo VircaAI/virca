@@ -235,6 +235,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE audit_log ADD COLUMN old_value TEXT",
         "ALTER TABLE audit_log ADD COLUMN new_value TEXT",
         "ALTER TABLE audit_log ADD COLUMN secret INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE ask_run ADD COLUMN committed INTEGER NOT NULL DEFAULT 0",
     ] {
         if let Err(e) = db.execute(sql, []) {
             if !e.to_string().contains("duplicate column") {
@@ -242,6 +243,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
             }
         }
     }
+    crate::ask::add_checkpoint_gen(db)?;
     // Indexes on the columns above, once older databases have them.
     db.execute_batch(crate::requests::INDEXES)?;
     // Schedules saved before `delegated_by` existed: the last editor (else the creator) is the
