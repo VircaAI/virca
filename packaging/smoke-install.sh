@@ -127,6 +127,16 @@ pilot_ok() {
   rm -f "$jar"
   printf '%s' "$st" | grep -q '"ok":true'
 }
+# pilot_pinned <url> <user> <password>: VSERV holds the SHA-256 fingerprint of its VPILOT's
+# certificate (kept with the VPILOT instance, Settings -> VPILOT instances).
+pilot_pinned() {
+  jar="$(mktemp)"
+  printf '{"username":"%s","password":"%s"}' "$2" "$3" |
+    curl -sS -o /dev/null -c "$jar" -H 'Content-Type: application/json' --data-binary @- "$1/api/login"
+  st="$(curl -sS -b "$jar" "$1/api/vpilots")"
+  rm -f "$jar"
+  printf '%s' "$st" | grep -q '"fingerprint":"[0-9a-f]\{64\}"'
+}
 password() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 
 SOURCE_LINE="$(release_source_line)"
@@ -169,7 +179,7 @@ PASSWORD="$(password)"
 curl -fsS "$URL/api/setup" | grep -q '"needs_setup":false' || fail "GET /api/setup still asks for the first admin"
 echo "ok  first admin created with the setup code from logs/vserv.out (a wrong code is refused)"
 wait_until 30 "VSERV to reach its VPILOT" pilot_ok "$URL" smoke-admin "$PASSWORD"
-grep -q '^pilot\.tls\.fingerprint=[0-9a-f]\{64\}$' "$WORK/vserv/conf/vserv.conf" || fail "VSERV did not pin VPILOT's certificate"
+pilot_pinned "$URL" smoke-admin "$PASSWORD" || fail "VSERV did not pin VPILOT's certificate"
 echo "ok  VPILOT started with vserv; VSERV reaches it over the pilot API and pinned its certificate"
 
 # 2. vgent over TLS: the handshake's certificate is the one vserv announced and vgent pinned.

@@ -2,7 +2,7 @@
 //! TLS of the pilot API.
 //!
 //! - **Server (VPILOT):** a self-signed certificate made on first start in `keys/pilot-grpc.crt` +
-//!   `keys/pilot-grpc.key` (not vserv's `grpc.*`, which may share the folder). VSERV trusts it by its SHA-256 fingerprint (`pilot.tls.fingerprint`), so no CA
+//!   `keys/pilot-grpc.key` (not vserv's `grpc.*`, which may share the folder). VSERV trusts it by its SHA-256 fingerprint (kept with the VPILOT instance), so no CA
 //!   or DNS name is needed, as for the VGENT port.
 //! - **Client (VSERV):** [`channel`] connects with the fingerprint pinned; a different certificate
 //!   is refused until the pinned value is cleared.
@@ -184,7 +184,7 @@ impl ServerCertVerifier for PinVerifier {
         *self.seen.lock().unwrap() = Some(fp.clone());
         match &self.expected {
             Some(want) if !want.eq_ignore_ascii_case(&fp) => Err(rustls::Error::General(format!(
-                "VPILOT TLS certificate {fp} is not the pinned one (clear pilot.tls.fingerprint in vserv.conf to trust a reinstalled VPILOT)"
+                "VPILOT TLS certificate {fp} is not the pinned one (clear its fingerprint in Settings -> VPILOT instances to trust a reinstalled VPILOT)"
             ))),
             _ => Ok(ServerCertVerified::assertion()),
         }
@@ -216,7 +216,7 @@ impl ServerCertVerifier for PinVerifier {
 /// How VSERV trusts a VPILOT's certificate.
 #[derive(Clone, Default)]
 pub enum Trust {
-    /// By SHA-256 fingerprint (`pilot.tls.fingerprint`); None accepts the first one and reports it.
+    /// By SHA-256 fingerprint; None accepts the first one and reports it.
     #[default]
     Pin,
     /// By a CA (`pilot.tls.ca`): the certificate must chain to it and name the address's host.
