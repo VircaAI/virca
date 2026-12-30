@@ -60,7 +60,7 @@ impl Client {
         }
     }
 
-    /// Checks VPILOT's certificate against a CA (`pilot.tls.ca`) instead of a pinned fingerprint.
+    /// Checks VPILOT's certificate against a CA file instead of a pinned fingerprint.
     pub fn with_trust(mut self, trust: crate::tls::Trust) -> Self {
         self.trust = trust;
         self

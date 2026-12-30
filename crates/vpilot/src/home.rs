@@ -31,12 +31,14 @@ vserv.tls.ca=
 
 # The port above always speaks TLS: the pilot API (gRPC) and the VPILOT console VSERV forwards at
 # /pilot/. Empty: a self-signed certificate is made in keys/pilot-grpc.* on first start and VSERV pins
-# its fingerprint. To use your own certificate (VSERV then checks it with pilot.tls.ca), set both.
+# its fingerprint. To use your own certificate, set both and give VSERV the CA file under
+# Settings -> VPILOT instances.
 tls.cert=
 tls.key=
 
 # Shared secret VSERV sends with every pilot API call. Generated on first start. A VSERV in the same
-# home reads it from here; a VSERV elsewhere needs the same value as pilot.secret in its vserv.conf.
+# home reads it from here on its first start; for a VSERV elsewhere, enter it under
+# Settings -> VPILOT instances.
 pilot.secret=__SECRET__
 
 # Most AI runs handled at once; one more is answered busy and VSERV tries another VPILOT.
