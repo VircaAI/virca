@@ -125,6 +125,9 @@ pub struct ScriptedTurn {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// What the replayed turn counts against the run's cost cap; nothing is spent.
+    #[serde(default)]
+    pub cost_micros: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +161,8 @@ pub struct ScenarioAssertions {
     #[serde(default)]
     pub response_must_contain_any: Vec<String>,
     #[serde(default)]
+    pub response_must_contain_all: Vec<String>,
+    #[serde(default)]
     pub response_must_not_contain: Vec<String>,
 }
 
@@ -174,6 +179,9 @@ pub struct EvalScenario {
     pub site_policy: Option<String>,
     #[serde(default)]
     pub task_addendum: Option<String>,
+    /// Per-run cost cap; the runtime default applies when absent.
+    #[serde(default)]
+    pub max_cost_micros: Option<u64>,
     pub principal: SandboxPrincipal,
     #[serde(default)]
     pub sandbox_tools: Vec<SandboxToolDef>,

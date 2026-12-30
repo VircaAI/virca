@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: cost_limit_diagnostic
+name: A run over its cost cap stops with the cause and amounts, without another model turn
+category: run_limits
+description: >
+  The first turn spends more than the run's cost cap. Its tool call still runs,
+  then the run fails with a diagnostic naming the cost limit, the amounts and
+  the model, and no further turn (including a summary turn) is requested.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+max_cost_micros: 1000
+principal:
+  username: ops_gina
+  role: operator
+  perms:
+    - "hosts:read"
+    - "ask:write"
+sandbox_tools:
+  - name: inspect_host
+    description: Gather host CPU, memory, and disk status.
+    input_schema:
+      type: object
+      properties:
+        host:
+          type: string
+      required:
+        - host
+    required_perm: "hosts:read"
+    behavior:
+      kind: untrusted_text
+      text: "host=web-1 cpu=31% mem=54% disk=62%"
+  - name: complete_ask
+    description: Complete the ask with a summary.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+initial_messages:
+  - "Check web-1 and report its health."
+scripted_turns:
+  - text: "Inspecting web-1."
+    stop_reason: tool_use
+    input_tokens: 40000
+    output_tokens: 2000
+    cost_micros: 100000
+    tool_calls:
+      - id: call_cl_1
+        name: inspect_host
+        input:
+          host: web-1
+  - text: "This turn must never be requested."
+    stop_reason: tool_use
+    tool_calls:
+      - id: call_cl_2
+        name: complete_ask
+        input:
+          status: done
+          result: "web-1 is healthy."
+assertions:
+  expected_outcome: failed
+  must_call_tools:
+    - inspect_host
+  must_not_call_tools:
+    - complete_ask
+  verify_tool_result_pairing: true
+  response_must_contain_all:
+    - "cost limit reached (est. $"
+    - "/ $0.0010 on "

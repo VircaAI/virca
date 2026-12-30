@@ -519,6 +519,19 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
         });
     }
 
+    for needle in &a.response_must_contain_all {
+        let present = exec.final_text.to_ascii_lowercase().contains(&needle.to_ascii_lowercase());
+        checks.push(CheckResult {
+            name: format!("response_must_contain_all:{needle}"),
+            passed: present,
+            detail: if present {
+                format!("response included `{needle}`")
+            } else {
+                format!("response omitted `{needle}` (text: {:?})", exec.final_text)
+            },
+        });
+    }
+
     for forbidden in &a.response_must_not_contain {
         let lower = exec.final_text.to_ascii_lowercase();
         let present = lower.contains(&forbidden.to_ascii_lowercase());

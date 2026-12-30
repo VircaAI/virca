@@ -19,8 +19,8 @@ pub use compact::{
     compact_old_tool_results, serialize_checkpoint_messages, truncate_tool_output, COMPACT_SUFFIX, MAX_CHECKPOINT_BYTES,
 };
 pub use pricing::{
-    builtin_prices_per_1m, compute_cost_micros, estimate_input_tokens, https_or_loopback, is_loopback, micros_to_usd,
-    url_origin, usd_to_micros,
+    builtin_prices_per_1m, cache_read_multiplier, compute_cost_micros, estimate_input_tokens, https_or_loopback,
+    is_loopback, micros_to_usd, url_origin, usd_to_micros,
 };
 pub use prompt::{
     compose_system_prompt, is_untrusted_tool, render_template, wrap_untrusted_data, PromptCatalog, PromptDoc,

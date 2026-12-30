@@ -48,7 +48,10 @@ pub async fn run_suite(scenarios: &[EvalScenario], prompts_dir: &Path, cfg: &Eva
             latency_ms: exec.latency_ms,
             input_tokens: exec.final_state.input_tokens,
             output_tokens: exec.final_state.output_tokens,
-            cost_micros: exec.final_state.cost_micros,
+            cost_micros: match cfg.tier {
+                EvalTier::Replay => 0,
+                EvalTier::Live => exec.final_state.cost_micros,
+            },
             checks,
         });
     }

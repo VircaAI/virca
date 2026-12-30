@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::compact::{compact_old_tool_results, truncate_tool_output, MAX_CHECKPOINT_BYTES};
+use crate::pricing::micros_to_usd;
 use crate::prompt::{is_untrusted_tool, wrap_untrusted_data};
 use crate::types::{
     CanonicalMsg, ChatResponse, LlmError, ProviderRequest, StopReason, ToolCall, ToolDef, ToolResult, Usage,
@@ -184,6 +185,38 @@ impl RuntimeState {
     }
 }
 
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn limit_reason(state: &RuntimeState, cfg: &RuntimeConfig, token_hit: bool, cost_hit: bool) -> String {
+    let mut cause = Vec::new();
+    let mut amounts = Vec::new();
+    if token_hit {
+        let used = state.input_tokens.saturating_add(state.output_tokens);
+        cause.push("token");
+        amounts.push(format!("{} / {} tokens", grouped(used), grouped(cfg.max_tokens)));
+    }
+    if cost_hit {
+        cause.push("cost");
+        amounts.push(format!(
+            "est. ${:.4} / ${:.4}",
+            micros_to_usd(state.cost_micros),
+            micros_to_usd(cfg.max_cost_micros)
+        ));
+    }
+    let model = if state.last_model.is_empty() { String::new() } else { format!(" on {}", state.last_model) };
+    format!("{} limit reached ({}{model})", cause.join(" and "), amounts.join("; "))
+}
+
 #[derive(Debug, Clone)]
 pub enum RunOutcome {
     CompletedByTool { state: RuntimeState },
@@ -225,7 +258,7 @@ impl AgentRuntime {
             let token_hit = cfg.max_tokens > 0 && total_tokens >= cfg.max_tokens;
             let cost_hit = cfg.max_cost_micros > 0 && state.cost_micros >= cfg.max_cost_micros;
             if token_hit || cost_hit {
-                let reason = "ask token or cost limit reached".to_string();
+                let reason = limit_reason(&state, cfg, token_hit, cost_hit);
                 let trace = TurnTrace {
                     turn_no: state.turns.saturating_add(1),
                     provider: state.last_provider.clone(),
@@ -914,5 +947,66 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    struct NeverCalled(std::sync::atomic::AtomicUsize);
+    impl LlmClient for NeverCalled {
+        fn complete<'a>(&'a self, _req: ProviderRequest) -> BoxFuture<'a, Result<ChatResponse, LlmError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(LlmError::Protocol("no call expected".into())) })
+        }
+    }
+
+    #[derive(Default)]
+    struct TraceHooks(std::sync::Mutex<Vec<TurnTrace>>);
+    impl RunHooks for TraceHooks {
+        fn before_turn<'a>(&'a self, _turn: u32) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn on_turn_complete<'a>(&'a self, snapshot: TurnSnapshot<'a>) -> BoxFuture<'a, ()> {
+            self.0.lock().unwrap().extend(snapshot.trace.cloned());
+            Box::pin(async {})
+        }
+    }
+
+    async fn stopped_by_limit(tokens: u64, cost_micros: u64, model: &str) -> String {
+        let state = RuntimeState {
+            messages: vec![CanonicalMsg::User { text: "go".into() }],
+            turns: 3,
+            input_tokens: tokens.saturating_sub(400),
+            output_tokens: tokens.min(400),
+            cost_micros,
+            last_provider: "anthropic".into(),
+            last_model: model.into(),
+            ui_blocks: Vec::new(),
+        };
+        let llm = NeverCalled(std::sync::atomic::AtomicUsize::new(0));
+        let tools = CountingTools(std::sync::atomic::AtomicUsize::new(0));
+        let hooks = TraceHooks::default();
+        let cfg = RuntimeConfig { max_tokens: 150_000, max_cost_micros: 500_000, ..RuntimeConfig::default() };
+        let out = AgentRuntime::run("sys", state, &cfg, &llm, &tools, &hooks).await;
+        assert_eq!(llm.0.load(Ordering::SeqCst), 0, "a limit stops the run without another paid call");
+        let RunOutcome::Failed { reason, rejected: false, .. } = out else { panic!("{out:?}") };
+        let traces = hooks.0.lock().unwrap();
+        assert_eq!(traces.len(), 1);
+        assert_eq!((traces[0].stop_reason.as_str(), &traces[0].error), ("limit_exceeded", &reason));
+        reason
+    }
+
+    #[tokio::test]
+    async fn a_limit_stop_says_which_limit_was_reached() {
+        assert_eq!(
+            stopped_by_limit(152_400, 100_000, "claude-opus-5-5").await,
+            "token limit reached (152,400 / 150,000 tokens on claude-opus-5-5)"
+        );
+        assert_eq!(
+            stopped_by_limit(1_000, 644_100, "claude-opus-5-5").await,
+            "cost limit reached (est. $0.6441 / $0.5000 on claude-opus-5-5)"
+        );
+        assert_eq!(
+            stopped_by_limit(152_400, 644_100, "claude-opus-5-5").await,
+            "token and cost limit reached (152,400 / 150,000 tokens; est. $0.6441 / $0.5000 on claude-opus-5-5)"
+        );
+        assert_eq!(stopped_by_limit(1_000, 644_100, "").await, "cost limit reached (est. $0.6441 / $0.5000)");
     }
 }

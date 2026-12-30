@@ -497,15 +497,7 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
 
     match res {
         Ok(mut resp) => {
-            resp.usage.cost_micros = compute_cost_micros(
-                prov,
-                resp.usage.input_tokens,
-                resp.usage.output_tokens,
-                resp.usage.cache_read_tokens,
-                resp.usage.cache_write_tokens,
-                price_in,
-                price_out,
-            );
+            resp.usage.cost_micros = compute_cost_micros(prov, &eff_model, &resp.usage, price_in, price_out);
             s.store.audit(
                 &p.who(),
                 "llm.test",

@@ -29,10 +29,10 @@ export function DailyBudget({ budget: b, remaining = false, canConfigure }: {
   const values: string[] = [];
   if (remaining) {
     if (b.remaining_tokens !== null) values.push(b.remaining_tokens.toLocaleString() + " tokens");
-    if (b.remaining_cost_usd !== null) values.push(usd(b.remaining_cost_usd));
+    if (b.remaining_cost_usd !== null) values.push("est. " + usd(b.remaining_cost_usd));
   } else {
     values.push(b.used_tokens.toLocaleString() + (b.daily_max_tokens ? " / " + b.daily_max_tokens.toLocaleString() : "") + " tokens");
-    values.push(usd(b.used_cost_usd) + (b.daily_max_cost_usd ? " / " + usd(b.daily_max_cost_usd) : ""));
+    values.push("est. " + usd(b.used_cost_usd) + (b.daily_max_cost_usd ? " / " + usd(b.daily_max_cost_usd) : ""));
   }
   const reason = b.tokens_exhausted && b.cost_exhausted ? "token and cost" : b.tokens_exhausted ? "token" : "cost";
   return (

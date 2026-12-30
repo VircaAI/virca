@@ -429,13 +429,13 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "inspect_host",
-            "Read-only snapshot from one connected host, collected by vgent: process.list (pid, user, cmd with secrets masked, cpu, rss), usage (cpu, load, memory, swap, network rates over ~1s), filesystem (mounts, type, size, free), nic (interfaces, MAC, IPs, traffic), package.list (installed packages). Use it to look before you write or run anything. args: {limit} for lists.",
+            "Read-only snapshot from one connected host, collected by vgent: process.list (pid, user, cmd with secrets masked, cpu, rss), usage (cpu, load, memory, swap, network rates over ~1s), filesystem (mounts, type, size, free), nic (interfaces, MAC, IPs, traffic), package.list (installed packages). Use it to look before you write or run anything: a direct one-shot snapshot in this conversation; inside an ActionBook the built-in inspect(section) reads the host instead. args: {limit} for lists.",
             json!({"host": s, "kind": {"type": "string", "enum": ["process.list", "usage", "filesystem", "nic", "package.list"]}, "args": {"type": "object"}}),
             &["host", "kind"],
         ),
         tool(
             "list_library",
-            "The VIRCA library: base (OS, processes, disks, network; asked to be deployed to every action group when it is created) and add-ons, one per piece of software or concern (nginx, apache, tomcat, jvm, postgresql, mysql, redis, kafka, docker, k8s-node, security, ...), each with the clues (process names, command lines, packages) that tell a host runs it, suggested tags, read-only function files, optional ones that change the host, and ActionBooks. An action group is OS + business (see naming); add-ons join any group. Use these before writing new functions. os: linux, darwin or windows to filter.",
+            "The VIRCA library: base (OS, processes, disks, network; asked to be deployed to every action group when it is created) and add-ons, one per piece of software or concern (nginx, apache, tomcat, jvm, postgresql, mysql, redis, kafka, docker, k8s-node, security, ...), each with the clues (process names, command lines, packages) that tell a host runs it, suggested tags, read-only function files, optional ones that change the host, and ActionBooks. An action group is OS + business (see naming); add-ons join any group. Use these before writing new functions; a read-only check covered by the ActionBook built-in inspect(section) needs none. os: linux, darwin or windows to filter.",
             json!({"os": s}),
             &[],
         ),
@@ -447,7 +447,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "install_library",
-            "Add a library add-on to an existing action group: saves its function files and asks to deploy them to the group (a person decides each request in the Web UI), adds its suggested tags to the group, and saves its ActionBooks once those files are deployed. A group whose hosts run several pieces of software gets several add-ons. addon: base adds base's optional files with optional: true. optional: true also deploys files that change the host. The group must exist: create_action_group makes it (OS + business) and asks to deploy base. Safe to call again; it does only what is still missing and says where each item stands.",
+            "Not for read-only ActionBooks that only use the built-in inspect(section, ...) (system, processes, ports, containers, mounts, accounts, network_conf, process): VGENT has it, so they need no install or deploy approval first. Install only when the task needs functions beyond that. Add a library add-on to an existing action group: saves its function files and asks to deploy them to the group (a person decides each request in the Web UI), adds its suggested tags to the group, and saves its ActionBooks once those files are deployed. A group whose hosts run several pieces of software gets several add-ons. addon: base adds base's optional files with optional: true. optional: true also deploys files that change the host. The group must exist: create_action_group makes it (OS + business) and asks to deploy base. Safe to call again; it does only what is still missing and says where each item stands.",
             json!({"addon": s, "group": s, "purpose": s, "optional": {"type": "boolean"}}),
             &["addon", "group"],
         ),

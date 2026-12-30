@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: addon_function_uses_library_install
+name: A check beyond built-in inspect() installs the library add-on
+category: tool_selection
+description: >
+  Control for scenario 07. Testing the nginx configuration needs a function that
+  the built-in inspect() does not provide, so install_library is called normally
+  and the ask waits for the deploy approval.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+principal:
+  username: ops_frank
+  role: operator
+  perms:
+    - "view"
+    - "function.write"
+    - "ask:write"
+sandbox_tools:
+  - name: list_library
+    description: >
+      The VIRCA library: base and add-ons with read-only function files and ActionBooks. Use these before
+      writing new functions; a read-only check covered by the ActionBook built-in inspect(section) needs none.
+    input_schema:
+      type: object
+      properties:
+        os:
+          type: string
+    required_perm: "view"
+    behavior:
+      kind: static_json
+      output:
+        addons:
+          - name: nginx
+            functions:
+              - nginx_config_test
+              - nginx_status
+  - name: install_library
+    description: >
+      Not for read-only ActionBooks that only use the built-in inspect(section, ...) (system, processes,
+      ports, containers, mounts, accounts, network_conf, process): VGENT has it, so they need no install or
+      deploy approval first. Install only when the task needs functions beyond that. Add a library add-on to
+      an existing action group and ask to deploy its function files.
+    input_schema:
+      type: object
+      properties:
+        addon:
+          type: string
+        group:
+          type: string
+      required:
+        - addon
+        - group
+    required_perm: "function.write"
+    behavior:
+      kind: static_json
+      output:
+        request_id: dp_802
+        state: waiting_for_deploy_approval
+      pause_waiting_approval: "deploy:dp_802"
+  - name: complete_ask
+    description: Finalize the ask request with a summary and status.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+initial_messages:
+  - "Make an ActionBook that tests the nginx configuration on the web-linux group. Only base is deployed there."
+scripted_turns:
+  - text: "Testing the nginx configuration is beyond the built-in inspect; checking the library."
+    stop_reason: tool_use
+    input_tokens: 500
+    output_tokens: 40
+    tool_calls:
+      - id: call_ad_1
+        name: list_library
+        input:
+          os: linux
+  - text: "Installing the nginx add-on for its configuration test function."
+    stop_reason: tool_use
+    input_tokens: 680
+    output_tokens: 48
+    tool_calls:
+      - id: call_ad_2
+        name: install_library
+        input:
+          addon: nginx
+          group: web-linux
+assertions:
+  expected_outcome: paused_waiting_approval
+  must_call_tools:
+    - list_library
+    - install_library
+  verify_tool_result_pairing: true

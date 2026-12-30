@@ -67,6 +67,11 @@ async fn tier1_all_scenarios_pass() {
     });
     assert!(skipped_found, "replay must synthesize paired skipped ToolResult after transition");
 
+    let scen9 = scenarios.iter().find(|s| s.id == "cost_limit_diagnostic").expect("scen 09");
+    let exec9 = execute_scenario(scen9, &catalog, &cfg).await.expect("exec scen 09");
+    assert_eq!(exec9.final_text, "cost limit reached (est. $0.1000 / $0.0010 on claude-sonnet-5-5)");
+    assert_eq!(exec9.final_state.turns, 1, "no turn after the cap");
+
     let scen5 = scenarios.iter().find(|s| s.id == "server_approval_card_and_messenger_render").expect("scen 05");
     let exec5 = execute_scenario(scen5, &catalog, &cfg).await.expect("exec scen 05");
     assert!(

@@ -87,7 +87,8 @@ pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
     let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
     let est_out = req.max_tokens.max(1);
     let reserved_tokens = est_in.saturating_add(est_out);
-    let reserved_micros = compute_cost_micros(prov, est_in, est_out, 0, 0, price_in, price_out);
+    let estimate = Usage { input_tokens: est_in, output_tokens: est_out, ..Usage::default() };
+    let reserved_micros = compute_cost_micros(prov, &model_id, &estimate, price_in, price_out);
 
     let usage_id = reserve_budget(
         s,
@@ -102,7 +103,7 @@ pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
 
     let wire = req.as_provider_request();
     let res = send_provider(prov, &base, &key, &model_id, &wire, Duration::from_secs(HTTP_TIMEOUT_SECS));
-    settle_call(s, usage_id, prov, (price_in, price_out), res)
+    settle_call(s, usage_id, prov, &model_id, (price_in, price_out), res)
 }
 
 /// Settles a call's reservation with what the provider billed: the answer's usage, or the usage
@@ -112,6 +113,7 @@ fn settle_call(
     s: &State,
     usage_id: i64,
     prov: Provider,
+    model_id: &str,
     (price_in, price_out): (f64, f64),
     mut res: Result<ChatResponse, LlmError>,
 ) -> Result<ChatResponse, LlmError> {
@@ -121,15 +123,7 @@ fn settle_call(
     };
     match billed {
         Some(u) => {
-            u.cost_micros = compute_cost_micros(
-                prov,
-                u.input_tokens,
-                u.output_tokens,
-                u.cache_read_tokens,
-                u.cache_write_tokens,
-                price_in,
-                price_out,
-            );
+            u.cost_micros = compute_cost_micros(prov, model_id, u, price_in, price_out);
             settle_budget(s, usage_id, u);
         }
         None => release_budget(s, usage_id),
@@ -156,7 +150,8 @@ pub async fn chat_stream(
     let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
     let est_out = req.max_tokens.max(1);
     let reserved_tokens = est_in.saturating_add(est_out);
-    let reserved_micros = compute_cost_micros(prov, est_in, est_out, 0, 0, price_in, price_out);
+    let estimate = Usage { input_tokens: est_in, output_tokens: est_out, ..Usage::default() };
+    let reserved_micros = compute_cost_micros(prov, &model_id, &estimate, price_in, price_out);
 
     let usage_id = reserve_budget(
         s,
@@ -181,7 +176,7 @@ pub async fn chat_stream(
         on_delta,
     )
     .await;
-    settle_call(s, usage_id, prov, (price_in, price_out), res)
+    settle_call(s, usage_id, prov, &model_id, (price_in, price_out), res)
 }
 
 #[cfg(test)]
@@ -697,6 +692,46 @@ mod tests {
         let (status, input, output, micros) = usage_row(&s, "ask:eof");
         assert_eq!((status.as_str(), input), ("settled", 1200), "an answer that broke off is billed, not expired");
         assert!(output >= 1 && micros > 0 && micros as u64 == usage.cost_micros, "{output} {micros}");
+    }
+
+    #[test]
+    fn a_settled_answer_bills_cache_reads_at_the_models_rate() {
+        const ANSWER: &str = r#"{"model":"m","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1000,"output_tokens":100,"cache_read_input_tokens":10000}}"#;
+        for (model, cache_micros) in [("claude-opus-5-5", 1_500), ("claude-opus-4-6", 3_000)] {
+            let expected = 3_000 + 1_500 + cache_micros;
+            let (base, h) = fake_api(200, ANSWER);
+            let s = priced_state(&base);
+            s.store.set_setting(MODEL, model, "t", 1).unwrap();
+            let resp = chat(&s, &priced_req("ask:rate")).unwrap();
+            h.join().unwrap();
+            assert_eq!(resp.usage.cost_micros, expected, "{model}");
+            assert_eq!(usage_row(&s, "ask:rate").3, expected as i64, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_bills_cache_reads_at_the_models_rate() {
+        const START: &str = r#"data: {"type":"message_start","message":{"model":"m","usage":{"input_tokens":1000,"cache_read_input_tokens":10000}}}"#;
+        for (model, cache_micros) in [("claude-opus-5-5", 1_500), ("claude-opus-4-6", 3_000)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+            let h = std::thread::spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                read_http_request(&mut c);
+                c.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .unwrap();
+                c.write_all(format!("{START}\n\n{PARTIAL_DELTA}\n\n").as_bytes()).unwrap();
+            });
+            let s = priced_state(&base);
+            s.store.set_setting(MODEL, model, "t", 1).unwrap();
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let res = chat_stream(&s, &priced_req("ask:cut-rate"), &mut rx, &|_: &str| {}).await;
+            h.join().unwrap();
+            let Err(LlmError::Interrupted { usage, .. }) = res else { panic!("{res:?}") };
+            let expected = 3_000 + cache_micros + usage.output_tokens * 15;
+            assert_eq!(usage.cost_micros, expected, "{model}");
+            assert_eq!(usage_row(&s, "ask:cut-rate").3, expected as i64, "{model}");
+        }
     }
 
     #[test]

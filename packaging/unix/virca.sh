@@ -296,6 +296,7 @@ do_start() {
     echo "  Web UI    http://$(conf_get http.host 127.0.0.1):$(conf_get http.port 7801)"
     echo "  Admin     the first one needs the setup code (the last one is current): $(setup_code_hint)"
     echo "  VGENT     hosts connect to port $(conf_get server.port 7800)"
+    boot_hint="bin/virca.sh setup can register launchd or systemd"
   elif [ "$PROG" = vpilot ]; then
     echo "  Pilot API $(conf_get listen 127.0.0.1:7802)  (VSERV sends AI work here)"
     echo "  VSERV MCP $(conf_get vserv.mcp.url http://127.0.0.1:7801/mcp)"
@@ -304,14 +305,16 @@ do_start() {
     else
       echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOT instances"
     fi
+    boot_hint="see doc/INSTALL.md to register launchd or systemd"
   else
     addr="$VSERV_ADDR"
     [ -n "$addr" ] || addr="$(conf_get server.address 127.0.0.1:7800)"
     echo "  Server    $addr  (appears in the Web UI: Hosts)"
     echo "  Rights    functions run as $(id -un)"
+    boot_hint="see doc/INSTALL.md to register launchd or systemd"
   fi
   echo "  Control   bin/virca.sh status | stop | restart"
-  echo "  At boot   not started (run.mode=nohup); bin/virca.sh setup can register launchd or systemd"
+  echo "  At boot   not started (run.mode=nohup); $boot_hint"
 }
 
 do_stop() {
