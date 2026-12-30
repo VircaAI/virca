@@ -19,7 +19,7 @@ function paramText(v: unknown): string {
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-export function ReportRunPage({ pgExid }: { pgExid: string }) {
+export function ReportRunPage({ pgExid, canRun = true }: { pgExid: string; canRun?: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [rerun, setRerun] = useState(false);
@@ -94,10 +94,12 @@ export function ReportRunPage({ pgExid }: { pgExid: string }) {
                   </Button>
                 </>
               )}
-              <Button size="sm" variant="secondary" onClick={() => setRerun(true)} disabled={isRunning}>
-                <RotateCcw className="h-3.5 w-3.5" />
-                Run again
-              </Button>
+              {canRun && (
+                <Button size="sm" variant="secondary" onClick={() => setRerun(true)} disabled={isRunning}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Run again
+                </Button>
+              )}
             </div>
           </div>
           <RunMeta r={r} />
@@ -116,7 +118,11 @@ export function ReportRunPage({ pgExid }: { pgExid: string }) {
 
       <Card className="report-paper">
         <CardBody>
-          {isRunning && !r.doc ? (
+          {r.doc_hidden ? (
+            <div className="text-sm text-[var(--ink-2)]" data-testid="report-doc-hidden">
+              This report shows incident data. Reading it needs the <strong className="font-mono">{r.doc_hidden}</strong> permission.
+            </div>
+          ) : isRunning && !r.doc ? (
             <div className="space-y-3">
               <div className="text-xs text-[var(--ink-2)]">Building the report…</div>
               <Skeleton className="h-6 w-1/2" />

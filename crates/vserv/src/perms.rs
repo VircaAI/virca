@@ -49,7 +49,9 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     ),
     ("book.write", "Automation", "Write ActionBooks and ActionFlows", false, false),
     ("book.delete", "Automation", "Delete ActionBooks and ActionFlows", false, true),
-    ("page.write", "Reports", "Write ActionPage report templates (running and reading reports needs only view)", false, false),
+    ("page.view", "Reports", "See ActionPage report templates and their results", false, false),
+    ("page.run", "Reports", "Run ActionPage report templates (read-only, no approval)", false, false),
+    ("page.write", "Reports", "Write ActionPage report templates (seeing and running them needs page.view and page.run)", false, false),
     ("page.delete", "Reports", "Delete ActionPage report templates", false, true),
     ("flow.review", "Automation", "Review an ActionFlow so it can run (not your own, unless admin)", false, false),
     (
@@ -161,7 +163,7 @@ fn builtin_run_max(name: &str) -> &'static str {
 
 /// (name, description, permissions, decision ceiling)
 pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
-    ("viewer", "Looks: hosts, runs, reports, logs, Help.", &["view", "notify.self", "tokens.own"], None),
+    ("viewer", "Looks: hosts, runs, reports, logs, Help.", &["view", "page.view", "notify.self", "tokens.own"], None),
     (
         "operator",
         "Writes and runs: functions, ActionBooks, ActionFlows, schedules; asks for deploys; reviews others' ActionFlows up to its level.",
@@ -174,6 +176,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "deploy.request",
             "book.write",
             "book.delete",
+            "page.view",
+            "page.run",
             "page.write",
             "page.delete",
             "run.execute",
@@ -187,7 +191,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     (
         "ai-operator",
         "For an AI: looks, inspects hosts, runs existing ActionBooks and ActionFlows (without approval up to its level, minor; above it the run is sent for approval) and closes incidents. Records flow reviews only when a person drives the token from an external MCP client. Writes, deploys, approves and administers nothing.",
-        &["view", "host.inspect", "run.execute", "flow.review", "incident.view", "incident.resolve"],
+        &["view", "host.inspect", "page.view", "page.run", "run.execute", "flow.review", "incident.view", "incident.resolve"],
         None,
     ),
     (
@@ -195,6 +199,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
         "Decides: deploy requests, run approvals, flow reviews, action groups; runs ActionBooks and ActionFlows.",
         &[
             "view",
+            "page.view",
+            "page.run",
             "run.execute",
             "host.inspect",
             "host.tags",
@@ -220,7 +226,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     (
         "ai-supervisor",
         "For the AI approver: decides run approvals routed to it as the AI approver, within its level and never its own; can request runs, and records flow reviews only when a person drives the token from an external MCP client. Function deploys and function requests stay with people. Administers nothing.",
-        &["view", "run.execute", "flow.review", "run.approve"],
+        &["view", "page.view", "page.run", "run.execute", "flow.review", "run.approve"],
         Some(Severity::Major),
     ),
     (
@@ -234,6 +240,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "incident.resolve",
             "function.write",
             "book.write",
+            "page.view",
+            "page.run",
             "page.write",
             "deploy.request",
             "schedule.manage",
@@ -366,7 +374,7 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO role_def (name, description, permissions, builtin) VALUES ('test-setup', 'tests', ?1, 0)",
         params![ser(&[
             "view", "host.inspect", "host.accept", "host.tags", "host.move", "group.manage", "function.write", "deploy.request",
-            "book.write", "page.write", "run.execute", "schedule.manage", "audit.read", "settings.propose",
+            "book.write", "page.view", "page.run", "page.write", "run.execute", "schedule.manage", "audit.read", "settings.propose",
             "notify.self", "notify.silence", "notify.manage", "notify.connect", "incident.view",
             "incident.resolve", "event.manage", "incident.rules",
         ].iter().map(|x| x.to_string()).collect())],

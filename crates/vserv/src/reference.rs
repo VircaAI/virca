@@ -241,7 +241,7 @@ ACTION "Uptime on hosts" {
   again when it re-enters the STEP, and the STEP's timeout counts again from the resume.
 "#;
 
-const PAGE: &str = r#"ActionPage (.page): a report template. Markdown with ActionBook code, run by VSERV (never on a host). It only reads: no shell or YAML functions, no STEP control (ok, done, report, handoff), no sleep, inspect or AI. A run needs only view and its result is visible to everyone with view. Save with save_page (page.write), check with validate_page, run with run_page, read with get_page_run.
+const PAGE: &str = r#"ActionPage (.page): a report template. Markdown with ActionBook code, run by VSERV (never on a host). It only reads: no shell or YAML functions, no STEP control (ok, done, report, handoff), no sleep, inspect or AI. Seeing templates and results needs page.view; running needs page.run (no approval; one requester may have page.max.per_user runs at once). A result is visible to everyone with page.view, except that one whose queries returned incidents needs incident.view as well. Save with save_page (page.write), check with validate_page, run with run_page, read with get_page_run.
 
 Syntax
 - {%@ ... %} header, first in the file, on its own lines (no @name: the page is named when saving): @title, @description, @timeout (seconds, 1-300, default 120), @tags = a, b, @param (one per input), // comments.

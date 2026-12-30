@@ -74,6 +74,8 @@ export interface PageRunSource {
 
 export interface PageRunDetail extends PageRunRecord {
   doc: string;
+  /** Set when the result is held back: the permission it needs (a result showing incidents needs incident.view). */
+  doc_hidden?: string;
   sources?: PageRunSource[];
   params?: Record<string, unknown>;
   log?: string[];

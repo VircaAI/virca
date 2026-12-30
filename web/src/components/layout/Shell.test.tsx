@@ -60,7 +60,7 @@ describe("Sidebar & Topbar", () => {
     window.localStorage.clear();
     render(
       <Sidebar
-        me={makeMe("admin", ["view", "incident.view", "deploy.decide", "users.manage", "tokens.manage", "audit.read", "log.read", "db.manage"])}
+        me={makeMe("admin", ["view", "page.view", "incident.view", "deploy.decide", "users.manage", "tokens.manage", "audit.read", "log.read", "db.manage"])}
         activeView="decisions"
         pendingApprovals={0}
         pendingRequests={0}
@@ -88,6 +88,13 @@ describe("Sidebar & Topbar", () => {
     expect(nav.querySelector('[aria-current="page"]')).toHaveAttribute("href", "#approvals");
     expect(screen.queryByTestId("sidebar-pending-approvals")).toBeNull();
     expect(screen.queryByTestId("sidebar-pending-requests")).toBeNull();
+  });
+
+  it("shows Reports only with page.view", () => {
+    const { rerender } = render(<Sidebar me={makeMe("looks", ["view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.queryByRole("link", { name: "Reports" })).toBeNull();
+    rerender(<Sidebar me={makeMe("viewer", ["view", "page.view"])} activeView="overview" pendingApprovals={0} pendingRequests={0} />);
+    expect(screen.getByRole("link", { name: "Reports" })).toBeInTheDocument();
   });
 
   it("opens the VPILOT console in its own tab, only for pilot.view", () => {
