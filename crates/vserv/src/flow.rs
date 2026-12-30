@@ -868,6 +868,31 @@ pub fn start(
     requester: &str,
     pins: Option<BTreeMap<String, i64>>,
 ) -> Result<String, (String, String)> {
+    start_linked(state, flow, params, requester, pins, None)
+}
+
+/// [`start`] for an approved flow request: the run record and the link from the request's target
+/// row commit together before the run is dispatched, so a vserv that stops in between still knows
+/// the run.
+pub fn start_for_approval(
+    state: Arc<State>,
+    flow: Book,
+    params: BTreeMap<String, String>,
+    requester: &str,
+    pins: Option<BTreeMap<String, i64>>,
+    approval_id: &str,
+) -> Result<String, (String, String)> {
+    start_linked(state, flow, params, requester, pins, Some(approval_id))
+}
+
+fn start_linked(
+    state: Arc<State>,
+    flow: Book,
+    params: BTreeMap<String, String>,
+    requester: &str,
+    pins: Option<BTreeMap<String, i64>>,
+    approval_id: Option<&str>,
+) -> Result<String, (String, String)> {
     let script =
         actionbook::parse(&flow.content).map_err(|d| ("invalid".to_string(), d[0].to_string()))?.named(&flow.name);
     if !flow.valid {
@@ -900,9 +925,10 @@ pub fn start(
     } else {
         (Journal::off(), Snapshots::off())
     };
+    let link = approval_id.map(|approval_id| crate::repo::TargetLink { approval_id, host_id: "" });
     state
         .store
-        .add_flow_run(&fw_exid, &flow, &params_json, requester, durable, pins.as_ref(), now_ms())
+        .add_flow_run_linked(&fw_exid, &flow, &params_json, requester, durable, pins.as_ref(), now_ms(), link)
         .map_err(|e| ("internal".into(), e.to_string()))?;
     let cancel = Arc::new(AtomicBool::new(false));
     state.flow_cancel.lock().unwrap().insert(fw_exid.clone(), cancel.clone());
@@ -972,7 +998,10 @@ fn run_to_end(
         host.write_log("runtime", None, &note);
     }
     let reports = json_capped(&serde_json::Value::Array(host.reports.lock().unwrap().clone())).0;
-    let _ = state.store.finish_flow_run(&rid, status, &err, &reports, "", now_ms());
+    // Waiters read the run's record: without it they have nothing new to see.
+    if record_end(&state, &rid, status, &err, &reports) {
+        crate::ask::wake_waiters();
+    }
     state.flow_cancel.lock().unwrap().remove(&rid);
     crate::chat::run_finished(&state, &rid, status, &err);
     crate::notify::run_ended(&state, &rid, status, &err);
@@ -986,10 +1015,25 @@ fn run_to_end(
     }
 }
 
+/// Records how a flow run ended, trying again when the write fails. False: the record still says
+/// the run is open.
+fn record_end(state: &State, fw_exid: &str, status: &str, err: &str, reports: &serde_json::Value) -> bool {
+    for wait_ms in [100, 500, 0] {
+        match state.store.finish_flow_run(fw_exid, status, err, reports, "", now_ms()) {
+            Ok(()) => return true,
+            Err(e) => tracing::error!(target: "flow", %fw_exid, status, "flow run end not recorded: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(wait_ms));
+    }
+    false
+}
+
 /// Ends a run that cannot be resumed.
 fn fail_resume(state: &State, fw_exid: &str, err: &str) {
     tracing::warn!(target: "flow", %fw_exid, "durable flow run not resumed: {err}");
-    let _ = state.store.finish_flow_run(fw_exid, "failed", err, &serde_json::Value::Null, "", now_ms());
+    if record_end(state, fw_exid, "failed", err, &serde_json::Value::Null) {
+        crate::ask::wake_waiters();
+    }
     crate::chat::run_finished(state, fw_exid, "failed", err);
     crate::notify::run_ended(state, fw_exid, "failed", err);
     crate::runlog::append(
@@ -1632,6 +1676,63 @@ mod durable_tests {
         };
         s.store.add_book(&nb, now_ms()).unwrap();
         s.store.book("flow", name, None).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_flow_run_end_that_cannot_be_written_is_retried_and_wakes_no_one_until_it_is() {
+        let s = State::for_test();
+        let flow = add_flow(&s, "w", "ACTION \"w\" { report(1); }");
+        for id in ["r1", "r2"] {
+            s.store.add_flow_run(id, &flow, &serde_json::json!({}), "kim", false, None, now_ms()).unwrap();
+        }
+        let sql = |q: &str| s.store.db.lock().unwrap().execute_batch(q).unwrap();
+        sql("CREATE TABLE failures_left (n INTEGER); INSERT INTO failures_left VALUES (1);
+             CREATE TRIGGER no_end BEFORE UPDATE OF status ON flow_run WHEN (SELECT n FROM failures_left) <> 0
+             BEGIN UPDATE failures_left SET n = n - 1; SELECT RAISE(FAIL, 'disk I/O error'); END");
+        let before = crate::ask::WAKES.get();
+        fail_resume(&s, "r1", "replay_mismatch: test");
+        assert_eq!(s.store.flow_run("r1").unwrap().unwrap().status, "failed", "written on the second try");
+        assert_eq!(crate::ask::WAKES.get(), before + 1);
+        sql("UPDATE failures_left SET n = -1");
+        fail_resume(&s, "r2", "replay_mismatch: test");
+        assert_eq!(s.store.flow_run("r2").unwrap().unwrap().status, "running");
+        assert_eq!(crate::ask::WAKES.get(), before + 1, "nothing new to read: no wake");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_flow_run_that_ends_or_cannot_resume_wakes_the_waiters() {
+        let s = Arc::new(State::for_test());
+        let flow = add_flow(&s, "w", "ACTION \"w\" { report(1); }");
+        for id in ["r1", "r2"] {
+            s.store.add_flow_run(id, &flow, &serde_json::json!({}), "kim", false, None, now_ms()).unwrap();
+        }
+        let ext = Arc::new(LiveExt {
+            state: s.clone(),
+            rt: tokio::runtime::Handle::current(),
+            fw_exid: "r1".into(),
+            requester: "kim".into(),
+        });
+        let host = FlowHost::new(
+            ext,
+            "r1",
+            BTreeMap::new(),
+            Arc::default(),
+            None,
+            None,
+            Default::default(),
+            None,
+            Journal::off(),
+            Snapshots::off(),
+            false,
+        );
+        let script = actionbook::parse(&flow.content).unwrap();
+        let typed = typed_params(&script, &BTreeMap::new()).unwrap();
+        let before = crate::ask::WAKES.get();
+        run_to_end(s.clone(), host, script, typed, Duration::from_secs(5), "w".into());
+        assert_eq!(s.store.flow_run("r1").unwrap().unwrap().status, "completed");
+        assert_eq!(crate::ask::WAKES.get(), before + 1);
+        fail_resume(&s, "r2", "replay_mismatch: test");
+        assert_eq!(crate::ask::WAKES.get(), before + 2);
     }
 
     #[tokio::test(flavor = "multi_thread")]

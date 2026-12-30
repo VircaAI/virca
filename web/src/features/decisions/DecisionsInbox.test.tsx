@@ -298,6 +298,44 @@ describe("DecisionsInboxPage & Detail Panes", () => {
     expect(window.location.hash).toBe(hash);
   });
 
+  it("says that no run started when the approved start was not sent", async () => {
+    const response = {
+      approved: true,
+      start: { br_exid: "", sent: false, hostname: "web-01", err_msg: "host is not connected" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        jsonResponse(String(input).endsWith("/approve") ? response : makeApprovalDetail()),
+      ),
+    );
+    renderWithProviders(<ApprovalDetailPane id="apr-1" me={ADMIN_ME} />);
+    fireEvent.click(await screen.findByRole("button", { name: BUTTON_LABELS.APPROVE_AND_RUN }));
+    expect(await screen.findByText("Approved, but no run started: web-01: host is not connected")).toBeTruthy();
+    expect(screen.queryByText("Approved and started run")).toBeNull();
+  });
+
+  it("says on how many hosts an approved run started when some were not sent", async () => {
+    const response = {
+      approved: true,
+      starts: [
+        { br_exid: "run-1", sent: true, hostname: "web-01" },
+        { br_exid: "", sent: false, hostname: "web-02", err_msg: "host is not connected" },
+        { br_exid: "run-3", sent: true, hostname: "web-03" },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) =>
+        jsonResponse(String(input).endsWith("/approve") ? response : makeApprovalDetail()),
+      ),
+    );
+    renderWithProviders(<ApprovalDetailPane id="apr-1" me={ADMIN_ME} />);
+    fireEvent.click(await screen.findByRole("button", { name: BUTTON_LABELS.APPROVE_AND_RUN }));
+    expect(await screen.findByText("Approved: started on 2 of 3 hosts (1 failed to start)")).toBeTruthy();
+    expect(screen.queryByText("Approved and started run")).toBeNull();
+  });
+
   it("renders all 6 required BUTTON_LABELS across approval and deploy panes and invokes Mark familiar", async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

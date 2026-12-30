@@ -2776,6 +2776,74 @@ CREATE TABLE IF NOT EXISTS incident_state (
         assert!(outcomes.contains(&(json!("failed"), Value::Null)), "{outcomes:?}");
     }
 
+    #[test]
+    fn a_flow_action_keeps_waiting_while_its_approval_is_starting() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (_, t0) = fresh(&s, "[]\n");
+        incident_at(&s, t0, "Critical");
+        let sql = |q: &str| s.store.db.lock().unwrap().execute(q, []).unwrap();
+        sql("INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms)
+             VALUES ('ap-starting', 'flow', 'f', 1, 'major', 'mcp:boss_ai', 'mcp', 'approved_starting', 1)");
+        STORE
+            .get()
+            .unwrap()
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, ref, created_ms)
+                 SELECT MAX(id), 'r', 0, 'flow', '{}', 'g', 'approval', 'approval:ap-starting', 0 FROM incident",
+                [],
+            )
+            .unwrap();
+        actions::pass(&s, now_ms()).unwrap();
+        assert_eq!(action_rows()[0].1, "approval");
+        sql("UPDATE approval SET status='approved', target='fw-1' WHERE id='ap-starting'");
+        actions::pass(&s, now_ms()).unwrap();
+        assert_eq!(action_rows()[0].1, "running");
+    }
+
+    #[test]
+    fn an_approved_flow_that_already_ended_is_handled_in_the_same_pass() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (_, t0) = fresh(&s, "[]\n");
+        incident_at(&s, t0, "Critical");
+        for (idx, (run, status)) in [("fw-done", "completed"), ("fw-slow", "timeout")].into_iter().enumerate() {
+            let ap = format!("ap-{run}");
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO flow_run (fw_exid, name, version, status, requester, created_ms) VALUES (?1,'f',1,?2,'u',1)",
+                [run, status],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms, target)
+                 VALUES (?1, 'flow', 'f', 1, 'major', 'mcp:boss_ai', 'mcp', 'approved', 1, ?2)",
+                [ap.as_str(), run],
+            )
+            .unwrap();
+            drop(db);
+            STORE
+                .get()
+                .unwrap()
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO incident_action (incident_id, rule, idx, kind, spec, group_key, status, ref, created_ms)
+                     SELECT MAX(id), 'r', ?1, 'flow', '{}', 'g', 'approval', 'approval:' || ?2, 0 FROM incident",
+                    rusqlite::params![idx as i64, ap],
+                )
+                .unwrap();
+        }
+        // One pass: approval to running to the flow's end, a timeout included.
+        actions::pass(&s, now_ms()).unwrap();
+        let status: Vec<String> = action_rows().into_iter().map(|r| r.1).collect();
+        assert_eq!(status, ["done", "failed"]);
+    }
+
     /// Rules saved before run_as was required keep working: every rule applies, and only the
     /// actions without run_as fail, saying why.
     #[test]

@@ -208,6 +208,10 @@ pub(crate) fn can_approve(s: &State, p: &Principal, a: &crate::repo::Approval) -
 /// update guarded by status='pending'. The groups are read in the same transaction. Someone passed
 /// over, or whose role or level changed, since the request was first read is refused and nothing is
 /// written.
+///
+/// An approval moves to `approved_starting` with one `approval_target` row per host to start;
+/// [`dispatch`] ends it as `approved` or `failed`. The AI approver's open row for the request closes
+/// in the same transaction.
 pub(crate) fn record_decision(
     s: &State,
     p: &Principal,
@@ -262,16 +266,43 @@ pub(crate) fn record_decision(
         }
         let stages_json =
             serde_json::to_string(&stages).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let approving = status == "approved";
         let n = db.execute(
             "UPDATE approval SET status=?2, approver=?3, self_approved=?4, note=?5, decided_ms=?6, stages=?7
              WHERE id=?1 AND status='pending'",
-            rusqlite::params![id, status, who, own as i64, note, now, stages_json],
+            rusqlite::params![
+                id,
+                if approving { "approved_starting" } else { status },
+                who,
+                own as i64,
+                note,
+                now,
+                stages_json
+            ],
         )?;
         if n != 1 {
             return Err(err(StatusCode::CONFLICT, "request is no longer pending"));
         }
+        crate::ai_approver::close_on_decision(db, id, status, &who, note, now)?;
+        if approving {
+            let hosts = if a.kind == "flow" { vec![""] } else { start_hosts(&a) };
+            for host in hosts {
+                db.execute("INSERT INTO approval_target (approval_id, host_id) VALUES (?1,?2)", [id, host])?;
+            }
+        }
         Ok(a)
     })
+}
+
+/// The hosts a book request starts on, each once.
+fn start_hosts(a: &crate::repo::Approval) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for h in a.host.split(',').filter(|x| !x.is_empty()) {
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    out
 }
 
 pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> ApiResult<Value> {
@@ -282,17 +313,52 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
     let a = record_decision(s, p, id, "approved", note)?;
     s.store.audit(&who, "approval.approve", id, if self_approved { "self_approved" } else { "" }, now_ms());
     crate::ai_approver::note_human(s, id, "approved", &who);
-    let mut chat = ChatOnDrop(s.clone(), id.to_string(), format!("Approved by {who}"));
+    // Its own task: a caller that goes away (a closed tab) must not leave the request half started.
+    tokio::spawn(dispatch(s.clone(), a, who))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("starting the approved run failed: {e}")))?
+}
+
+/// Starts what an approved request asks for, settles the request, then tells everyone waiting.
+async fn dispatch(s: Arc<State>, a: crate::repo::Approval, who: String) -> ApiResult<Value> {
+    let mut unrecorded = Vec::new();
+    let out = start_approved(&s, &a, &mut unrecorded).await;
+    let refusal = out.as_ref().err().map(|e| e.1.as_str());
+    let (failed, problems) = match settle_retrying(&s, &a.id, refusal, unrecorded).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!(target: "approval", id = %a.id, "approved request not settled (settled at the next start): {e}");
+            crate::ask::wake_waiters();
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "settle_failed: the outcome of {} could not be recorded ({e}); anything started keeps running and \
+                     is not started again",
+                    a.id
+                ),
+            ));
+        }
+    };
+    let chat_note = match (failed, problems.is_empty()) {
+        (false, true) => format!("Approved by {who}"),
+        (false, false) => format!("Approved by {who}; not started: {problems}"),
+        (true, _) => format!("Approved by {who}, failed to start: {problems}"),
+    };
+    announce(&s, &a.id, Some(&chat_note));
+    crate::ask::wake_waiters();
+    out
+}
+
+/// Checks that the reviewed content is still current, then starts it: a flow once, a book on every
+/// host (a host that cannot be started does not stop the others). An error means nothing more was
+/// tried. Starts whose record could not be written are left in `unrecorded`.
+async fn start_approved(s: &Arc<State>, a: &crate::repo::Approval, unrecorded: &mut Vec<Start>) -> ApiResult<Value> {
     let params: BTreeMap<String, String> = serde_json::from_value(a.params.clone()).unwrap_or_default();
     if a.kind == "flow" {
         let Some(f) = s.store.book("flow", &a.name, None)? else {
-            s.store.set_approval_target(id, "failed", "", "flow no longer exists")?;
-            chat.2 = format!("Approved by {who}, failed to start: flow no longer exists");
             return Err(err(StatusCode::CONFLICT, "flow no longer exists"));
         };
         if f.version != a.version {
-            s.store.set_approval_target(id, "failed", "", "flow changed after the request")?;
-            chat.2 = format!("Approved by {who}, failed to start: flow changed after the request");
             return Err(err(StatusCode::CONFLICT, "content_changed: the flow changed after the request"));
         }
         // Every referenced ActionBook and deployed function it calls must still match what was reviewed.
@@ -318,27 +384,16 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
             }
         }
         if !changed.is_empty() {
-            let msg = format!("dependency_changed: {}", changed.join(", "));
-            s.store.set_approval_target(id, "failed", "", &msg)?;
-            chat.2 = format!("Approved by {who}, failed to start: {msg}");
-            return Err(err(StatusCode::CONFLICT, msg));
+            return Err(err(StatusCode::CONFLICT, format!("dependency_changed: {}", changed.join(", "))));
         }
-        return match crate::flow::start(s.clone(), f, params, &a.requester, Some(pins)) {
-            Ok(fw_exid) => {
-                s.store.set_approval_target(id, "approved", &fw_exid, "")?;
-                Ok(json!({ "approved": true, "fw_exid": fw_exid }))
-            }
-            Err((code, msg)) => {
-                s.store.set_approval_target(id, "failed", "", &format!("{code}: {msg}"))?;
-                chat.2 = format!("Approved by {who}, failed to start: {code}: {msg}");
-                Err(err(StatusCode::BAD_REQUEST, format!("{code}: {msg}")))
-            }
-        };
+        let fw_exid = crate::flow::start_for_approval(s.clone(), f, params, &a.requester, Some(pins), &a.id)
+            .map_err(|(code, msg)| err(StatusCode::BAD_REQUEST, format!("{code}: {msg}")))?;
+        let start = Start { host_id: String::new(), run_id: fw_exid.clone(), sent: true, err_msg: String::new() };
+        note_start(s, &a.id, start, unrecorded);
+        return Ok(json!({ "approved": true, "fw_exid": fw_exid }));
     }
     let current = s.store.book("book", &a.name, None)?;
     if current.as_ref().map(|b| b.version) != Some(a.version) {
-        s.store.set_approval_target(id, "failed", "", "ActionBook changed after the request")?;
-        chat.2 = format!("Approved by {who}, failed to start: ActionBook changed after the request");
         return Err(err(StatusCode::CONFLICT, "content_changed: the ActionBook changed after the request"));
     }
     // Functions the book calls must still be the definitions that were reviewed (added functions
@@ -352,52 +407,203 @@ pub async fn approve(s: &Arc<State>, p: &Principal, id: &str, note: &str) -> Api
             .map(|(k, _)| format!("function {k} changed"))
             .collect();
         if !changed.is_empty() {
-            let msg = format!("dependency_changed: {}", changed.join(", "));
-            s.store.set_approval_target(id, "failed", "", &msg)?;
-            chat.2 = format!("Approved by {who}, failed to start: {msg}");
-            return Err(err(StatusCode::CONFLICT, msg));
+            return Err(err(StatusCode::CONFLICT, format!("dependency_changed: {}", changed.join(", "))));
         }
     }
-    let vids: Vec<&str> = a.host.split(',').filter(|x| !x.is_empty()).collect();
+    let hosts = start_hosts(a);
     let mut starts = Vec::new();
-    for vid in &vids {
-        let r = exec::start(
-            s,
-            StartRequest {
-                host: vid,
-                book: &a.name,
-                params: params.clone(),
-                requester: &a.requester,
-                fw_exid: "",
-                version: Some(a.version),
-                fw_call: -1,
-            },
-        )
-        .await?;
+    for vid in &hosts {
+        let request = StartRequest {
+            host: vid,
+            book: &a.name,
+            params: params.clone(),
+            requester: &a.requester,
+            fw_exid: "",
+            version: Some(a.version),
+            fw_call: -1,
+        };
+        let r = exec::start_for_approval(s, request, &a.id).await.unwrap_or_else(|e| exec::StartResult {
+            br_exid: String::new(),
+            host_id: vid.to_string(),
+            hostname: host_label(s, vid),
+            book: a.name.clone(),
+            sent: false,
+            status: "failed".into(),
+            err_code: "internal".into(),
+            err_msg: e.to_string(),
+        });
+        let start =
+            Start { host_id: vid.to_string(), run_id: r.br_exid.clone(), sent: r.sent, err_msg: r.err_msg.clone() };
+        note_start(s, &a.id, start, unrecorded);
         starts.push(r);
     }
-    let sent: Vec<&str> = starts.iter().filter(|r| r.sent).map(|r| r.br_exid.as_str()).collect();
-    let errs: Vec<String> =
-        starts.iter().filter(|r| !r.sent).map(|r| format!("{}: {}", r.hostname, r.err_msg)).collect();
-    let status = if sent.is_empty() { "failed" } else { "approved" };
-    if sent.is_empty() {
-        chat.2 = format!("Approved by {who}, failed to start: {}", errs.join("; "));
-    }
-    s.store.set_approval_target(id, status, &sent.join(","), &errs.join("; "))?;
-    if vids.len() == 1 {
+    if hosts.len() == 1 {
         return Ok(json!({ "approved": true, "start": starts.into_iter().next() }));
     }
     Ok(json!({ "approved": true, "starts": starts }))
 }
 
-/// Refreshes the chat message when approve() returns, whichever way it ends (run started or failed).
-struct ChatOnDrop(Arc<State>, String, String);
+/// How one start went, as its target row has to say.
+struct Start {
+    /// As in the row; "" for a flow run.
+    host_id: String,
+    /// "" when no run was recorded.
+    run_id: String,
+    sent: bool,
+    err_msg: String,
+}
 
-impl Drop for ChatOnDrop {
-    fn drop(&mut self) {
-        announce(&self.0, &self.1, Some(&self.2));
-        crate::ask::wake();
+/// Writes how one start went. For a run that was never sent, its failure and the row go together.
+fn record_start(s: &State, id: &str, start: &Start) -> anyhow::Result<()> {
+    if !start.sent && !start.run_id.is_empty() {
+        let link = crate::repo::TargetLink { approval_id: id, host_id: &start.host_id };
+        return exec::record_send_failure(s, &start.run_id, Some(link));
     }
+    let state = if start.sent { "started" } else { "send_failed" };
+    s.store.set_target_state(id, &start.host_id, !start.run_id.is_empty(), state, &start.err_msg)
+}
+
+/// [`record_start`] right away. A failed write never stops the other hosts: the start is kept in
+/// `unrecorded` for [`settle_retrying`].
+fn note_start(s: &State, id: &str, start: Start, unrecorded: &mut Vec<Start>) {
+    if let Err(e) = record_start(s, id, &start) {
+        tracing::warn!(target: "approval", id, host = %start.host_id, run = %start.run_id, "start not recorded: {e}");
+        unrecorded.push(start);
+    }
+}
+
+/// Writes the starts still unrecorded, then [`settle`]s, trying again when a write fails. Only
+/// records are written: nothing is started again. Never settles while a start is unrecorded.
+async fn settle_retrying(
+    s: &State,
+    id: &str,
+    refusal: Option<&str>,
+    mut unrecorded: Vec<Start>,
+) -> anyhow::Result<(bool, String)> {
+    let mut waits = [50, 500].into_iter();
+    loop {
+        let mut failed = None;
+        unrecorded.retain(|start| match record_start(s, id, start) {
+            Ok(()) => false,
+            Err(e) => {
+                failed = Some(e);
+                true
+            }
+        });
+        let out = match failed {
+            Some(e) => Err(e),
+            None => settle(s, id, refusal),
+        };
+        match (out, waits.next()) {
+            (Err(e), Some(wait_ms)) => {
+                tracing::warn!(target: "approval", id, "approval not settled, trying again: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            }
+            (out, _) => return out,
+        }
+    }
+}
+
+/// Ends `approved_starting` from what the target rows say: `approved` when at least one run exists,
+/// else `failed`. `refusal` is why no further host was tried. Returns whether it failed, and what
+/// was not started (or is uncertain).
+fn settle(s: &State, id: &str, refusal: Option<&str>) -> anyhow::Result<(bool, String)> {
+    let mut rows = s.store.approval_targets(id)?;
+    let why = refusal.unwrap_or("not started");
+    // Only a row without a run: one with a run was dispatched, whatever else was not written.
+    for t in rows.iter_mut().filter(|t| t.state == "unsent" && t.target_id.is_empty()) {
+        s.store.set_target_state(id, &t.host_id, false, "send_failed", why)?;
+        t.state = "send_failed".into();
+        t.err_msg = why.into();
+    }
+    // A run whose start is not on record yet: an approval is never settled over it.
+    if let Some(t) = rows.iter().find(|t| t.state == "starting") {
+        anyhow::bail!("approval {id}: how the start on {:?} went is not recorded", t.host_id);
+    }
+    let mut runs: Vec<&str> = Vec::new();
+    for t in rows.iter().filter(|t| t.state != "send_failed" && !t.target_id.is_empty()) {
+        if s.store.run_outcome(&t.target_id)?.is_some() {
+            runs.push(&t.target_id);
+        }
+    }
+    let problems = match refusal {
+        Some(why) => why.to_string(),
+        None => rows
+            .iter()
+            .filter_map(|t| {
+                let why = match t.state.as_str() {
+                    "send_failed" => t.err_msg.clone(),
+                    "uncertain_after_restart" => format!("uncertain_after_restart: {}", t.err_msg),
+                    _ => return None,
+                };
+                let host = host_label(s, &t.host_id);
+                Some(if host.is_empty() { why } else { format!("{host}: {why}") })
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
+    let failed = runs.is_empty();
+    s.store.settle_approval(id, if failed { "failed" } else { "approved" }, &runs.join(","), &problems)?;
+    Ok((failed, problems))
+}
+
+/// A requested host as people know it (its hostname, else what was asked for; "" for a flow run).
+pub(crate) fn host_label(s: &State, host_id: &str) -> String {
+    let name = exec::resolve_host(s, host_id).ok().flatten().map(|h| h.hostname).filter(|h| !h.is_empty());
+    name.unwrap_or_else(|| host_id.to_string())
+}
+
+/// At boot: settles what a previous process left in `approved_starting`, from the runs on record.
+/// Nothing is started again. A request that cannot be written is logged and left for the next start.
+/// Returns how many were settled.
+pub fn recover_starting(s: &State) -> anyhow::Result<usize> {
+    let mut settled = 0;
+    for id in s.store.approvals_starting()? {
+        match recover_one(s, &id) {
+            Ok(problems) => {
+                settled += 1;
+                s.store.audit("system", "approval.recover", &id, &problems, now_ms());
+                let what = if problems.is_empty() { "its runs go on".to_string() } else { problems };
+                announce(s, &id, Some(&format!("vserv restarted while starting this approved request: {what}")));
+            }
+            Err(e) => tracing::error!(target: "approval", id, "approved request not recovered: {e}"),
+        }
+    }
+    if settled > 0 {
+        crate::ask::wake_waiters();
+    }
+    Ok(settled)
+}
+
+/// Settles one request a previous process was starting. A linked run that is on record stays
+/// linked, so book runs and durable flows go on and waiters follow them. A flow run is started once
+/// it is on record; a book run is on record before it is sent, so without a confirmed send only the
+/// host's own word (running, completed) shows that it arrived. Returns what is not known to have
+/// started.
+fn recover_one(s: &State, id: &str) -> anyhow::Result<String> {
+    for t in s.store.approval_targets(id)? {
+        if t.state == "send_failed" {
+            continue;
+        }
+        let linked = !t.target_id.is_empty();
+        let run = if linked { s.store.run_outcome(&t.target_id)? } else { None };
+        let arrived = run.as_ref().is_some_and(|(status, _)| {
+            t.state == "started" || t.host_id.is_empty() || matches!(status.as_str(), "running" | "completed")
+        });
+        if arrived {
+            if t.state != "started" {
+                s.store.set_target_state(id, &t.host_id, true, "started", "")?;
+            }
+        } else {
+            let why = match (linked, run) {
+                (false, _) => "vserv restarted before it was started",
+                (true, Some(_)) => "vserv restarted before the send was confirmed",
+                (true, None) => "vserv restarted while starting it and its run is not on record",
+            };
+            s.store.set_target_state(id, &t.host_id, linked, "uncertain_after_restart", why)?;
+        }
+    }
+    Ok(settle(s, id, None)?.1)
 }
 
 pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value> {
@@ -413,7 +619,7 @@ pub fn reject(s: &State, p: &Principal, id: &str, note: &str) -> ApiResult<Value
     s.store.audit(&who, "approval.reject", id, &detail, now_ms());
     crate::ai_approver::note_human(s, id, "rejected", &who);
     announce(s, id, Some(&format!("Rejected by {who}: {note}")));
-    crate::ask::wake();
+    crate::ask::wake_waiters();
     Ok(json!({ "rejected": true }))
 }
 
@@ -428,7 +634,7 @@ pub fn cancel(s: &State, p: &Principal, id: &str) -> ApiResult<Value> {
     }
     s.store.audit(&p.who(), "approval.cancel", id, "", now_ms());
     announce(s, id, Some("Withdrawn by the requester"));
-    crate::ask::wake();
+    crate::ask::wake_waiters();
     Ok(json!({ "canceled": true }))
 }
 
@@ -991,6 +1197,701 @@ mod line_tests {
         let e = crate::api_ops::run_flow(&st, &op, "f1", BTreeMap::new(), "t").unwrap_err();
         assert!(e.1.starts_with("invalid"), "{}", e.1);
         assert!(st.store.approvals(false, 10).unwrap().is_empty(), "no approval was requested");
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use crate::ask::{wait_outcome, waiting_view};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::mpsc;
+    use virca_proto::msg::ExecDone;
+
+    type Sent = mpsc::Receiver<Result<virca_proto::pb::Envelope, tonic::Status>>;
+
+    struct Env {
+        s: Arc<State>,
+        boss: Principal,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn env() -> Env {
+        let dir = std::env::temp_dir().join(format!("vserv-dispatch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::ids::book_runs_dir(&dir)).unwrap();
+        std::fs::create_dir_all(crate::ids::flow_runs_dir(&dir)).unwrap();
+        let mut st = State::for_test();
+        st.data_dir = dir.clone();
+        let s = Arc::new(st);
+        s.store.create_user("boss", "x", "admin", 0).unwrap();
+        let web = crate::groups::ActionGroup {
+            name: "web".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+            created_by: "boss".into(),
+            created_ms: 0,
+            updated_ms: 0,
+        };
+        s.store.put_group(&web, true).unwrap();
+        add_script(&s, "book", "fix", "ACTION \"F\" { ok(); }", "s1");
+        let boss = Principal::for_test(&s, "boss", "admin", false);
+        Env { s, boss, dir }
+    }
+
+    fn add_script(s: &State, kind: &str, name: &str, content: &str, sha256: &str) {
+        let nb = crate::repo::NewBook {
+            kind,
+            name,
+            content,
+            sha256,
+            title: name,
+            description: "",
+            severity: "major",
+            valid: true,
+            last_error: "",
+            by: "boss",
+        };
+        s.store.add_book(&nb, 0).unwrap();
+    }
+
+    fn host(s: &State, vid: &str, hostname: &str) {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO host (virca_id, hostname, os_type, os_name, os_version, os_arch, version, action_group, state, created_ms, lib_state)
+                 VALUES (?1, ?2, 'linux', '', '', '', '', 'web', 'accepted', 0, 'ok')",
+                [vid, hostname],
+            )
+            .unwrap();
+    }
+
+    fn connect(s: &State, vid: &str, room: usize) -> Sent {
+        let (tx, rx) = mpsc::channel(room);
+        assert!(s.attach(vid, tx));
+        rx
+    }
+
+    /// Makes every start on `vid` fail with an error (not a refusal), as a broken disk would.
+    fn break_starts_on(s: &State, vid: &str) {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER broken BEFORE INSERT ON execution WHEN NEW.host_id='{vid}'
+                 BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+            ))
+            .unwrap();
+    }
+
+    fn pending(s: &State, kind: &str, name: &str, hosts: &str) -> String {
+        let deps = if kind == "flow" { json!({"books": {}}) } else { json!({"functions": {}}) };
+        let id = s
+            .store
+            .add_approval(
+                &crate::repo::NewApproval {
+                    kind,
+                    name,
+                    version: 1,
+                    host: hosts,
+                    params: &json!({}),
+                    severity: "major",
+                    requester: "kim",
+                    via: "web",
+                    deps: &deps,
+                    purpose: "t",
+                },
+                now_ms(),
+            )
+            .unwrap();
+        let who = vec!["boss".to_string()];
+        let stages = vec![crate::routing::Stage { step: "next".into(), assignees: who.clone(), ..Default::default() }];
+        s.store.set_stages(&id, &stages, 0, &who).unwrap();
+        id
+    }
+
+    fn approval(s: &State, id: &str) -> crate::repo::Approval {
+        s.store.approval(id).unwrap().unwrap()
+    }
+
+    /// (host, state, has a run)
+    fn rows(s: &State, id: &str) -> Vec<(String, String, bool)> {
+        let t = s.store.approval_targets(id).unwrap();
+        t.into_iter().map(|t| (t.host_id, t.state, !t.target_id.is_empty())).collect()
+    }
+
+    fn row(host: &str, state: &str, run: bool) -> (String, String, bool) {
+        (host.into(), state.into(), run)
+    }
+
+    fn executions(s: &State) -> usize {
+        s.store.executions(None, 100).unwrap().len()
+    }
+
+    fn done(s: &State, host: &str, br_exid: &str) {
+        let d = ExecDone {
+            br_exid: br_exid.into(),
+            status: "completed".into(),
+            result: Value::Null,
+            err_code: String::new(),
+            err_msg: String::new(),
+            started_ms: 1,
+            ended_ms: now_ms(),
+        };
+        exec::on_done(s, host, d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_host_that_fails_does_not_stop_the_others_and_the_wait_reports_every_host() {
+        let e = env();
+        let s = &e.s;
+        for (vid, name) in [("h1", "web-01"), ("h2", "web-02"), ("h3", "web-03")] {
+            host(s, vid, name);
+        }
+        let mut sent1 = connect(s, "h1", 8);
+        let mut sent2 = connect(s, "h2", 8);
+        break_starts_on(s, "h1"); // h1 errors, h3 is offline.
+        let id = pending(s, "book", "fix", "h1,h2,h3");
+
+        let v = approve(s, &e.boss, &id, "ok").await.unwrap();
+
+        assert!(sent1.try_recv().is_err(), "nothing went to h1");
+        assert!(sent2.try_recv().is_ok(), "h2 got its run");
+        let starts = v["starts"].as_array().unwrap();
+        let sent: Vec<bool> = starts.iter().map(|r| r["sent"] == true).collect();
+        assert_eq!(sent, [false, true, false], "{v}");
+        let run = starts[1]["br_exid"].as_str().unwrap();
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("approved", run));
+        assert!(
+            a.note.contains("web-01: disk I/O error") && a.note.contains("web-03: host is not connected"),
+            "{}",
+            a.note
+        );
+        assert_eq!(
+            rows(s, &id),
+            [row("h1", "send_failed", false), row("h2", "started", true), row("h3", "send_failed", false)]
+        );
+
+        assert_eq!(wait_outcome(s, &format!("approval:{id}")), None, "h2 is still running");
+        done(s, "h2", run);
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{id}")).unwrap(),
+            format!(
+                "approval {id}: approved; web-01: send_failed (disk I/O error); web-02: started, run {run}, completed; \
+                 web-03: send_failed (host is not connected)"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn when_no_host_starts_the_approval_fails_with_every_reason() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        host(s, "h2", "web-02");
+        let id = pending(s, "book", "fix", "h1,h2,gone");
+
+        approve(s, &e.boss, &id, "ok").await.unwrap();
+
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("failed", ""));
+        let out = wait_outcome(s, &format!("approval:{id}")).unwrap();
+        assert_eq!(
+            out,
+            format!(
+                "approval {id}: failed; web-01: send_failed (host is not connected); \
+                 web-02: send_failed (host is not connected); gone: send_failed (no host gone)"
+            )
+        );
+        assert!(rows(s, &id).iter().all(|r| r.1 == "send_failed"), "{:?}", rows(s, &id));
+        assert_eq!(executions(s), 0);
+    }
+
+    #[tokio::test]
+    async fn changed_content_fails_the_request_before_any_host_is_tried() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        host(s, "h2", "web-02");
+        let mut sent = connect(s, "h1", 8);
+        let id = pending(s, "book", "fix", "h1,h2");
+        add_script(s, "book", "fix", "ACTION \"F2\" { ok(); }", "s2");
+
+        let err = approve(s, &e.boss, &id, "ok").await.unwrap_err();
+
+        assert_eq!(err.0, StatusCode::CONFLICT, "{}", err.1);
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.note.as_str()), ("failed", err.1.as_str()));
+        assert_eq!(rows(s, &id), [row("h1", "send_failed", false), row("h2", "send_failed", false)]);
+        assert!(sent.try_recv().is_err() && executions(s) == 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_starting_is_still_waited_for_and_cannot_be_decided_again() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        let id = pending(s, "book", "fix", "h1,h2,h1");
+        record_decision(s, &e.boss, &id, "approved", "ok").unwrap();
+
+        assert_eq!(approval(s, &id).status, "approved_starting");
+        assert_eq!(rows(s, &id), [row("h1", "unsent", false), row("h2", "unsent", false)], "each host once");
+        let on = format!("approval:{id}");
+        assert_eq!(wait_outcome(s, &on), None);
+        assert_eq!(waiting_view(s, &on)["status"], "approved_starting");
+        let kim = Principal::for_test(s, "kim", "operator", false);
+        for by in [&kim, &e.boss] {
+            let err = cancel(s, by, &id).unwrap_err();
+            assert_eq!((err.0, err.1.as_str()), (StatusCode::CONFLICT, "request is already approved_starting"));
+        }
+        assert_eq!(reject(s, &e.boss, &id, "no").unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(approve(s, &e.boss, &id, "").await.unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(approval(s, &id).status, "approved_starting");
+    }
+
+    #[test]
+    fn a_restart_reports_starts_with_no_run_as_uncertain_and_starts_nothing() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        host(s, "h2", "web-02");
+        let mut sent1 = connect(s, "h1", 8);
+        let mut sent2 = connect(s, "h2", 8);
+        // Stopped before the first start.
+        let none = pending(s, "book", "fix", "h1,h2");
+        record_decision(s, &e.boss, &none, "approved", "ok").unwrap();
+        // A linked run whose record is gone cannot be confirmed.
+        let gone = pending(s, "book", "fix", "h1");
+        record_decision(s, &e.boss, &gone, "approved", "ok").unwrap();
+        let fix = s.store.book("book", "fix", None).unwrap().unwrap();
+        let link = crate::repo::TargetLink { approval_id: &gone, host_id: "h1" };
+        s.store
+            .add_execution_at("run-x", &fix, "h1", "web-01", ("", -1), &json!({}), "kim", "sent", now_ms(), Some(link))
+            .unwrap();
+        s.store.db.lock().unwrap().execute("DELETE FROM execution WHERE br_exid='run-x'", []).unwrap();
+
+        // The host reported this run as running before its start was written down.
+        let seen = pending(s, "book", "fix", "h2");
+        record_decision(s, &e.boss, &seen, "approved", "ok").unwrap();
+        let link = crate::repo::TargetLink { approval_id: &seen, host_id: "h2" };
+        s.store
+            .add_execution_at("run-y", &fix, "h2", "web-02", ("", -1), &json!({}), "kim", "sent", now_ms(), Some(link))
+            .unwrap();
+        s.store.exec_running("run-y", now_ms()).unwrap();
+
+        assert_eq!(recover_starting(s).unwrap(), 3);
+
+        assert!(sent1.try_recv().is_err() && sent2.try_recv().is_err(), "no host is started again");
+        assert_eq!(executions(s), 1);
+        assert_eq!(rows(s, &seen), [row("h2", "started", true)]);
+        let a = approval(s, &none);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("failed", ""));
+        let why = "web-02: uncertain_after_restart: vserv restarted before it was started";
+        assert!(a.note.contains(why), "{}", a.note);
+        assert_eq!(
+            rows(s, &none),
+            [row("h1", "uncertain_after_restart", false), row("h2", "uncertain_after_restart", false)]
+        );
+        assert_eq!(approval(s, &gone).status, "failed");
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{gone}")).unwrap(),
+            format!(
+                "approval {gone}: failed; web-01: uncertain_after_restart, run run-x \
+                 (vserv restarted while starting it and its run is not on record)"
+            )
+        );
+        assert_eq!(recover_starting(s).unwrap(), 0, "settled once");
+    }
+
+    #[tokio::test]
+    async fn a_crash_while_a_run_is_being_sent_keeps_it_linked_until_it_ends() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        host(s, "h2", "web-02");
+        // h1's stream is full, so its send blocks.
+        let _sent1 = connect(s, "h1", 1);
+        let mut sent2 = connect(s, "h2", 8);
+        s.sender("h1").unwrap().try_send(Err(tonic::Status::ok("filler"))).unwrap();
+        let id = pending(s, "book", "fix", "h1,h2");
+        record_decision(s, &e.boss, &id, "approved", "ok").unwrap();
+        let a = approval(s, &id);
+
+        // vserv stops while h1's message is going out: what is committed by then is all a restart has.
+        let mut unrecorded = Vec::new();
+        let cut = tokio::time::timeout(std::time::Duration::from_millis(100), start_approved(s, &a, &mut unrecorded));
+        let cut = cut.await;
+        assert!(cut.is_err());
+        assert_eq!(rows(s, &id), [row("h1", "starting", true), row("h2", "unsent", false)], "linked before sending");
+        let run = s.store.approval_targets(&id).unwrap()[0].target_id.clone();
+        assert_eq!(s.store.execution(&run).unwrap().unwrap().status, "sent");
+
+        assert_eq!(recover_starting(s).unwrap(), 1);
+
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("approved", run.as_str()), "never failed while it runs");
+        assert_eq!(
+            rows(s, &id),
+            [row("h1", "uncertain_after_restart", true), row("h2", "uncertain_after_restart", false)]
+        );
+        assert!(sent2.try_recv().is_err() && executions(s) == 1, "no host is started again");
+        assert_eq!(wait_outcome(s, &format!("approval:{id}")), None, "the run is still open");
+        done(s, "h1", &run);
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{id}")).unwrap(),
+            format!(
+                "approval {id}: approved; web-01: uncertain_after_restart, run {run}, completed; \
+                 web-02: uncertain_after_restart (vserv restarted before it was started)"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_send_stays_uncertain_when_the_reconnected_host_has_no_such_run() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        // The stream is full: the run is recorded, its message never leaves.
+        let sent = connect(s, "h1", 1);
+        s.sender("h1").unwrap().try_send(Err(tonic::Status::ok("filler"))).unwrap();
+        let id = pending(s, "book", "fix", "h1");
+        record_decision(s, &e.boss, &id, "approved", "ok").unwrap();
+        let a = approval(s, &id);
+        let mut unrecorded = Vec::new();
+        let cut = tokio::time::timeout(std::time::Duration::from_millis(100), start_approved(s, &a, &mut unrecorded));
+        assert!(cut.await.is_err());
+        drop(sent);
+        let run = s.store.approval_targets(&id).unwrap()[0].target_id.clone();
+
+        assert_eq!(recover_starting(s).unwrap(), 1);
+        exec::restore_open_runs(s, now_ms());
+
+        assert_eq!(rows(s, &id), [row("h1", "uncertain_after_restart", true)]);
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("approved", run.as_str()));
+        assert!(a.note.contains("web-01: uncertain_after_restart: vserv restarted before the send was confirmed"));
+        assert_eq!(wait_outcome(s, &format!("approval:{id}")), None, "the run may still be on the host");
+
+        // The host reconnects and lists no runs.
+        exec::reconcile(s, "h1", &virca_proto::msg::ExecList::default(), now_ms() + 1);
+
+        assert_eq!(s.store.execution(&run).unwrap().unwrap().err_code, "host_lost");
+        assert_eq!(rows(s, &id), [row("h1", "uncertain_after_restart", true)]);
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{id}")).unwrap(),
+            format!(
+                "approval {id}: approved; web-01: uncertain_after_restart, run {run}, failed \
+                 (vgent no longer has this run)"
+            )
+        );
+        assert_eq!(executions(s), 1, "nothing is sent again");
+    }
+
+    #[tokio::test]
+    async fn a_send_that_fails_is_recorded_on_the_run_it_was_linked_to() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        drop(connect(s, "h1", 8));
+        let id = pending(s, "book", "fix", "h1");
+
+        let v = approve(s, &e.boss, &id, "ok").await.unwrap();
+
+        let run = v["start"]["br_exid"].as_str().unwrap();
+        assert_eq!((v["start"]["sent"].as_bool(), v["start"]["status"].as_str()), (Some(false), Some("failed")));
+        assert_eq!(rows(s, &id), [row("h1", "send_failed", true)]);
+        assert_eq!(approval(s, &id).status, "failed");
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{id}")).unwrap(),
+            format!("approval {id}: failed; web-01: send_failed, run {run}, failed (connection closed)")
+        );
+    }
+
+    const DURABLE: &str = "/**\n * @durable = true\n */\nACTION \"d\" { sleep(500); report(1); }";
+
+    /// The wait's outcome, once every run of the request has ended.
+    async fn outcome(s: &State, id: &str) -> String {
+        for _ in 0..500 {
+            if let Some(out) = wait_outcome(s, &format!("approval:{id}")) {
+                return out;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the run of {id} did not end")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_right_after_a_durable_flow_starts_keeps_the_approval_on_its_run() {
+        let e = env();
+        let s = &e.s;
+        add_script(s, "flow", "d", DURABLE, "d1");
+        s.store.add_flow_review("d", "d1", "boss", "", 0).unwrap();
+        let id = pending(s, "flow", "d", "");
+        record_decision(s, &e.boss, &id, "approved", "ok").unwrap();
+        let flow = s.store.book("flow", "d", None).unwrap().unwrap();
+
+        // vserv stops right after the start: how it went is never written.
+        let fw = crate::flow::start_for_approval(s.clone(), flow, BTreeMap::new(), "kim", None, &id).unwrap();
+        assert_eq!(rows(s, &id), [row("", "starting", true)]);
+        assert_eq!(recover_starting(s).unwrap(), 1);
+
+        let a = approval(s, &id);
+        assert_eq!((a.status.as_str(), a.target.as_str()), ("approved", fw.as_str()));
+        assert_eq!(wait_outcome(s, &format!("approval:{id}")), None, "the flow is still running");
+        assert_eq!(outcome(s, &id).await, format!("approval {id}: approved; flow: started, run {fw}, completed"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn boot_resumes_a_linked_durable_flow_and_reports_a_linked_plain_one_as_ended() {
+        let e = env();
+        let s = &e.s;
+        add_script(s, "flow", "d", DURABLE, "d1");
+        add_script(s, "flow", "f", "ACTION \"f\" { report(1); }", "f1");
+        // vserv stopped between recording each run and dispatching it.
+        let [durable, plain] = [("d", true), ("f", false)].map(|(name, is_durable)| {
+            let id = pending(s, "flow", name, "");
+            record_decision(s, &e.boss, &id, "approved", "ok").unwrap();
+            let flow = s.store.book("flow", name, None).unwrap().unwrap();
+            let fw = crate::ids::new_run_id();
+            if is_durable {
+                let journal = crate::ids::flow_run_journal(&s.data_dir, &fw);
+                crate::flow_durable::Journal::create(&journal, &flow.sha256, &fw).unwrap();
+            }
+            let link = crate::repo::TargetLink { approval_id: &id, host_id: "" };
+            s.store.add_flow_run_linked(&fw, &flow, &json!({}), "kim", is_durable, None, now_ms(), Some(link)).unwrap();
+            (id, fw)
+        });
+
+        // The order main() boots in.
+        s.store.abandon_open_flow_runs(now_ms()).unwrap();
+        assert_eq!(recover_starting(s).unwrap(), 2);
+        exec::restore_open_runs(s, now_ms());
+
+        for (id, fw) in [&durable, &plain] {
+            let a = approval(s, id);
+            assert_eq!((a.status.as_str(), a.target.as_str()), ("approved", fw.as_str()));
+        }
+        assert_eq!(wait_outcome(s, &format!("approval:{}", durable.0)), None, "resumable: still waited for");
+        let ended = outcome(s, &plain.0).await;
+        assert!(ended.contains(&format!("run {}, failed (server_restart", plain.1)), "{ended}");
+        assert_eq!(crate::flow::resume_open(s), 1);
+        assert_eq!(
+            outcome(s, &durable.0).await,
+            format!("approval {}: approved; flow: started, run {}, completed", durable.0, durable.1)
+        );
+    }
+
+    /// Makes the write that ends `approved_starting` fail, `times` times (-1: every time).
+    fn break_settling(s: &State, times: i64) {
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE failures_left (n INTEGER); INSERT INTO failures_left VALUES ({times});
+                 CREATE TRIGGER no_settle BEFORE UPDATE OF status ON approval
+                 WHEN OLD.status='approved_starting' AND (SELECT n FROM failures_left) <> 0
+                 BEGIN UPDATE failures_left SET n = n - 1; SELECT RAISE(FAIL, 'disk I/O error'); END"
+            ))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_settlement_that_cannot_be_written_is_an_error_and_nothing_is_started_twice() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        let mut sent = connect(s, "h1", 8);
+        let id = pending(s, "book", "fix", "h1");
+        break_settling(s, -1);
+
+        let err = approve(s, &e.boss, &id, "ok").await.unwrap_err();
+
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(err.1.starts_with("settle_failed"), "{}", err.1);
+        assert_eq!(approval(s, &id).status, "approved_starting");
+        assert_eq!(rows(s, &id), [row("h1", "started", true)]);
+        assert!(sent.try_recv().is_ok() && sent.try_recv().is_err(), "sent once");
+
+        s.store.db.lock().unwrap().execute_batch("DROP TRIGGER no_settle").unwrap();
+        assert_eq!(recover_starting(s).unwrap(), 1);
+        assert_eq!(approval(s, &id).status, "approved");
+        assert!(sent.try_recv().is_err() && executions(s) == 1);
+    }
+
+    #[tokio::test]
+    async fn a_settlement_that_fails_once_is_written_on_the_next_try() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        let _sent = connect(s, "h1", 8);
+        let id = pending(s, "book", "fix", "h1");
+        break_settling(s, 1);
+
+        approve(s, &e.boss, &id, "ok").await.unwrap();
+
+        assert_eq!(approval(s, &id).status, "approved");
+        assert!(s.store.settle_approval(&id, "failed", "", "").is_err(), "no row to settle: an error, not a no-op");
+        assert_eq!(approval(s, &id).status, "approved");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_cannot_be_recorded_is_never_settled_over() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        let _sent = connect(s, "h1", 8);
+        let id = pending(s, "book", "fix", "h1");
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER no_confirm BEFORE UPDATE OF state ON approval_target WHEN NEW.state='started'
+                 BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END",
+            )
+            .unwrap();
+
+        let err = approve(s, &e.boss, &id, "ok").await.unwrap_err();
+
+        assert!(err.1.starts_with("settle_failed"), "{}", err.1);
+        assert_eq!(approval(s, &id).status, "approved_starting");
+        assert_eq!(rows(s, &id), [row("h1", "starting", true)]);
+        // A linked row is never written as one for which nothing was started, and a missing row errs.
+        assert!(s.store.set_target_state(&id, "h1", false, "send_failed", "not started").is_err());
+        assert!(s.store.set_target_state(&id, "nobody", false, "send_failed", "not started").is_err());
+        assert_eq!(rows(s, &id), [row("h1", "starting", true)]);
+    }
+
+    /// Refuses the next `times` writes of why a target row failed (-1: all of them), as a database
+    /// that cannot be written would; the link and the run are written as usual. Counts refusals.
+    fn refuse_failure_writes(s: &State, mut times: i64) -> Arc<AtomicUsize> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let refused = Arc::new(AtomicUsize::new(0));
+        let count = refused.clone();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .authorizer(Some(move |c: AuthContext<'_>| match c.action {
+                AuthAction::Update { table_name: "approval_target", column_name: "err_msg" } if times != 0 => {
+                    times -= 1;
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Authorization::Deny
+                }
+                _ => Authorization::Allow,
+            }))
+            .unwrap();
+        refused
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_that_cannot_be_recorded_at_first_is_written_again_before_settling() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        drop(connect(s, "h1", 8));
+        let id = pending(s, "book", "fix", "h1");
+        // Refused at the send and right after it: the retry before settling is the one that lands.
+        let refused = refuse_failure_writes(s, 2);
+
+        let v = approve(s, &e.boss, &id, "ok").await.unwrap();
+
+        assert_eq!(refused.load(Ordering::SeqCst), 2);
+        let run = v["start"]["br_exid"].as_str().unwrap();
+        assert_eq!(rows(s, &id), [row("h1", "send_failed", true)]);
+        assert_eq!(approval(s, &id).status, "failed");
+        assert_eq!(
+            wait_outcome(s, &format!("approval:{id}")).unwrap(),
+            format!("approval {id}: failed; web-01: send_failed, run {run}, failed (connection closed)")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_that_can_never_be_recorded_leaves_the_approval_unsettled() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        drop(connect(s, "h1", 8));
+        let id = pending(s, "book", "fix", "h1");
+        let refused = refuse_failure_writes(s, -1);
+
+        let err = approve(s, &e.boss, &id, "ok").await.unwrap_err();
+
+        assert!(err.1.starts_with("settle_failed"), "{}", err.1);
+        assert_eq!(refused.load(Ordering::SeqCst), 5, "the send, right after it, and three retries");
+        assert_eq!(approval(s, &id).status, "approved_starting");
+        assert_eq!(rows(s, &id), [row("h1", "starting", true)]);
+        let run = s.store.approval_targets(&id).unwrap()[0].target_id.clone();
+        let status = s.store.execution(&run).unwrap().unwrap().status;
+        assert_eq!(status, "sent", "the run and its target are written together or not at all");
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_goes_away_does_not_stop_the_start() {
+        let e = env();
+        let s = &e.s;
+        host(s, "h1", "web-01");
+        host(s, "h2", "web-02");
+        // h1's stream is full, so its start blocks until the test reads it.
+        let mut sent1 = connect(s, "h1", 1);
+        let mut sent2 = connect(s, "h2", 8);
+        s.sender("h1").unwrap().try_send(Err(tonic::Status::ok("filler"))).unwrap();
+        let id = pending(s, "book", "fix", "h1,h2");
+
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(100), approve(s, &e.boss, &id, "ok")).await;
+        assert!(gone.is_err(), "the caller gave up while h1 was blocked");
+        assert_eq!(approval(s, &id).status, "approved_starting");
+
+        // Whether the next thing queued for an agent is an envelope (the filler is an error).
+        async fn next_is_envelope(sent: &mut Sent) -> bool {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(5), sent.recv()).await;
+            got.expect("nothing was sent: the start stopped with its caller").unwrap().is_ok()
+        }
+        assert!(!next_is_envelope(&mut sent1).await, "the filler");
+        assert!(next_is_envelope(&mut sent1).await, "h1's run");
+        assert!(next_is_envelope(&mut sent2).await, "h2's run");
+        for _ in 0..200 {
+            if approval(s, &id).status == "approved" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(approval(s, &id).status, "approved");
+        assert_eq!(rows(s, &id), [row("h1", "started", true), row("h2", "started", true)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approved_flow_ends_approved_with_its_run_or_failed() {
+        let e = env();
+        let s = &e.s;
+        add_script(s, "flow", "f", "ACTION \"f\" { report(1); }", "f1");
+        s.store.add_flow_review("f", "f1", "boss", "", 0).unwrap();
+        let ok = pending(s, "flow", "f", "");
+        let v = approve(s, &e.boss, &ok, "ok").await.unwrap();
+        let fw = v["fw_exid"].as_str().unwrap();
+        let a = approval(s, &ok);
+        assert_eq!((a.status.as_str(), a.target.as_str(), a.note.as_str()), ("approved", fw, "ok"));
+        assert_eq!(rows(s, &ok), [row("", "started", true)]);
+
+        // Not reviewed: the flow cannot start.
+        add_script(s, "flow", "g", "ACTION \"g\" { report(1); }", "g1");
+        let no = pending(s, "flow", "g", "");
+        let err = approve(s, &e.boss, &no, "ok").await.unwrap_err();
+        assert!(err.1.starts_with("flow_not_reviewed"), "{}", err.1);
+        let a = approval(s, &no);
+        assert_eq!((a.status.as_str(), a.note.as_str()), ("failed", err.1.as_str()));
+        assert_eq!(rows(s, &no), [row("", "send_failed", false)]);
     }
 }
 

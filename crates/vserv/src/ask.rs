@@ -314,7 +314,22 @@ fn wake_signal() -> &'static tokio::sync::Notify {
 
 /// Tells the runner loop there may be work.
 pub fn wake() {
+    #[cfg(test)]
+    WAKES.with(|n| n.set(n.get() + 1));
     wake_signal().notify_one();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Calls of [`wake`] on this thread (the signal itself is shared by every test).
+    pub(crate) static WAKES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Something others wait on ended (a run, or an approval): the request loop, which also resumes
+/// waiting chat runs, and the incident actions look again now instead of at their next interval.
+pub fn wake_waiters() {
+    wake();
+    crate::incidents::actions::wake();
 }
 
 // ---- intake -----------------------------------------------------------------------
@@ -688,7 +703,7 @@ fn validate_wait_target(s: &State, on: &str) -> ApiResult<String> {
         }
         Ok(format!("deploy:{on}"))
     } else if let Some(ap) = s.store.approval(on)? {
-        if ap.status != "pending" {
+        if !matches!(ap.status.as_str(), "pending" | "approved_starting") {
             return Err(err(StatusCode::CONFLICT, format!("approval {on} is already {}", ap.status)));
         }
         Ok(format!("approval:{on}"))
@@ -881,8 +896,14 @@ pub(crate) fn wait_outcome(s: &State, on: &str) -> Option<String> {
         }
         "approval" => {
             let ap = s.store.approval(id).ok().flatten()?;
+            if matches!(ap.status.as_str(), "approved" | "failed") {
+                let rows = s.store.approval_targets(id).ok()?;
+                if !rows.is_empty() {
+                    return targets_outcome(s, &ap, &rows);
+                }
+            }
             match ap.status.as_str() {
-                "pending" => None,
+                "pending" | "approved_starting" => None,
                 "approved" => {
                     let targets: Vec<&str> = ap.target.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
                     if targets.is_empty() {
@@ -917,6 +938,39 @@ pub(crate) fn wait_outcome(s: &State, on: &str) -> Option<String> {
         }
         _ => Some(format!("unknown wait {on}")),
     }
+}
+
+/// An approved or failed request, host by host: how each start went, its run, and how that run
+/// ended. None while a run that was started is open.
+fn targets_outcome(s: &State, ap: &crate::repo::Approval, rows: &[crate::repo::ApprovalTarget]) -> Option<String> {
+    let mut parts = vec![];
+    for t in rows {
+        let host = crate::approval::host_label(s, &t.host_id);
+        let host = if host.is_empty() { "flow".to_string() } else { host };
+        let mut run = String::new();
+        let mut why = t.err_msg.clone();
+        if !t.target_id.is_empty() {
+            run = format!(", run {}", t.target_id);
+            match s.store.run_outcome(&t.target_id).ok()? {
+                Some((status, reason)) => {
+                    if t.state != "send_failed" && matches!(status.as_str(), "sent" | "running") {
+                        return None;
+                    }
+                    run = format!("{run}, {status}");
+                    if status == "completed" {
+                        why.clear();
+                    } else if !reason.is_empty() {
+                        why = reason;
+                    }
+                }
+                None if why.is_empty() => why = "the run is no longer on record".into(),
+                None => {}
+            }
+        }
+        let why = if why.is_empty() { why } else { format!(" ({why})") };
+        parts.push(format!("{host}: {}{run}{why}", t.state));
+    }
+    Some(format!("approval {}: {}; {}", ap.id, ap.status, parts.join("; ")))
 }
 
 /// The request as JSON, with what it waits for (who decides) when it is waiting.
@@ -1634,28 +1688,39 @@ pub fn spawn(s: Arc<State>) {
                 _ = wake_signal().notified() => {}
                 _ = tokio::time::sleep(std::time::Duration::from_secs(RUNNER_INTERVAL_SEC)) => {}
             }
-            let st = s.clone();
-            let _ = tokio::task::spawn_blocking(move || sweep(&st)).await;
-            crate::ai::threads::sweep_waiting(s.clone()).await;
-            if let Err(why) = crate::ai::profiles::ai_gate(&s, "ask_ticket") {
-                let st = s.clone();
-                let _ = tokio::task::spawn_blocking(move || fail_queued_without_ai(&st, why)).await;
-                continue;
-            }
-            while running.load(Ordering::SeqCst) < RUNNER_MAX {
-                let st = s.clone();
-                let got = tokio::task::spawn_blocking(move || claim(&st, "builtin", None)).await;
-                let Ok(Ok(Some(c))) = got else { break };
-                running.fetch_add(1, Ordering::SeqCst);
-                let (st, r) = (s.clone(), running.clone());
-                tokio::spawn(async move {
-                    run_builtin(st, c).await;
-                    r.fetch_sub(1, Ordering::SeqCst);
-                    wake();
-                });
-            }
+            pass(&s, &running).await;
         }
     });
+}
+
+/// One round of the request loop: ages and resumes requests, then gives queued ones to the builtin
+/// runner while there is room.
+async fn pass(s: &Arc<State>, running: &Arc<AtomicUsize>) {
+    let st = s.clone();
+    let _ = tokio::task::spawn_blocking(move || sweep(&st)).await;
+    crate::ai::threads::sweep_waiting(s.clone()).await;
+    match crate::ai::profiles::gate(s, "ask_ticket") {
+        crate::ai::profiles::Gate::Open => {}
+        // Right after a start: queued requests wait for VPILOT's first answer.
+        crate::ai::profiles::Gate::Wait => return,
+        crate::ai::profiles::Gate::Refused(why) => {
+            let st = s.clone();
+            let _ = tokio::task::spawn_blocking(move || fail_queued_without_ai(&st, why)).await;
+            return;
+        }
+    }
+    while running.load(Ordering::SeqCst) < RUNNER_MAX {
+        let st = s.clone();
+        let got = tokio::task::spawn_blocking(move || claim(&st, "builtin", None)).await;
+        let Ok(Ok(Some(c))) = got else { break };
+        running.fetch_add(1, Ordering::SeqCst);
+        let (st, r) = (s.clone(), running.clone());
+        tokio::spawn(async move {
+            run_builtin(st, c).await;
+            r.fetch_sub(1, Ordering::SeqCst);
+            wake();
+        });
+    }
 }
 
 // ---- webhook sources ---------------------------------------------------------------------
@@ -3341,6 +3406,186 @@ mod tests {
         assert!(run_holds(&s, id, run2.run_id));
         assert!(finish_claimed(&s, id, Some(run2.run_id), "done", "run 2 answer"));
         assert_eq!(load(&s, id).unwrap().unwrap().result, "run 2 answer");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn requests_wait_for_vpilots_first_answer_after_a_start_instead_of_failing() {
+        crate::secrets::init_for_test();
+        // A vserv that has not heard from any VPILOT yet.
+        let mut st = State::for_test();
+        st.pilot = Default::default();
+        st.ai_info = Default::default();
+        let s = Arc::new(st);
+        s.store.create_user("alice", "h", "operator", 1).unwrap();
+        let prov = crate::llm::Provider::Anthropic;
+        let (base, _llm) = spawn_mock_llm(2, move |_, _, _| (200, provider_text_resp(prov, "answered", 10, 5)));
+        configure_provider(&s, prov, &base);
+        let queued = web_ask(&s, "alice", "first");
+        // Another waits on an approval that has failed since: the first round resumes it.
+        let resumed = web_ask(&s, "alice", "second");
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms)
+                 VALUES ('ap-boot', 'book', 'b', 1, 'major', 'alice', 'mcp', 'failed', 1)",
+                [],
+            )
+            .unwrap();
+            db.execute("UPDATE ask SET status='waiting', waiting_on='approval:ap-boot' WHERE id=?1", [resumed])
+                .unwrap();
+        }
+        let status = |id: i64| load(&s, id).unwrap().unwrap().status;
+        let running = Arc::new(AtomicUsize::new(0));
+        pass(&s, &running).await;
+        // The first refresh finds no VPILOT yet (it may start after VSERV).
+        crate::ai::profiles::refresh(&s).await;
+        pass(&s, &running).await;
+        assert_eq!((status(queued).as_str(), status(resumed).as_str()), ("new", "new"), "kept, not failed");
+
+        // VPILOT answers for the first time.
+        let app = Arc::new(vpilot::app::App::new(s.store.test_pilot.clone(), 64));
+        assert!(s.pilot.set(Arc::new(crate::pilot_host::Pool::local(app))).is_ok());
+        crate::ai::profiles::refresh(&s).await;
+        let from = std::time::Instant::now();
+        while [queued, resumed].iter().any(|id| matches!(status(*id).as_str(), "new" | "claimed")) {
+            assert!(from.elapsed() < std::time::Duration::from_secs(10), "{} {}", status(queued), status(resumed));
+            pass(&s, &running).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        for id in [queued, resumed] {
+            let i = load(&s, id).unwrap().unwrap();
+            assert_eq!(i.status, "done", "{}", i.result);
+        }
+    }
+
+    #[test]
+    fn a_long_waiting_request_does_not_expire_before_vpilot_says_how_long_it_may_wait() {
+        crate::secrets::init_for_test();
+        // A vserv that has not heard from any VPILOT yet.
+        let mut st = State::for_test();
+        st.pilot = Default::default();
+        st.ai_info = Default::default();
+        let s = Arc::new(st);
+        s.store.create_user("alice", "h", "operator", 1).unwrap();
+        let id = web_ask(&s, "alice", "first");
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms)
+                 VALUES ('ap-long', 'book', 'b', 1, 'major', 'alice', 'mcp', 'pending', 1)",
+                [],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE ask SET status='waiting', waiting_on='approval:ap-long', last_ms=?2 WHERE id=?1",
+                params![id, now_ms() - 73 * 3_600_000],
+            )
+            .unwrap();
+        }
+        let answered = |hours: u64| {
+            let mut i = vpilot::app::App::new(s.store.test_pilot.clone(), 1).ai_info();
+            i.ask_wait_timeout_hours = hours;
+            *s.ai_info.lock().unwrap() = crate::ai::profiles::AiInfoState::Ready(Box::new(i));
+        };
+        let status = || load(&s, id).unwrap().unwrap().status;
+
+        sweep(&s);
+        assert_eq!(status(), "waiting", "not judged by the default while VPILOT is still awaited");
+        // VPILOT's own setting keeps it: longer than it has waited, or no limit.
+        for hours in [168, 0] {
+            answered(hours);
+            sweep(&s);
+            assert_eq!(status(), "waiting", "{hours}");
+        }
+        answered(72);
+        sweep(&s);
+        let i = load(&s, id).unwrap().unwrap();
+        assert_eq!((i.status.as_str(), i.result.as_str()), ("failed", "timed out waiting for approval:ap-long"));
+    }
+
+    /// The loop looks every RUNNER_INTERVAL_SEC (60 s); a run that ends must not wait for that.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_request_loop_resumes_a_waiting_request_as_soon_as_its_run_ends() {
+        crate::secrets::init_for_test();
+        let dir = std::env::temp_dir().join(format!("vserv-askwake-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::ids::book_runs_dir(&dir)).unwrap();
+        std::fs::create_dir_all(crate::ids::flow_runs_dir(&dir)).unwrap();
+        let mut st = State::for_test();
+        st.data_dir = dir.clone();
+        let s = Arc::new(st);
+        s.store.create_user("alice", "h", "operator", 0).unwrap();
+        for (kind, name, content) in
+            [("book", "b", "ACTION \"B\" { ok(); }"), ("flow", "f", "ACTION \"f\" { sleep(300); report(1); }")]
+        {
+            let nb = crate::repo::NewBook {
+                kind,
+                name,
+                content,
+                sha256: name,
+                title: name,
+                description: "",
+                severity: "normal",
+                valid: true,
+                last_error: "",
+                by: "alice",
+            };
+            s.store.add_book(&nb, 0).unwrap();
+        }
+        s.store.add_flow_review("f", "f", "alice", "", 0).unwrap();
+        // A request waiting on an approval that started `run`.
+        let waiting_on = |approval: &str, run: &str| {
+            let id = web_ask(&s, "alice", approval);
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO approval (id, kind, name, version, severity, requester, via, status, created_ms, target)
+                 VALUES (?1, 'book', 'b', 1, 'major', 'alice', 'mcp', 'approved', 1, ?2)",
+                [approval, run],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE ask SET status='waiting', waiting_on=?2 WHERE id=?1",
+                params![id, format!("approval:{approval}")],
+            )
+            .unwrap();
+            id
+        };
+        let resumed =
+            |id: i64| load(&s, id).unwrap().unwrap().log.as_array().unwrap().iter().any(|e| e["kind"] == "resumed");
+        async fn within(limit: std::time::Duration, what: &str, done: impl Fn() -> bool) {
+            let from = std::time::Instant::now();
+            while !done() {
+                assert!(from.elapsed() < limit, "{what}: not within {limit:?}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
+        // The flow run ends by itself: only its own end can wake the loop here.
+        let flow = s.store.book("flow", "f", None).unwrap().unwrap();
+        let fw = crate::flow::start(s.clone(), flow, std::collections::BTreeMap::new(), "alice", None).unwrap();
+        let on_flow = waiting_on("ap-flow", &fw);
+        spawn(s.clone());
+        let ended = || s.store.flow_run(&fw).unwrap().unwrap().status != "running";
+        within(std::time::Duration::from_secs(10), "the flow run ends", ended).await;
+        within(std::time::Duration::from_secs(2), "resume after the flow run", || resumed(on_flow)).await;
+
+        let b = s.store.book("book", "b", None).unwrap().unwrap();
+        s.store.add_execution("run-1", &b, "h1", "web-01", "", &json!({}), "alice", "sent", now_ms()).unwrap();
+        let on_run = waiting_on("ap-book", "run-1");
+        // Storing a request wakes the loop too: let that pass, so only the run's end is left to wake it.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!resumed(on_run), "the run is still open");
+        let done = virca_proto::msg::ExecDone {
+            br_exid: "run-1".into(),
+            status: "completed".into(),
+            result: Value::Null,
+            err_code: String::new(),
+            err_msg: String::new(),
+            started_ms: 1,
+            ended_ms: now_ms(),
+        };
+        crate::exec::on_done(&s, "h1", done).unwrap();
+        within(std::time::Duration::from_secs(2), "resume after the book run", || resumed(on_run)).await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

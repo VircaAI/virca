@@ -599,7 +599,7 @@ main:
       severity: {"kind": "text", "label": "Severity"}
       requester: {"kind": "text", "label": "Requester"}
       via: {"kind": "enum", "label": "Via", "description": "web | mcp", "values": ["web", "mcp"]}
-      status: {"kind": "enum", "label": "Status", "description": "pending | approved | rejected | canceled | failed", "values": ["pending", "approved", "rejected", "canceled", "failed"]}
+      status: {"kind": "enum", "label": "Status", "description": "pending | approved_starting | approved | rejected | canceled | failed", "values": ["pending", "approved_starting", "approved", "rejected", "canceled", "failed"]}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       approver: {"kind": "text", "label": "Approver"}
       self_approved: {"kind": "bool", "label": "Self approved"}
@@ -612,6 +612,16 @@ main:
       purpose: {"kind": "text", "label": "Purpose"}
       stages: {"kind": "json", "label": "Stages"}
       stage: {"kind": "integer", "label": "Stage"}
+  approval_target:
+    description: "What each approval starts and how each start went"
+    group: "Approvals"
+    screens: ["#approvals"]
+    columns:
+      approval_id: {"kind": "text", "label": "Approval id"}
+      host_id: {"kind": "text", "label": "Host id", "description": "'' = the flow run of a flow request"}
+      target_id: {"kind": "text", "label": "Target id", "description": "br_exid or fw_exid once there is one"}
+      state: {"kind": "enum", "label": "State", "values": ["unsent", "starting", "started", "send_failed", "uncertain_after_restart"]}
+      err_msg: {"kind": "multiline", "label": "Error"}
   principal_approver:
     description: "Who approves for whom"
     group: "Approvals"

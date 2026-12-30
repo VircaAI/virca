@@ -480,7 +480,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("list_executions", "ActionBook runs, newest first, a page at a time (page 0-based, size up to 200, default 50); from_ms/to_ms limit the start time (epoch ms, to_ms exclusive); answers total.", json!({"page": {"type": "integer"}, "size": {"type": "integer"}, "from_ms": {"type": "integer"}, "to_ms": {"type": "integer"}}), &[]),
         tool(
             "get_approval",
-            "State of a run approval request: pending, approved (target = book run id (br_exid) or flow run id (fw_exid)), rejected, canceled or failed.",
+            "State of a run approval request: pending, approved_starting (approved; its runs are being started, so wait), approved (target = book run id (br_exid) or flow run id (fw_exid); several hosts: comma separated), rejected, canceled or failed.",
             json!({"approval_id": s}),
             &["approval_id"],
         ),

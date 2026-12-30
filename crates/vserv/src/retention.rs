@@ -163,6 +163,24 @@ pub fn spawn(s: Arc<State>) {
     });
 }
 
+/// What approvals hold on to, as common table expressions: `refs` pairs each approval with each run
+/// it started (its target rows, and the comma separated `target` of older requests); `live` lists
+/// approvals that are undecided or starting, have a run still open, or have a request waiting on
+/// them; `held` is every run of those, finished ones included, so a wait can report them all.
+const APPROVAL_HOLDS: &str = "
+    refs(approval_id, run) AS (
+        SELECT approval_id, target_id FROM approval_target WHERE target_id<>''
+        UNION
+        SELECT a.id, j.value FROM approval a, json_each('[\"' || replace(a.target, ',', '\",\"') || '\"]') j
+        WHERE a.target<>''),
+    live(id) AS (
+        SELECT id FROM approval WHERE status IN ('pending','approved_starting')
+        UNION SELECT substr(waiting_on, 10) FROM ask WHERE status='waiting' AND waiting_on LIKE 'approval:%'
+        UNION SELECT approval_id FROM refs
+              WHERE run IN (SELECT br_exid FROM execution WHERE status IN ('sent','running'))
+                 OR run IN (SELECT fw_exid FROM flow_run WHERE status='running')),
+    held(run) AS (SELECT run FROM refs WHERE approval_id IN (SELECT id FROM live))";
+
 /// One retention sweep. `batch` is the rows per transaction (BATCH outside tests).
 pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
     let mut out = Swept::default();
@@ -171,9 +189,10 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
         let cut = now - run_days * DAY_MS;
         // Flow runs first: their book runs are protected only while the flow run is kept.
         let flow_sql = format!(
-            "SELECT fw_exid FROM flow_run f WHERE status IN {RUN_DONE}
+            "WITH {APPROVAL_HOLDS}
+             SELECT fw_exid FROM flow_run f WHERE status IN {RUN_DONE}
                AND (CASE WHEN ended_ms>0 THEN ended_ms ELSE created_ms END) < ?1
-               AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.status='pending' AND a.target=f.fw_exid)
+               AND fw_exid NOT IN (SELECT run FROM held)
                AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.fw_exid=f.fw_exid AND e.status NOT IN {BOOK_DONE})
              LIMIT ?2"
         );
@@ -189,10 +208,11 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             &mut out.bytes,
         );
         let book_sql = format!(
-            "SELECT br_exid FROM execution e WHERE status IN {BOOK_DONE}
+            "WITH {APPROVAL_HOLDS}
+             SELECT br_exid FROM execution e WHERE status IN {BOOK_DONE}
                AND (CASE WHEN ended_ms>0 THEN ended_ms ELSE created_ms END) < ?1
                AND (fw_exid='' OR NOT EXISTS (SELECT 1 FROM flow_run f WHERE f.fw_exid=e.fw_exid))
-               AND NOT EXISTS (SELECT 1 FROM approval a WHERE a.status='pending' AND a.target=e.br_exid)
+               AND br_exid NOT IN (SELECT run FROM held)
              LIMIT ?2"
         );
         out.book_runs = delete_rows(
@@ -221,16 +241,19 @@ pub fn sweep(s: &State, now: i64, batch: usize) -> Swept {
             &mut out.files,
             &mut out.bytes,
         );
-        // Decided approvals whose run is gone (or never started); one still pointing at a kept
-        // run stays so the run keeps its approval record.
-        let appr_sql = "SELECT id FROM approval a WHERE status<>'pending'
+        // Decided approvals whose runs are all gone (or never started) and that nothing waits on; one
+        // still pointing at a kept run stays so the run keeps its approval record.
+        let appr_sql = format!(
+            "WITH {APPROVAL_HOLDS}
+             SELECT id FROM approval a WHERE id NOT IN (SELECT id FROM live)
                AND (CASE WHEN decided_ms>0 THEN decided_ms ELSE created_ms END) < ?1
-               AND (target='' OR (NOT EXISTS (SELECT 1 FROM execution e WHERE e.br_exid=a.target)
-                                  AND NOT EXISTS (SELECT 1 FROM flow_run f WHERE f.fw_exid=a.target)))
-             LIMIT ?2";
+               AND id NOT IN (SELECT approval_id FROM refs
+                              WHERE run IN (SELECT br_exid FROM execution) OR run IN (SELECT fw_exid FROM flow_run))
+             LIMIT ?2"
+        );
         out.approvals = delete_rows(
             s,
-            appr_sql,
+            &appr_sql,
             "DELETE FROM approval WHERE id=?1",
             cut,
             batch,
@@ -453,6 +476,50 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_with_a_run_open_or_waited_on_keeps_itself_and_every_run_it_started() {
+        let (s, _dir) = state(90, 365);
+        let now = 1_000 * DAY_MS;
+        let old = now - 100 * DAY_MS;
+        let target = |host: &str, run: &str| {
+            sql(
+                &s,
+                "INSERT INTO approval_target (approval_id, host_id, target_id, state) VALUES ('a_two',?1,?2,'started')",
+                [host, run],
+            )
+        };
+        // Two hosts: one run ended, one still going.
+        approval(&s, "a_two", "approved", old, "b3,b4");
+        book(&s, "b3", "completed", old, "");
+        book(&s, "b4", "running", old, "");
+        target("h3", "b3");
+        target("h4", "b4");
+        // An older request without target rows.
+        approval(&s, "a_old", "approved", old, "b5,b6");
+        book(&s, "b5", "completed", old, "");
+        book(&s, "b6", "sent", old, "");
+        // Everything ended, but a request still waits to hear about it.
+        approval(&s, "a_waited", "approved", old, "f7");
+        flow(&s, "f7", "completed", old);
+        sql(
+            &s,
+            "INSERT INTO ask (source, requester, text, status, waiting_on, created_ms, last_ms)
+                VALUES ('web','u','t','waiting','approval:a_waited',1,1)",
+            [],
+        );
+
+        let r = sweep(&s, now, BATCH);
+        assert_eq!((r.book_runs, r.flow_runs, r.approvals), (0, 0, 0), "{r:?}");
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM approval_target"), 2);
+
+        // All ended and nobody waits: all of it goes.
+        sql(&s, "UPDATE execution SET status='completed' WHERE br_exid IN ('b4','b6')", []);
+        sql(&s, "UPDATE ask SET status='done', waiting_on=''", []);
+        let r = sweep(&s, now, BATCH);
+        assert_eq!((r.book_runs, r.flow_runs, r.approvals), (4, 1, 3), "{r:?}");
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM approval_target"), 0, "deleted with their approval");
+    }
+
+    #[test]
     fn sweep_deletes_old_finished_runs_and_keeps_the_rest() {
         let (s, dir) = state(90, 365);
         let now = 1_000 * DAY_MS;
@@ -474,6 +541,7 @@ mod tests {
         approval(&s, "a_gone", "approved", old, "b_old");
         approval(&s, "a_kept_target", "approved", old, "b_recent");
         approval(&s, "a_never_started", "rejected", old, "");
+        approval(&s, "a_starting", "approved_starting", old, "");
         sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (?1,'u','x')", [now - 400 * DAY_MS]);
         sql(&s, "INSERT INTO audit_log (at_ms, actor, action) VALUES (?1,'u','y')", [now - DAY_MS]);
 
@@ -484,7 +552,10 @@ mod tests {
         assert_eq!(count(&s, "SELECT COUNT(*) FROM execution WHERE br_exid IN ('b_old','b_of_f_old')"), 0);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM flow_run"), 2);
         assert_eq!(count(&s, "SELECT COUNT(*) FROM page_run"), 1);
-        assert_eq!(count(&s, "SELECT COUNT(*) FROM approval WHERE id IN ('a_pending','a_kept_target')"), 2);
+        assert_eq!(
+            count(&s, "SELECT COUNT(*) FROM approval WHERE id IN ('a_pending','a_kept_target','a_starting')"),
+            3
+        );
         let has_log = |k, id| crate::runlog::count(&s, k, id) > 0;
         assert!(!has_log(crate::runlog::RunKind::Book, "b_old"));
         assert!(!crate::ids::flow_run_journal(&dir, "f_old").exists());

@@ -297,7 +297,7 @@ fn last_good_version(s: &State, kind: &str, name: &str, before: i64) -> Option<i
     for x in s.store.approvals(false, 2000).unwrap_or_default() {
         if x.kind == kind
             && x.name == name
-            && matches!(x.status.as_str(), "approved" | "failed")
+            && matches!(x.status.as_str(), "approved_starting" | "approved" | "failed")
             && !x.approver.is_empty()
         {
             take(x.version);
