@@ -273,6 +273,9 @@ pub struct AiRequest {
     pub prompt: String,
     #[serde(default)]
     pub opts: serde_json::Value,
+    /// When the sender stops waiting (epoch ms on its clock).
+    #[serde(default)]
+    pub deadline_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

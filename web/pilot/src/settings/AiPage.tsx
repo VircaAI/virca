@@ -31,7 +31,10 @@ const limits = [
 ] as const;
 
 type Connection = { model: string; base_url: string };
-type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
+/** The limits VSERV's shared ledger holds: null when a save could not read them back. */
+type SharedLimit = "daily_max_tokens" | "daily_max_cost_usd";
+type LlmSettings = Connection & Record<Exclude<typeof limits[number][0], SharedLimit>, number> &
+  Record<SharedLimit, number | null> & {
   configured: boolean;
   shared_configured?: boolean;
   schedule_configured?: boolean;
@@ -40,7 +43,8 @@ type LlmSettings = Connection & Record<typeof limits[number][0], number> & {
   provider_defaults: ProviderDefaults;
   ask_configured: boolean;
   incident_configured: boolean;
-  today_usage: { tokens: number; cost_usd: number; calls: number; schedule_cost_usd: number };
+  today_usage: { tokens: number; cost_usd: number; calls: number; schedule_cost_usd: number } | null;
+  shared_unavailable?: string;
   can_edit: boolean;
 };
 
@@ -143,8 +147,11 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
     }
     if (c.api_key) out.api_key = c.api_key;
     for (const [key] of limits) {
-      const v = Number(form.get(key));
-      if (v !== Number(settings[key])) out[key] = v;
+      // Empty only where a shared limit could not be read: it stays as it is.
+      const typed = form.get(key);
+      if (typed === "") continue;
+      const v = Number(typed);
+      if (settings[key] === null || v !== Number(settings[key])) out[key] = v;
     }
     return out;
   }
@@ -190,8 +197,10 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
       </CardHeader>
       <CardBody className="space-y-4">
         <p className="text-xs text-[var(--text-secondary)]">
-          Today · {usage.calls.toLocaleString()} calls · {usage.tokens.toLocaleString()} tokens ·
-          {" "}${usage.cost_usd.toFixed(4)} total · ${usage.schedule_cost_usd.toFixed(4)} from schedules
+          {usage ? <>
+            Today · {usage.calls.toLocaleString()} calls · {usage.tokens.toLocaleString()} tokens ·
+            {" "}${usage.cost_usd.toFixed(4)} total · ${usage.schedule_cost_usd.toFixed(4)} from schedules
+          </> : `VSERV's shared usage and daily limits could not be read: ${settings.shared_unavailable ?? "no answer"}`}
         </p>
         <form onSubmit={(e) => {
           e.preventDefault();
@@ -275,8 +284,10 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
               {limits.map(([key, label, max]) => (
                 <div key={key}>
                   <Label htmlFor={key}>{label}</Label>
-                  <Input id={key} name={key} type="number" required min={max ? 1 : 0} max={max}
-                    step={key.endsWith("_usd") ? "any" : 1} defaultValue={settings[key]} />
+                  <Input key={settings[key] === null ? "unread" : "read"} id={key} name={key} type="number"
+                    required={settings[key] !== null} min={max ? 1 : 0} max={max}
+                    step={key.endsWith("_usd") ? "any" : 1} defaultValue={settings[key] ?? ""}
+                    placeholder={settings[key] === null ? "Not read from VSERV" : undefined} />
                 </div>
               ))}
             </div>

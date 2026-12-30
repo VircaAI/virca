@@ -194,6 +194,22 @@ describe("AI settings", () => {
     expect(puts).toEqual([{ remove_key: true }]);
     expect(screen.queryByText("Remove key")).not.toBeInTheDocument();
   });
+  it("leaves shared values that could not be read empty instead of saving them as zero", async () => {
+    const { puts } = await mount({
+      daily_max_tokens: null, today_usage: null, shared_unavailable: "connection reset",
+    } as unknown as Partial<typeof settings>);
+    expect(screen.getByText(/shared usage and daily limits could not be read: connection reset/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Daily max tokens")).toHaveValue(null);
+    expect(screen.getByLabelText("Daily max cost (USD)")).toHaveValue(0.4);
+    click("Save");
+    await screen.findByText("AI settings saved.");
+    expect(puts).toEqual([{}]);
+    change("Daily max tokens", "0");
+    click("Save");
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual({ daily_max_tokens: 0 });
+  });
+
   it("shows that the AI API is not configured and names affected AI schedules", async () => {
     await mount({ ask_configured: false, incident_configured: false }, [
       ...["a", "b", "c", "d"].map((name) => ({ name, kind: "ask", enabled: true })),

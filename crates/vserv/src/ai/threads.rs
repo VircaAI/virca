@@ -26,6 +26,7 @@ use virca_proto::pilot::method;
 
 use crate::api::{err, ApiResult};
 use crate::api_ops::Principal;
+use crate::pilot_host::Takes;
 use crate::registry::State;
 
 fn caller(p: &Principal) -> vpilot::caller::Principal {
@@ -47,11 +48,23 @@ fn answer(raw: Result<String, vpilot::client::CallError>) -> ApiResult<Value> {
     }
 }
 
+/// Whether a call was certainly not taken: it was not sent, or VPILOT answered that it refuses.
+fn refused(sent: &Result<String, vpilot::client::CallError>) -> bool {
+    use vpilot::client::CallError;
+    match sent {
+        Ok(raw) => serde_json::from_str::<vpilot::wire::Answer>(raw).is_ok_and(|a| a.status != 200),
+        Err(e) => matches!(e, CallError::Unavailable(_) | CallError::Busy),
+    }
+}
+
 fn req(c: vpilot::caller::Principal, name: &str, body: Value) -> String {
     serde_json::to_string(&vpilot::wire::Caller { caller: c, name: name.to_string(), body }).unwrap_or_default()
 }
 
 const TIMEOUT: Option<Duration> = Some(Duration::from_secs(30));
+
+// A run that waited for one of VPILOT's run slots still has time to act with its token.
+const _: () = assert!((vpilot::threads::MAX_QUEUE_WAIT.as_millis() as i64) < crate::run_token::TTL_MS);
 
 /// A chat call to VPILOT for `p`; VPILOT's status becomes the answer's. Thread calls go to the
 /// thread's VPILOT, the list to every VPILOT, a new thread to the next one (and stays there).
@@ -186,9 +199,40 @@ async fn run_on_thread(
     pool.ensure_local_mcp(s);
     let key = format!("thread:{thread_id}");
     let had = aff::get(s, &key);
+    // A message that names a profile changes a conversation only on a VPILOT that can run it.
+    let profile = body["profile"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let not_here = |profile: &str| {
+        err(
+            StatusCode::CONFLICT,
+            format!(
+                "profile {profile} cannot run on this conversation's VPILOT; pick another profile or start a new one"
+            ),
+        )
+    };
     if let Some((vp, alias)) = &had {
-        let target = if alias.is_empty() { thread_id } else { alias.as_str() };
-        match pool.call_on(vp, m, req(caller(p), target, body.clone()), TIMEOUT).await {
+        let takes = match &profile {
+            Some(profile) => pool.takes_profile(vp, profile).await,
+            None => Takes::Yes,
+        };
+        let answered = match (takes, &profile) {
+            (Takes::No, Some(profile)) => return Err(not_here(profile)),
+            (Takes::Unconfirmed, Some(profile)) => {
+                return Err(err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "this conversation's VPILOT did not confirm that it can run profile {profile}; \
+                         nothing was sent, try again"
+                    ),
+                ))
+            }
+            // It takes nothing now: the conversation moves, below.
+            (Takes::Away, Some(_)) => None,
+            _ => {
+                let target = if alias.is_empty() { thread_id } else { alias.as_str() };
+                pool.call_on(vp, m, req(caller(p), target, body.clone()), TIMEOUT).await
+            }
+        };
+        match answered {
             Some(Err(vpilot::client::CallError::Unavailable(_) | vpilot::client::CallError::Busy)) | None => {}
             Some(raw) => {
                 aff::record(s, &key, vp, alias, aff::THREAD_TTL_MS);
@@ -209,24 +253,43 @@ async fn run_on_thread(
     // Its VPILOT is gone: a new thread on another one, under the same id for the person.
     let from = had.map(|(v, _)| v).unwrap_or_default();
     let exclude = (!from.is_empty()).then_some(from.as_str());
-    let (raw, vp) = pool
-        .call_pick(exclude, method::THREAD_CREATE, req(caller(p), "", json!({"title": "(continued)"})), TIMEOUT)
-        .await;
+    let mut carried = json!({"title": "(continued)"});
+    if let Some(profile) = &profile {
+        let mut elsewhere = false;
+        for name in pool.names() {
+            elsewhere |= name != from && pool.takes_profile(&name, profile).await == Takes::Yes;
+        }
+        if !elsewhere {
+            return Err(not_here(profile));
+        }
+        carried["profile"] = json!(profile);
+    }
+    let (raw, vp) = pool.call_pick(exclude, method::THREAD_CREATE, req(caller(p), "", carried), TIMEOUT).await;
     let created = answer(raw)?;
     let new_id = created["thread"]["id"].as_str().unwrap_or("").to_string();
     if new_id.is_empty() {
         return Err(err(StatusCode::BAD_GATEWAY, "the other VPILOT made no thread"));
     }
-    aff::record(s, &key, &vp, &new_id, aff::THREAD_TTL_MS);
-    aff::moved(s, &key, if from.is_empty() { "?" } else { &from }, &vp);
     if let Some(t) = body.get("text").and_then(Value::as_str).map(str::to_string) {
         body["text"] = json!(format!("{MOVED_NOTE}\n\n{t}"));
     }
-    let mut v = answer(
-        pool.call_on(&vp, m, req(caller(p), &new_id, body), TIMEOUT)
-            .await
-            .unwrap_or_else(|| Err(vpilot::client::CallError::Unavailable("the VPILOT left the pool".into()))),
-    )?;
+    let sent = pool
+        .call_on(&vp, m, req(caller(p), &new_id, body), TIMEOUT)
+        .await
+        .unwrap_or_else(|| Err(vpilot::client::CallError::Unavailable("the VPILOT left the pool".into())));
+    // Refused for certain: the conversation stays where it was, and the thread made for it holds
+    // nothing. Without such an answer it may have been taken, so it is neither sent again nor
+    // dropped.
+    if refused(&sent) {
+        let drop = req(caller(p), &new_id, Value::Null);
+        if let Some(Err(e)) = pool.call_on(&vp, method::THREAD_DISCARD, drop, TIMEOUT).await {
+            tracing::warn!(target: "pilot", vpilot = %vp, thread = %new_id, error = %e, "empty thread left behind");
+        }
+    }
+    let mut v = answer(sent)?;
+    aff::record(s, &key, &vp, &new_id, aff::THREAD_TTL_MS);
+    aff::record(s, &format!("run:{run_id}"), &vp, "", aff::THREAD_TTL_MS);
+    aff::moved(s, &key, if from.is_empty() { "?" } else { &from }, &vp);
     v["moved"] = json!(true);
     v["note"] = json!(MOVED_NOTE);
     Ok(v)
@@ -355,4 +418,27 @@ async fn resume_waiting(
         }
     }
     resumed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vpilot::client::CallError;
+
+    /// Only a call that was not sent, or that VPILOT answered with a refusal, is certainly not
+    /// taken: anything else may be at work.
+    #[test]
+    fn only_an_unsent_or_refused_call_is_certainly_not_taken() {
+        let answered = |status| {
+            let a = vpilot::wire::Answer { status, body: Value::Null, error: String::new() };
+            Ok(serde_json::to_string(&a).unwrap())
+        };
+        let failed = CallError::Failed { code: tonic::Code::Internal, message: String::new() };
+        for sent in [answered(400), answered(409), Err(CallError::Unavailable(String::new())), Err(CallError::Busy)] {
+            assert!(refused(&sent), "{sent:?}");
+        }
+        for sent in [answered(200), Ok("{".into()), Err(CallError::Lost(String::new())), Err(failed)] {
+            assert!(!refused(&sent), "{sent:?}");
+        }
+    }
 }

@@ -158,7 +158,8 @@ impl Store {
                 }
             }
         }
-        c.execute_batch(crate::ai::SCHEMA)?;
+        crate::ai::budget::migrate(&c)?;
+        c.execute_batch(crate::ai::budget::OUTBOX_SCHEMA)?;
         c.execute_batch(crate::ai::profiles::PROFILE_SCHEMA)?;
         c.execute_batch(crate::ai::trace_store::SCHEMA)?;
         c.execute_batch(crate::runs::CHECKPOINT_SCHEMA)?;
@@ -169,6 +170,18 @@ impl Store {
     pub fn setting(&self, key: &str) -> anyhow::Result<Option<String>> {
         let db = self.db.lock().unwrap();
         db.query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0)).optional().map_err(Into::into)
+    }
+
+    /// This VPILOT's name in a shared budget ledger, made on first use and kept.
+    pub fn node_id(&self) -> String {
+        let made = uuid::Uuid::new_v4().simple().to_string();
+        let db = self.db.lock().unwrap();
+        // Not a setting a person changes, so it is kept out of the settings history.
+        let _ = db.execute(
+            "INSERT OR IGNORE INTO setting (key, value, updated_by, updated_ms) VALUES ('node.id', ?1, 'system', ?2)",
+            params![made, virca_proto::now_ms()],
+        );
+        db.query_row("SELECT value FROM setting WHERE key='node.id'", [], |r| r.get(0)).unwrap_or(made)
     }
 
     pub fn set_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {

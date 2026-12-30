@@ -5,6 +5,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio_stream::Stream;
 use tonic::{Request, Response, Status};
@@ -24,6 +25,34 @@ pub trait Handler: Send + Sync + 'static {
             Err(Status::unimplemented(format!("no streaming method {method}")))
         })
     }
+}
+
+tokio::task_local! {
+    static CALLER_GIVES_UP: Option<Instant>;
+}
+
+/// When the caller of the pilot API call being handled stops waiting, from its `grpc-timeout`, on
+/// this machine's clock.
+pub(crate) fn caller_gives_up() -> Option<Instant> {
+    CALLER_GIVES_UP.try_with(|t| *t).ok().flatten()
+}
+
+/// The `grpc-timeout` header: up to eight digits and a unit.
+fn grpc_timeout(v: &str) -> Option<Duration> {
+    let (n, unit) = v.split_at_checked(v.len().checked_sub(1)?)?;
+    if n.len() > 8 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u64 = n.parse().ok()?;
+    Some(match unit {
+        "H" => Duration::from_secs(n * 3600),
+        "M" => Duration::from_secs(n * 60),
+        "S" => Duration::from_secs(n),
+        "m" => Duration::from_millis(n),
+        "u" => Duration::from_micros(n),
+        "n" => Duration::from_nanos(n),
+        _ => return None,
+    })
 }
 
 struct Service {
@@ -46,8 +75,10 @@ impl Service {
 impl Pilot for Service {
     async fn call(&self, req: Request<PilotMsg>) -> Result<Response<PilotMsg>, Status> {
         self.check(&req)?;
+        let timeout = req.metadata().get("grpc-timeout").and_then(|v| v.to_str().ok()).and_then(grpc_timeout);
+        let gives_up = timeout.and_then(|t| Instant::now().checked_add(t));
         let m = req.into_inner();
-        let body = self.handler.call(&m.method, &m.body).await?;
+        let body = CALLER_GIVES_UP.scope(gives_up, self.handler.call(&m.method, &m.body)).await?;
         Ok(Response::new(PilotMsg { method: m.method, body }))
     }
 

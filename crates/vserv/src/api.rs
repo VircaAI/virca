@@ -231,6 +231,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::inspect::routes())
         .merge(crate::llm::routes())
         .merge(crate::pilot_host::routes())
+        .merge(crate::ai::budget::routes())
         .merge(crate::vpilots::routes())
         .merge(crate::overview::routes())
         .merge(crate::action_logs::routes())
@@ -2476,13 +2477,21 @@ mod tests {
         state.store.set_pilot_setting("llm.api_key", &vpilot::secrets::seal(key).unwrap(), "t", 1).unwrap();
         state.store.set_pilot_setting("llm.daily.max_tokens", "1000", "t", 1).unwrap();
         state.store.set_pilot_setting("llm.daily.max_cost_usd", "0", "t", 1).unwrap();
-        // Budgets are VPILOT's (here: the one in this process).
-        let pilot = &state.store.test_pilot;
-        let id = vpilot::ai::reserve_budget(pilot, crate::ai::Provider::Anthropic, "m", "ask", "ask:1", "admin", 0, 0)
-            .unwrap();
+        // A call made by VPILOT (here: the one in this process), on VSERV's ledger.
+        let call = vpilot::ai::PaidCall {
+            consumer: "ask",
+            ref_id: "ask:1",
+            requester: "admin",
+            provider: crate::ai::Provider::Anthropic,
+            model: "m",
+            tokens: 0,
+            micros: 0,
+        };
+        let charge = vpilot::ai::Charge::reserve(&state.store.test_pilot, call).await.unwrap();
+        charge.sending().await.unwrap();
         let usage =
             crate::ai::Usage { input_tokens: 900, output_tokens: 100, cost_micros: 20_000, ..Default::default() };
-        vpilot::ai::settle_budget(pilot, id, &usage);
+        charge.settle(Some(&usage)).await.unwrap();
 
         let mut admin = Client::new(state.clone(), "127.0.0.1:5000");
         admin.call("POST", "/api/setup", Some(json!({"username":"admin","password":"password"}))).await;
@@ -3994,6 +4003,8 @@ mod tests {
             exc("POST", "/api/hook/ask/:source", S::UNAUTHORIZED),
             exc("GET", "/api/hook/ask/:source/:id", S::UNAUTHORIZED),
             exc("POST", "/api/hook/event/:source", S::UNAUTHORIZED),
+            // VPILOT's budget ledger: the pilot secret, not a session.
+            Exception { body: Some(|| json!({})), ..exc("POST", "/api/internal/pilot/budget", S::UNAUTHORIZED) },
             Exception { body: Some(|| json!({})), ..exc("POST", "/mcp", S::UNAUTHORIZED) },
             exc("GET", "/mcp", S::METHOD_NOT_ALLOWED),
         ]

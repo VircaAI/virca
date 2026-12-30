@@ -57,6 +57,27 @@ pilot:
       actual_micros: {"kind": "integer", "label": "Actual micros"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+      idempotency_key: {"kind": "text", "label": "Call key"}
+      vpilot_node: {"kind": "text", "label": "VPILOT node"}
+  llm_budget_limit:
+    description: "Daily budget limits VSERV holds every VPILOT to (empty on a VPILOT: VSERV keeps them)"
+    group: "Usage"
+    screens: ["#settings"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      value: {"kind": "integer", "label": "Value"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  llm_ledger_outbox:
+    description: "LLM call outcomes VSERV's budget ledger has not taken yet; sent again until it does"
+    group: "Usage"
+    screens: ["#settings"]
+    columns:
+      key: {"kind": "text", "label": "Reservation key"}
+      outcome: {"kind": "text", "label": "Outcome"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
+      attempts: {"kind": "integer", "label": "Failed attempts"}
+      held: {"kind": "bool", "label": "Set aside", "description": "the ledger has no record of the call: to be reconciled"}
   ai_profile:
     description: "Named model profiles; API keys are sealed and never shown"
     group: "Settings"

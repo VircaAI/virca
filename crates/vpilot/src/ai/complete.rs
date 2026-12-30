@@ -6,23 +6,18 @@ use serde_json::{json, Value};
 use virca_ai::{strip_fence, CanonicalMsg, LlmError, StopReason};
 
 use crate::ai::profiles::configured;
-use crate::ai::{chat, ChatRequest};
+use crate::ai::{chat_ahead, ChatRequest, NESTED_HEAD_START};
 use crate::state::State;
+use crate::wire::CompleteReq;
 
 const MAX_PROMPT_CHARS: usize = 100_000;
 
 /// One LLM call attributed to `(consumer, ref_id, requester)`. `kind` "ask" returns text,
 /// "struct" returns parsed JSON (with `opts.schema` enforced via structured outputs).
+/// It takes a model-call slot but no run slot: the run waiting for it may hold the last one.
 /// Blocking: run it off the async runtime.
-pub fn call_for(
-    s: &State,
-    kind: &str,
-    prompt: &str,
-    opts: &Value,
-    consumer: &str,
-    ref_id: &str,
-    requester: &str,
-) -> Result<(Value, Value), String> {
+pub fn call_for(s: &State, r: &CompleteReq) -> Result<(Value, Value), String> {
+    let CompleteReq { kind, prompt, opts, consumer, ref_id, requester, deadline_ms } = r;
     if !configured(s) {
         return Err(crate::ai::profiles::AI_NOT_CONFIGURED.into());
     }
@@ -73,15 +68,16 @@ pub fn call_for(
         tools: Vec::new(),
         max_tokens,
         json_schema,
-        consumer: consumer.to_string(),
-        ref_id: ref_id.to_string(),
-        requester: requester.to_string(),
+        consumer: consumer.clone(),
+        ref_id: ref_id.clone(),
+        requester: requester.clone(),
         task: Some(task),
         profile,
         tier,
+        deadline_ms: *deadline_ms,
     };
 
-    let resp = chat(s, &req).map_err(|e| e.to_string())?;
+    let resp = chat_ahead(s, &req, NESTED_HEAD_START).map_err(|e| e.to_string())?;
     let usage = json!({
         "provider": resp.provider.as_str(),
         "model": resp.model,

@@ -201,6 +201,9 @@ pub enum LlmError {
     Protocol(String),
     #[error("run canceled")]
     Canceled,
+    /// The caller's deadline passed before the model answered.
+    #[error("deadline exceeded: {0}")]
+    DeadlineExceeded(String),
     /// Canceled after the provider began answering: `usage` is what it was billed (observed or
     /// estimated), so the caller settles it instead of releasing the reservation.
     #[error("run canceled")]
@@ -210,7 +213,8 @@ pub enum LlmError {
     #[error("{message}")]
     IncompleteToolCall { message: String, usage: Usage },
     /// The provider began answering, then the answer broke off (stream error event, early EOF,
-    /// dropped connection). `usage` is what it billed (observed, estimated only where missing).
+    /// dropped connection) or could not be read. `usage` is what it billed (observed, estimated only
+    /// where missing).
     #[error("{message}")]
     Interrupted { message: String, usage: Usage },
 }

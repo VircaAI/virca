@@ -282,11 +282,13 @@ impl Host for RunHost {
         let id = uuid::Uuid::new_v4().to_string();
         let (done, wait) = std::sync::mpsc::channel();
         self.ai.lock().unwrap().insert(id.clone(), done);
+        let wait_for = Duration::from_secs(300);
         let req = virca_proto::msg::AiRequest {
             br_exid: self.br_exid.clone(),
             kind: kind_name.into(),
             prompt: prompt.into(),
             opts: opts.to_json(),
+            deadline_ms: Some(now_ms() + wait_for.as_millis() as i64),
         };
         let env =
             virca_proto::envelope(kind::AI_REQUEST, id.clone(), String::new(), &req).map_err(|e| e.to_string())?;
@@ -294,7 +296,7 @@ impl Host for RunHost {
             self.ai.lock().unwrap().remove(&id);
             return Err("not connected to vserv".into());
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        let deadline = std::time::Instant::now() + wait_for;
         loop {
             match wait.recv_timeout(Duration::from_millis(500)) {
                 Ok(r) if r.ok => return Ok(Value::from_json(&r.value)),

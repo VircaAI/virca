@@ -10,6 +10,8 @@
 //! logged and audited (`vpilot.affinity.moved`), and the caller hands over what VSERV knows.
 //! Entries expire with their session ([`purge`]); an Ask's goes when the Ask closes.
 
+use std::time::Instant;
+
 use rusqlite::params;
 use virca_proto::now_ms;
 use vpilot::client::CallError;
@@ -151,13 +153,22 @@ pub async fn call_or_hand_over(
     };
     let had = get(s, key);
     let mut exclude = None;
+    // `timeout` bounds the recorded VPILOT and the next one together.
+    let until = timeout.map(|t| Instant::now() + t);
+    let mut left = timeout;
     if let Some((owner, alias)) = &had {
         match pool.call_on(owner, method, body.clone(), timeout).await {
             Some(r) if !unavailable(&r) => {
                 record(s, key, owner, alias, ttl_ms);
                 return Routed { answer: r, vpilot: owner.clone(), moved_from: None };
             }
-            Some(_) => exclude = Some(owner.clone()),
+            Some(r) => {
+                exclude = Some(owner.clone());
+                match crate::pilot_host::time_left(until) {
+                    Some(rest) => left = rest,
+                    None => return Routed { answer: r, vpilot: owner.clone(), moved_from: None },
+                }
+            }
             None => {}
         }
     }
@@ -165,7 +176,7 @@ pub async fn call_or_hand_over(
         (Some(_), Some(h)) => h,
         _ => body,
     };
-    let (answer, name) = pool.call_pick(exclude.as_deref(), method, body, timeout).await;
+    let (answer, name) = pool.call_pick(exclude.as_deref(), method, body, left).await;
     if answer.is_ok() || !unavailable(&answer) {
         record(s, key, &name, "", ttl_ms);
     }
@@ -183,14 +194,22 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    /// A VPILOT in this process that counts its spend on `s`'s budget ledger.
+    fn vpilot_app(s: &State) -> Arc<vpilot::app::App> {
+        let state = vpilot::state::State::for_test();
+        state.set_ledger(Arc::new(crate::ai::budget::VservBudgetLedger(s.store.db.clone())));
+        state.mark_attached();
+        Arc::new(vpilot::app::App::new(Arc::new(state), 8))
+    }
+
+    fn vpilot_of(s: &State) -> crate::pilot_host::Node {
+        crate::pilot_host::Node::Local(vpilot_app(s))
+    }
+
     /// A pool of two VPILOTs in this process, named a and b.
     pub(crate) fn two(s: &State) {
         let pool = s.pilot.get().unwrap();
-        let app = || Arc::new(vpilot::app::App::new(Arc::new(vpilot::state::State::for_test()), 8));
-        pool.replace(vec![
-            ("a".into(), crate::pilot_host::Node::Local(app())),
-            ("b".into(), crate::pilot_host::Node::Local(app())),
-        ]);
+        pool.replace(vec![("a".into(), vpilot_of(s)), ("b".into(), vpilot_of(s))]);
     }
 
     async fn health(s: &State, key: &str) -> Routed {
@@ -219,14 +238,7 @@ mod tests {
         let first = health(&s, "ask:7").await.vpilot;
         // Its VPILOT disabled (left out of the pool): the next call goes to the other and records it.
         let pool = s.pilot.get().unwrap();
-        let keep: Vec<(String, crate::pilot_host::Node)> = vec![(
-            if first == "a" { "b" } else { "a" }.into(),
-            crate::pilot_host::Node::Local(Arc::new(vpilot::app::App::new(
-                Arc::new(vpilot::state::State::for_test()),
-                8,
-            ))),
-        )];
-        pool.replace(keep);
+        pool.replace(vec![(if first == "a" { "b" } else { "a" }.into(), vpilot_of(&s))]);
         let r = health(&s, "ask:7").await;
         assert_eq!(r.moved_from.as_deref(), Some(first.as_str()));
         assert_ne!(r.vpilot, first);
@@ -252,6 +264,107 @@ mod tests {
         assert!(get(&s, "ask:3").is_some(), "an Ask's stays until it closes");
         forget(&s, "ask:3");
         assert!(get(&s, "ask:3").is_none());
+    }
+
+    /// A message that names a profile changes a conversation only on a VPILOT that can run it:
+    /// the one that keeps it, or the one it moves to.
+    #[tokio::test]
+    async fn a_named_profile_is_checked_before_a_conversation_is_changed() {
+        use crate::ai::threads::{forward, post_message};
+        use crate::pilot_host::Node;
+        use axum::http::StatusCode;
+        use serde_json::{json, Value};
+        use virca_proto::pilot::method;
+        crate::secrets::init_for_test();
+        vpilot::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        s.store.create_user("kim", "x", "operator", 0).unwrap();
+        let kim = crate::api_ops::Principal::for_test(&s, "kim", "operator", false);
+        let (a, b) = (vpilot_app(&s), vpilot_app(&s));
+        // Only b has the profile.
+        let admin = vpilot::caller::Principal::for_test(&(), "root", "admin", false);
+        let oa = vpilot::ai::profiles::ProfileUpsert {
+            provider: "openai".into(),
+            model: "llama3".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            ..Default::default()
+        };
+        vpilot::ai::profiles::upsert_profile(&b.state, &admin, "oa", &oa).unwrap();
+        let pool = s.pilot.get().unwrap();
+        pool.replace(vec![("a".into(), Node::Local(a.clone()))]);
+        let t = forward(&s, &kim, method::THREAD_CREATE, "", json!({"title": "disk"})).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        let naming = |profile: &str| json!({"text": "hi", "profile": profile});
+
+        pool.replace(vec![("a".into(), Node::Local(a)), ("b".into(), Node::Local(b.clone()))]);
+        let e = post_message(&s, &kim, &id, naming("oa")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+        assert!(e.1.contains("profile oa cannot run"), "{}", e.1);
+        let got = forward(&s, &kim, method::THREAD_GET, &id, Value::Null).await.unwrap();
+        assert_eq!((got["messages"].clone(), got["latest_run"].clone()), (json!([]), Value::Null), "untouched");
+
+        // a is gone. No VPILOT has this profile, so the conversation does not move.
+        pool.replace(vec![("b".into(), Node::Local(b))]);
+        let e = post_message(&s, &kim, &id, naming("nowhere")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+        let list = forward(&s, &kim, method::THREAD_LIST, "", Value::Null).await.unwrap();
+        assert_eq!(list["threads"], json!([]), "no thread was made on b");
+        assert_eq!(get(&s, &format!("thread:{id}")).unwrap().0, "a");
+        // To one that has it, it does.
+        let r = post_message(&s, &kim, &id, naming("oa")).await.unwrap();
+        assert_eq!(r["moved"], json!(true), "{r}");
+    }
+
+    /// A conversation moves only once the other VPILOT took its message. One it refuses leaves the
+    /// conversation where it was, and no empty thread behind.
+    #[tokio::test]
+    async fn a_refused_message_leaves_the_conversation_where_it_was() {
+        use crate::ai::threads::{forward, post_message};
+        use crate::pilot_host::Node;
+        use axum::http::StatusCode;
+        use serde_json::{json, Value};
+        use virca_proto::pilot::method;
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        s.store.create_user("kim", "x", "operator", 0).unwrap();
+        let kim = crate::api_ops::Principal::for_test(&s, "kim", "operator", false);
+        let (a, b) = (vpilot_app(&s), vpilot_app(&s));
+        let pool = s.pilot.get().unwrap();
+        pool.replace(vec![("a".into(), Node::Local(a))]);
+        let t = forward(&s, &kim, method::THREAD_CREATE, "", json!({"title": "disk"})).await.unwrap();
+        let id = t["thread"]["id"].as_str().unwrap().to_string();
+        pool.replace(vec![("b".into(), Node::Local(b.clone()))]);
+        let key = format!("thread:{id}");
+        let rows =
+            |s: &State, sql: &str| -> i64 { s.store.db.lock().unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+        let made_on_b = || -> i64 {
+            b.state.store.db.lock().unwrap().query_row("SELECT COUNT(*) FROM ai_thread", [], |r| r.get(0)).unwrap()
+        };
+
+        // Within the limit where it was written, over it behind the note of the move: b makes the
+        // thread and then refuses the message.
+        let e = post_message(&s, &kim, &id, json!({"text": "x".repeat(8000)})).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
+        assert!(e.1.contains("exceeds 8000 bytes"), "{}", e.1);
+        assert_eq!(made_on_b(), 0);
+        assert_eq!(get(&s, &key).unwrap(), ("a".to_string(), String::new()));
+        assert_eq!(rows(&s, "SELECT COUNT(*) FROM audit_log WHERE action='vpilot.affinity.moved'"), 0);
+        assert_eq!(rows(&s, "SELECT COUNT(*) FROM vpilot_affinity WHERE key LIKE 'run:%'"), 0);
+        // b has no default profile: naming it moves nothing either.
+        let e = post_message(&s, &kim, &id, json!({"text": "hi", "profile": "default"})).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+        assert_eq!(made_on_b(), 0);
+        assert_eq!(get(&s, &key).unwrap().0, "a");
+
+        // One b takes moves it, its run with it.
+        let r = post_message(&s, &kim, &id, json!({"text": "hi"})).await.unwrap();
+        assert_eq!(r["moved"], json!(true), "{r}");
+        assert_eq!(made_on_b(), 1);
+        assert_eq!(get(&s, &key).unwrap().0, "b");
+        let run = r["run_id"].as_str().unwrap();
+        assert_eq!(get(&s, &format!("run:{run}")).unwrap().0, "b");
+        let got = forward(&s, &kim, method::THREAD_GET, &id, Value::Null).await.unwrap();
+        assert_eq!(got["thread"]["id"], json!(id));
     }
 
     /// A chat thread: its posts go to the VPILOT that made it; with that one gone, the next post

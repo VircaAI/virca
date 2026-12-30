@@ -12,22 +12,23 @@ pub mod routes;
 pub mod trace_store;
 pub mod usage;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use virca_proto::now_ms;
 
 #[allow(unused_imports)]
 pub use virca_ai::{
     builtin_prices_per_1m, compute_cost_micros, estimate_input_tokens, https_or_loopback, is_loopback,
-    list_provider_models, micros_to_usd, send_provider, strip_fence, usd_to_micros, CanonicalMsg, ChatResponse,
-    LlmError, Provider, ProviderRequest, StopReason, ToolCall, ToolDef, ToolResult, Usage, DEFAULT_BASE_URL,
-    DEFAULT_MODEL,
+    list_provider_models, micros_to_usd, strip_fence, usd_to_micros, AttemptGate, AttemptGuard, BoxFuture, CallControl,
+    CanonicalMsg, ChatResponse, LlmError, Provider, ProviderRequest, StopReason, ToolCall, ToolDef, ToolResult, Usage,
+    DEFAULT_BASE_URL, DEFAULT_MODEL,
 };
 
 #[allow(unused_imports)]
 pub use budget::{
-    abandon_stale_reservations, daily_budget_status, expire_stale_reservations, release_budget, reserve_budget,
-    settle_budget, today_usage, usage_for_ref, RESERVATION_TTL_MS, SCHEMA,
+    daily_budget_status, expire_stale_reservations, today_usage, usage_for_ref, BudgetLedger, Charge, PaidCall,
+    RESERVATION_TTL_MS, SCHEMA,
 };
 #[allow(unused_imports)]
 pub use complete::call_for;
@@ -44,6 +45,10 @@ use crate::state::State;
 
 const HTTP_TIMEOUT_SECS: u64 = 300;
 
+/// A call from outside an agent run (`ai_ask`/`ai_struct`, an AI approver) may be one a run is
+/// waiting on, so it goes ahead of run turns that arrived less than this much earlier.
+const NESTED_HEAD_START: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub system: String,
@@ -59,6 +64,8 @@ pub struct ChatRequest {
     pub profile: Option<String>,
     /// Caller-chosen `fast`/`strong` tier; wins over the task route.
     pub tier: Option<String>,
+    /// When the caller stops waiting (epoch ms): no attempt, retry or wait for a slot passes it.
+    pub deadline_ms: Option<i64>,
 }
 
 impl ChatRequest {
@@ -73,104 +80,203 @@ impl ChatRequest {
     }
 }
 
-/// Sends one canonical chat request against the configured LLM provider (or routed `ai_profile`)
-/// with atomic SQLite budget reservation and settlement. Blocking: run inside `spawn_blocking`.
-pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
-    let resolved =
-        profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
-    let prov = resolved.provider;
-    let model_id = resolved.model;
-    let base = resolved.base_url;
-    let key = resolved.api_key;
-    let (price_in, price_out) = (resolved.price_in, resolved.price_out);
-
-    let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
-    let est_out = req.max_tokens.max(1);
-    let reserved_tokens = est_in.saturating_add(est_out);
-    let reserved_micros = compute_cost_micros(prov, est_in, est_out, 0, 0, price_in, price_out);
-
-    let usage_id = reserve_budget(
-        s,
-        prov,
-        &model_id,
-        &req.consumer,
-        &req.ref_id,
-        &req.requester,
-        reserved_tokens,
-        reserved_micros,
-    )?;
-
-    let wire = req.as_provider_request();
-    let res = send_provider(prov, &base, &key, &model_id, &wire, Duration::from_secs(HTTP_TIMEOUT_SECS));
-    settle_call(s, usage_id, prov, (price_in, price_out), res)
+/// The deadline as a monotonic instant, an error when it has already passed.
+fn deadline_at(deadline_ms: Option<i64>) -> Result<Option<Instant>, LlmError> {
+    let Some(deadline_ms) = deadline_ms else { return Ok(None) };
+    match u64::try_from(deadline_ms.saturating_sub(now_ms())) {
+        Ok(left) if left > 0 => Ok(Instant::now().checked_add(Duration::from_millis(left))),
+        _ => Err(LlmError::DeadlineExceeded("the request's deadline passed; the model was not called".into())),
+    }
 }
 
-/// Settles a call's reservation with what the provider billed: the answer's usage, or the usage
-/// a failed call still carries (canceled or cut short after the provider answered). A call that
-/// failed before the provider answered releases its reservation.
-fn settle_call(
+/// Around each attempt of one call: the reservation marked `in_flight`, then a model-call slot,
+/// so the slot is held only around the provider I/O.
+struct Gate<'a, 'c> {
+    s: &'a State,
+    charge: &'a Charge<'c>,
+    head_start: Duration,
+    deadline: Option<Instant>,
+}
+
+impl Gate<'_, '_> {
+    fn wait(&self) -> Duration {
+        self.deadline.map_or(Duration::from_secs(HTTP_TIMEOUT_SECS), |d| d.saturating_duration_since(Instant::now()))
+    }
+
+    fn no_slot(&self) -> LlmError {
+        const WHY: &str = "VPILOT is at llm.max.concurrent: no model-call slot came free in time";
+        match self.deadline {
+            Some(_) => LlmError::DeadlineExceeded(WHY.into()),
+            None => LlmError::Transport(WHY.into()),
+        }
+    }
+}
+
+/// An attempt marked as sending that got no slot, or was canceled waiting for one: nothing went
+/// out, so nothing is billed.
+struct Unsent<'a, 'c>(Option<&'a Charge<'c>>);
+
+impl Drop for Unsent<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(charge) = self.0 {
+            charge.not_billed();
+        }
+    }
+}
+
+impl AttemptGate for Gate<'_, '_> {
+    fn begin_blocking(&self) -> Result<AttemptGuard, LlmError> {
+        budget::drive(self.charge.sending())?;
+        let mut unsent = Unsent(Some(self.charge));
+        let slot = self.s.llm_slots.acquire_blocking(self.head_start, self.wait()).ok_or_else(|| self.no_slot())?;
+        unsent.0 = None;
+        Ok(Box::new(slot))
+    }
+
+    fn begin<'a>(&'a self) -> BoxFuture<'a, Result<AttemptGuard, LlmError>> {
+        Box::pin(async move {
+            self.charge.sending().await?;
+            let mut unsent = Unsent(Some(self.charge));
+            let slot = tokio::time::timeout(self.wait(), self.s.llm_slots.acquire(self.head_start))
+                .await
+                .map_err(|_| self.no_slot())?;
+            unsent.0 = None;
+            Ok(Box::new(slot) as AttemptGuard)
+        })
+    }
+
+    fn not_billed(&self) {
+        self.charge.not_billed();
+    }
+
+    fn usage_reported(&self, complete: bool) {
+        self.charge.usage_reported(complete);
+    }
+}
+
+/// The reservation of one chat call: its estimated input and the most it may answer.
+async fn reserve<'a>(
+    s: &'a State,
+    req: &ChatRequest,
+    prov: Provider,
+    model: &str,
+    (price_in, price_out): (f64, f64),
+    deadline: Option<Instant>,
+) -> Result<Charge<'a>, LlmError> {
+    let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
+    let est_out = req.max_tokens.max(1);
+    let call = PaidCall {
+        consumer: &req.consumer,
+        ref_id: &req.ref_id,
+        requester: &req.requester,
+        provider: prov,
+        model,
+        tokens: est_in.saturating_add(est_out),
+        micros: compute_cost_micros(prov, est_in, est_out, 0, 0, price_in, price_out),
+    };
+    Charge::reserve_by(s, call, deadline).await
+}
+
+/// Sends one canonical chat request against the configured LLM provider (or routed `ai_profile`)
+/// under the budget ledger. Blocking: run inside `spawn_blocking`.
+pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
+    chat_ahead(s, req, Duration::ZERO)
+}
+
+/// [`chat`], waiting for a model-call slot with `head_start`.
+fn chat_ahead(s: &State, req: &ChatRequest, head_start: Duration) -> Result<ChatResponse, LlmError> {
+    let deadline = deadline_at(req.deadline_ms)?;
+    let r = profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
+    let target = Target {
+        provider: r.provider,
+        base: r.base_url,
+        key: r.api_key,
+        model: r.model,
+        prices: (r.price_in, r.price_out),
+    };
+    send_charged(s, req, &target, head_start, deadline, Duration::from_secs(HTTP_TIMEOUT_SECS))
+}
+
+/// Where one request goes and what it costs per million tokens.
+pub(crate) struct Target {
+    pub provider: Provider,
+    pub base: String,
+    pub key: String,
+    pub model: String,
+    pub prices: (f64, f64),
+}
+
+/// One blocking request held to the ledger: reserved, sent under a model-call slot, settled.
+pub(crate) fn send_charged(
     s: &State,
-    usage_id: i64,
+    req: &ChatRequest,
+    to: &Target,
+    head_start: Duration,
+    deadline: Option<Instant>,
+    timeout: Duration,
+) -> Result<ChatResponse, LlmError> {
+    let charge = budget::drive(reserve(s, req, to.provider, &to.model, to.prices, deadline))?;
+    let gate = Gate { s, charge: &charge, head_start, deadline };
+    let control = CallControl { deadline, gate: Some(&gate) };
+    let wire = req.as_provider_request();
+    let res = virca_ai::send_provider_with(to.provider, &to.base, &to.key, &to.model, &wire, timeout, control);
+    budget::drive(settle_call(charge, to.provider, to.prices, res))
+}
+
+/// Records what the provider billed: the answer's usage, or the usage a failed call still carries
+/// (canceled or cut short after the provider answered). Without final counts from the provider
+/// ([`Charge::usage_reported`]) the answer still goes to the caller, and the ledger keeps the
+/// reservation as `uncertain` unless every request sent was refused.
+async fn settle_call(
+    charge: Charge<'_>,
     prov: Provider,
     (price_in, price_out): (f64, f64),
     mut res: Result<ChatResponse, LlmError>,
 ) -> Result<ChatResponse, LlmError> {
-    let billed = match &mut res {
+    let mut billed = match &mut res {
         Ok(resp) => Some(&mut resp.usage),
         Err(e) => e.partial_usage_mut(),
     };
-    match billed {
-        Some(u) => {
-            u.cost_micros = compute_cost_micros(
-                prov,
-                u.input_tokens,
-                u.output_tokens,
-                u.cache_read_tokens,
-                u.cache_write_tokens,
-                price_in,
-                price_out,
-            );
-            settle_budget(s, usage_id, u);
-        }
-        None => release_budget(s, usage_id),
+    if let Some(u) = &mut billed {
+        u.cost_micros = compute_cost_micros(
+            prov,
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.cache_write_tokens,
+            price_in,
+            price_out,
+        );
+    }
+    let confirmed = charge.has_usage_report();
+    if let Err(e) = charge.settle(billed.map(|u| &*u).filter(|_| confirmed)).await {
+        // Paid for: the answer still goes to the caller.
+        tracing::error!(target: "ai", error = %e, "how an LLM call ended is not kept yet");
     }
     res
 }
 
 /// Sends one canonical chat request with async `reqwest` SSE streaming, cooperative cancellation,
-/// and atomic SQLite budget reservation/settlement.
+/// under the budget ledger.
 pub async fn chat_stream(
     s: &State,
     req: &ChatRequest,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatResponse, LlmError> {
+    let deadline = deadline_at(req.deadline_ms)?;
     let resolved =
         profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
     let prov = resolved.provider;
     let model_id = resolved.model;
     let base = resolved.base_url;
     let key = resolved.api_key;
-    let (price_in, price_out) = (resolved.price_in, resolved.price_out);
+    let prices = (resolved.price_in, resolved.price_out);
 
-    let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
-    let est_out = req.max_tokens.max(1);
-    let reserved_tokens = est_in.saturating_add(est_out);
-    let reserved_micros = compute_cost_micros(prov, est_in, est_out, 0, 0, price_in, price_out);
-
-    let usage_id = reserve_budget(
-        s,
-        prov,
-        &model_id,
-        &req.consumer,
-        &req.ref_id,
-        &req.requester,
-        reserved_tokens,
-        reserved_micros,
-    )?;
-
+    let charge = reserve(s, req, prov, &model_id, prices, deadline).await?;
+    let gate = Gate { s, charge: &charge, head_start: Duration::ZERO, deadline };
     let wire = req.as_provider_request();
-    let res = virca_ai::send_provider_stream(
+    let res = virca_ai::send_provider_stream_with(
         prov,
         &base,
         &key,
@@ -179,20 +285,20 @@ pub async fn chat_stream(
         Duration::from_secs(HTTP_TIMEOUT_SECS),
         cancel,
         on_delta,
+        CallControl { deadline, gate: Some(&gate) },
     )
     .await;
-    settle_call(s, usage_id, prov, (price_in, price_out), res)
+    settle_call(charge, prov, prices, res).await
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
     use crate::api::StatusCode;
-    use rusqlite::params;
     use serde_json::{json, Value};
     use virca_proto::now_ms;
 
@@ -205,10 +311,22 @@ mod tests {
 
     /// A book-style call (no run reference), as an ActionBook's `ai_*` makes it.
     fn call(s: &State, kind: &str, prompt: &str, opts: &Value) -> Result<(Value, Value), String> {
-        call_for(s, kind, prompt, opts, "book", "", "system")
+        call_for(s, &complete_req(kind, prompt, opts, None))
     }
 
-    fn read_http_request(c: &mut std::net::TcpStream) -> String {
+    fn complete_req(kind: &str, prompt: &str, opts: &Value, deadline_ms: Option<i64>) -> crate::wire::CompleteReq {
+        crate::wire::CompleteReq {
+            kind: kind.into(),
+            prompt: prompt.into(),
+            opts: opts.clone(),
+            consumer: "book".into(),
+            ref_id: String::new(),
+            requester: "system".into(),
+            deadline_ms,
+        }
+    }
+
+    pub(crate) fn read_http_request(c: &mut std::net::TcpStream) -> String {
         let mut buf = vec![0u8; 65536];
         let mut req = String::new();
         loop {
@@ -248,7 +366,7 @@ mod tests {
         (addr, h)
     }
 
-    fn fake_api_seq(
+    pub(crate) fn fake_api_seq(
         responses: Vec<(u16, &'static str, &'static str)>,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -270,7 +388,7 @@ mod tests {
         (addr, h)
     }
 
-    fn state_with(base: &str) -> State {
+    pub(crate) fn state_with(base: &str) -> State {
         crate::secrets::init_for_test();
         let s = State::for_test();
         s.store.set_setting(KEY, &crate::secrets::seal("sk-ant-test-0000000000001234").unwrap(), "t", 1).unwrap();
@@ -417,6 +535,7 @@ mod tests {
             task: None,
             profile: None,
             tier: None,
+            deadline_ms: None,
         };
         let resp = chat(&s, &req).unwrap();
         assert_eq!(resp.provider, Provider::Anthropic);
@@ -442,7 +561,7 @@ mod tests {
         assert_eq!(body["messages"][2]["content"][1]["is_error"], json!(true));
         assert_eq!(body["messages"][2]["content"][1]["cache_control"], json!({"type": "ephemeral"}));
 
-        let ref_usage = usage_for_ref(&s, "ask", "ask:1");
+        let ref_usage = budget::drive(usage_for_ref(&s, "ask", "ask:1"));
         assert_eq!(ref_usage["input_tokens"], 100);
         assert_eq!(ref_usage["output_tokens"], 40);
         assert_eq!(ref_usage["cache_read_tokens"], 500);
@@ -482,6 +601,7 @@ mod tests {
             task: None,
             profile: None,
             tier: None,
+            deadline_ms: None,
         };
         let resp = chat(&s, &req).unwrap();
         assert_eq!(resp.provider, Provider::OpenAi);
@@ -542,6 +662,7 @@ mod tests {
             task: None,
             profile: None,
             tier: None,
+            deadline_ms: None,
         };
         let resp = chat(&s, &req).unwrap();
         assert_eq!(resp.provider, Provider::Gemini);
@@ -610,6 +731,7 @@ mod tests {
             task: None,
             profile: None,
             tier: None,
+            deadline_ms: None,
         }
     }
 
@@ -618,6 +740,267 @@ mod tests {
         s.store.set_setting(PRICE_INPUT_PER_1M, "3.0", "t", 1).unwrap();
         s.store.set_setting(PRICE_OUTPUT_PER_1M, "15.0", "t", 1).unwrap();
         s
+    }
+
+    /// Tokens the daily cap counts today.
+    fn held_tokens(s: &State) -> u64 {
+        budget::counted(
+            &s.store.db.lock().unwrap(),
+            &chrono::Local::now().format("%Y-%m-%d").to_string(),
+            now_ms(),
+            None,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// A provider that answers each request with the next of `answers` (status, content type,
+    /// body) and notes every request it got, so a test can count the sends.
+    fn counting_api(answers: Vec<(u16, &'static str, String)>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for (status, content_type, body) in answers {
+                let (mut c, _) = l.accept().unwrap();
+                let req = read_http_request(&mut c);
+                log.lock().unwrap().push(req);
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n",
+                    body.len()
+                );
+                c.write_all(format!("{head}{body}").as_bytes()).unwrap();
+            }
+        });
+        (base, got)
+    }
+
+    const JSON: &str = "application/json";
+    const SSE: &str = "text/event-stream";
+    const ANSWER: &str = r#"{"model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":5,"output_tokens":3}}"#;
+
+    /// An answer that may have run is never asked for again, and its reservation stays counted.
+    #[test]
+    fn a_gateway_timeout_is_not_sent_again_and_stays_counted() {
+        for status in [408, 502, 504] {
+            let lost = (status, JSON, r#"{"error":{"message":"gateway"}}"#.to_string());
+            let (base, got) = counting_api(vec![lost, (200, JSON, ANSWER.to_string())]);
+            let s = state_with(&base);
+            let e = call(&s, "ask", "q", &Value::Null).unwrap_err();
+            assert!(e.contains(&status.to_string()), "{e}");
+            assert_eq!(got.lock().unwrap().len(), 1, "HTTP {status} is sent once");
+            assert_eq!(usage_statuses(&s), vec!["uncertain"], "HTTP {status}");
+            assert!(held_tokens(&s) > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_timeout_on_a_stream_is_not_sent_again() {
+        for status in [408, 502, 504] {
+            let lost = (status, JSON, r#"{"error":{"message":"gateway"}}"#.to_string());
+            let (base, got) = counting_api(vec![lost, (200, JSON, ANSWER.to_string())]);
+            let s = priced_state(&base);
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let e = chat_stream(&s, &priced_req("ask:gw"), &mut rx, &|_: &str| {}).await.unwrap_err();
+            assert!(matches!(e, LlmError::Http { status: got, .. } if got == status), "{e:?}");
+            assert_eq!(got.lock().unwrap().len(), 1, "HTTP {status} is sent once");
+            assert_eq!(usage_row(&s, "ask:gw").0, "uncertain", "HTTP {status}");
+        }
+    }
+
+    /// A valid answer with no usage still reaches the caller, and the cap keeps counting what was
+    /// reserved for it instead of nothing.
+    #[test]
+    fn an_answer_without_usage_keeps_its_reservation() {
+        let no_usage =
+            r#"{"model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}]}"#;
+        let (base, _got) = counting_api(vec![(200, JSON, no_usage.to_string())]);
+        let s = state_with(&base);
+        let (v, _) = call(&s, "ask", "q", &json!({"max_tokens": 500})).unwrap();
+        assert_eq!(v, json!("ok"));
+        assert_eq!(usage_statuses(&s), vec!["uncertain"]);
+        assert!(held_tokens(&s) >= 500, "the 500 output tokens reserved are still counted");
+
+        s.store.set_setting(DAILY_MAX_TOKENS, &held_tokens(&s).to_string(), "t", 1).unwrap();
+        let e = call(&s, "ask", "q", &Value::Null).unwrap_err();
+        assert!(e.contains("daily LLM budget exceeded"), "{e}");
+    }
+
+    /// Only the provider's final counts settle a streamed call: partial or missing ones keep the
+    /// reservation, for each provider's stream shape.
+    #[tokio::test]
+    async fn a_stream_settles_only_on_the_providers_final_usage() {
+        let sse = |events: &[&str]| events.iter().map(|e| format!("data: {e}\n\n")).collect::<String>();
+        let text = r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}"#;
+        let start = r#"{"type":"message_start","message":{"model":"m","usage":{"input_tokens":9}}}"#;
+        let stop = r#"{"type":"message_stop"}"#;
+        let done = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#;
+        let word = r#"{"choices":[{"delta":{"content":"hi"}}]}"#;
+        let finish = r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        let counts = r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2}}"#;
+        let part = r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":1}}"#;
+        let last = r#"{"candidates":[{"content":{"parts":[{"text":"!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":2}}"#;
+        let bare = r#"{"candidates":[{"content":{"parts":[{"text":"!"}]},"finishReason":"STOP"}]}"#;
+
+        let cases = [
+            ("anthropic", sse(&[start, text, done, stop]), "settled"),
+            ("anthropic", sse(&[start, text, stop]), "uncertain"),
+            ("openai", sse(&[word, finish, counts, "[DONE]"]), "settled"),
+            ("openai", sse(&[word, finish, "[DONE]"]), "uncertain"),
+            ("gemini", sse(&[part, last]), "settled"),
+            ("gemini", sse(&[part, bare]), "uncertain"),
+        ];
+        for (i, (provider, body, status)) in cases.into_iter().enumerate() {
+            let (base, _got) = counting_api(vec![(200, SSE, body.clone())]);
+            let s = priced_state(&base);
+            s.store.set_setting(PROVIDER, provider, "t", 1).unwrap();
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let answer = chat_stream(&s, &priced_req("ask:usage"), &mut rx, &|_: &str| {}).await.unwrap();
+            assert!(answer.text.starts_with("hi"), "case {i}: the answer is returned either way");
+            assert_eq!(usage_row(&s, "ask:usage").0, status, "case {i} ({provider}): {body}");
+            assert!(held_tokens(&s) > 0, "case {i}: the call is counted");
+        }
+    }
+
+    /// A server error does not say the model did not run: a 500, or a 503 that may be a
+    /// gateway's, is not sent again and stays counted. 529 refuses only as Anthropic's overload.
+    #[test]
+    fn a_server_error_is_not_sent_again_and_stays_counted() {
+        for (provider, status) in [("anthropic", 500), ("anthropic", 503), ("openai", 503), ("openai", 529)] {
+            let failed = (status, JSON, r#"{"error":{"message":"upstream"}}"#.to_string());
+            let (base, got) = counting_api(vec![failed, (200, JSON, ANSWER.to_string())]);
+            let s = state_with(&base);
+            s.store.set_setting(PROVIDER, provider, "t", 1).unwrap();
+            let e = call(&s, "ask", "q", &Value::Null).unwrap_err();
+            assert!(e.contains(&status.to_string()), "{e}");
+            assert_eq!(got.lock().unwrap().len(), 1, "{provider} HTTP {status} is sent once");
+            assert_eq!(usage_statuses(&s), vec!["uncertain"], "{provider} HTTP {status}");
+            assert!(held_tokens(&s) > 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_error_on_a_stream_is_not_sent_again() {
+        for status in [500, 503] {
+            let failed = (status, JSON, r#"{"error":{"message":"upstream"}}"#.to_string());
+            let (base, got) = counting_api(vec![failed, (200, JSON, ANSWER.to_string())]);
+            let s = priced_state(&base);
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let e = chat_stream(&s, &priced_req("ask:500"), &mut rx, &|_: &str| {}).await.unwrap_err();
+            assert!(matches!(e, LlmError::Http { status: got, .. } if got == status), "{e:?}");
+            assert_eq!(got.lock().unwrap().len(), 1, "HTTP {status} is sent once");
+            assert_eq!(usage_row(&s, "ask:500").0, "uncertain", "HTTP {status}");
+        }
+    }
+
+    /// Gemini's total says how much it processed: counts that leave part of it out do not settle
+    /// the call, so an answer whose output count is missing is not booked as no output.
+    #[tokio::test]
+    async fn gemini_counts_short_of_their_total_keep_the_reservation() {
+        let answer = |usage: &str| {
+            format!(
+                r#"{{"candidates":[{{"content":{{"parts":[{{"text":"ok"}}]}},"finishReason":"STOP"}}],"usageMetadata":{usage}}}"#
+            )
+        };
+        let cases = [
+            (r#"{"promptTokenCount":10,"totalTokenCount":70}"#, "uncertain", 0),
+            (r#"{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":70}"#, "uncertain", 0),
+            (r#"{"promptTokenCount":10,"thoughtsTokenCount":60,"totalTokenCount":70}"#, "settled", 60),
+            (r#"{"promptTokenCount":10,"totalTokenCount":10}"#, "settled", 0),
+        ];
+        for (usage, status, output) in cases {
+            for stream in [false, true] {
+                let reply = match stream {
+                    false => (200, JSON, answer(usage)),
+                    true => (200, SSE, format!("data: {}\n\n", answer(usage))),
+                };
+                let (base, _got) = counting_api(vec![reply]);
+                let s = Arc::new(priced_state(&base));
+                s.store.set_setting(PROVIDER, "gemini", "t", 1).unwrap();
+                let got = if stream {
+                    let (_tx, mut rx) = tokio::sync::watch::channel(false);
+                    chat_stream(&s, &priced_req("ask:gemini"), &mut rx, &|_: &str| {}).await
+                } else {
+                    let s = s.clone();
+                    tokio::task::spawn_blocking(move || chat(&s, &priced_req("ask:gemini"))).await.unwrap()
+                };
+                assert_eq!(got.unwrap().text, "ok");
+                let row = usage_row(&s, "ask:gemini");
+                assert_eq!((row.0.as_str(), row.2), (status, output), "stream={stream} {usage}");
+            }
+        }
+    }
+
+    /// The latest total of a stream has the last word, in whichever order it arrives: counts that
+    /// do not add up to it do not settle the call.
+    #[tokio::test]
+    async fn a_total_the_counts_do_not_add_up_to_keeps_the_reservation_in_either_order() {
+        let gemini_stop = concat!(
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"#,
+            r#""usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}"#
+        );
+        let gemini_total = |total: u64| format!(r#"data: {{"usageMetadata":{{"totalTokenCount":{total}}}}}"#);
+        let openai_stop = concat!(
+            r#"data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"#,
+            r#""usage":{"prompt_tokens":10,"completion_tokens":5}}"#
+        );
+        let openai_no_finish = concat!(
+            r#"data: {"choices":[{"delta":{"content":"ok"}}],"#,
+            r#""usage":{"prompt_tokens":10,"completion_tokens":5}}"#
+        );
+        let openai_total = |total: u64| format!(r#"data: {{"choices":[],"usage":{{"total_tokens":{total}}}}}"#);
+        let gemini = |events: [String; 2]| ("gemini", format!("{}\n\n{}\n\n", events[0], events[1]));
+        let openai = |events: [String; 2]| ("openai", format!("{}\n\n{}\n\ndata: [DONE]\n\n", events[0], events[1]));
+        let cases = [
+            (gemini([gemini_stop.into(), gemini_total(70)]), "uncertain"),
+            (gemini([gemini_total(70), gemini_stop.into()]), "uncertain"),
+            (gemini([gemini_stop.into(), gemini_total(15)]), "settled"),
+            (gemini([gemini_total(15), gemini_stop.into()]), "settled"),
+            (openai([openai_stop.into(), openai_total(70)]), "uncertain"),
+            (openai([openai_total(70), openai_stop.into()]), "uncertain"),
+            (openai([openai_stop.into(), openai_total(15)]), "settled"),
+            (openai([openai_no_finish.into(), openai_total(70)]), "uncertain"),
+            (openai([openai_no_finish.into(), openai_total(15)]), "settled"),
+        ];
+        for ((provider, sse), status) in cases {
+            let (base, _got) = counting_api(vec![(200, SSE, sse.clone())]);
+            let s = Arc::new(priced_state(&base));
+            s.store.set_setting(PROVIDER, provider, "t", 1).unwrap();
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let got = chat_stream(&s, &priced_req("ask:total"), &mut rx, &|_: &str| {}).await;
+            assert_eq!(got.unwrap().text, "ok", "{sse}");
+            let row = usage_row(&s, "ask:total");
+            let output = if status == "settled" { 5 } else { 0 };
+            assert_eq!((row.0.as_str(), row.2), (status, output), "{sse}");
+        }
+    }
+
+    /// An answer that cannot be used was still billed: the counts it reports are settled.
+    #[tokio::test]
+    async fn an_answer_without_choices_still_settles_its_usage() {
+        let body = r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":2,"total_tokens":11}}"#;
+        for stream in [false, true] {
+            let reply = match stream {
+                false => (200, JSON, body.to_string()),
+                true => (200, SSE, format!("data: {body}\n\ndata: [DONE]\n\n")),
+            };
+            let (base, _got) = counting_api(vec![reply]);
+            let s = Arc::new(priced_state(&base));
+            s.store.set_setting(PROVIDER, "openai", "t", 1).unwrap();
+            let got = if stream {
+                let (_tx, mut rx) = tokio::sync::watch::channel(false);
+                chat_stream(&s, &priced_req("ask:empty"), &mut rx, &|_: &str| {}).await
+            } else {
+                let s = s.clone();
+                tokio::task::spawn_blocking(move || chat(&s, &priced_req("ask:empty"))).await.unwrap()
+            };
+            let e = got.unwrap_err();
+            assert!(matches!(e, LlmError::Interrupted { .. }), "stream={stream}: {e:?}");
+            let (status, input, output, micros) = usage_row(&s, "ask:empty");
+            assert_eq!((status.as_str(), input, output), ("settled", 9, 2), "stream={stream}");
+            assert!(micros > 0);
+        }
     }
 
     fn usage_row(s: &State, ref_id: &str) -> (String, i64, i64, i64) {
@@ -639,7 +1022,7 @@ mod tests {
         r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial answer"}}"#;
 
     #[tokio::test]
-    async fn chat_stream_canceled_mid_answer_settles_what_was_used() {
+    async fn chat_stream_canceled_mid_answer_keeps_the_reservation() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -672,15 +1055,14 @@ mod tests {
         let _ = done_tx.send(());
         h.join().unwrap();
         let Err(LlmError::CanceledPartial { usage }) = res else { panic!("{res:?}") };
-        assert!(usage.cost_micros > 0, "{usage:?}");
-        let (status, input, output, micros) = usage_row(&s, "ask:cancel");
-        assert_eq!(status, "settled", "a cancel after the answer began is billed, not released");
-        assert_eq!(input, 1200);
-        assert!(output >= 1 && micros as u64 == usage.cost_micros, "{output} {micros}");
+        assert!(usage.input_tokens == 1200 && usage.cost_micros > 0, "{usage:?}");
+        // The output count is only estimated, so the whole reservation stays held.
+        assert_eq!(usage_row(&s, "ask:cancel").0, "uncertain");
+        assert!(held_tokens(&s) >= 100, "the 100 output tokens reserved are still counted");
     }
 
     #[tokio::test]
-    async fn chat_stream_cut_off_mid_answer_settles_what_was_used() {
+    async fn chat_stream_cut_off_mid_answer_keeps_the_reservation() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
         let h = std::thread::spawn(move || {
@@ -694,9 +1076,9 @@ mod tests {
         let res = chat_stream(&s, &priced_req("ask:eof"), &mut rx, &|_: &str| {}).await;
         h.join().unwrap();
         let Err(LlmError::Interrupted { usage, .. }) = res else { panic!("{res:?}") };
-        let (status, input, output, micros) = usage_row(&s, "ask:eof");
-        assert_eq!((status.as_str(), input), ("settled", 1200), "an answer that broke off is billed, not expired");
-        assert!(output >= 1 && micros > 0 && micros as u64 == usage.cost_micros, "{output} {micros}");
+        assert!(usage.input_tokens == 1200 && usage.cost_micros > 0, "{usage:?}");
+        assert_eq!(usage_row(&s, "ask:eof").0, "uncertain", "an answer that broke off stays counted");
+        assert!(held_tokens(&s) >= 100, "the 100 output tokens reserved are still counted");
     }
 
     #[test]
@@ -783,6 +1165,7 @@ mod tests {
                         task: None,
                         profile: None,
                         tier: None,
+                        deadline_ms: None,
                     },
                 )
             }));
@@ -808,21 +1191,28 @@ mod tests {
         assert!(cost <= 0.10 + 1e-9, "settled cost {cost} exceeded daily cap $0.10");
         assert!((cost - 0.09).abs() < 1e-6, "expected $0.09 settled, got {cost}");
 
-        let exp_id = reserve_budget(&s, Provider::Anthropic, "m", "ask", "ask:exp", "a", 10, 0).unwrap();
+        // Only a reservation that was never sent lapses with time.
+        let waiting = reserve_row(&s, "ask", "ask:exp", 0).unwrap();
+        let sent = reserve_row(&s, "ask", "ask:sent", 0).unwrap();
+        budget::drive(sent.sending()).unwrap();
         expire_stale_reservations(&s, now_ms() + RESERVATION_TTL_MS + 1000);
-        {
-            let db = s.store.db.lock().unwrap();
-            let status: String =
-                db.query_row("SELECT status FROM llm_usage WHERE id=?1", params![exp_id], |r| r.get(0)).unwrap();
-            assert_eq!(status, "expired");
-        }
-        let stale_id = reserve_budget(&s, Provider::Anthropic, "m", "ask", "ask:stale", "a", 10, 0).unwrap();
-        assert!(stale_id > 0);
-        abandon_stale_reservations(&s);
-        let db = s.store.db.lock().unwrap();
-        let status: String =
-            db.query_row("SELECT status FROM llm_usage WHERE id=?1", params![stale_id], |r| r.get(0)).unwrap();
-        assert_eq!(status, "expired");
+        assert_eq!(usage_row(&s, "ask:exp").0, "confirmed_unbilled");
+        assert_eq!(usage_row(&s, "ask:sent").0, "in_flight");
+        drop((waiting, sent));
+        assert_eq!(usage_row(&s, "ask:sent").0, "uncertain");
+    }
+
+    fn reserve_row<'a>(s: &'a State, consumer: &str, ref_id: &str, micros: u64) -> Result<Charge<'a>, LlmError> {
+        let call = PaidCall {
+            consumer,
+            ref_id,
+            requester: "alice",
+            provider: Provider::Anthropic,
+            model: "m",
+            tokens: 100,
+            micros,
+        };
+        budget::drive(Charge::reserve(s, call))
     }
 
     #[test]
@@ -833,13 +1223,10 @@ mod tests {
         s.store.set_setting(DAILY_MAX_TOKENS, "0", "t", 1).unwrap();
         s.store.set_setting(DAILY_SCHEDULE_SHARE_PCT, "50", "t", 1).unwrap();
 
-        let id1 = reserve_budget(&s, Provider::Anthropic, "m", "schedule", "sched:1", "alice", 100, 300_000).unwrap();
-        assert!(id1 > 0);
-        let err =
-            reserve_budget(&s, Provider::Anthropic, "m", "schedule", "sched:2", "alice", 100, 250_000).unwrap_err();
-        assert!(matches!(err, LlmError::BudgetExceeded(_)));
-        let id2 = reserve_budget(&s, Provider::Anthropic, "m", "ask", "ask:1", "alice", 100, 400_000).unwrap();
-        assert!(id2 > 0);
+        let _held = reserve_row(&s, "schedule", "sched:1", 300_000).unwrap();
+        let over = reserve_row(&s, "schedule", "sched:2", 250_000);
+        assert!(matches!(over, Err(LlmError::BudgetExceeded(_))));
+        assert!(reserve_row(&s, "ask", "ask:1", 400_000).is_ok());
     }
 
     #[test]
@@ -1219,5 +1606,58 @@ mod tests {
         assert_eq!(e, r#"opts.tier must be "fast" or "strong", got "huge""#);
         assert_eq!(call(&s, "ask", "x", &json!({"profile": 3})).unwrap_err(), "opts.profile must be a string");
         assert_eq!(call(&s, "ask", "x", &json!({"profile": "ghost"})).unwrap_err(), "unknown ai profile 'ghost'");
+    }
+
+    fn usage_statuses(s: &State) -> Vec<String> {
+        let db = s.store.db.lock().unwrap();
+        let mut q = db.prepare("SELECT status FROM llm_usage ORDER BY id").unwrap();
+        q.query_map([], |r| r.get(0)).unwrap().flatten().collect()
+    }
+
+    /// INV-05: a retry wait longer than the caller has ends at the deadline, with no further attempt.
+    #[test]
+    fn a_retry_wait_never_outlasts_the_callers_deadline() {
+        let (base, mock) = fake_api_seq(vec![(429, "retry-after: 30\r\n", r#"{"error":{"message":"slow down"}}"#)]);
+        let s = state_with(&base);
+        let started = std::time::Instant::now();
+        let e = call_for(&s, &complete_req("ask", "q", &Value::Null, Some(now_ms() + 1_000))).unwrap_err();
+        assert!(e.contains("deadline exceeded"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(mock.join().unwrap().len(), 1, "one attempt");
+        assert_eq!(usage_statuses(&s), vec!["confirmed_unbilled"], "the provider refused it");
+    }
+
+    /// INV-05: a provider that never answers is given up at the deadline; the request was sent, so
+    /// its reservation stays counted.
+    #[test]
+    fn a_silent_provider_is_given_up_at_the_deadline_and_stays_counted() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let (done, hold) = std::sync::mpsc::channel::<()>();
+        let mock = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            read_http_request(&mut c);
+            let _ = hold.recv_timeout(Duration::from_secs(30));
+        });
+        let s = state_with(&base);
+        let started = std::time::Instant::now();
+        let e = call_for(&s, &complete_req("ask", "q", &Value::Null, Some(now_ms() + 1_000))).unwrap_err();
+        assert!(e.contains("deadline exceeded"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(usage_statuses(&s), vec!["uncertain"]);
+        done.send(()).unwrap();
+        mock.join().unwrap();
+    }
+
+    /// INV-05: with no time left nothing is sent.
+    #[test]
+    fn a_call_past_its_deadline_is_never_sent() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = state_with(&format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()));
+        let e = call_for(&s, &complete_req("ask", "q", &Value::Null, Some(now_ms() - 1))).unwrap_err();
+        assert!(e.contains("deadline exceeded"), "{e}");
+        l.set_nonblocking(true).unwrap();
+        assert!(l.accept().is_err(), "no connection was made");
+        assert!(usage_statuses(&s).iter().all(|st| st == "confirmed_unbilled"), "{:?}", usage_statuses(&s));
     }
 }

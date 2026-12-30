@@ -24,6 +24,9 @@ pub struct ChatReq {
     pub task: Option<String>,
     pub profile: Option<String>,
     pub tier: Option<String>,
+    /// When the caller stops waiting (epoch ms).
+    #[serde(default)]
+    pub deadline_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +51,9 @@ pub struct CompleteReq {
     pub consumer: String,
     pub ref_id: String,
     pub requester: String,
+    /// When the caller stops waiting (epoch ms).
+    #[serde(default)]
+    pub deadline_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +85,13 @@ pub struct AiInfo {
     /// Profiles a caller may pick by name (Web AI chat), and whether each can run.
     #[serde(default)]
     pub profiles: Vec<ProfileInfo>,
+    /// Whether a `fast` or `strong` call can run (a call that names nothing: `shared_configured`).
+    #[serde(default)]
+    pub tiers: BTreeMap<String, bool>,
+    /// The VPILOT counts its spend on VSERV's budget ledger and has joined it. Only such a one is
+    /// given paid work: an older release counts on its own, outside the shared daily cap.
+    #[serde(default)]
+    pub central_budget: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

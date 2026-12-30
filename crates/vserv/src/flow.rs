@@ -161,7 +161,14 @@ pub(crate) trait FlowExt: Send + Sync {
     fn book_wait(&self, br_exid: &str, slice: Duration) -> Result<(serde_json::Value, bool), String>;
     fn book_status(&self, br_exid: &str) -> Result<serde_json::Value, String>;
     fn book_cancel(&self, br_exid: &str) -> Result<bool, String>;
-    fn ai(&self, kind: &str, prompt: &str, opts: &serde_json::Value) -> Result<serde_json::Value, String>;
+    /// One model call, given up at `deadline_ms` (epoch ms): the STEP's or the run's deadline.
+    fn ai(
+        &self,
+        kind: &str,
+        prompt: &str,
+        opts: &serde_json::Value,
+        deadline_ms: Option<i64>,
+    ) -> Result<serde_json::Value, String>;
     /// `llm.max_calls_per_run`.
     fn ai_max(&self) -> i64;
 }
@@ -255,8 +262,16 @@ impl FlowExt for LiveExt {
 
     /// ai_ask / ai_struct: the same LLM settings as books on hosts. Without an API key this fails
     /// with "ai not configured". Runs on the flow's blocking thread.
-    fn ai(&self, kind: &str, prompt: &str, opts: &serde_json::Value) -> Result<serde_json::Value, String> {
-        match self.rt.block_on(crate::ai::complete(&self.state, kind, prompt, opts, "flow", &self.fw_exid, "system")) {
+    fn ai(
+        &self,
+        kind: &str,
+        prompt: &str,
+        opts: &serde_json::Value,
+        deadline_ms: Option<i64>,
+    ) -> Result<serde_json::Value, String> {
+        let call =
+            crate::ai::complete_within(&self.state, kind, prompt, opts, "flow", &self.fw_exid, "system", deadline_ms);
+        match self.rt.block_on(call) {
             Ok((value, usage)) => {
                 crate::ai::trace_store::audit_ai_call(
                     &self.state,
@@ -319,6 +334,8 @@ struct FlowHost {
     /// The running STEP's `timeout` deadline: book_wait/book_run/sleep stop there (books keep
     /// running). Not journaled: a resumed STEP's timeout counts again from resume.
     step_deadline: Mutex<Option<Instant>>,
+    /// When the run's own timeout ends.
+    run_deadline: Mutex<Option<Instant>>,
 }
 
 /// book_start's checked arguments: host, book, params and the pinned version.
@@ -364,6 +381,7 @@ impl FlowHost {
             replaying: AtomicBool::new(replaying),
             mismatch: Mutex::new(None),
             step_deadline: Mutex::new(None),
+            run_deadline: Mutex::new(None),
         }
     }
 
@@ -546,6 +564,13 @@ impl FlowHost {
         }
     }
 
+    /// The sooner of the running STEP's and the run's deadlines, as epoch ms.
+    fn deadline_ms(&self) -> Option<i64> {
+        let ends = [*self.step_deadline.lock().unwrap(), *self.run_deadline.lock().unwrap()];
+        let left = ends.into_iter().flatten().min()?.saturating_duration_since(Instant::now());
+        Some(now_ms() + left.as_millis() as i64)
+    }
+
     fn step_expired(&self) -> bool {
         self.step_deadline.lock().unwrap().is_some_and(|d| Instant::now() >= d)
     }
@@ -569,7 +594,9 @@ impl Host for FlowHost {
             *n += 1;
         }
         let args = [Value::str(prompt.to_string()), opts.clone()];
-        self.journaled(&format!("ai_{kind}"), &args, |_, _, _| self.ext.ai(kind, prompt, &opts.to_json()))
+        self.journaled(&format!("ai_{kind}"), &args, |_, _, _| {
+            self.ext.ai(kind, prompt, &opts.to_json(), self.deadline_ms())
+        })
     }
 
     fn param(&self, key: &str) -> Option<String> {
@@ -942,6 +969,7 @@ fn run_timeout(script: &actionbook::Script) -> Duration {
 fn run_host(host: &FlowHost, script: &actionbook::Script, typed: Value, timeout: Duration) -> (&'static str, String) {
     let catalog = actionbook::FunctionCatalog::new();
     let opts = RunOptions { timeout: Some(timeout), params: Some(typed), ..Default::default() };
+    *host.run_deadline.lock().unwrap() = Instant::now().checked_add(timeout);
     let out = actionbook::run(script, &catalog, Mode::Flow, host, opts);
     if let Some(why) = host.mismatch.lock().unwrap().clone() {
         return ("failed", why);
@@ -1194,6 +1222,7 @@ mod durable_tests {
         crash_on_wait: AtomicBool,
         waiting: AtomicBool,
         ai_calls: AtomicUsize,
+        ai_deadlines: Mutex<Vec<Option<i64>>>,
     }
 
     impl FakeExt {
@@ -1246,7 +1275,14 @@ mod durable_tests {
         fn book_cancel(&self, _: &str) -> Result<bool, String> {
             Ok(true)
         }
-        fn ai(&self, _: &str, prompt: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+        fn ai(
+            &self,
+            _: &str,
+            prompt: &str,
+            _: &serde_json::Value,
+            deadline_ms: Option<i64>,
+        ) -> Result<serde_json::Value, String> {
+            self.ai_deadlines.lock().unwrap().push(deadline_ms);
             self.ai_calls.fetch_add(1, Ordering::SeqCst);
             Ok(serde_json::json!(format!("answer to {prompt}")))
         }
@@ -1341,7 +1377,7 @@ mod durable_tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ext =
             LiveExt { state: s.clone(), rt: rt.handle().clone(), fw_exid: "fw-ai-1".into(), requester: "alice".into() };
-        let v = ext.ai("ask", "is the disk ok?", &serde_json::json!({})).unwrap();
+        let v = ext.ai("ask", "is the disk ok?", &serde_json::json!({}), None).unwrap();
         assert_eq!(v, serde_json::json!("disk is fine"));
         let wire = mock.join().unwrap();
         assert!(wire[0].1.to_string().contains("is the disk ok?"), "the prompt reaches the model");
@@ -1462,6 +1498,27 @@ mod durable_tests {
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
         assert_eq!(*ext.starts.lock().unwrap(), vec!["b2"]);
         assert!(ext.hold.lock().unwrap().contains("b2"), "the book is not cancelled");
+    }
+
+    /// INV-05: a flow's model call ends with the STEP's timeout, or else the run's.
+    #[test]
+    fn an_ai_call_is_bounded_by_the_step_or_run_deadline() {
+        let f = Files::new();
+        let sc = script(
+            r#"
+            x = null;
+            STEP "one" (timeout = 5) { x = ai_ask("q"); }
+            STEP "two" { y = ai_ask("q"); report({x = x, y = y}); }
+        "#,
+        );
+        let ext = Arc::new(FakeExt::default());
+        let before = now_ms();
+        assert_eq!(run(&f.host(ext.clone(), false), &sc), ("completed", String::new()));
+        let after = now_ms();
+        let ends: Vec<i64> = ext.ai_deadlines.lock().unwrap().iter().map(|d| d.unwrap()).collect();
+        // The STEP's 5 s, then the run's 60 s (see `run`).
+        assert!(ends[0] > before && ends[0] <= after + 5_000, "{ends:?}");
+        assert!(ends[1] > before + 30_000 && ends[1] <= after + 60_000, "{ends:?}");
     }
 
     #[test]

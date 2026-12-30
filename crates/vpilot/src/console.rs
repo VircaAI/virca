@@ -84,7 +84,7 @@ pub fn router(app: Arc<App>, secret: &str) -> Router {
 }
 
 /// Constant-time comparison, so the secret is not guessed byte by byte from timing.
-pub(crate) fn same(a: &str, b: &str) -> bool {
+pub fn same(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -283,7 +283,7 @@ async fn db_rows(
 }
 
 async fn usage(AxState(ctx): AxState<Ctx>, h: HeaderMap, Query(q): Query<crate::ai::usage::UsageQuery>) -> Response {
-    api_result(crate::ai::usage::report(&ctx.app.state, &caller(&h), &q))
+    api_result(crate::ai::usage::report(&ctx.app.state, &caller(&h), &q).await)
 }
 
 async fn health(AxState(ctx): AxState<Ctx>, h: HeaderMap) -> Response {

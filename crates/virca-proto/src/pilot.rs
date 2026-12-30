@@ -14,6 +14,17 @@ pub mod pb {
 pub const API_VERSION: u32 = 1;
 /// gRPC metadata key carrying `pilot.secret`.
 pub const SECRET_HEADER: &str = "x-pilot-secret";
+/// Set to [`ADMISSION_BUSY`] by VPILOT on a call it refused before taking it (no free run slot), so
+/// VSERV may give it to another. `RESOURCE_EXHAUSTED` without it says nothing about that: the HTTP/2
+/// layer answers so too (`ENHANCE_YOUR_CALM`) on a call already at work.
+pub const ADMISSION_HEADER: &str = "x-vpilot-admission";
+pub const ADMISSION_BUSY: &str = "busy";
+/// The gRPC timeout of a call that carries a deadline is what is left of the deadline plus this,
+/// so that VPILOT's deadline error has time to arrive. VPILOT takes it off again to bound the work
+/// by its own clock.
+pub const DEADLINE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+/// VSERV's HTTP path of the budget ledger its VPILOTs share, behind [`SECRET_HEADER`].
+pub const BUDGET_PATH: &str = "/api/internal/pilot/budget";
 /// VPILOT console requests VSERV forwards (`/pilot/*`): the person, as the hex of the JSON
 /// `{"name": .., "perms": [..]}` (hex keeps any name inside a header value).
 pub const CALLER_HEADER: &str = "x-pilot-caller";
@@ -58,6 +69,9 @@ pub mod method {
     /// Web AI chat (forwarded with the person; runs carry the run id and token VSERV issued).
     pub const THREAD_LIST: &str = "thread.list";
     pub const THREAD_CREATE: &str = "thread.create";
+    /// Drops a thread VSERV made to carry a conversation on, when its message was then refused:
+    /// only one that never got a message or a run.
+    pub const THREAD_DISCARD: &str = "thread.discard";
     pub const THREAD_GET: &str = "thread.get";
     pub const THREAD_POST: &str = "thread.post";
     pub const THREAD_REPLY: &str = "thread.reply";

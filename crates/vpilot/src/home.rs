@@ -24,8 +24,10 @@ const CONF_TEMPLATE: &str = r#"# ===============================================
 # To serve a VSERV on another host, use an interface address and keep the port closed to others.
 listen=127.0.0.1:7802
 
-# VSERV's MCP endpoint (its Web UI address + /mcp). For an https:// address (a proxy in front of
-# VSERV) signed by a private CA, name the CA file (PEM) in vserv.tls.ca.
+# VSERV's MCP endpoint (its Web UI address + /mcp). A VSERV on another host needs an https://
+# address (a proxy in front of VSERV): VPILOT sends pilot.secret there and does not start with
+# http:// for another host. For a certificate signed by a private CA, name the CA file (PEM) in
+# vserv.tls.ca.
 vserv.mcp.url=http://127.0.0.1:7801/mcp
 vserv.tls.ca=
 
@@ -41,6 +43,9 @@ pilot.secret=__SECRET__
 
 # Most AI runs handled at once; one more is answered busy and VSERV tries another VPILOT.
 run.max.concurrent=8
+# Most requests on the wire to model providers at once. Single model calls (ai_ask, approvals) take
+# one of these but no run slot. Default: run.max.concurrent, at least 4.
+# llm.max.concurrent=8
 
 # Folders, relative to this VPILOT's home (~/ and absolute paths work). pilot-data holds VPILOT's
 # SQLite database (pilot.db), apart from VSERV's data/ in the same home: back it up with keys/.

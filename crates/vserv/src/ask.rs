@@ -3159,10 +3159,8 @@ mod tests {
             },
         )
         .unwrap();
-        // Usage is VPILOT's (here: the one in this process).
+        // Usage is on VSERV's ledger, whichever VPILOT made the call.
         s.store
-            .test_pilot
-            .store
             .db
             .lock()
             .unwrap()

@@ -58,9 +58,9 @@ const DEFAULT_MAX_TOOL_OUTPUT_BYTES: usize = 8192;
 const DEFAULT_ASK_MAX_TURNS: u32 = 20;
 const DEFAULT_ASK_MAX_TOKENS: u64 = 150_000;
 const DEFAULT_ASK_MAX_COST_USD: f64 = 0.50;
-const DEFAULT_DAILY_MAX_TOKENS: u64 = 2_000_000;
-const DEFAULT_DAILY_MAX_COST_USD: f64 = 10.0;
-const DEFAULT_DAILY_SCHEDULE_SHARE_PCT: u64 = 50;
+pub(crate) const DEFAULT_DAILY_MAX_TOKENS: u64 = 2_000_000;
+pub(crate) const DEFAULT_DAILY_MAX_COST_USD: f64 = 10.0;
+pub(crate) const DEFAULT_DAILY_SCHEDULE_SHARE_PCT: u64 = 50;
 const DEFAULT_ASK_WAIT_TIMEOUT_HOURS: u64 = 72;
 
 pub const KNOWN_TASKS: &[&str] = &[
@@ -632,6 +632,11 @@ fn preview_route(s: &State, task: &str) -> RoutePreview {
 pub fn route_status(s: &State, task: &str) -> (Provider, String, bool) {
     let r = preview_route(s, task);
     (r.provider, r.model, r.configured)
+}
+
+/// Whether a call asking for the `tier` (`fast`, `strong`) can run: its profile, else the default.
+pub fn tier_ready(s: &State, tier: &str) -> bool {
+    load_profile_by_tier(s, tier).is_some_and(|p| p.is_usable(s)) || preview_default(s).configured
 }
 
 /// Whether the shared default provider itself (the `default` row, else the `llm.*` settings) has a

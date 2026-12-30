@@ -3,7 +3,7 @@
 //! sqlite storage. Only small, indexed records live here; bodies go to files.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -194,7 +194,8 @@ pub struct Host {
 }
 
 pub struct Store {
-    pub(crate) db: Mutex<Connection>,
+    /// Shared so a VPILOT in this process keeps its budget ledger here (tests).
+    pub(crate) db: Arc<Mutex<Connection>>,
     /// Tests: the VPILOT in this process. AI settings a test writes here (`llm.*`, `ai.route.*`,
     /// `ai.enabled`, `ask.wait_timeout_hours`) are written to it too, so the tests that configure a mock model keep working
     /// now that the model settings live in VPILOT.
@@ -237,16 +238,28 @@ impl Store {
         #[cfg(test)]
         {
             vpilot::secrets::init_for_test();
-            Self { db: Mutex::new(db), test_pilot: std::sync::Arc::new(vpilot::state::State::for_test()) }
+            Self { db: Arc::new(Mutex::new(db)), test_pilot: Arc::new(vpilot::state::State::for_test()) }
         }
         #[cfg(not(test))]
-        Self { db: Mutex::new(db) }
+        Self { db: Arc::new(Mutex::new(db)) }
     }
 
     /// Tests: AI settings are VPILOT's; this writes one into the test VPILOT (see `test_pilot`).
+    /// A daily limit also reaches VSERV's ledger, as a save in the VPILOT console does.
     #[cfg(test)]
     pub(crate) fn set_pilot_setting(&self, key: &str, value: &str, by: &str, now: i64) -> anyhow::Result<()> {
-        self.test_pilot.store.set_setting(key, value, by, now)
+        use vpilot::ai::budget::{apply, LedgerOp, LimitValues, Role};
+        self.test_pilot.store.set_setting(key, value, by, now)?;
+        let mut values = LimitValues::default();
+        match key {
+            "llm.daily.max_tokens" => values.max_tokens = value.parse().ok(),
+            "llm.daily.max_cost_usd" => values.max_cost_micros = value.parse().ok().map(virca_ai::usd_to_micros),
+            "llm.daily.schedule_share_pct" => values.schedule_share_pct = value.parse().ok(),
+            _ => return Ok(()),
+        }
+        let op = LedgerOp::SetLimits { values, by: by.into(), only_missing: false };
+        apply(&self.db.lock().unwrap(), &op, Role::Central)?;
+        Ok(())
     }
 
     /// Fingerprint stored for a host ("" when none yet).

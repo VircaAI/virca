@@ -1493,8 +1493,6 @@ mod tests {
         // 4. Budget recorded under consumer='schedule'.
         let sched_calls: i64 = s
             .store
-            .test_pilot
-            .store
             .db
             .lock()
             .unwrap()

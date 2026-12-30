@@ -125,6 +125,9 @@ pub struct CreateThreadReq {
     pub external_ref: String,
     #[serde(default)]
     pub host: Option<String>,
+    /// The profile the thread's first message will name: no thread is made when it cannot run.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +183,30 @@ fn ensure_thread_owner(p: &Principal, t: &AiThread) -> ApiResult<()> {
     } else {
         Err(err(StatusCode::FORBIDDEN, "only the thread's owner can run it"))
     }
+}
+
+/// Refuses anyone but the owner of `thread_id`, before anything about it is told.
+pub(crate) fn check_owner(s: &State, p: &Principal, thread_id: &str) -> ApiResult<()> {
+    p.need("view")?;
+    ensure_thread_owner(p, &load_thread(s, thread_id)?)
+}
+
+/// Drops a thread of `p`'s that never got a message or a run; any other is left alone.
+pub fn discard_thread(s: &State, p: &Principal, thread_id: &str) -> ApiResult<Value> {
+    check_owner(s, p, thread_id)?;
+    let gone = s
+        .store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "DELETE FROM ai_thread WHERE id=?1
+               AND NOT EXISTS(SELECT 1 FROM ai_run WHERE thread_id=?1)
+               AND NOT EXISTS(SELECT 1 FROM ai_message WHERE thread_id=?1)",
+            [thread_id],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(json!({ "discarded": gone > 0 }))
 }
 
 pub fn create_thread(s: &State, p: &Principal, req: &CreateThreadReq) -> ApiResult<Value> {
@@ -295,6 +322,9 @@ pub fn load_run(s: &State, run_id: &str) -> ApiResult<(AiRun, String)> {
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such ai run"))
 }
 
+/// The thread's latest run and the conversation the next one continues from: the run's checkpoint,
+/// or, when it has none (it stopped between being queued and keeping it), the latest an earlier run
+/// left.
 fn latest_run(s: &State, thread_id: &str) -> Option<(AiRun, String)> {
     let id: String = {
         let db = s.store.db.lock().unwrap();
@@ -305,7 +335,17 @@ fn latest_run(s: &State, thread_id: &str) -> Option<(AiRun, String)> {
         .ok()
         .flatten()?
     };
-    load_run(s, &id).ok()
+    let (run, kept) = load_run(s, &id).ok()?;
+    if kept != "[]" {
+        return Some((run, kept));
+    }
+    let earlier = s.store.db.lock().unwrap().query_row(
+        "SELECT messages_json FROM ai_run WHERE thread_id=?1 AND messages_json != '[]'
+         ORDER BY started_ms DESC, rowid DESC LIMIT 1",
+        [thread_id],
+        |r| r.get(0),
+    );
+    Some((run, earlier.unwrap_or(kept)))
 }
 
 pub fn get_thread(s: &State, p: &Principal, thread_id: &str) -> ApiResult<Value> {
@@ -440,8 +480,23 @@ fn fail_run(s: &State, run_id: &str, reason: &str) {
     stream::hub().publish(run_id, RunEvent::RunError { run_id: run_id.to_string(), message: reason.to_string() });
 }
 
+/// How long a run may wait for a run slot: well inside the life of the run token VSERV issued for it
+/// (15 minutes), so a run that starts can still act with it.
+pub const MAX_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Ends a run canceled while it waited for a run slot.
+fn cancel_queued(s: &State, run_id: &str) {
+    let _ = s.store.db.lock().unwrap().execute(
+        "UPDATE ai_run SET status='canceled', ended_ms=?2 WHERE id=?1 AND status='queued'",
+        params![run_id, now_ms()],
+    );
+    let usage = virca_ai::Usage::default();
+    stream::hub().publish(run_id, RunEvent::RunDone { run_id: run_id.to_string(), status: "canceled".into(), usage });
+}
+
 /// Starts a queued run: `messages` is the conversation so far plus the new user message; with
-/// `card_first` the first message gets the context card in front (a new conversation).
+/// `card_first` the first message gets the context card in front (a new conversation). Past
+/// `run.max.concurrent` it stays `queued` until a run slot frees, for at most [`MAX_QUEUE_WAIT`].
 #[allow(clippy::too_many_arguments)]
 fn spawn_thread_run(
     s: Arc<State>,
@@ -454,7 +509,16 @@ fn spawn_thread_run(
     card_first: bool,
 ) {
     let run_id = start.run_id.clone();
-    let cancel_rx = stream::hub().register_run(&run_id);
+    // The run holds the conversation before this message from the start: whatever ends it before it
+    // has one of its own (a restart, a cancel, the wait), the next message continues from here.
+    let prior = &messages[..messages.len().saturating_sub(1)];
+    let prior = virca_ai::serialize_checkpoint_messages(prior, virca_ai::MAX_CHECKPOINT_BYTES);
+    let kept =
+        s.store.db.lock().unwrap().execute("UPDATE ai_run SET messages_json=?2 WHERE id=?1", params![run_id, prior]);
+    let mut cancel_rx = stream::hub().register_run(&run_id);
+    if let Err(e) = kept {
+        return fail_run(&s, &run_id, &format!("the conversation so far could not be saved: {e}"));
+    }
     let requested = profile.clone().unwrap_or_default();
     let resolved = match crate::ai::profiles::resolve_profile_override(&s, Some(TASK), profile.as_deref(), None) {
         Ok(r) => (r.name, r.provider.as_str().to_string(), r.model),
@@ -471,23 +535,49 @@ fn spawn_thread_run(
         }
         Err(_) => ("default".into(), crate::ai::provider(&s).as_str().to_string(), crate::ai::model(&s)),
     };
-    let _ = s.store.db.lock().unwrap().execute(
-        "UPDATE ai_run SET status='running', profile=?2, requested_profile=?3 WHERE id=?1",
-        params![run_id, resolved.0, requested],
-    );
-    stream::hub().publish(
-        &run_id,
-        RunEvent::RunStatus {
-            run_id: run_id.clone(),
-            status: "running".into(),
-            profile: resolved.0.clone(),
-            model: resolved.2.clone(),
-        },
-    );
+    let status_event = {
+        let (run_id, profile, model) = (run_id.clone(), resolved.0.clone(), resolved.2.clone());
+        move |status: &str| RunEvent::RunStatus { run_id, status: status.into(), profile, model }
+    };
+    let begin_running = {
+        let (s, run_id, owner) = (s.clone(), run_id.clone(), owner.clone());
+        let (name, model) = (resolved.0.clone(), resolved.2.clone());
+        let event = status_event.clone();
+        move || {
+            let _ = s.store.db.lock().unwrap().execute(
+                "UPDATE ai_run SET status='running', profile=?2, requested_profile=?3 WHERE id=?1",
+                params![run_id, name, requested],
+            );
+            stream::hub().publish(&run_id, event("running"));
+            crate::live::Live::start_owned(&s, &run_id, &owner, &model)
+        }
+    };
+    let admitted = match s.run_slots.try_acquire() {
+        Some(slot) => Ok((slot, begin_running())),
+        None => {
+            stream::hub().publish(&run_id, status_event("queued"));
+            Err(begin_running)
+        }
+    };
 
-    let live = crate::live::Live::start_owned(&s, &run_id, &owner, &resolved.2);
     tokio::spawn(async move {
-        let _live = live;
+        let (_slot, _live) = match admitted {
+            Ok(held) => held,
+            Err(begin_running) => {
+                let slot = tokio::select! {
+                    slot = s.run_slots.acquire(std::time::Duration::ZERO) => slot,
+                    Ok(_) = cancel_rx.wait_for(|canceled| *canceled) => return cancel_queued(&s, &run_id),
+                    _ = tokio::time::sleep(s.queue_wait) => {
+                        return fail_run(&s, &run_id, "no run slot freed in time; send the message again");
+                    }
+                };
+                // A cancel may have arrived together with the slot.
+                if *cancel_rx.borrow() {
+                    return cancel_queued(&s, &run_id);
+                }
+                (slot, begin_running())
+            }
+        };
         let client = McpClient::new(mcp, start.token.clone());
         let begin = match crate::run::start(&client, &start.prompt_id).await {
             Ok(b) => b,
@@ -771,19 +861,45 @@ fn requested_profile(s: &State, run_id: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
-/// Marks runs a previous VPILOT left `queued`/`running` as failed (on start). Idempotent.
-pub fn abandon_open_runs(s: &State) -> usize {
-    let now = now_ms();
-    let db = s.store.db.lock().unwrap();
-    db.execute(
-        "UPDATE ai_run
-         SET status='failed',
-             error=CASE WHEN error='' THEN 'interrupted by a VPILOT restart' ELSE error END,
-             ended_ms=CASE WHEN ended_ms=0 THEN ?1 ELSE ended_ms END
-         WHERE status IN ('queued', 'running')",
-        [now],
-    )
-    .unwrap_or(0)
+/// On start, before serving: marks the runs a previous VPILOT left `queued`/`running` as failed.
+/// It copies no conversation, so a full disk is unlikely to refuse it: a run stopped before it
+/// saved one stays empty, and [`latest_run`] reads past it. Refused all the same, it is logged and
+/// tried again until it goes through, for those runs only. Returns how many it closed at once;
+/// None while it is still trying. Idempotent.
+pub fn abandon_open_runs(s: &Arc<State>) -> rusqlite::Result<Option<usize>> {
+    // Rows after this one are this process's own.
+    let kept: i64 =
+        s.store.db.lock().unwrap().query_row("SELECT COALESCE(MAX(rowid), 0) FROM ai_run", [], |r| r.get(0))?;
+    let close = move |s: &State| {
+        s.store.db.lock().unwrap().execute(
+            "UPDATE ai_run
+             SET status='failed',
+                 error=CASE WHEN error='' THEN 'interrupted by a VPILOT restart' ELSE error END,
+                 ended_ms=CASE WHEN ended_ms=0 THEN ?1 ELSE ended_ms END
+             WHERE status IN ('queued', 'running') AND rowid <= ?2",
+            params![now_ms(), kept],
+        )
+    };
+    let refused = |e: &rusqlite::Error| {
+        tracing::error!(target: "boot", error = %e, "cannot close the runs the last VPILOT left open yet");
+    };
+    match close(s) {
+        Ok(n) => return Ok(Some(n)),
+        Err(e) => refused(&e),
+    }
+    let s = s.clone();
+    tokio::spawn(async move {
+        let mut wait = std::time::Duration::from_secs(1);
+        loop {
+            tokio::time::sleep(wait).await;
+            match close(&s) {
+                Ok(_) => break,
+                Err(e) => refused(&e),
+            }
+            wait = (wait * 2).min(std::time::Duration::from_secs(60));
+        }
+    });
+    Ok(None)
 }
 
 /// A run waiting on an approval or deploy request: VSERV, which keeps those, decides when it resumes.

@@ -254,9 +254,12 @@ impl virca_proto::pb::vserv_server::Vserv for Service {
                     tracing::warn!(target: "deploy", id = %vid, error = %e, "lib sync failed");
                 }
             }
+            let mut clock = ClockOffset::default();
+            clock.observe(first.time_ms, session_ms);
             while let Some(item) = inbound.next().await {
                 let Ok(env) = item else { break };
-                if let Err(e) = handle(&state, &vid, &env, session_ms).await {
+                clock.observe(env.time_ms, now_ms());
+                if let Err(e) = handle(&state, &vid, &env, session_ms, clock).await {
                     tracing::warn!(target: "conn", id = %vid, kind = %env.kind, error = %e, "bad message");
                 }
             }
@@ -272,7 +275,33 @@ impl virca_proto::pb::vserv_server::Vserv for Service {
     }
 }
 
-async fn handle(state: &Arc<State>, vid: &str, env: &Envelope, session_ms: i64) -> anyhow::Result<()> {
+/// How far this machine's clock is ahead of one host's, from the host's message that arrived
+/// soonest after it was stamped (Hello and heartbeats keep coming). A request that was held up on
+/// the way does not move it, so a host's deadline stays one instant.
+#[derive(Clone, Copy, Default)]
+struct ClockOffset(Option<i64>);
+
+impl ClockOffset {
+    fn observe(&mut self, sent_ms: i64, received_ms: i64) {
+        if sent_ms > 0 {
+            let seen = received_ms.saturating_sub(sent_ms);
+            self.0 = Some(self.0.map_or(seen, |best| best.min(seen)));
+        }
+    }
+
+    /// An instant of the host's clock on this one.
+    fn here(&self, host_ms: i64) -> i64 {
+        host_ms.saturating_add(self.0.unwrap_or(0))
+    }
+}
+
+async fn handle(
+    state: &Arc<State>,
+    vid: &str,
+    env: &Envelope,
+    session_ms: i64,
+    clock: ClockOffset,
+) -> anyhow::Result<()> {
     match env.kind.as_str() {
         kind::HEARTBEAT => {
             let hb: msg::Heartbeat = virca_proto::decode(env)?;
@@ -284,7 +313,8 @@ async fn handle(state: &Arc<State>, vid: &str, env: &Envelope, session_ms: i64) 
         }
         kind::LIB_NEED => crate::deploy::on_need(state, vid, virca_proto::decode(env)?).await?,
         kind::AI_REQUEST => {
-            let req: msg::AiRequest = virca_proto::decode(env)?;
+            let mut req: msg::AiRequest = virca_proto::decode(env)?;
+            req.deadline_ms = req.deadline_ms.map(|d| clock.here(d));
             let corr = env.id.clone();
             let st = state.clone();
             let vid = vid.to_string();
@@ -355,6 +385,20 @@ async fn handle(state: &Arc<State>, vid: &str, env: &Envelope, session_ms: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// INV-05: an AI request held up between a host and this server keeps the host's deadline,
+    /// whichever way the two clocks differ.
+    #[test]
+    fn a_delayed_ai_request_is_not_given_more_time() {
+        for server_ahead in [40_000, -40_000] {
+            let stamped = 1_000_000_000;
+            let deadline = stamped + 300_000;
+            let mut clock = ClockOffset::default();
+            clock.observe(stamped - 5_000, stamped - 5_000 + server_ahead + 3); // a heartbeat, 3 ms in flight
+            clock.observe(stamped, stamped + server_ahead + 200_000); // the request, 200 s late
+            assert_eq!(clock.here(deadline), deadline + server_ahead + 3);
+        }
+    }
 
     #[test]
     fn fingerprint_verdicts() {

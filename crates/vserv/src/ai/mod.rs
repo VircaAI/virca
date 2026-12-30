@@ -61,7 +61,34 @@ pub async fn complete(
     ref_id: &str,
     requester: &str,
 ) -> Result<(Value, Value), String> {
+    complete_within(s, kind, prompt, opts, consumer, ref_id, requester, None).await
+}
+
+/// As [`complete`], for a caller that stops waiting at `deadline_ms` (epoch ms): VPILOT makes no
+/// attempt past it, and the call to VPILOT ends shortly after.
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_within(
+    s: &State,
+    kind: &str,
+    prompt: &str,
+    opts: &Value,
+    consumer: &str,
+    ref_id: &str,
+    requester: &str,
+    deadline_ms: Option<i64>,
+) -> Result<(Value, Value), String> {
     let pool = pilot(s)?;
+    let timeout = match deadline_ms {
+        None => None,
+        Some(d) => {
+            let left = d - virca_proto::now_ms();
+            if left <= 0 {
+                return Err(LlmError::DeadlineExceeded("no time left for the model call".into()).to_string());
+            }
+            // VPILOT answers with the deadline error at the deadline; the grace lets it arrive.
+            Some(std::time::Duration::from_millis(left as u64) + virca_proto::pilot::DEADLINE_GRACE)
+        }
+    };
     let body = serde_json::to_string(&vpilot::wire::CompleteReq {
         kind: kind.into(),
         prompt: prompt.into(),
@@ -69,10 +96,11 @@ pub async fn complete(
         consumer: consumer.into(),
         ref_id: ref_id.into(),
         requester: requester.into(),
+        deadline_ms,
     })
     .unwrap_or_default();
     let raw =
-        pool.call(method::COMPLETE, body, None).await.map_err(|e| format!("{}: {e}", profiles::AI_UNAVAILABLE))?;
+        pool.call(method::COMPLETE, body, timeout).await.map_err(|e| format!("{}: {e}", profiles::AI_UNAVAILABLE))?;
     match serde_json::from_str::<CompleteResult>(&raw) {
         Ok(CompleteResult::Ok { value, usage }) => Ok((value, usage)),
         Ok(CompleteResult::Err(e)) => Err(e),

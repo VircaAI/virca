@@ -26,7 +26,10 @@ pub use prompt::{
     compose_system_prompt, is_untrusted_tool, render_template, wrap_untrusted_data, PromptCatalog, PromptDoc,
     UNTRUSTED_TOOLS,
 };
-pub use provider::{list_provider_models, send_provider, send_provider_stream, strip_fence};
+pub use provider::{
+    list_provider_models, send_provider, send_provider_stream, send_provider_stream_with, send_provider_with,
+    strip_fence, AttemptGate, AttemptGuard, CallControl,
+};
 pub use runtime::{
     run_entries, started_run, AgentRuntime, BoxFuture, LlmClient, RunEntry, RunHooks, RunOutcome, RunTransition,
     RuntimeConfig, RuntimeState, ToolExecOutcome, ToolExecutor, ToolSpanRecord, TurnSnapshot, TurnTrace,

@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! LLM usage for the console's Usage screen: settled model calls (`llm_usage`) summed per day, per
 //! model, per consumer and per requester over a period, and today's usage against every budget,
-//! counted the way [`crate::ai::budget::reserve_budget`] counts it (settled calls plus live
-//! reservations), so a budget that refuses calls shows as exhausted here.
+//! counted the way the budget ledger counts it (settled calls plus what open calls reserved), so a
+//! budget that refuses calls shows as exhausted here.
 
-use rusqlite::params;
-use serde::Deserialize;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use virca_ai::micros_to_usd;
+use virca_ai::{micros_to_usd, LlmError};
 use virca_proto::now_ms;
 
-use crate::ai::budget::BILLABLE_TOKENS_SQL;
-use crate::ai::profiles::{
-    ask_max_cost_micros, ask_max_tokens, daily_max_cost_micros, daily_max_tokens, daily_schedule_share_pct,
-};
+use crate::ai::budget::{counted, ledger_call, limits, LedgerOp, Limits, BILLABLE_TOKENS_SQL};
+use crate::ai::profiles::{ask_max_cost_micros, ask_max_tokens};
 use crate::api::{err, ApiResult, StatusCode};
 use crate::caller::Principal;
 use crate::state::State;
@@ -57,39 +55,29 @@ fn budget(name: &str, label: &str, unit: &str, used: f64, limit: f64, refusal: &
     })
 }
 
-/// (tokens, micros) of today's settled calls plus live reservations, optionally one consumer only.
-fn counted_today(s: &State, today: &str, consumer: Option<&str>) -> (u64, u64) {
-    let now = now_ms();
-    let db = s.store.db.lock().unwrap();
-    let sql = format!(
-        "SELECT
-            COALESCE(SUM(CASE WHEN status='reserved' THEN reserved_tokens ELSE {BILLABLE_TOKENS_SQL} END), 0),
-            COALESCE(SUM(CASE WHEN status='reserved' THEN reserved_micros ELSE actual_micros END), 0)
-         FROM llm_usage
-         WHERE day=?1 AND (status='settled' OR (status='reserved' AND expires_ms >= ?2))
-           AND (?3 IS NULL OR consumer=?3)"
-    );
-    let (t, m): (i64, i64) =
-        db.query_row(&sql, params![today, now, consumer], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or((0, 0));
-    (t.max(0) as u64, m.max(0) as u64)
+/// What the report needs from the VPILOT asking: the period, and the limits it holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReportQuery {
+    pub from: String,
+    pub to: String,
+    pub ask_max_tokens: u64,
+    pub ask_max_cost_micros: u64,
+    pub limits: Limits,
 }
 
 /// Today's usage against every budget (daily tokens and cost, the schedule share of both, the
 /// largest single Ask against the per-Ask limits).
-pub fn budgets(s: &State, today: &str) -> Vec<Value> {
+fn budgets(db: &Connection, q: &ReportQuery, limits: &Limits, today: &str) -> Result<Vec<Value>, LlmError> {
     const DAILY: &str = "daily LLM budget exceeded; resets at 00:00";
     const SHARE: &str = "daily schedule LLM budget share exceeded; resets at 00:00";
     const ASK: &str = "an Ask reached its per-Ask limit and was stopped";
-    let (tokens, micros) = counted_today(s, today, None);
-    let (st, sm) = counted_today(s, today, Some("schedule"));
-    let max_t = daily_max_tokens(s);
-    let max_m = daily_max_cost_micros(s);
-    let share = daily_schedule_share_pct(s);
-    let (ask_t, ask_m): (i64, i64) = s
-        .store
-        .db
-        .lock()
-        .unwrap()
+    let now = now_ms();
+    let (tokens, micros) = counted(db, today, now, None)?;
+    let (st, sm) = counted(db, today, now, Some("schedule"))?;
+    let max_t = limits.max_tokens.value;
+    let max_m = limits.max_cost_micros.value;
+    let share = limits.schedule_share_pct.value;
+    let (ask_t, ask_m): (i64, i64) = db
         .query_row(
             &format!(
                 "SELECT COALESCE(MAX(t), 0), COALESCE(MAX(m), 0) FROM (
@@ -99,10 +87,10 @@ pub fn budgets(s: &State, today: &str) -> Vec<Value> {
             params![today],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .unwrap_or((0, 0));
+        .map_err(failed)?;
     let usd = |m: u64| micros_to_usd(m);
     let share_of = |max: u64| if max == 0 { 0 } else { max.saturating_mul(share) / 100 };
-    vec![
+    Ok(vec![
         budget("daily_tokens", "Daily tokens", "tokens", tokens as f64, max_t as f64, DAILY),
         budget("daily_cost", "Daily cost", "usd", usd(micros), usd(max_m), DAILY),
         budget(
@@ -121,48 +109,47 @@ pub fn budgets(s: &State, today: &str) -> Vec<Value> {
             usd(share_of(max_m)),
             SHARE,
         ),
-        budget("ask_tokens", "Largest Ask today: tokens", "tokens", ask_t.max(0) as f64, ask_max_tokens(s) as f64, ASK),
-        budget(
-            "ask_cost",
-            "Largest Ask today: cost",
-            "usd",
-            usd(ask_m.max(0) as u64),
-            usd(ask_max_cost_micros(s)),
-            ASK,
-        ),
-    ]
+        budget("ask_tokens", "Largest Ask today: tokens", "tokens", ask_t.max(0) as f64, q.ask_max_tokens as f64, ASK),
+        budget("ask_cost", "Largest Ask today: cost", "usd", usd(ask_m.max(0) as u64), usd(q.ask_max_cost_micros), ASK),
+    ])
 }
 
-fn breakdown(s: &State, by: &str, from: &str, to: &str) -> ApiResult<Vec<Value>> {
-    let col = match by {
-        "model" => "model",
-        "consumer" => "consumer",
-        "requester" => "requester",
-        _ => return Err(err(StatusCode::BAD_REQUEST, "bad breakdown")),
-    };
-    let db = s.store.db.lock().unwrap();
+fn failed(e: rusqlite::Error) -> LlmError {
+    LlmError::Protocol(format!("llm_usage report failed: {e}"))
+}
+
+/// Settled calls between two days, grouped by `column` (a column name from this module).
+fn grouped(db: &Connection, column: &str, from: &str, to: &str) -> Result<Vec<(String, [i64; 7])>, LlmError> {
     let mut st = db
         .prepare(&format!(
-            "SELECT {col}, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read), SUM(cache_write),
+            "SELECT {column}, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read), SUM(cache_write),
                     SUM({BILLABLE_TOKENS_SQL}), SUM(actual_micros)
              FROM llm_usage WHERE status='settled' AND day BETWEEN ?1 AND ?2
-             GROUP BY {col} ORDER BY SUM(actual_micros) DESC, SUM({BILLABLE_TOKENS_SQL}) DESC"
+             GROUP BY {column} ORDER BY SUM(actual_micros) DESC, SUM({BILLABLE_TOKENS_SQL}) DESC"
         ))
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let rows: Vec<(String, [i64; 7])> = st
+        .map_err(failed)?;
+    let rows = st
         .query_map(params![from, to], |r| {
             Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?]))
         })
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(failed)?
         .flatten()
         .collect();
-    let row = |name: &str, v: [i64; 7]| {
-        json!({
-            "name": name, "calls": v[0], "input_tokens": v[1], "output_tokens": v[2], "cache_read": v[3],
-            "cache_write": v[4], "tokens": v[5], "cost_usd": micros_to_usd(v[6].max(0) as u64),
-        })
-    };
-    let mut out: Vec<Value> = rows.iter().take(TOP).map(|(n, v)| row(n, *v)).collect();
+    Ok(rows)
+}
+
+fn totals(key: &str, name: &str, v: [i64; 7]) -> Value {
+    let mut out = json!({
+        "calls": v[0], "input_tokens": v[1], "output_tokens": v[2], "cache_read": v[3],
+        "cache_write": v[4], "tokens": v[5], "cost_usd": micros_to_usd(v[6].max(0) as u64),
+    });
+    out[key] = json!(name);
+    out
+}
+
+fn breakdown(db: &Connection, column: &str, from: &str, to: &str) -> Result<Vec<Value>, LlmError> {
+    let rows = grouped(db, column, from, to)?;
+    let mut out: Vec<Value> = rows.iter().take(TOP).map(|(n, v)| totals("name", n, *v)).collect();
     if rows.len() > TOP {
         let mut rest = [0i64; 7];
         for (_, v) in &rows[TOP..] {
@@ -170,15 +157,49 @@ fn breakdown(s: &State, by: &str, from: &str, to: &str) -> ApiResult<Vec<Value>>
                 rest[k] += v[k];
             }
         }
-        out.push(row(&format!("{} others", rows.len() - TOP), rest));
+        out.push(totals("name", &format!("{} others", rows.len() - TOP), rest));
     }
     Ok(out)
 }
 
-/// The Usage screen: daily totals over a period, breakdowns, and today's budgets.
-pub fn report(s: &State, p: &Principal, q: &UsageQuery) -> ApiResult<Value> {
+/// The report over one ledger database, whose day today is `today`.
+pub fn summarize(db: &Connection, q: &ReportQuery, limits: &Limits, today: &str) -> Result<Value, LlmError> {
+    let (f, t) = (q.from.as_str(), q.to.as_str());
+    let found: std::collections::HashMap<String, [i64; 7]> = grouped(db, "day", f, t)?.into_iter().collect();
+    let parse =
+        |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|e| LlmError::Protocol(e.to_string()));
+    let (from, to) = (parse(f)?, parse(t)?);
+    // Every day of the period, quiet days as zero, so charts have no holes.
+    let daily: Vec<Value> = from
+        .iter_days()
+        .take_while(|d| *d <= to)
+        .map(|d| {
+            let k = d.format("%Y-%m-%d").to_string();
+            totals("day", &k, found.get(&k).copied().unwrap_or_default())
+        })
+        .collect();
+    Ok(json!({
+        "from": f,
+        "to": t,
+        "today": today,
+        "timezone": chrono::Local::now().format("%:z").to_string(),
+        "daily": daily,
+        "by_model": breakdown(db, "model", f, t)?,
+        "by_consumer": breakdown(db, "consumer", f, t)?,
+        "by_requester": breakdown(db, "requester", f, t)?,
+        "budgets": budgets(db, q, limits, today)?,
+        "warn_pct": WARN_PCT,
+    }))
+}
+
+/// The Usage screen: daily totals over a period, breakdowns, and today's budgets, from the ledger
+/// this VPILOT is attached to.
+pub async fn report(s: &State, p: &Principal, q: &UsageQuery) -> ApiResult<Value> {
     p.need("view")?;
-    let today = chrono::Local::now().date_naive();
+    let failed = |e: LlmError| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    // The ledger's day, not this machine's: VPILOTs in other timezones share its rows.
+    let today = ledger_call(s, LedgerOp::Day).await.map_err(failed)?;
+    let today = day(today.as_str().unwrap_or_default())?;
     let to = if q.to.is_empty() { today } else { day(&q.to)? };
     let from = if q.from.is_empty() { to - chrono::Duration::days(13) } else { day(&q.from)? };
     if from > to {
@@ -187,49 +208,14 @@ pub fn report(s: &State, p: &Principal, q: &UsageQuery) -> ApiResult<Value> {
     if (to - from).num_days() >= MAX_DAYS {
         return Err(err(StatusCode::BAD_REQUEST, format!("a period of at most {MAX_DAYS} days")));
     }
-    let (f, t) = (from.format("%Y-%m-%d").to_string(), to.format("%Y-%m-%d").to_string());
-    let daily: Vec<Value> = {
-        let db = s.store.db.lock().unwrap();
-        let mut st = db
-            .prepare(&format!(
-                "SELECT day, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read), SUM(cache_write),
-                        SUM({BILLABLE_TOKENS_SQL}), SUM(actual_micros)
-                 FROM llm_usage WHERE status='settled' AND day BETWEEN ?1 AND ?2 GROUP BY day"
-            ))
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let found: std::collections::HashMap<String, [i64; 7]> = st
-            .query_map(params![f, t], |r| {
-                Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?]))
-            })
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .flatten()
-            .collect();
-        // Every day of the period, quiet days as zero, so charts have no holes.
-        from.iter_days()
-            .take_while(|d| *d <= to)
-            .map(|d| {
-                let k = d.format("%Y-%m-%d").to_string();
-                let v = found.get(&k).copied().unwrap_or_default();
-                json!({
-                    "day": k, "calls": v[0], "input_tokens": v[1], "output_tokens": v[2], "cache_read": v[3],
-                    "cache_write": v[4], "tokens": v[5], "cost_usd": micros_to_usd(v[6].max(0) as u64),
-                })
-            })
-            .collect()
+    let query = ReportQuery {
+        from: from.format("%Y-%m-%d").to_string(),
+        to: to.format("%Y-%m-%d").to_string(),
+        ask_max_tokens: ask_max_tokens(s),
+        ask_max_cost_micros: ask_max_cost_micros(s),
+        limits: limits(s),
     };
-    let today_s = today.format("%Y-%m-%d").to_string();
-    Ok(json!({
-        "from": f,
-        "to": t,
-        "today": today_s,
-        "timezone": chrono::Local::now().format("%:z").to_string(),
-        "daily": daily,
-        "by_model": breakdown(s, "model", &f, &t)?,
-        "by_consumer": breakdown(s, "consumer", &f, &t)?,
-        "by_requester": breakdown(s, "requester", &f, &t)?,
-        "budgets": budgets(s, &today_s),
-        "warn_pct": WARN_PCT,
-    }))
+    ledger_call(s, LedgerOp::Report(query)).await.map_err(failed)
 }
 
 #[cfg(test)]
@@ -238,6 +224,34 @@ mod tests {
 
     fn viewer() -> Principal {
         Principal { name: "v".into(), perms: vec!["view".into()] }
+    }
+
+    /// A shared ledger on a machine whose day is not this one's, keeping the period asked for.
+    #[derive(Default)]
+    struct Elsewhere(std::sync::Mutex<Option<(String, String)>>);
+
+    impl crate::ai::budget::BudgetLedger for Elsewhere {
+        fn call<'a>(&'a self, op: LedgerOp) -> virca_ai::BoxFuture<'a, Result<Value, LlmError>> {
+            let answer = match op {
+                LedgerOp::Day => json!("2030-01-15"),
+                LedgerOp::Report(q) => {
+                    *self.0.lock().unwrap() = Some((q.from, q.to));
+                    json!({})
+                }
+                _ => Value::Null,
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    /// VPILOTs in different timezones share one ledger, so its day is the report's today.
+    #[tokio::test]
+    async fn the_default_period_ends_on_the_ledgers_today() {
+        let s = State::for_test();
+        let ledger = std::sync::Arc::new(Elsewhere::default());
+        s.set_ledger(ledger.clone());
+        report(&s, &viewer(), &UsageQuery::default()).await.unwrap();
+        assert_eq!(*ledger.0.lock().unwrap(), Some(("2030-01-02".into(), "2030-01-15".into())));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -255,8 +269,8 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn sums_days_breakdowns_and_flags_an_exhausted_schedule_share() {
+    #[tokio::test]
+    async fn sums_days_breakdowns_and_flags_an_exhausted_schedule_share() {
         let s = State::for_test();
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let old = (chrono::Local::now().date_naive() - chrono::Duration::days(3)).format("%Y-%m-%d").to_string();
@@ -275,11 +289,11 @@ mod tests {
             .unwrap()
             .execute(
                 "INSERT INTO llm_usage (day, consumer, ref_id, requester, provider, model, status, reserved_tokens,
-                   created_ms, expires_ms) VALUES (?1, 'ask', 'ask:3', 'kim', 'openai', 'm2', 'reserved', 3000, 0, ?2)",
-                params![today, now_ms() + 60_000],
+                   created_ms, expires_ms) VALUES (?1, 'ask', 'ask:3', 'kim', 'openai', 'm2', 'in_flight', 3000, 0, 0)",
+                params![today],
             )
             .unwrap();
-        let r = report(&s, &viewer(), &UsageQuery::default()).unwrap();
+        let r = report(&s, &viewer(), &UsageQuery::default()).await.unwrap();
         let daily = r["daily"].as_array().unwrap();
         assert_eq!(daily.len(), 14, "every day of the period");
         let t = daily.iter().find(|d| d["day"] == today.as_str()).unwrap();
@@ -306,9 +320,10 @@ mod tests {
         );
 
         let q = UsageQuery { from: "2026-01-02".into(), to: "2026-01-01".into() };
-        assert_eq!(report(&s, &viewer(), &q).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(report(&s, &viewer(), &q).await.unwrap_err().0, StatusCode::BAD_REQUEST);
         let q = UsageQuery { from: "2024-01-01".into(), to: "2026-01-01".into() };
-        assert_eq!(report(&s, &viewer(), &q).unwrap_err().0, StatusCode::BAD_REQUEST);
-        assert_eq!(report(&s, &Principal::default(), &UsageQuery::default()).unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(report(&s, &viewer(), &q).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let none = report(&s, &Principal::default(), &UsageQuery::default()).await.unwrap_err();
+        assert_eq!(none.0, StatusCode::FORBIDDEN);
     }
 }

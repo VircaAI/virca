@@ -66,6 +66,11 @@ fn main() -> anyhow::Result<()> {
     let max = conf.get_u64("run.max.concurrent", 8)?.clamp(1, 512) as u32;
     let state = std::sync::Arc::new(vpilot::state::State::new(store, data_dir));
     let app = std::sync::Arc::new(vpilot::app::App::new(state.clone(), max));
+    // Requests on the wire to a model provider; the default is set with the run slots (`App::new`).
+    let max_llm = conf.get_u64("llm.max.concurrent", 0)?.min(512) as u32;
+    if max_llm > 0 {
+        state.llm_slots.set_capacity(max_llm);
+    }
     app.set_log_files(virca_log::files());
     app.set_meta(vpilot::app::NodeMeta {
         listen: listen.clone(),
@@ -77,11 +82,16 @@ fn main() -> anyhow::Result<()> {
     let mcp_ca = conf.get_or("vserv.tls.ca", "").trim().to_string();
     let mcp_ca = (!mcp_ca.is_empty()).then(|| home::dir(&conf, &home, "vserv.tls.ca", ""));
     app.set_mcp(std::sync::Arc::new(vpilot::mcp_http::HttpMcp::with_ca(&mcp_url, mcp_ca.as_deref())?));
+    // The daily budget is kept by VSERV, for all its VPILOTs together.
+    let ledger = vpilot::ledger_http::HttpLedger::new(&mcp_url, &secret, mcp_ca.as_deref())?;
+    state.set_ledger(std::sync::Arc::new(ledger));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async move {
-        // Budget reservations of calls that died with a previous run of VPILOT, then the stale ones.
-        vpilot::ai::abandon_stale_reservations(&state);
-        vpilot::threads::abandon_open_runs(&state);
+        // Joins VSERV's budget ledger (no paid call until then), joins again when it asks, and
+        // delivers what it has not taken yet. VSERV may start after VPILOT.
+        let budget = state.clone();
+        tokio::spawn(async move { vpilot::ai::budget::keep_ledger(&budget).await });
+        vpilot::threads::abandon_open_runs(&state)?;
         let housekeeping = state.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));

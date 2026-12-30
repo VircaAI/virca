@@ -223,6 +223,17 @@ pub enum Trust {
     Ca(Arc<rustls::RootCertStore>),
 }
 
+impl Trust {
+    /// Whether `other` accepts the same certificates.
+    pub(crate) fn same(&self, other: &Trust) -> bool {
+        match (self, other) {
+            (Trust::Pin, Trust::Pin) => true,
+            (Trust::Ca(a), Trust::Ca(b)) => a.roots == b.roots,
+            _ => false,
+        }
+    }
+}
+
 /// Reads a PEM CA file for [`Trust::Ca`].
 pub fn load_ca(path: &Path) -> anyhow::Result<Trust> {
     let pem = std::fs::read(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
@@ -270,6 +281,9 @@ fn client_config(
     Ok((cfg, name))
 }
 
+/// How long TCP connect plus the TLS handshake may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A gRPC channel to VPILOT at `addr` over TLS with `expected` pinned (None: accept and report the
 /// fingerprint in `seen`, for the first connection), or checked against a CA.
 pub async fn channel(
@@ -284,14 +298,19 @@ pub async fn channel(
     let connector = tower::service_fn(move |_uri: tonic::transport::Uri| {
         let (tls, target, name) = (tls.clone(), target.clone(), name.clone());
         async move {
-            let tcp = TcpStream::connect(&target).await?;
-            tcp.set_nodelay(true)?;
-            let stream = tls.connect(name, tcp).await?;
-            Ok::<_, io::Error>(hyper_util::rt::TokioIo::new(stream))
+            // The limit is the connector's own so that running out of it is a connect error: the
+            // caller then knows no request was sent ([`crate::client`]).
+            tokio::time::timeout(CONNECT_TIMEOUT, async {
+                let tcp = TcpStream::connect(&target).await?;
+                tcp.set_nodelay(true)?;
+                let stream = tls.connect(name, tcp).await?;
+                Ok::<_, io::Error>(hyper_util::rt::TokioIo::new(stream))
+            })
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))?
         }
     });
     let endpoint = tonic::transport::Endpoint::from_shared(format!("https://{}", bare_addr(addr)))?
-        .connect_timeout(Duration::from_secs(5))
         .http2_keep_alive_interval(Duration::from_secs(15))
         .keep_alive_timeout(Duration::from_secs(10))
         .keep_alive_while_idle(true);

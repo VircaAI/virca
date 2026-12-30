@@ -211,6 +211,7 @@ impl PilotLlm {
             task: self.task.clone(),
             profile: self.profile.clone(),
             tier: None,
+            deadline_ms: None,
         }
     }
 }

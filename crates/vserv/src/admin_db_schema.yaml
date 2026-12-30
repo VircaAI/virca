@@ -824,6 +824,32 @@ main:
       actual_micros: {"kind": "integer", "label": "Actual micros"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       expires_ms: {"kind": "timestamp_ms", "label": "Expires ms"}
+      idempotency_key: {"kind": "text", "label": "Call key"}
+      vpilot_node: {"kind": "text", "label": "VPILOT node"}
+  llm_budget_limit:
+    description: "Daily budget limits every VPILOT is held to"
+    group: "AI"
+    screens: ["#ask"]
+    columns:
+      name: {"kind": "text", "label": "Name"}
+      value: {"kind": "integer", "label": "Value"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
+  llm_ledger_cutover:
+    description: "The day main.db took the LLM budget ledger over from the VPILOTs' own"
+    group: "AI"
+    screens: ["#settings/vpilots"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      day: {"kind": "text", "label": "Day", "description": "Empty: there was no VPILOT then"}
+  llm_ledger_attached:
+    description: "VPILOTs that brought their own spend across and may spend on the shared ledger"
+    group: "AI"
+    screens: ["#settings/vpilots"]
+    columns:
+      node: {"kind": "text", "label": "VPILOT"}
+      instance_id: {"kind": "readonly", "label": "Instance", "description": "the registration it attached under"}
+      attached_ms: {"kind": "timestamp_ms", "label": "Last attached"}
   ai_prompt_overlay:
     description: "Admin edits layered on built-in prompts"
     group: "AI"
@@ -862,6 +888,7 @@ main:
       created_ms: {"kind": "timestamp_ms", "label": "Created"}
       updated_by: {"kind": "text", "label": "Updated by"}
       updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+      instance_id: {"kind": "readonly", "label": "Instance", "description": "new on another address, secret or certificate"}
   ai_prompt_hash:
     description: "Hashes of composed AI system prompts and the prompt and overlay versions behind each"
     group: "AI"

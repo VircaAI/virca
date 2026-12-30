@@ -200,6 +200,9 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(crate::ai::harness::HASH_SCHEMA)?;
     crate::perms::migrate(db)?;
     db.execute_batch(crate::limits::SCHEMA)?;
+    // The LLM budget ledger VSERV keeps for every VPILOT (an older main.db may hold the table).
+    vpilot::ai::budget::migrate(db)?;
+    crate::ai::budget::migrate(db)?;
     // Columns added after M1; ignore "duplicate column" on databases that already have them.
     for sql in [
         "ALTER TABLE host ADD COLUMN lib_digest TEXT NOT NULL DEFAULT ''",
@@ -235,6 +238,7 @@ pub fn migrate(db: &Connection) -> rusqlite::Result<()> {
         "ALTER TABLE audit_log ADD COLUMN old_value TEXT",
         "ALTER TABLE audit_log ADD COLUMN new_value TEXT",
         "ALTER TABLE audit_log ADD COLUMN secret INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE vpilot_node ADD COLUMN instance_id TEXT NOT NULL DEFAULT ''",
     ] {
         if let Err(e) = db.execute(sql, []) {
             if !e.to_string().contains("duplicate column") {

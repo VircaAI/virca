@@ -14,7 +14,7 @@ use axum::extract::{Path, State as AxState};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rusqlite::params;
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use virca_proto::now_ms;
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS vpilot_node (
   enabled       INTEGER NOT NULL DEFAULT 1,
   created_ms    INTEGER NOT NULL DEFAULT 0,
   updated_by    TEXT NOT NULL DEFAULT '',
-  updated_ms    INTEGER NOT NULL DEFAULT 0
+  updated_ms    INTEGER NOT NULL DEFAULT 0,
+  instance_id   TEXT NOT NULL DEFAULT ''
 );
 ";
 
@@ -49,16 +50,21 @@ struct Row {
     ca_path: String,
     secret_sealed: String,
     enabled: bool,
+    /// Which VPILOT the row stands for: new when it is added, or given another address, secret or
+    /// certificate. The budget ledger counts a VPILOT as brought over per instance.
+    instance_id: String,
 }
 
 fn rows(s: &State) -> Vec<Row> {
-    let db = s.store.db.lock().unwrap();
-    let Ok(mut q) = db.prepare(
-        "SELECT name, addr, fingerprint, ca_path, secret_sealed, enabled FROM vpilot_node ORDER BY created_ms, name",
-    ) else {
-        return vec![];
-    };
-    q.query_map([], |r| {
+    rows_in(&s.store.db.lock().unwrap()).unwrap_or_default()
+}
+
+fn rows_in(db: &Connection) -> rusqlite::Result<Vec<Row>> {
+    let mut q = db.prepare(
+        "SELECT name, addr, fingerprint, ca_path, secret_sealed, enabled, instance_id FROM vpilot_node
+         ORDER BY created_ms, name",
+    )?;
+    let found = q.query_map([], |r| {
         Ok(Row {
             name: r.get(0)?,
             addr: r.get(1)?,
@@ -66,10 +72,44 @@ fn rows(s: &State) -> Vec<Row> {
             ca_path: r.get(3)?,
             secret_sealed: r.get(4)?,
             enabled: r.get::<_, i64>(5)? != 0,
+            instance_id: r.get(6)?,
         })
-    })
-    .map(|it| it.flatten().collect())
-    .unwrap_or_default()
+    })?;
+    Ok(found.flatten().collect())
+}
+
+/// A VPILOT known by its shared secret.
+pub(crate) struct Caller {
+    pub name: String,
+    /// False: it is turned off and may only finish what it had open (deleting it revokes).
+    pub enabled: bool,
+}
+
+fn sealed_is(sealed: &str, secret: &str) -> bool {
+    crate::secrets::open(sealed).is_ok_and(|stored| vpilot::console::same(secret, &stored))
+}
+
+/// The VPILOTs of `all` other than `but` whose stored shared secret `secret` is. Every row is
+/// compared, each in constant time.
+fn holders(all: Vec<Row>, secret: &str, but: &str) -> Vec<Row> {
+    all.into_iter().filter(|r| sealed_is(&r.secret_sealed, secret) && r.name != but).collect()
+}
+
+/// The VPILOT in the table whose shared secret `sent` is. A secret several rows hold (saved by an
+/// earlier release) names none of them: one could act as another.
+pub(crate) fn authenticate(s: &State, sent: &str) -> Option<Caller> {
+    if sent.is_empty() {
+        return None;
+    }
+    match holders(rows(s), sent, "").as_slice() {
+        [one] => Some(Caller { name: one.name.clone(), enabled: one.enabled }),
+        [] => None,
+        several => {
+            let names: Vec<&str> = several.iter().map(|r| r.name.as_str()).collect();
+            tracing::warn!(target: "pilot", vpilots = %names.join(", "), "several VPILOTs share one pilot.secret: give each its own");
+            None
+        }
+    }
 }
 
 /// How one VPILOT reads in Settings history (never its secret).
@@ -229,40 +269,64 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
         vpilot::tls::load_ca(std::path::Path::new(c))
             .map_err(|e| err(StatusCode::BAD_REQUEST, format!("CA file: {e:#}")))?;
     }
-    let existing = rows(s).into_iter().find(|r| r.name == name);
     let secret = b.secret.as_deref().map(str::trim).filter(|v| !v.is_empty());
     if secret.is_some_and(|v| v.len() < 16 || v.len() > 256) {
         return Err(err(StatusCode::BAD_REQUEST, "secret: 16 to 256 characters (the VPILOT's pilot.secret)"));
     }
-    let sealed = match secret {
-        Some(v) => crate::secrets::seal(v).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-        None => existing.as_ref().map(|r| r.secret_sealed.clone()).unwrap_or_default(),
-    };
-    if sealed.is_empty() {
-        return Err(err(StatusCode::BAD_REQUEST, "secret: set the VPILOT's shared secret (its pilot.secret)"));
-    }
-    // A new address forgets the pinned certificate unless one is given.
-    let same_addr = existing.as_ref().is_some_and(|r| r.addr == addr);
-    let fingerprint = match fp {
-        Some(f) => f,
-        None if same_addr => existing.as_ref().map(|r| r.fingerprint.clone()).unwrap_or_default(),
-        None => String::new(),
-    };
-    let ca_path =
-        ca.map(str::to_string).unwrap_or_else(|| existing.as_ref().map(|r| r.ca_path.clone()).unwrap_or_default());
-    let enabled = b.enabled.unwrap_or_else(|| existing.as_ref().is_none_or(|r| r.enabled));
     let now = now_ms();
-    s.store
-        .db
-        .lock()
-        .unwrap()
-        .execute(
-            "INSERT INTO vpilot_node (name, addr, fingerprint, ca_path, secret_sealed, enabled, created_ms, updated_by, updated_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7)
-             ON CONFLICT(name) DO UPDATE SET addr=?2, fingerprint=?3, ca_path=?4, secret_sealed=?5, enabled=?6, updated_by=?8, updated_ms=?7",
-            params![name, addr, fingerprint, ca_path, sealed, enabled as i64, now, p.who()],
+    let failed = |e: rusqlite::Error| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    // Read, check and write as one: two saves at once must not both find a secret free.
+    let (existing, fingerprint, ca_path, enabled) = {
+        let mut db = s.store.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        let all = rows_in(&tx).map_err(failed)?;
+        let existing = all.iter().find(|r| r.name == name).cloned();
+        // The secret is what names a VPILOT on the budget ledger.
+        if let Some(other) = secret.and_then(|v| holders(all, v, name).into_iter().next()) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                format!("secret: VPILOT {} already uses it; give each VPILOT its own pilot.secret", other.name),
+            ));
+        }
+        let sealed = match secret {
+            Some(v) => crate::secrets::seal(v).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+            None => existing.as_ref().map(|r| r.secret_sealed.clone()).unwrap_or_default(),
+        };
+        if sealed.is_empty() {
+            return Err(err(StatusCode::BAD_REQUEST, "secret: set the VPILOT's shared secret (its pilot.secret)"));
+        }
+        // A new address forgets the pinned certificate unless one is given.
+        let same_addr = existing.as_ref().is_some_and(|r| r.addr == addr);
+        let repinned = fp.as_ref().is_some_and(|f| existing.as_ref().is_some_and(|r| r.fingerprint != *f));
+        let fingerprint = match fp {
+            Some(f) => f,
+            None if same_addr => existing.as_ref().map(|r| r.fingerprint.clone()).unwrap_or_default(),
+            None => String::new(),
+        };
+        let ca_path =
+            ca.map(str::to_string).unwrap_or_else(|| existing.as_ref().map(|r| r.ca_path.clone()).unwrap_or_default());
+        let enabled = b.enabled.unwrap_or_else(|| existing.as_ref().is_none_or(|r| r.enabled));
+        // Another address, secret or certificate may be another VPILOT under the same name: what
+        // the one before brought across does not count for it.
+        let kept = existing
+            .as_ref()
+            .filter(|r| same_addr && !repinned && secret.is_none_or(|v| sealed_is(&r.secret_sealed, v)));
+        let instance = kept.map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), |r| r.instance_id.clone());
+        if kept.is_none() {
+            crate::ai::budget::forget(&tx, name).map_err(failed)?;
+        }
+        tx.execute(
+            "INSERT INTO vpilot_node
+               (name, addr, fingerprint, ca_path, secret_sealed, enabled, created_ms, updated_by, updated_ms, instance_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?7,?9)
+             ON CONFLICT(name) DO UPDATE SET addr=?2, fingerprint=?3, ca_path=?4, secret_sealed=?5, enabled=?6,
+               updated_by=?8, updated_ms=?7, instance_id=?9",
+            params![name, addr, fingerprint, ca_path, sealed, enabled as i64, now, p.who(), instance],
         )
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .map_err(failed)?;
+        tx.commit().map_err(failed)?;
+        (existing, fingerprint, ca_path, enabled)
+    };
     let old = existing.as_ref().map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
     let mut new = history_line(addr, enabled, &fingerprint, &ca_path);
     if secret.is_some() && existing.is_some() {
@@ -284,15 +348,15 @@ pub fn put_vpilot(s: &Arc<State>, p: &Principal, name: &str, b: &VpilotBody) -> 
 pub fn delete_vpilot(s: &Arc<State>, p: &Principal, name: &str) -> ApiResult<Value> {
     p.need(PERM)?;
     let old = rows(s).into_iter().find(|r| r.name == name);
-    let n = s
-        .store
-        .db
-        .lock()
-        .unwrap()
-        .execute("DELETE FROM vpilot_node WHERE name=?1", [name])
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if n == 0 {
-        return Err(err(StatusCode::NOT_FOUND, format!("no VPILOT {name}")));
+    let failed = |e: rusqlite::Error| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    {
+        let mut db = s.store.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        if tx.execute("DELETE FROM vpilot_node WHERE name=?1", [name]).map_err(failed)? == 0 {
+            return Err(err(StatusCode::NOT_FOUND, format!("no VPILOT {name}")));
+        }
+        crate::ai::budget::forget(&tx, name).map_err(failed)?;
+        tx.commit().map_err(failed)?;
     }
     let old = old.map(|r| history_line(&r.addr, r.enabled, &r.fingerprint, &r.ca_path));
     s.store.audit_change(&p.who(), "vpilot.delete", name, "", old.as_deref(), "(removed)", false, now_ms());
@@ -463,6 +527,117 @@ mod tests {
         );
         assert_eq!(lines[3].2.as_deref(), Some("(removed)"));
         assert!(!format!("{lines:?}").contains("secret-"));
+    }
+
+    /// The secret is what names a VPILOT on the budget ledger, so two rows never share one: a
+    /// VPILOT turned off could otherwise act as another.
+    #[test]
+    fn a_pilot_secret_names_one_vpilot() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let a = admin(&s);
+        let shared = "secret-one-1234567890";
+        put_vpilot(&s, &a, "a", &body("127.0.0.1:7901", Some(shared))).unwrap();
+        let refused = put_vpilot(&s, &a, "b", &body("127.0.0.1:7902", Some(shared))).unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT, "add: {:?}", refused.1);
+        put_vpilot(&s, &a, "b", &body("127.0.0.1:7902", Some("secret-two-1234567890"))).unwrap();
+        let refused = put_vpilot(&s, &a, "b", &body("127.0.0.1:7902", Some(shared))).unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT, "update: {:?}", refused.1);
+        // A VPILOT keeps its own secret when it is sent again.
+        put_vpilot(&s, &a, "a", &body("127.0.0.1:7901", Some(shared))).unwrap();
+        assert_eq!(authenticate(&s, shared).unwrap().name, "a");
+
+        // Rows an earlier release let share a secret: it names neither, whichever is turned off.
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE vpilot_node SET secret_sealed = ?1, enabled = (name = 'b') WHERE name IN ('a', 'b')",
+                [crate::secrets::seal(shared).unwrap()],
+            )
+            .unwrap();
+        assert!(authenticate(&s, shared).is_none(), "the VPILOT turned off must not pass as the other");
+    }
+
+    /// The budget ledger's record that a VPILOT brought its spend across lasts as long as the row
+    /// stands for the same VPILOT.
+    #[test]
+    fn an_attach_record_is_dropped_when_the_row_stands_for_another_vpilot() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let a = admin(&s);
+        let secret = "secret-one-1234567890";
+        let instance = || rows(&s)[0].instance_id.clone();
+        let attached = || {
+            let db = s.store.db.lock().unwrap();
+            db.query_row("SELECT COUNT(*) FROM llm_ledger_attached WHERE node='one'", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let attach = || {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO llm_ledger_attached (node, instance_id, attached_ms) VALUES ('one', '', 1)",
+                [],
+            )
+            .unwrap();
+        };
+        let save = |b: VpilotBody| put_vpilot(&s, &a, "one", &b).unwrap();
+        let at = |addr: &str| body(addr, None);
+
+        save(body("127.0.0.1:7901", Some(secret)));
+        let first = instance();
+        attach();
+        // Turned off and on, or sent the secret it has: the same VPILOT.
+        save(VpilotBody { enabled: Some(false), ..at("127.0.0.1:7901") });
+        save(VpilotBody { enabled: Some(true), ..body("127.0.0.1:7901", Some(secret)) });
+        assert_eq!((instance(), attached()), (first.clone(), 1));
+
+        let pinned = VpilotBody { fingerprint: Some("ab".repeat(32)), ..at("127.0.0.1:7902") };
+        let other_secret = body("127.0.0.1:7902", Some("secret-two-1234567890"));
+        let other_certificate = VpilotBody { fingerprint: Some("cd".repeat(32)), ..at("127.0.0.1:7902") };
+        for (what, change) in [("address", pinned), ("secret", other_secret), ("certificate", other_certificate)] {
+            let before = instance();
+            attach();
+            save(change);
+            assert_ne!(instance(), before, "{what}");
+            assert_eq!(attached(), 0, "{what}");
+        }
+
+        attach();
+        let before = instance();
+        delete_vpilot(&s, &a, "one").unwrap();
+        assert_eq!(attached(), 0, "removed");
+        save(body("127.0.0.1:7902", Some(secret)));
+        assert_ne!(instance(), before, "added again");
+    }
+
+    /// Two saves at the same moment cannot both find a pilot.secret free.
+    #[test]
+    fn two_saves_at_once_cannot_give_two_vpilots_one_secret() {
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        admin(&s);
+        for round in 0..25 {
+            let both_ready = Arc::new(std::sync::Barrier::new(2));
+            let saves: Vec<_> = ["left", "right"]
+                .into_iter()
+                .map(|side| {
+                    let (s, both_ready) = (s.clone(), both_ready.clone());
+                    std::thread::spawn(move || {
+                        let a = admin(&s);
+                        let secret = format!("secret-of-round-{round:04}");
+                        both_ready.wait();
+                        let name = format!("{side}-{round}");
+                        put_vpilot(&s, &a, &name, &body("127.0.0.1:7901", Some(&secret))).map(|_| ()).map_err(|e| e.0)
+                    })
+                })
+                .collect();
+            let mut answers: Vec<_> = saves.into_iter().map(|t| t.join().unwrap()).collect();
+            answers.sort_by_key(Result::is_err);
+            assert_eq!(answers, [Ok(()), Err(StatusCode::CONFLICT)], "round {round}");
+        }
+        assert_eq!(rows(&s).len(), 25);
     }
 
     #[test]

@@ -3,11 +3,14 @@
 //! Provider wire codecs (Anthropic Messages, OpenAI Chat Completions, Google Gemini generateContent)
 //! and HTTP retry helper.
 
-use std::time::Duration;
+use std::any::Any;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
 use crate::pricing::estimate_input_tokens;
+use crate::runtime::BoxFuture;
 use crate::types::{CanonicalMsg, ChatResponse, LlmError, Provider, ProviderRequest, StopReason, ToolCall, Usage};
 
 const API_VERSION: &str = "2026-10-21";
@@ -26,8 +29,17 @@ pub fn strip_fence(t: &str) -> &str {
     rest.strip_suffix("```").unwrap_or(rest).trim()
 }
 
-fn is_retryable_status(code: u16) -> bool {
-    code == 429 || code == 529 || (500..=599).contains(&code)
+/// Statuses that say the provider refused the request before running the model, so nothing was
+/// billed: a rejected request (bad, unauthorized, not found, too large), a redirect, a rate limit,
+/// and Anthropic's overload. After any other error status, 500 and 503 included, a server or a
+/// gateway may have lost the answer of a model that ran.
+fn refused_unrun(prov: Provider, status: u16) -> bool {
+    matches!(status, 301 | 302 | 307 | 308 | 400..=405 | 413 | 415 | 422) || is_retryable_status(prov, status)
+}
+
+/// The refusals worth sending again: rate limited, overloaded.
+fn is_retryable_status(prov: Provider, status: u16) -> bool {
+    status == 429 || (status == 529 && prov == Provider::Anthropic)
 }
 
 fn retry_delay(attempt: u32, retry_after_hdr: Option<&str>) -> Duration {
@@ -42,46 +54,176 @@ fn retry_delay(attempt: u32, retry_after_hdr: Option<&str>) -> Duration {
     }
 }
 
+/// What the caller holds while one request is on the wire (a concurrency slot, say).
+pub type AttemptGuard = Box<dyn Any + Send>;
+
+/// What the caller controls around each outbound attempt of one provider call.
+pub trait AttemptGate: Send + Sync {
+    /// Before a request goes on the wire: the guard returned is held until the attempt ends.
+    fn begin_blocking(&self) -> Result<AttemptGuard, LlmError>;
+    /// [`AttemptGate::begin_blocking`] for the streaming path.
+    fn begin<'a>(&'a self) -> BoxFuture<'a, Result<AttemptGuard, LlmError>>;
+    /// The attempt just begun was not billed: it never reached the provider, or got an HTTP error
+    /// in place of an answer.
+    fn not_billed(&self);
+    /// Whether the provider's counts of the answer account for it. Until it says `true`, and again
+    /// after `false` (a later total the counts do not add up to), the usage a call returns is
+    /// missing, partial or estimated. The last word holds.
+    fn usage_reported(&self, complete: bool);
+}
+
+/// Limits on one provider call beyond its per-attempt timeout.
+#[derive(Clone, Copy, Default)]
+pub struct CallControl<'a> {
+    /// No attempt, backoff or read lasts past this.
+    pub deadline: Option<Instant>,
+    pub gate: Option<&'a dyn AttemptGate>,
+}
+
+const DEADLINE_PASSED: &str = "the request's deadline passed before the model answered";
+
+impl CallControl<'_> {
+    /// Time left before the deadline (None: no deadline), an error once it has passed.
+    fn left(&self) -> Result<Option<Duration>, LlmError> {
+        match self.deadline.map(|d| d.saturating_duration_since(Instant::now())) {
+            Some(left) if left.is_zero() => Err(LlmError::DeadlineExceeded(DEADLINE_PASSED.into())),
+            left => Ok(left),
+        }
+    }
+
+    fn attempt_timeout(&self, timeout: Duration) -> Result<Duration, LlmError> {
+        Ok(self.left()?.map_or(timeout, |left| left.min(timeout)))
+    }
+
+    fn backoff(&self, delay: Duration) -> Duration {
+        self.deadline.map_or(delay, |d| delay.min(d.saturating_duration_since(Instant::now())))
+    }
+
+    fn not_billed(&self) {
+        if let Some(g) = self.gate {
+            g.not_billed();
+        }
+    }
+
+    fn usage_reported(&self, complete: bool) {
+        if let Some(g) = self.gate {
+            g.usage_reported(complete);
+        }
+    }
+
+    /// Tells the gate when a non-streamed answer carries the provider's counts.
+    fn note_usage(&self, prov: Provider, resp: &Value) {
+        if usage_reported(prov, resp) {
+            self.usage_reported(true);
+        }
+    }
+
+    /// A broken or unreadable answer that the deadline caused says so.
+    fn after(&self, err: LlmError) -> LlmError {
+        match (&err, self.left()) {
+            (LlmError::Transport(_) | LlmError::Protocol(_), Err(deadline)) => deadline,
+            _ => err,
+        }
+    }
+}
+
+/// Transport failures that happen before the request is written.
+fn never_sent(kind: ureq::ErrorKind) -> bool {
+    use ureq::ErrorKind::*;
+    matches!(
+        kind,
+        Dns | ConnectionFailed | InvalidUrl | UnknownScheme | InsecureRequestHttpsOnly | InvalidProxyUrl | ProxyConnect
+    ) || kind == ProxyUnauthorized
+}
+
 fn extract_http_error_message(r: ureq::Response) -> String {
     parse_error_body(&r.into_string().unwrap_or_default())
 }
 
+/// Looks up the addresses of `host:port`.
+type Lookup = fn(&str) -> std::io::Result<Vec<SocketAddr>>;
+
+fn system_lookup(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+    netloc.to_socket_addrs().map(Iterator::collect)
+}
+
+/// `lookup`, given up after `limit`: the system resolver takes no timeout and ureq sets none on it.
+/// A lookup given up on ends by itself on its thread.
+fn lookup_within(limit: Duration, netloc: &str, lookup: Lookup) -> std::io::Result<Vec<SocketAddr>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let netloc = netloc.to_string();
+    std::thread::Builder::new().name("llm-dns".into()).spawn(move || {
+        let _ = tx.send(lookup(&netloc));
+    })?;
+    rx.recv_timeout(limit).unwrap_or_else(|_| {
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the name lookup did not finish in time"))
+    })
+}
+
 /// Outbound LLM calls never follow redirects: a redirect would resend the API key elsewhere.
+/// The name lookup and the connect end with `timeout`: ureq's own 30 s connect timeout would
+/// otherwise outlast a shorter one.
 fn ureq_agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).redirects(0).build()
+    agent_looking_up(timeout, system_lookup)
+}
+
+fn agent_looking_up(timeout: Duration, lookup: Lookup) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .resolver(move |netloc: &str| lookup_within(timeout, netloc, lookup))
+        .timeout_connect(timeout)
+        .timeout(timeout)
+        .redirects(0)
+        .build()
 }
 
 fn post_json_with_retry(
+    prov: Provider,
     url: &str,
     headers: &[(&str, &str)],
     body: &Value,
     timeout: Duration,
+    control: CallControl,
 ) -> Result<Value, LlmError> {
-    let agent = ureq_agent(timeout);
     for attempt in 0..=MAX_RETRIES {
-        let mut req = agent.post(url).set("content-type", "application/json");
+        control.left()?;
+        let guard = control.gate.map(|g| g.begin_blocking()).transpose()?;
+        let attempt_timeout = control.attempt_timeout(timeout).inspect_err(|_| control.not_billed())?;
+        let agent = ureq_agent(attempt_timeout);
+        let mut req = agent.post(url).timeout(attempt_timeout).set("content-type", "application/json");
         for (k, v) in headers {
             req = req.set(k, v);
         }
         match req.send_json(body.clone()) {
             Ok(r) if r.status() >= 300 => {
+                if refused_unrun(prov, r.status()) {
+                    control.not_billed();
+                }
                 return Err(LlmError::Http { status: r.status(), message: "redirects are not followed".into() });
             }
             Ok(r) => {
-                return r.into_json::<Value>().map_err(|e| LlmError::Protocol(format!("LLM response unreadable: {e}")));
+                return r
+                    .into_json::<Value>()
+                    .map_err(|e| control.after(LlmError::Protocol(format!("LLM response unreadable: {e}"))));
             }
             Err(ureq::Error::Status(code, r)) => {
-                if is_retryable_status(code) && attempt < MAX_RETRIES {
+                if refused_unrun(prov, code) {
+                    control.not_billed();
+                }
+                if is_retryable_status(prov, code) && attempt < MAX_RETRIES {
                     let delay = retry_delay(attempt, r.header("retry-after"));
-                    if !delay.is_zero() {
-                        std::thread::sleep(delay);
-                    }
+                    drop(guard);
+                    std::thread::sleep(control.backoff(delay));
                     continue;
                 }
                 let message = extract_http_error_message(r);
                 return Err(LlmError::Http { status: code, message });
             }
-            Err(e) => return Err(LlmError::Transport(e.to_string())),
+            Err(ureq::Error::Transport(t)) => {
+                if never_sent(t.kind()) {
+                    control.not_billed();
+                }
+                return Err(control.after(LlmError::Transport(t.to_string())));
+            }
         }
     }
     Err(LlmError::Transport("exhausted retries".into()))
@@ -95,10 +237,23 @@ pub fn send_provider(
     req: &ProviderRequest,
     timeout: Duration,
 ) -> Result<ChatResponse, LlmError> {
+    send_provider_with(prov, base, key, model_id, req, timeout, CallControl::default())
+}
+
+/// [`send_provider`] under a deadline and an attempt gate.
+pub fn send_provider_with(
+    prov: Provider,
+    base: &str,
+    key: &str,
+    model_id: &str,
+    req: &ProviderRequest,
+    timeout: Duration,
+    control: CallControl,
+) -> Result<ChatResponse, LlmError> {
     match prov {
-        Provider::Anthropic => send_anthropic(base, key, model_id, req, timeout),
-        Provider::OpenAi => send_openai(base, key, model_id, req, timeout),
-        Provider::Gemini => send_gemini(base, key, model_id, req, timeout),
+        Provider::Anthropic => send_anthropic(base, key, model_id, req, timeout, control),
+        Provider::OpenAi => send_openai(base, key, model_id, req, timeout, control),
+        Provider::Gemini => send_gemini(base, key, model_id, req, timeout, control),
     }
 }
 
@@ -177,6 +332,7 @@ fn send_anthropic(
     model_id: &str,
     req: &ProviderRequest,
     timeout: Duration,
+    control: CallControl,
 ) -> Result<ChatResponse, LlmError> {
     let use_cache = !req.tools.is_empty();
     let last_tool_results_idx =
@@ -275,7 +431,8 @@ fn send_anthropic(
         headers.push(("anthropic-beta", "server-side-fallback-2026-07-01"));
     }
 
-    let resp = post_json_with_retry(&url, &headers, &body, timeout)?;
+    let resp = post_json_with_retry(Provider::Anthropic, &url, &headers, &body, timeout, control)?;
+    control.note_usage(Provider::Anthropic, &resp);
     parse_json_response(Provider::Anthropic, model_id, &resp)
 }
 
@@ -285,6 +442,7 @@ fn send_openai(
     model_id: &str,
     req: &ProviderRequest,
     timeout: Duration,
+    control: CallControl,
 ) -> Result<ChatResponse, LlmError> {
     let mut messages = Vec::new();
     if !req.system.is_empty() {
@@ -379,7 +537,8 @@ fn send_openai(
         headers.push(("Authorization", auth.as_str()));
     }
 
-    let resp = post_json_with_retry(&url, &headers, &body, timeout)?;
+    let resp = post_json_with_retry(Provider::OpenAi, &url, &headers, &body, timeout, control)?;
+    control.note_usage(Provider::OpenAi, &resp);
     parse_json_response(Provider::OpenAi, model_id, &resp)
 }
 
@@ -420,6 +579,7 @@ fn send_gemini(
     model_id: &str,
     req: &ProviderRequest,
     timeout: Duration,
+    control: CallControl,
 ) -> Result<ChatResponse, LlmError> {
     let mut contents = Vec::with_capacity(req.messages.len());
     for msg in &req.messages {
@@ -502,7 +662,8 @@ fn send_gemini(
         headers.push(("x-goog-api-key", key));
     }
 
-    let resp = post_json_with_retry(&url, &headers, &body, timeout)?;
+    let resp = post_json_with_retry(Provider::Gemini, &url, &headers, &body, timeout, control)?;
+    control.note_usage(Provider::Gemini, &resp);
     parse_json_response(Provider::Gemini, model_id, &resp)
 }
 
@@ -778,13 +939,63 @@ fn parse_error_body(text: &str) -> String {
     }
 }
 
+/// Whether a non-streamed answer carries counts that account for the whole call.
+fn usage_reported(prov: Provider, resp: &Value) -> bool {
+    match prov {
+        Provider::Anthropic => counted(&resp["usage"], "input_tokens", "output_tokens"),
+        Provider::OpenAi => openai_counted(&resp["usage"]),
+        Provider::Gemini => {
+            let um = &resp["usageMetadata"];
+            gemini_counted(
+                um["promptTokenCount"].as_u64(),
+                um["candidatesTokenCount"].as_u64(),
+                um["thoughtsTokenCount"].as_u64(),
+                um["totalTokenCount"].as_u64(),
+            )
+        }
+    }
+}
+
+/// Whether a usage object carries both of its counts.
+fn counted(usage: &Value, input: &str, output: &str) -> bool {
+    usage[input].is_u64() && usage[output].is_u64()
+}
+
+/// [`counted`] for OpenAI, whose total, when given, must be the sum of the two.
+fn openai_counted(usage: &Value) -> bool {
+    let sum = || usage["prompt_tokens"].as_u64()?.checked_add(usage["completion_tokens"].as_u64()?);
+    counted(usage, "prompt_tokens", "completion_tokens")
+        && usage["total_tokens"].as_u64().is_none_or(|total| sum() == Some(total))
+}
+
+/// Whether the counts gathered from a stream are what its latest total, if any, says they are.
+fn adds_up(usage: &Usage, total: Option<u64>) -> bool {
+    total.is_none_or(|total| usage.input_tokens.checked_add(usage.output_tokens) == Some(total))
+}
+
+/// Gemini leaves a zero count out. The counts account for the call when the total, if given, is
+/// their sum, with nothing in it left unexplained; without a total the answer's count must be there.
+fn gemini_counted(input: Option<u64>, candidates: Option<u64>, thoughts: Option<u64>, total: Option<u64>) -> bool {
+    let Some(input) = input else { return false };
+    match total {
+        Some(total) => input.saturating_add(candidates.unwrap_or(0)).saturating_add(thoughts.unwrap_or(0)) == total,
+        None => candidates.is_some(),
+    }
+}
+
 /// One non-streamed answer. A 200 that carries an error object is an error; a tool call whose
 /// arguments are cut short (`max_tokens`, unparsable JSON) is never returned as a call.
 fn parse_json_response(prov: Provider, model_id: &str, resp: &Value) -> Result<ChatResponse, LlmError> {
     if resp["type"].as_str() == Some("error") || resp.get("error").is_some_and(|e| !e.is_null()) {
         return Err(provider_error(resp));
     }
-    let r = parse_json_answer(prov, model_id, resp)?;
+    let r = parse_json_answer(prov, model_id, resp).map_err(|e| match e {
+        // Billed all the same: the error carries the counts for the ledger.
+        LlmError::Protocol(message) if usage_reported(prov, resp) => {
+            LlmError::Interrupted { message, usage: response_usage(prov, resp) }
+        }
+        e => e,
+    })?;
     if !r.tool_calls.is_empty() && r.stop_reason == StopReason::MaxTokens {
         let message = "the answer hit max_tokens inside a tool call; the tool call was not run".to_string();
         return Err(LlmError::IncompleteToolCall { message, usage: r.usage });
@@ -792,17 +1003,34 @@ fn parse_json_response(prov: Provider, model_id: &str, resp: &Value) -> Result<C
     Ok(r)
 }
 
+/// The counts a non-streamed answer reports, 0 where it has none.
+fn response_usage(prov: Provider, resp: &Value) -> Usage {
+    let count = |v: &Value| v.as_u64().unwrap_or(0);
+    let usage = &resp["usage"];
+    match prov {
+        Provider::Anthropic => Usage {
+            input_tokens: count(&usage["input_tokens"]),
+            output_tokens: count(&usage["output_tokens"]),
+            cache_read_tokens: count(&usage["cache_read_input_tokens"]),
+            cache_write_tokens: count(&usage["cache_creation_input_tokens"]),
+            cost_micros: 0,
+        },
+        Provider::OpenAi => Usage {
+            input_tokens: count(&usage["prompt_tokens"]),
+            output_tokens: count(&usage["completion_tokens"]),
+            cache_read_tokens: count(&usage["prompt_tokens_details"]["cached_tokens"]),
+            cache_write_tokens: 0,
+            cost_micros: 0,
+        },
+        Provider::Gemini => gemini_usage(&resp["usageMetadata"]),
+    }
+}
+
 fn parse_json_answer(prov: Provider, model_id: &str, resp: &Value) -> Result<ChatResponse, LlmError> {
+    let usage = response_usage(prov, resp);
     match prov {
         Provider::Anthropic => {
             let resp_model = resp["model"].as_str().unwrap_or(model_id).to_string();
-            let usage = Usage {
-                input_tokens: resp["usage"]["input_tokens"].as_u64().unwrap_or(0),
-                output_tokens: resp["usage"]["output_tokens"].as_u64().unwrap_or(0),
-                cache_read_tokens: resp["usage"]["cache_read_input_tokens"].as_u64().unwrap_or(0),
-                cache_write_tokens: resp["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-                cost_micros: 0,
-            };
             let mut text = String::new();
             let mut tool_calls = Vec::new();
             if let Some(arr) = resp["content"].as_array() {
@@ -844,13 +1072,6 @@ fn parse_json_answer(prov: Provider, model_id: &str, resp: &Value) -> Result<Cha
                 .and_then(|a| a.first())
                 .ok_or_else(|| LlmError::Protocol("OpenAI response missing choices[0]".into()))?;
             let msg = &choice["message"];
-            let usage = Usage {
-                input_tokens: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-                output_tokens: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-                cache_read_tokens: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
-                cache_write_tokens: 0,
-                cost_micros: 0,
-            };
             let text = msg["content"].as_str().unwrap_or("").to_string();
             let cut = choice["finish_reason"].as_str() == Some("length");
             let mut tool_calls = Vec::new();
@@ -891,7 +1112,6 @@ fn parse_json_answer(prov: Provider, model_id: &str, resp: &Value) -> Result<Cha
         }
         Provider::Gemini => {
             let resp_model = resp["modelVersion"].as_str().unwrap_or(model_id).to_string();
-            let usage = gemini_usage(&resp["usageMetadata"]);
             let cand = match resp["candidates"].as_array().and_then(|a| a.first()) {
                 Some(c) => c,
                 None => {
@@ -953,6 +1173,43 @@ pub async fn send_provider_stream(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatResponse, LlmError> {
+    send_provider_stream_with(prov, base, key, model_id, req, timeout, cancel, on_delta, CallControl::default()).await
+}
+
+/// Waits for `work` unless the run is canceled first (`None`). A canceled-channel whose sender is
+/// gone can no longer cancel, and a change that is not a cancel does not restart `work`.
+async fn unless_canceled<T>(
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    let mut watching = true;
+    loop {
+        tokio::select! {
+            out = &mut work => return Some(out),
+            changed = cancel.changed(), if watching => {
+                if *cancel.borrow() {
+                    return None;
+                }
+                watching = changed.is_ok();
+            }
+        }
+    }
+}
+
+/// [`send_provider_stream`] under a deadline and an attempt gate.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_provider_stream_with(
+    prov: Provider,
+    base: &str,
+    key: &str,
+    model_id: &str,
+    req: &ProviderRequest,
+    timeout: Duration,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    on_delta: &(dyn Fn(&str) + Send + Sync),
+    control: CallControl<'_>,
+) -> Result<ChatResponse, LlmError> {
     use tokio_stream::StreamExt;
 
     if *cancel.borrow() {
@@ -971,62 +1228,81 @@ pub async fn send_provider_stream(
         .build()
         .map_err(|e| LlmError::Transport(e.to_string()))?;
 
-    let mut resp_opt = None;
+    let mut answered = None;
     for attempt in 0..=MAX_RETRIES {
-        let mut rb = client.post(&url).header("content-type", "application/json").json(&body);
+        control.left()?;
+        let guard = match control.gate {
+            Some(g) => match unless_canceled(cancel, g.begin()).await {
+                Some(guard) => Some(guard?),
+                None => return Err(LlmError::Canceled),
+            },
+            None => None,
+        };
+        let attempt_timeout = control.attempt_timeout(timeout).inspect_err(|_| control.not_billed())?;
+        let mut rb = client.post(&url).timeout(attempt_timeout).header("content-type", "application/json").json(&body);
         for (k, v) in &headers {
             rb = rb.header(k.as_str(), v.as_str());
         }
-        let send_res = tokio::select! {
-            r = rb.send() => r,
-            _ = cancel.changed() => {
-                if *cancel.borrow() {
-                    return Err(LlmError::Canceled);
-                }
-                continue;
-            }
+        // A cancel here may come after the request was written, so its billing stays open.
+        let Some(send_res) = unless_canceled(cancel, rb.send()).await else {
+            return Err(LlmError::Canceled);
         };
         match send_res {
             Ok(r) if r.status().is_success() => {
-                resp_opt = Some(r);
+                answered = Some((r, guard));
                 break;
             }
             Ok(r) => {
                 let code = r.status().as_u16();
+                if refused_unrun(prov, code) {
+                    control.not_billed();
+                }
                 let retry_after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
-                if is_retryable_status(code) && attempt < MAX_RETRIES {
+                if is_retryable_status(prov, code) && attempt < MAX_RETRIES {
                     let delay = retry_delay(attempt, retry_after.as_deref());
-                    if !delay.is_zero() {
-                        tokio::select! {
-                            _ = tokio::time::sleep(delay) => {}
-                            _ = cancel.changed() => {
-                                if *cancel.borrow() {
-                                    return Err(LlmError::Canceled);
-                                }
-                            }
-                        }
+                    drop(guard);
+                    if unless_canceled(cancel, tokio::time::sleep(control.backoff(delay))).await.is_none() {
+                        return Err(LlmError::Canceled);
                     }
                     continue;
                 }
                 let text = r.text().await.unwrap_or_default();
                 return Err(LlmError::Http { status: code, message: parse_error_body(&text) });
             }
-            Err(e) => return Err(LlmError::Transport(e.to_string())),
+            Err(e) => {
+                if e.is_connect() || e.is_builder() {
+                    control.not_billed();
+                }
+                return Err(control.after(LlmError::Transport(e.to_string())));
+            }
         }
     }
 
-    let resp = resp_opt.ok_or_else(|| LlmError::Transport("exhausted retries".into()))?;
+    // The guard lasts as long as the answer is being read.
+    let (resp, _guard) = answered.ok_or_else(|| LlmError::Transport("exhausted retries".into()))?;
     let is_sse = resp
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
+    // Set, and the gate told, once the provider's final counts have arrived: Anthropic's input at
+    // the start and output with the stop reason, the others' counts with or after the finish
+    // reason. Taken back when a later total no longer is their sum.
+    let final_counts = std::sync::atomic::AtomicBool::new(false);
+    let report = |complete: bool| {
+        final_counts.store(complete, std::sync::atomic::Ordering::SeqCst);
+        control.usage_reported(complete);
+    };
+
     // From here on the provider is answering and bills for it. A cancel or a broken-off answer
     // reports what was used: usage the provider confirmed as sent, estimates only for fields
     // it has not confirmed yet.
     let spent = |observed: &Usage, streamed_bytes: usize| {
         let mut usage = observed.clone();
+        if final_counts.load(std::sync::atomic::Ordering::SeqCst) {
+            return usage;
+        }
         if usage.input_tokens == 0 && usage.cache_read_tokens == 0 && usage.cache_write_tokens == 0 {
             usage.input_tokens = estimate_input_tokens(&req.system, &req.messages, &req.tools);
         }
@@ -1037,7 +1313,7 @@ pub async fn send_provider_stream(
     };
     let canceled =
         |observed: &Usage, streamed_bytes: usize| LlmError::CanceledPartial { usage: spent(observed, streamed_bytes) };
-    // Nothing observed and nothing streamed: nothing to bill, the reservation is released.
+    // Nothing observed and nothing streamed: there is no usage to carry.
     let broke = |err: LlmError, observed: &Usage, streamed_bytes: usize| {
         if *observed == Usage::default() && streamed_bytes == 0 {
             err
@@ -1051,6 +1327,7 @@ pub async fn send_provider_stream(
             r = resp.json::<Value>() => r.map_err(|e| LlmError::Protocol(format!("LLM response unreadable: {e}")))?,
             _ = cancel.changed() => return Err(canceled(&Usage::default(), 0)),
         };
+        control.note_usage(prov, &val);
         let parsed = parse_json_response(prov, model_id, &val)?;
         if !parsed.text.is_empty() {
             on_delta(&parsed.text);
@@ -1067,7 +1344,15 @@ pub async fn send_provider_stream(
     let mut text = String::new();
     let mut usage = Usage::default();
     // Gemini reports answer and thinking tokens as separate running totals.
-    let (mut gemini_candidates, mut gemini_thoughts) = (0u64, 0u64);
+    let (mut gemini_candidates, mut gemini_thoughts): (Option<u64>, Option<u64>) = (None, None);
+    let mut gemini_input = false;
+    // The answer's count as sent with or after the finish reason: needed when no total ever is.
+    let mut gemini_closing: Option<u64> = None;
+    let mut anthropic_input = false;
+    // Both counts seen at all, and seen with or after the finish reason.
+    let (mut openai_counts, mut openai_closing) = (false, false);
+    // The latest total the provider gave, which the counts must add up to.
+    let mut reported_total: Option<u64> = None;
     let mut stop_reason = StopReason::EndTurn;
     let mut refusal_detail: Option<String> = None;
 
@@ -1097,7 +1382,8 @@ pub async fn send_provider_stream(
         let events = match next {
             Some(Ok(chunk)) => sse.push(&chunk),
             Some(Err(e)) => {
-                return Err(broke(LlmError::Transport(e.to_string()), &usage, streamed(&text, &tc_acc, &gemini_tools)))
+                let err = control.after(LlmError::Transport(e.to_string()));
+                return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools)));
             }
             None => sse.finish(),
         };
@@ -1137,6 +1423,7 @@ pub async fn send_provider_stream(
                         if let Some(m) = v["message"]["model"].as_str() {
                             resp_model = m.to_string();
                         }
+                        anthropic_input |= v["message"]["usage"]["input_tokens"].is_u64();
                         usage.input_tokens =
                             v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(usage.input_tokens);
                         usage.cache_read_tokens = v["message"]["usage"]["cache_read_input_tokens"]
@@ -1186,6 +1473,9 @@ pub async fn send_provider_stream(
                         }
                         if !v["delta"]["stop_reason"].is_null() {
                             finished = true;
+                            if anthropic_input && v["usage"]["output_tokens"].is_u64() {
+                                report(true);
+                            }
                         }
                         match v["delta"]["stop_reason"].as_str() {
                             Some("refusal") => {
@@ -1258,18 +1548,29 @@ pub async fn send_provider_stream(
                             _ => {}
                         }
                     }
+                    if v["usage"].is_object() {
+                        let both = counted(&v["usage"], "prompt_tokens", "completion_tokens");
+                        openai_counts |= both;
+                        reported_total = v["usage"]["total_tokens"].as_u64().or(reported_total);
+                        if saw_finish_reason {
+                            openai_closing |= both;
+                            report(openai_closing && adds_up(&usage, reported_total));
+                        }
+                    }
                 }
                 Provider::Gemini => {
                     if let Some(m) = v["modelVersion"].as_str() {
                         resp_model = m.to_string();
                     }
                     if let Some(um) = v.get("usageMetadata").filter(|u| u.is_object()) {
+                        gemini_input |= um["promptTokenCount"].is_u64();
                         usage.input_tokens = um["promptTokenCount"].as_u64().unwrap_or(usage.input_tokens);
                         usage.cache_read_tokens =
                             um["cachedContentTokenCount"].as_u64().unwrap_or(usage.cache_read_tokens);
-                        gemini_candidates = um["candidatesTokenCount"].as_u64().unwrap_or(gemini_candidates);
-                        gemini_thoughts = um["thoughtsTokenCount"].as_u64().unwrap_or(gemini_thoughts);
-                        usage.output_tokens = gemini_candidates.saturating_add(gemini_thoughts);
+                        gemini_candidates = um["candidatesTokenCount"].as_u64().or(gemini_candidates);
+                        gemini_thoughts = um["thoughtsTokenCount"].as_u64().or(gemini_thoughts);
+                        usage.output_tokens =
+                            gemini_candidates.unwrap_or(0).saturating_add(gemini_thoughts.unwrap_or(0));
                     }
                     if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
                         stop_reason = StopReason::Refusal;
@@ -1309,6 +1610,18 @@ pub async fn send_provider_stream(
                             _ => {}
                         }
                     }
+                    let um = &v["usageMetadata"];
+                    if um.is_object() {
+                        reported_total = um["totalTokenCount"].as_u64().or(reported_total);
+                        if finished {
+                            gemini_closing = um["candidatesTokenCount"].as_u64().or(gemini_closing);
+                            // A total checks the counts seen so far; without one only those sent
+                            // with the finish reason or after it will do.
+                            let candidates = if reported_total.is_some() { gemini_candidates } else { gemini_closing };
+                            let input = gemini_input.then_some(usage.input_tokens);
+                            report(gemini_counted(input, candidates, gemini_thoughts, reported_total));
+                        }
+                    }
                 }
             }
         }
@@ -1320,6 +1633,10 @@ pub async fn send_provider_stream(
     if !finished {
         let err = LlmError::Transport("stream closed before completion".into());
         return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools)));
+    }
+    // A server that ends at `[DONE]` without a finish reason still sends its counts last.
+    if prov == Provider::OpenAi && !saw_finish_reason && openai_counts {
+        report(adds_up(&usage, reported_total));
     }
     if prov == Provider::OpenAi && !saw_finish_reason && text.is_empty() && tc_acc.is_empty() {
         let err = LlmError::Protocol("the provider stream ended ([DONE]) without an answer".into());
@@ -1441,6 +1758,44 @@ mod tests {
     use std::thread::JoinHandle;
 
     use super::*;
+
+    /// Only a refusal made before the model runs releases a call's reservation, and only a rate
+    /// limit or Anthropic's overload is sent again.
+    #[test]
+    fn only_refusals_before_the_model_runs_release_a_call() {
+        for status in [301, 307, 400, 401, 402, 403, 404, 405, 413, 415, 422, 429] {
+            assert!(refused_unrun(Provider::OpenAi, status), "{status}");
+        }
+        for status in [303, 408, 409, 424, 499, 500, 501, 502, 503, 504, 520, 524, 529] {
+            assert!(!refused_unrun(Provider::OpenAi, status), "{status}");
+            assert!(!is_retryable_status(Provider::OpenAi, status), "{status}");
+        }
+        assert!(refused_unrun(Provider::Anthropic, 529) && is_retryable_status(Provider::Anthropic, 529));
+        assert!(!is_retryable_status(Provider::Anthropic, 503));
+    }
+
+    /// INV-05: a name lookup that hangs ends with the request's timeout, and nothing was sent.
+    #[test]
+    fn a_slow_name_lookup_ends_with_the_requests_timeout() {
+        fn never(_: &str) -> std::io::Result<Vec<SocketAddr>> {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(Vec::new())
+        }
+        let started = Instant::now();
+        let agent = agent_looking_up(Duration::from_millis(200), never);
+        let Err(ureq::Error::Transport(t)) = agent.get("http://model.invalid/v1/messages").call() else {
+            panic!("the lookup cannot have answered")
+        };
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(never_sent(t.kind()), "{t}");
+    }
+
+    /// INV-05: ureq's own 30 s connect timeout does not outlast a shorter deadline.
+    #[test]
+    fn connecting_is_bounded_by_the_requests_timeout() {
+        let agent = format!("{:?}", ureq_agent(Duration::from_secs(2)));
+        assert!(agent.contains("timeout_connect: Some(2s)"), "{agent}");
+    }
 
     /// Serves one HTTP response on a loopback port and returns the raw request it received.
     fn serve_once(status: u16, body: String) -> (String, JoinHandle<String>) {

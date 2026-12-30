@@ -3,21 +3,27 @@
 //! secret on every call, the connection kept and re-made when it breaks.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tonic::client::Grpc;
+use tonic::codec::ProstCodec;
+use tonic::codegen::http::uri::PathAndQuery;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
-use virca_proto::pilot::pb::pilot_client::PilotClient as Grpc;
 use virca_proto::pilot::pb::PilotMsg;
-use virca_proto::pilot::SECRET_HEADER;
+use virca_proto::pilot::{ADMISSION_BUSY, ADMISSION_HEADER, SECRET_HEADER};
 
 /// Why a call did not get an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
-    /// Not reachable (down, refused, TLS failed): try another VPILOT.
+    /// Not reachable (down, refused, TLS failed) and nothing was sent: try another VPILOT.
     Unavailable(String),
-    /// At its run limit: try another VPILOT.
+    /// At its run limit, so it took nothing (it says so, see [`ADMISSION_HEADER`]): try another
+    /// VPILOT.
     Busy,
+    /// The call was sent and no answer came back. VPILOT may still be doing the work, so a call
+    /// that costs money is not sent again.
+    Lost(String),
     /// Answered with an error (bad request, refused secret, failed work).
     Failed { code: tonic::Code, message: String },
 }
@@ -27,8 +33,36 @@ impl std::fmt::Display for CallError {
         match self {
             CallError::Unavailable(m) => write!(f, "VPILOT unavailable: {m}"),
             CallError::Busy => write!(f, "VPILOT busy"),
+            CallError::Lost(m) => write!(f, "VPILOT connection lost after the call was sent (not re-sent): {m}"),
             CallError::Failed { message, .. } => write!(f, "{message}"),
         }
+    }
+}
+
+/// The methods of `pilot.proto`. Called without the generated client, whose "not ready" is only a
+/// message, so that a request that never left is told from an answer worded like it.
+const CALL: &str = "/virca.pilot.v1.Pilot/Call";
+const STREAM: &str = "/virca.pilot.v1.Pilot/Stream";
+
+/// Whether the request certainly never left this process: no connection could be made.
+fn never_sent(s: &tonic::Status) -> bool {
+    let mut source = std::error::Error::source(s);
+    while let Some(e) = source {
+        if e.is::<tonic::ConnectError>() {
+            return true;
+        }
+        source = e.source();
+    }
+    false
+}
+
+/// What a `RESOURCE_EXHAUSTED` answer means: a refusal VPILOT marked took nothing; any other may
+/// have reset a call already at work.
+pub fn exhausted(s: &tonic::Status) -> CallError {
+    if s.metadata().get(ADMISSION_HEADER).is_some_and(|v| v.as_bytes() == ADMISSION_BUSY.as_bytes()) {
+        CallError::Busy
+    } else {
+        CallError::Lost(s.message().to_string())
     }
 }
 
@@ -64,6 +98,15 @@ impl Client {
     pub fn with_trust(mut self, trust: crate::tls::Trust) -> Self {
         self.trust = trust;
         self
+    }
+
+    /// Whether `other` reaches the same VPILOT the same way, so what this one said of itself still
+    /// holds.
+    pub fn same_target(&self, other: &Client) -> bool {
+        self.addr == other.addr
+            && self.secret == other.secret
+            && self.pinned() == other.pinned()
+            && self.trust.same(&other.trust)
     }
 
     /// The console HTTP client and its base URL (`https://<host>:<port>`). The first use makes a
@@ -110,6 +153,16 @@ impl Client {
         Ok(Grpc::new(c))
     }
 
+    /// A connection ready to take a request; failing here, nothing was sent.
+    async fn ready(&self) -> Result<Grpc<Channel>, CallError> {
+        let mut g = self.grpc().await?;
+        if let Err(e) = g.ready().await {
+            *self.channel.lock().await = None;
+            return Err(CallError::Unavailable(format!("{}: {e}", self.addr)));
+        }
+        Ok(g)
+    }
+
     fn request(&self, method: &str, body: String, timeout: Option<Duration>) -> tonic::Request<PilotMsg> {
         let mut req = tonic::Request::new(PilotMsg { method: method.to_string(), body });
         if let Ok(v) = MetadataValue::try_from(self.secret.as_str()) {
@@ -122,31 +175,59 @@ impl Client {
     }
 
     async fn failed(&self, s: tonic::Status) -> CallError {
+        let unsent = never_sent(&s);
         match s.code() {
-            tonic::Code::ResourceExhausted => CallError::Busy,
-            tonic::Code::Unavailable | tonic::Code::Unknown
-                if s.message().contains("transport") || s.code() == tonic::Code::Unavailable =>
+            tonic::Code::ResourceExhausted => exhausted(&s),
+            code if unsent
+                || code == tonic::Code::Unavailable
+                || (code == tonic::Code::Unknown && s.message().contains("transport")) =>
             {
                 *self.channel.lock().await = None;
-                CallError::Unavailable(format!("{}: {}", self.addr, s.message()))
+                let why = format!("{}: {}", self.addr, s.message());
+                if unsent {
+                    CallError::Unavailable(why)
+                } else {
+                    CallError::Lost(why)
+                }
             }
             code => CallError::Failed { code, message: s.message().to_string() },
         }
     }
 
-    /// One call; `timeout` None waits as long as the work takes (AI runs).
+    /// One call; `timeout` None waits as long as the work takes (AI runs). It bounds the whole of
+    /// it: connecting, sending, and the answer to its last byte. Out of time once the request may
+    /// have left, the call is [`CallError::Lost`].
     pub async fn call(&self, method: &str, body: String, timeout: Option<Duration>) -> Result<String, CallError> {
-        let mut g = self.grpc().await?;
-        match g.call(self.request(method, body, timeout)).await {
+        let until = timeout.map(|t| Instant::now() + t);
+        let mut g = match until {
+            None => self.ready().await?,
+            Some(until) => tokio::time::timeout_at(until.into(), self.ready())
+                .await
+                .map_err(|_| CallError::Unavailable(format!("{}: not connected in time", self.addr)))??,
+        };
+        let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+        let codec = ProstCodec::<PilotMsg, PilotMsg>::default();
+        let unary = g.unary(self.request(method, body, left), PathAndQuery::from_static(CALL), codec);
+        let late = || CallError::Lost(format!("{}: no complete answer in time", self.addr));
+        let answer = match until {
+            None => unary.await,
+            // tonic stops its own clock at the response headers: the body and trailers are bounded
+            // here.
+            Some(until) => tokio::time::timeout_at(until.into(), unary).await.map_err(|_| late())?,
+        };
+        match answer {
             Ok(r) => Ok(r.into_inner().body),
+            // tonic's own clock ran out first.
+            Err(_) if until.is_some_and(|until| Instant::now() >= until) => Err(late()),
             Err(s) => Err(self.failed(s).await),
         }
     }
 
     /// A streaming call: each answer's JSON body.
     pub async fn stream(&self, method: &str, body: String) -> Result<tonic::Streaming<PilotMsg>, CallError> {
-        let mut g = self.grpc().await?;
-        match g.stream(self.request(method, body, None)).await {
+        let mut g = self.ready().await?;
+        let codec = ProstCodec::<PilotMsg, PilotMsg>::default();
+        match g.server_streaming(self.request(method, body, None), PathAndQuery::from_static(STREAM), codec).await {
             Ok(r) => Ok(r.into_inner()),
             Err(s) => Err(self.failed(s).await),
         }

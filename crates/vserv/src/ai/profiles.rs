@@ -13,7 +13,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use virca_ai::Provider;
-use virca_proto::pilot::method;
 use vpilot::wire::AiInfo;
 
 use crate::registry::State;
@@ -26,6 +25,9 @@ pub const AI_DISABLED: &str = "ai disabled: AI is turned off in VIRCA (Settings 
 pub const AI_ENABLED_KEY: &str = "ai.enabled";
 /// VSERV cannot reach a VPILOT, so no AI work can run.
 pub const AI_UNAVAILABLE: &str = "ai unavailable: VPILOT is not reachable (bin/virca.sh status vpilot)";
+/// No VPILOT may take paid work: each would count it outside the shared daily cap.
+pub const AI_OFF_LEDGER: &str = "ai unavailable: no VPILOT that counts its spend on VSERV's budget ledger is \
+                                 available (upgrade it, or check its connection to VSERV)";
 /// Whether AI is on in VIRCA. Every path that would call a model checks it first and refuses
 /// without contacting a runner.
 pub fn ai_enabled(s: &State) -> bool {
@@ -43,15 +45,10 @@ pub fn set_ai_enabled(s: &State, p: &crate::api_ops::Principal, on: bool) -> cra
     Ok(serde_json::json!({"ai_enabled": on}))
 }
 
-/// VPILOT's AI summary now: fresh from a VPILOT in this process, else the last one fetched (None:
-/// VPILOT unreachable or not configured).
+/// The AI summary across the pool now: fresh from a VPILOT in this process, else what each last
+/// answered (None: no VPILOT reachable or enabled).
 pub fn info(s: &State) -> Option<AiInfo> {
-    if let Ok(p) = crate::pilot_host::pool(s) {
-        if let Some(i) = p.local_info() {
-            return Some(i);
-        }
-    }
-    s.ai_info.lock().unwrap().clone()
+    crate::pilot_host::pool(s).ok()?.ai_info()
 }
 
 /// Limits and defaults while VPILOT has not answered yet: VPILOT's own defaults.
@@ -67,18 +64,11 @@ fn with_info<T>(s: &State, f: impl Fn(&AiInfo) -> T) -> T {
     }
 }
 
-/// Fetches the summary from VPILOT (after a settings change, and every few seconds).
+/// Fetches the summary from every VPILOT (after a settings change, and every few seconds).
 pub async fn refresh(s: &State) {
-    let Ok(pool) = crate::pilot_host::pool(s) else {
-        *s.ai_info.lock().unwrap() = None;
-        return;
-    };
-    let got = pool
-        .call(method::AI_INFO, "{}".into(), Some(Duration::from_secs(5)))
-        .await
-        .ok()
-        .and_then(|b| serde_json::from_str::<AiInfo>(&b).ok());
-    *s.ai_info.lock().unwrap() = got;
+    if let Ok(pool) = crate::pilot_host::pool(s) {
+        pool.refresh_info().await;
+    }
 }
 
 /// Keeps the summary fresh.
@@ -92,8 +82,9 @@ pub fn spawn_refresh(s: Arc<State>) {
     });
 }
 
-/// Whether AI may run `task` now: `AI_DISABLED` first, then `AI_UNAVAILABLE` without a VPILOT,
-/// then `AI_NOT_CONFIGURED` when the task's route has no usable profile.
+/// Whether AI may run `task` now: `AI_DISABLED` first, then `AI_UNAVAILABLE` without a VPILOT and
+/// `AI_OFF_LEDGER` without one on the shared budget ledger, then `AI_NOT_CONFIGURED` when the
+/// task's route has no usable profile on such a one.
 pub fn ai_gate(s: &State, task: &str) -> Result<(), &'static str> {
     if !ai_enabled(s) {
         return Err(AI_DISABLED);
@@ -101,6 +92,9 @@ pub fn ai_gate(s: &State, task: &str) -> Result<(), &'static str> {
     let Some(i) = info(s) else {
         return Err(AI_UNAVAILABLE);
     };
+    if !i.central_budget {
+        return Err(AI_OFF_LEDGER);
+    }
     if !i.routes.get(task).is_some_and(|r| r.ready) {
         return Err(AI_NOT_CONFIGURED);
     }

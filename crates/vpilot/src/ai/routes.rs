@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use crate::api::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use virca_ai::{compute_cost_micros, list_provider_models, send_provider, CanonicalMsg, Provider, ProviderRequest};
+use virca_ai::{list_provider_models, micros_to_usd, usd_to_micros, CanonicalMsg, LlmError, Provider};
 use virca_proto::now_ms;
 
-use crate::ai::budget::today_usage;
+use crate::ai::budget::{ledger_call, today_usage, LedgerOp, LimitValues};
 use crate::ai::profiles::{
     ask_max_cost_usd, ask_max_tokens, ask_max_turns, ask_wait_timeout_hours, base_url, configured, daily_max_cost_usd,
     daily_max_tokens, daily_schedule_share_pct, effective_prices_per_1m, https_or_loopback, is_loopback,
@@ -22,6 +22,7 @@ use crate::ai::profiles::{
     DAILY_SCHEDULE_SHARE_PCT, HINT, KEY, MAX_CALLS, MAX_TOOL_OUTPUT_BYTES, MODEL, PRICE_INPUT_PER_1M,
     PRICE_OUTPUT_PER_1M, PROVIDER,
 };
+use crate::ai::{send_charged, ChatRequest, Target};
 use crate::api::{err, ApiResult};
 use crate::caller::Principal;
 use crate::state::State;
@@ -90,6 +91,114 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
     }))
 }
 
+/// The settings view with the budget limits and today's usage of the ledger this VPILOT shares.
+pub(crate) async fn view_shared(s: &State, view: ApiResult<Value>) -> ApiResult<Value> {
+    let mut v = view?;
+    if s.ledger().is_none() {
+        return Ok(v);
+    }
+    let shared = ledger_call(s, LedgerOp::Today { limits: crate::ai::budget::limits(s) })
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    for key in ["daily_max_tokens", "daily_max_cost_usd", "daily_schedule_share_pct"] {
+        v[key] = shared[key].clone();
+    }
+    v["today_usage"] = shared["usage"].clone();
+    Ok(v)
+}
+
+/// The view of a save the shared ledger could not be read back for: the save stands, and what only
+/// that ledger knows (today's usage, and each daily limit this save did not set) is left unread
+/// rather than filled in with this VPILOT's own.
+pub(crate) fn unconfirmed(mut view: Value, saved: &Update, why: &str) -> Value {
+    for (key, set) in [
+        ("daily_max_tokens", saved.daily_max_tokens.is_some()),
+        ("daily_max_cost_usd", saved.daily_max_cost_usd.is_some()),
+        ("daily_schedule_share_pct", saved.daily_schedule_share_pct.is_some()),
+    ] {
+        if !set {
+            view[key] = Value::Null;
+        }
+    }
+    view["today_usage"] = Value::Null;
+    view["shared_unavailable"] = json!(why);
+    view
+}
+
+/// Hands the daily limits of a save to the ledger this VPILOT shares, so every VPILOT on it is
+/// held to them, and says whether that ledger now holds them. Called before the save is written
+/// here: the shared ledger is the one that counts, and it takes the limits all or none. When its
+/// answer is lost it is asked what it holds, so a failure never claims more than is known.
+pub(crate) async fn share_limits(s: &State, p: &Principal, b: &Update) -> ApiResult<bool> {
+    let values = LimitValues {
+        max_tokens: b.daily_max_tokens,
+        max_cost_micros: b.daily_max_cost_usd.map(usd_to_micros),
+        schedule_share_pct: b.daily_schedule_share_pct,
+    };
+    let none = values.max_tokens.is_none() && values.max_cost_micros.is_none() && values.schedule_share_pct.is_none();
+    if none || s.ledger().is_none() {
+        return Ok(false);
+    }
+    // What `update` would refuse is refused before the shared ledger changes.
+    let new_provider = validate(p, b)?;
+    let keeps_server = {
+        let db = s.store.db.lock().unwrap();
+        keeps_key_on_its_server(&db, b, new_provider)
+    };
+    keeps_server?;
+    let op = LedgerOp::SetLimits { values, by: p.who(), only_missing: false };
+    let Err(e) = ledger_call(s, op).await else { return Ok(true) };
+    let failed = |why: String| Err(err(StatusCode::BAD_GATEWAY, why));
+    // Only a lost answer leaves open whether the limits were taken.
+    if !matches!(e, LlmError::Transport(_)) {
+        return failed(format!("VSERV did not take the daily limits, so nothing was saved: {e}"));
+    }
+    let held = ledger_call(s, LedgerOp::StoredLimits).await.ok();
+    match held.and_then(|v| serde_json::from_value::<LimitValues>(v).ok()) {
+        Some(held) if holds(&held, &values) => Ok(true),
+        // It may have taken them, and another save may have changed them since.
+        Some(held) => failed(format!(
+            "VSERV did not answer the save, so whether it took the daily limits is not confirmed; it holds {} now. \
+             Nothing was saved on this VPILOT. Check the limits before saving again: {e}",
+            describe(&held)
+        )),
+        None => failed(format!(
+            "VSERV did not answer, so whether it took the daily limits is not known; nothing was saved on this \
+             VPILOT. Check the limits before saving again: {e}"
+        )),
+    }
+}
+
+/// Whether `held` has every limit `wanted` sets.
+fn holds(held: &LimitValues, wanted: &LimitValues) -> bool {
+    let has = |held: Option<u64>, wanted: Option<u64>| wanted.is_none() || held == wanted;
+    has(held.max_tokens, wanted.max_tokens)
+        && has(held.max_cost_micros, wanted.max_cost_micros)
+        && has(held.schedule_share_pct, wanted.schedule_share_pct)
+}
+
+fn describe(v: &LimitValues) -> String {
+    let count = |n: Option<u64>| n.map_or("no stored value".into(), |n| n.to_string());
+    let usd = v.max_cost_micros.map_or("no stored value".into(), |m| format!("${}", micros_to_usd(m)));
+    format!("daily tokens {}, daily cost {usd}, schedule share {}", count(v.max_tokens), count(v.schedule_share_pct))
+}
+
+/// The stored key was entered for one server: moving it to another needs the key re-entered.
+fn keeps_key_on_its_server(db: &rusqlite::Connection, b: &Update, new_provider: Option<Provider>) -> ApiResult<()> {
+    let shared = shared_endpoint_in(db);
+    let new_key = b.api_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+    let keeps_key = !b.remove_key && !new_key && shared.key_sealed.is_some();
+    if let (true, Some(u)) = (keeps_key && new_provider.is_none_or(|n| n == shared.provider), b.base_url.as_deref()) {
+        if !same_endpoint(shared.provider, u.trim().trim_end_matches('/'), &shared.base_url) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "enter a new API key or remove the stored key when changing base_url host",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default, Deserialize)]
 pub struct Update {
     #[serde(default)]
@@ -131,10 +240,10 @@ pub struct Update {
     pub trace_retention_days: Option<i64>,
 }
 
-pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
+/// Who may save, and whether every value of the save is valid: the provider it sets, if any.
+fn validate(p: &Principal, b: &Update) -> ApiResult<Option<Provider>> {
     require_admin_web(p)?;
 
-    // Validate all inputs up front so partial updates do not occur on 400.
     let new_provider = if let Some(raw) = b.provider.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(
             Provider::parse(raw)
@@ -205,6 +314,12 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
             return Err(err(StatusCode::BAD_REQUEST, "price_output_per_1m must be >= 0"));
         }
     }
+    Ok(new_provider)
+}
+
+pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
+    // Validate all inputs up front so partial updates do not occur on 400.
+    let new_provider = validate(p, b)?;
     let new_key = match b.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty() && !b.remove_key) {
         Some(k) => {
             let sealed = crate::secrets::seal(k).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -229,18 +344,7 @@ pub fn update(s: &State, p: &Principal, b: &Update) -> ApiResult<Value> {
         db.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
         let res: ApiResult<()> = (|| {
             let shared = shared_endpoint_in(&db);
-            // The stored key was entered for one server: moving it to another needs the key re-entered.
-            let keeps_key = !b.remove_key && new_key.is_none() && shared.key_sealed.is_some();
-            if let (true, Some(u)) =
-                (keeps_key && new_provider.is_none_or(|n| n == shared.provider), b.base_url.as_deref())
-            {
-                if !same_endpoint(shared.provider, u.trim().trim_end_matches('/'), &shared.base_url) {
-                    return Err(err(
-                        StatusCode::BAD_REQUEST,
-                        "enter a new API key or remove the stored key when changing base_url host",
-                    ));
-                }
-            }
+            keeps_key_on_its_server(&db, b, new_provider)?;
             let provider_changed = new_provider.is_some_and(|n| n != shared.provider);
 
             if let Some(prov) = new_provider {
@@ -469,43 +573,41 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
     let host = audit_host(&eff_base);
     let eff_model = eff_model.or(saved_model).unwrap_or_else(|| prov.default_model().to_string());
 
-    let probe = ProviderRequest {
+    let probe = ChatRequest {
         system: String::new(),
         messages: vec![CanonicalMsg::User { text: "Reply with OK.".into() }],
         tools: Vec::new(),
         max_tokens: 16,
         json_schema: None,
+        consumer: "settings_test".into(),
+        ref_id: String::new(),
+        requester: p.who(),
+        task: None,
+        profile: None,
+        tier: None,
+        deadline_ms: None,
     };
-
     let (price_in, price_out) = effective_prices_per_1m(&s, prov, &eff_model, &eff_base);
-    let base_for_task = eff_base.clone();
-    let model_for_task = eff_model.clone();
+    let target = Target {
+        provider: prov,
+        base: eff_base,
+        key: eff_key,
+        model: eff_model.clone(),
+        prices: (price_in, price_out),
+    };
     let start = Instant::now();
+    let state = s.clone();
+    // A probe is billed like any call, so it is held to the daily budget.
     let res = tokio::task::spawn_blocking(move || {
-        send_provider(
-            prov,
-            &base_for_task,
-            &eff_key,
-            &model_for_task,
-            &probe,
-            Duration::from_secs(TEST_HTTP_TIMEOUT_SECS),
-        )
+        let timeout = Duration::from_secs(TEST_HTTP_TIMEOUT_SECS);
+        send_charged(&state, &probe, &target, Duration::ZERO, None, timeout)
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("test task failed: {e}")))?;
     let latency_ms = start.elapsed().as_millis() as u64;
 
     match res {
-        Ok(mut resp) => {
-            resp.usage.cost_micros = compute_cost_micros(
-                prov,
-                resp.usage.input_tokens,
-                resp.usage.output_tokens,
-                resp.usage.cache_read_tokens,
-                resp.usage.cache_write_tokens,
-                price_in,
-                price_out,
-            );
+        Ok(resp) => {
             s.store.audit(
                 &p.who(),
                 "llm.test",
