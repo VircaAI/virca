@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # gitleaks configuration: the default rule set plus Virca's own token formats.
-# CI runs `gitleaks dir` on the tree and `gitleaks git` on the full history (see ci.yml).
+# CI runs `gitleaks dir` on the tree and `gitleaks git` on the history of the pushed commit, or on the commits a pull request adds (see ci.yml).
 
 title = "virca"
 

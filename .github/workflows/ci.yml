@@ -139,5 +139,12 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: gitleaks (tree)
         run: gitleaks dir . --config .gitleaks.toml --redact=100 --no-banner
+      # Scans the history this run is about: on a pull request the commits it adds, otherwise
+      # everything reachable from the pushed commit. Without --log-opts gitleaks reads every
+      # fetched branch, so one branch's finding fails main and every other pull request.
       - name: gitleaks (history)
-        run: gitleaks git . --config .gitleaks.toml --redact=100 --no-banner
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then range="origin/$BASE_REF..HEAD"; else range="HEAD"; fi
+          gitleaks git . --config .gitleaks.toml --redact=100 --no-banner --log-opts="$range"
