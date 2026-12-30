@@ -447,7 +447,9 @@ impl Store {
         Ok(db.execute("UPDATE user SET expires_ms=?2 WHERE username=?1", params![username, expires_ms])? > 0)
     }
 
-    /// Changes password/role/disabled. Any change drops the user's sessions.
+    /// Changes password/role/disabled. Any change drops the user's sessions; a new password, new
+    /// roles or turning the account off also revoke its unused invites, which were issued for the
+    /// account as it was.
     pub fn update_user(
         &self,
         username: &str,
@@ -455,39 +457,21 @@ impl Store {
         role: Option<&str>,
         disabled: Option<bool>,
     ) -> anyhow::Result<bool> {
-        let db = self.db.lock().unwrap();
-        let n = db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let before = user_in(&tx, username)?;
+        let new_roles = role.is_some_and(|r| before.is_some_and(|u| u.role != r));
+        let n = tx.execute(
             "UPDATE user SET password_hash=COALESCE(?2,password_hash), role=COALESCE(?3,role),
                  disabled=COALESCE(?4,disabled), failed_count=0, locked_until_ms=0 WHERE username=?1",
             params![username, hash, role, disabled],
         )?;
-        db.execute("DELETE FROM user_session WHERE username=?1", [username])?;
-        if hash.is_some() || disabled == Some(true) {
-            db.execute("DELETE FROM password_invite WHERE username=?1 AND used_ms=0", [username])?;
+        tx.execute("DELETE FROM user_session WHERE username=?1", [username])?;
+        if hash.is_some() || new_roles || disabled == Some(true) {
+            tx.execute("DELETE FROM password_invite WHERE username=?1 AND used_ms=0", [username])?;
         }
+        tx.commit()?;
         Ok(n > 0)
-    }
-
-    /// Issues a fresh one-time password setup token (32 bytes of entropy, stored hashed) and revokes
-    /// any previous unused invites for the same user.
-    pub fn create_password_invite(
-        &self,
-        username: &str,
-        created_by: &str,
-        ttl_ms: i64,
-        now: i64,
-    ) -> anyhow::Result<(String, i64)> {
-        let raw = crate::auth::token(32);
-        let hash = crate::auth::token_hash(&raw);
-        let expires_ms = now + ttl_ms.max(60_000);
-        let db = self.db.lock().unwrap();
-        db.execute("DELETE FROM password_invite WHERE username=?1 AND used_ms=0", [username])?;
-        db.execute(
-            "INSERT INTO password_invite (token_hash, username, created_by, created_ms, expires_ms, used_ms)
-             VALUES (?1,?2,?3,?4,?5,0)",
-            params![hash, username, created_by, now, expires_ms],
-        )?;
-        Ok((raw, expires_ms))
     }
 
     /// Validates an unused, unexpired password setup invite whose account is still live.
@@ -736,6 +720,38 @@ const USER_SELECT: &str =
 /// `Store::user` on a connection the caller holds (inside its transaction).
 pub(crate) fn user_in(db: &Connection, username: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(&format!("{USER_SELECT} WHERE username=?1"), [username], user_row).optional()
+}
+
+/// Writes a fresh one-time password setup token (32 bytes of entropy, stored hashed) on a
+/// connection the caller holds, and revokes the user's unused earlier ones. Returns the token and
+/// its expiry. The caller checks who may invite this user in the same transaction.
+pub(crate) fn insert_password_invite(
+    db: &Connection,
+    username: &str,
+    created_by: &str,
+    ttl_ms: i64,
+    now: i64,
+) -> rusqlite::Result<(String, i64)> {
+    let raw = crate::auth::token(32);
+    let hash = crate::auth::token_hash(&raw);
+    let expires_ms = now + ttl_ms.max(60_000);
+    db.execute("DELETE FROM password_invite WHERE username=?1 AND used_ms=0", [username])?;
+    db.execute(
+        "INSERT INTO password_invite (token_hash, username, created_by, created_ms, expires_ms, used_ms)
+         VALUES (?1,?2,?3,?4,?5,0)",
+        params![hash, username, created_by, now, expires_ms],
+    )?;
+    Ok((raw, expires_ms))
+}
+
+/// Drops the unused password invites of every account holding `role`: each was allowed by what the
+/// role could do then. Callers run it in the transaction that changes the role.
+pub(crate) fn revoke_invites_of_role(db: &Connection, role: &str) -> rusqlite::Result<usize> {
+    db.execute(
+        "DELETE FROM password_invite WHERE used_ms=0 AND username IN
+           (SELECT username FROM user WHERE instr(',' || replace(role, ' ', '') || ',', ',' || ?1 || ',') > 0)",
+        [role],
+    )
 }
 
 /// Writes an audit entry on a connection the caller holds, so a transaction keeps it with what it records.

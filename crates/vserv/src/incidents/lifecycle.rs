@@ -105,6 +105,24 @@ pub(super) fn reopen(s: &State, st: &Store, iid: i64, by: &str, note: &str) -> a
     Ok(true)
 }
 
+/// Whether the incident's alert is from a later watcher report than the one that resolves it (the
+/// `obs_id` label): that resolve is of an earlier firing and leaves this one open. A resolve without
+/// the label is from before reports were numbered, so it is earlier than any numbered firing.
+fn fired_again_since(resolved: &Alert, key: &str, members: &[Value]) -> bool {
+    if resolved.source != crate::incidents::intake::watcher::SOURCE {
+        return false;
+    }
+    let at = resolved.labels.get("obs_id").and_then(|v| v.parse::<i64>().ok());
+    members.iter().any(|m| {
+        let a = &m["alert"];
+        member_key(a["source"].as_str().unwrap_or(""), a["fingerprint"].as_str().unwrap_or("")) == key
+            && a["labels"]["obs_id"]
+                .as_str()
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|fired| at.is_none_or(|at| fired > at))
+    })
+}
+
 /// Resolved events from senders: each marks its alert resolved in every open incident that has it;
 /// an incident whose alerts are all resolved is closed. Returns (alert index, incident id) for the
 /// alerts that matched an incident.
@@ -135,7 +153,7 @@ pub(super) fn apply_resolved(s: &State, st: &Store, alerts: &[(usize, &Alert)]) 
                         )
                     })
                     .collect();
-                if !keys.contains(&key) {
+                if !keys.contains(&key) || fired_again_since(a, &key, &members) {
                     continue;
                 }
                 let mut done: Vec<String> = serde_json::from_str(&done).unwrap_or_default();

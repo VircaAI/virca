@@ -83,6 +83,8 @@ pub struct State {
     pub offline_since: Mutex<HashMap<String, i64>>,
     /// Cancels asked while the host was offline; sent again when it lists the run.
     pub cancel_wanted: Mutex<std::collections::HashSet<String>>,
+    /// Chat runs whose events this process follows to end their run token (`ai::threads`).
+    pub tended_runs: Mutex<std::collections::HashSet<String>>,
 }
 
 /// Lower bound for the inactive window so a 1-second heartbeat does not flap on small delays.
@@ -124,6 +126,7 @@ impl State {
             run_seq: Mutex::new(HashMap::new()),
             offline_since: Mutex::new(HashMap::new()),
             cancel_wanted: Mutex::new(Default::default()),
+            tended_runs: Mutex::new(Default::default()),
             data_dir,
         };
         // Tests: AI work goes to the VPILOT in this process (see `Store::test_pilot`).

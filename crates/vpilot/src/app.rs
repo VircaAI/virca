@@ -322,13 +322,17 @@ impl Handler for Pilot {
                     json(&ai::usage_for_ref(&app.state, &consumer, &c.name))
                 }
                 method::BUDGET_DAILY => json(&ai::daily_budget_status(&app.state)),
-                method::RUN_ASK => {
+                method::RUN_ASK | method::RUN_ASK_RESTARTED => {
                     let r: crate::runs::RunAskReq = parse(body)?;
                     let mcp = app.mcp_for(&r.token)?;
                     let _slot = app.slot()?;
                     json(&crate::runs::run_ask(app.state.clone(), mcp, r).await)
                 }
                 method::THREAD_WAITING => json(&crate::threads::waiting_runs(&app.state)),
+                method::THREAD_RUN_STATUS => {
+                    let c: Caller = parse(body)?;
+                    json(&serde_json::json!({ "status": crate::threads::run_status(&app.state, &c.name) }))
+                }
                 method::THREAD_FAIL_WAITING => {
                     let c: Caller = parse(body)?;
                     crate::threads::fail_waiting(&app.state, &c.name, c.body["reason"].as_str().unwrap_or("failed"));

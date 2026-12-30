@@ -48,6 +48,10 @@ pub mod method {
     pub const BUDGET_DAILY: &str = "budget.daily";
     /// One run of an ask request or AI schedule, driven by VPILOT (answers when it stops).
     pub const RUN_ASK: &str = "run.ask";
+    /// [`RUN_ASK`] for a request whose conversation started over (`checkpoint_gen` above 0). A method
+    /// of its own, so a VPILOT that would ignore the generation and resume the earlier conversation
+    /// refuses it instead.
+    pub const RUN_ASK_RESTARTED: &str = "run.ask.restarted";
     /// One AI handling of an incident, driven by VPILOT.
     pub const RUN_INCIDENT: &str = "run.incident";
     /// A run's trace and its anonymized eval export (forwarded with the person).
@@ -68,6 +72,8 @@ pub mod method {
     pub const THREAD_RESUME: &str = "thread.resume";
     /// A run's events (Stream), replayed after `last_id`.
     pub const THREAD_EVENTS: &str = "thread.events";
+    /// A run's stored status: what VSERV asks when the run's events tell it nothing.
+    pub const THREAD_RUN_STATUS: &str = "thread.run_status";
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

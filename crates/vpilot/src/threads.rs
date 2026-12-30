@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use virca_ai::{
@@ -295,15 +295,13 @@ pub fn load_run(s: &State, run_id: &str) -> ApiResult<(AiRun, String)> {
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such ai run"))
 }
 
+/// SQL: the ids of thread `?1`'s runs, newest first.
+const LATEST_RUN_ID: &str = "SELECT id FROM ai_run WHERE thread_id=?1 ORDER BY started_ms DESC, rowid DESC";
+
 fn latest_run(s: &State, thread_id: &str) -> Option<(AiRun, String)> {
     let id: String = {
         let db = s.store.db.lock().unwrap();
-        db.query_row("SELECT id FROM ai_run WHERE thread_id=?1 ORDER BY started_ms DESC LIMIT 1", [thread_id], |r| {
-            r.get(0)
-        })
-        .optional()
-        .ok()
-        .flatten()?
+        db.query_row(&format!("{LATEST_RUN_ID} LIMIT 1"), [thread_id], |r| r.get(0)).optional().ok().flatten()?
     };
     load_run(s, &id).ok()
 }
@@ -321,8 +319,9 @@ pub fn get_thread(s: &State, p: &Principal, thread_id: &str) -> ApiResult<Value>
     }))
 }
 
+/// Appends a message on `db` (callers hold the store lock).
 fn append_message(
-    s: &State,
+    db: &rusqlite::Connection,
     thread_id: &str,
     run_id: &str,
     role: &str,
@@ -331,7 +330,6 @@ fn append_message(
 ) -> ApiResult<i64> {
     let now = now_ms();
     let bjson = serde_json::to_string(blocks).unwrap_or_else(|_| "[]".into());
-    let db = s.store.db.lock().unwrap();
     let next_seq: i64 = db
         .query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM ai_message WHERE thread_id=?1", [thread_id], |r| r.get(0))
         .unwrap_or(1);
@@ -365,26 +363,28 @@ struct ThreadRunHooks {
 }
 
 /// Whether a run was canceled (stored, or signaled on the hub).
-fn run_canceled(s: &State, run_id: &str) -> bool {
-    let stored = s
+fn run_canceled(s: &State, run_id: &str) -> rusqlite::Result<bool> {
+    if stream::hub().is_canceled(run_id) {
+        return Ok(true);
+    }
+    let stored: Option<String> = s
         .store
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT status FROM ai_run WHERE id=?1", [run_id], |r| r.get::<_, String>(0))
-        .optional()
-        .ok()
-        .flatten()
-        .is_some_and(|st| st == "canceled");
-    stored || stream::hub().is_canceled(run_id)
+        .query_row("SELECT status FROM ai_run WHERE id=?1", [run_id], |r| r.get(0))
+        .optional()?;
+    Ok(stored.is_some_and(|st| st == "canceled"))
 }
 
 impl RunHooks for ThreadRunHooks {
     fn before_turn<'a>(&'a self, turn: u32) -> BoxFuture<'a, Result<(), String>> {
         self.state.live.turn(&self.run_id, turn);
         Box::pin(async move {
-            if run_canceled(&self.state, &self.run_id) {
-                return Err("run canceled".into());
+            match run_canceled(&self.state, &self.run_id) {
+                Ok(false) => {}
+                Ok(true) => return Err("run canceled".into()),
+                Err(e) => return Err(format!("could not read the run's status: {e}")),
             }
             // VSERV still accepts the token: the owner can act and nobody canceled it there.
             self.mcp.ping().await.map_err(|e| e.to_string())
@@ -432,12 +432,46 @@ impl RunHooks for ThreadRunHooks {
 /// The task route interactive threads run under (`ai.route.ask_interactive`).
 const TASK: &str = "ask_interactive";
 
+/// The terminal (or paused) event a stored run status stands for; none while it is queued or running.
+fn terminal_event(run: &AiRun) -> Option<RunEvent> {
+    match run.status.as_str() {
+        "completed" | "canceled" => Some(RunEvent::RunDone {
+            run_id: run.id.clone(),
+            status: run.status.clone(),
+            usage: virca_ai::Usage {
+                input_tokens: run.input_tokens,
+                output_tokens: run.output_tokens,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_micros: run.cost_micros,
+            },
+        }),
+        "failed" => Some(RunEvent::RunError { run_id: run.id.clone(), message: run.error.clone() }),
+        "waiting_user" | "waiting_approval" => serde_json::from_value::<PauseReason>(run.waiting.clone())
+            .ok()
+            .map(|reason| RunEvent::RunPaused { run_id: run.id.clone(), reason }),
+        _ => None,
+    }
+}
+
+/// Puts a stopped run's terminal event on the hub, unless its loop already did: whoever watches the
+/// run (the browser, VSERV ending its token) learns it stopped. `reason` when the store cannot say.
+fn announce_end(s: &State, run_id: &str, reason: &str) {
+    let event = load_run(s, run_id).ok().and_then(|(run, _)| terminal_event(&run));
+    let event = event.unwrap_or_else(|| RunEvent::RunError { run_id: run_id.to_string(), message: reason.to_string() });
+    stream::hub().publish_terminal_once(run_id, event);
+}
+
+/// Ends a run that failed outside its loop. A canceled one stays canceled.
 fn fail_run(s: &State, run_id: &str, reason: &str) {
-    let _ = s.store.db.lock().unwrap().execute(
-        "UPDATE ai_run SET status='failed', error=?2, ended_ms=?3 WHERE id=?1",
+    let stored = s.store.db.lock().unwrap().execute(
+        "UPDATE ai_run SET status='failed', error=?2, ended_ms=?3 WHERE id=?1 AND status<>'canceled'",
         params![run_id, reason, now_ms()],
     );
-    stream::hub().publish(run_id, RunEvent::RunError { run_id: run_id.to_string(), message: reason.to_string() });
+    if let Err(e) = stored {
+        tracing::error!(target: "ai", run_id, error = %e, "could not record a failed run");
+    }
+    announce_end(s, run_id, reason);
 }
 
 /// Starts a queued run: `messages` is the conversation so far plus the new user message; with
@@ -463,16 +497,18 @@ fn spawn_thread_run(
             let reason = format!("ai profile '{requested}' is not available: {e}");
             let mjson = virca_ai::serialize_checkpoint_messages(&messages, virca_ai::MAX_CHECKPOINT_BYTES);
             let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status='failed', requested_profile=?2, error=?3, messages_json=?4, ended_ms=?5 WHERE id=?1",
+                "UPDATE ai_run SET status='failed', requested_profile=?2, error=?3, messages_json=?4, ended_ms=?5 \
+                 WHERE id=?1 AND status<>'canceled'",
                 params![run_id, requested, reason, mjson, now_ms()],
             );
-            stream::hub().publish(&run_id, RunEvent::RunError { run_id: run_id.clone(), message: reason });
+            announce_end(&s, &run_id, &reason);
             return;
         }
         Err(_) => ("default".into(), crate::ai::provider(&s).as_str().to_string(), crate::ai::model(&s)),
     };
     let _ = s.store.db.lock().unwrap().execute(
-        "UPDATE ai_run SET status='running', profile=?2, requested_profile=?3 WHERE id=?1",
+        "UPDATE ai_run SET status=CASE status WHEN 'queued' THEN 'running' ELSE status END, profile=?2, \
+         requested_profile=?3 WHERE id=?1",
         params![run_id, resolved.0, requested],
     );
     stream::hub().publish(
@@ -548,69 +584,80 @@ fn spawn_thread_run(
     });
 }
 
+/// Records how a run's loop ended and tells the watchers it stopped.
 fn finish_run(s: &State, thread_id: &str, run_id: &str, outcome: RunOutcome) {
-    let now = now_ms();
-    let usage = |st: &RuntimeState| {
-        (
-            st.turns as i64,
-            st.input_tokens as i64,
-            st.output_tokens as i64,
-            st.cost_micros as i64,
-            virca_ai::serialize_checkpoint_messages(&st.messages, virca_ai::MAX_CHECKPOINT_BYTES),
-        )
-    };
-    match outcome {
-        RunOutcome::CompletedText { text, state } => {
-            let _ = append_message(s, thread_id, run_id, "assistant", &text, &state.ui_blocks);
-            let (t, i, o, c, m) = usage(&state);
-            let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status='completed', turns=?2, input_tokens=?3, output_tokens=?4, cost_micros=?5, messages_json=?6, ended_ms=?7 WHERE id=?1",
-                params![run_id, t, i, o, c, m, now],
-            );
-        }
-        RunOutcome::CompletedByTool { state } => {
-            let _ = append_message(s, thread_id, run_id, "assistant", "", &state.ui_blocks);
-            let (t, i, o, c, m) = usage(&state);
-            let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status='completed', turns=?2, input_tokens=?3, output_tokens=?4, cost_micros=?5, messages_json=?6, ended_ms=?7 WHERE id=?1",
-                params![run_id, t, i, o, c, m, now],
-            );
-        }
+    match record_run(s, thread_id, run_id, outcome) {
+        Ok(()) => announce_end(s, run_id, "the run ended without a recorded result"),
+        Err(e) => fail_run(s, run_id, &format!("could not record the run: {e}")),
+    }
+}
+
+/// Records status, usage, conversation and the assistant's message, all in one transaction. A cancel
+/// stored meanwhile wins over what the loop came to: the run stays canceled (so it never waits or
+/// resumes) and shows no answer, with its usage and conversation kept.
+fn record_run(s: &State, thread_id: &str, run_id: &str, outcome: RunOutcome) -> Result<(), String> {
+    let (mut status, mut waiting_ref, mut waiting, mut error) =
+        ("completed", String::new(), "null".to_string(), String::new());
+    let (mut answer, state) = match outcome {
+        RunOutcome::CompletedText { text, state } => (Some(text), state),
+        RunOutcome::CompletedByTool { state } => (Some(String::new()), state),
         RunOutcome::Paused { reason, state } => {
-            let (status, waiting_ref) = match &reason {
+            (status, waiting_ref) = match &reason {
                 PauseReason::WaitingApproval { target } => ("waiting_approval", target.clone()),
                 PauseReason::WaitingUserInput { interrupt_id, .. } => {
                     ("waiting_user", format!("interrupt:{interrupt_id}"))
                 }
             };
-            if !state.ui_blocks.is_empty() {
-                let _ = append_message(s, thread_id, run_id, "assistant", "", &state.ui_blocks);
-            }
-            let (t, i, o, c, m) = usage(&state);
-            let wjson = serde_json::to_string(&reason).unwrap_or_else(|_| "null".into());
-            let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status=?2, waiting_ref=?3, waiting_json=?4, turns=?5, input_tokens=?6, output_tokens=?7, cost_micros=?8, messages_json=?9, ended_ms=?10 WHERE id=?1",
-                params![run_id, status, waiting_ref, wjson, t, i, o, c, m, now],
-            );
+            waiting = serde_json::to_string(&reason).unwrap_or_else(|_| "null".into());
+            ((!state.ui_blocks.is_empty()).then(String::new), state)
         }
         RunOutcome::Canceled { state } => {
-            let (t, i, o, c, m) = usage(&state);
-            let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status='canceled', turns=?2, input_tokens=?3, output_tokens=?4, cost_micros=?5, messages_json=?6, ended_ms=?7 WHERE id=?1",
-                params![run_id, t, i, o, c, m, now],
-            );
+            status = "canceled";
+            (None, state)
         }
         RunOutcome::Failed { reason, state, .. } => {
-            let (t, i, o, c, m) = usage(&state);
-            let _ = s.store.db.lock().unwrap().execute(
-                "UPDATE ai_run SET status='failed', error=?2, turns=?3, input_tokens=?4, output_tokens=?5, cost_micros=?6, messages_json=?7, ended_ms=?8 WHERE id=?1",
-                params![run_id, reason, t, i, o, c, m, now],
-            );
+            (status, error) = ("failed", reason);
+            (None, state)
         }
+    };
+    let messages = virca_ai::serialize_checkpoint_messages(&state.messages, virca_ai::MAX_CHECKPOINT_BYTES);
+    // One transaction from the check to the write: a cancel lands before both or after both.
+    let mut db = s.store.db.lock().unwrap();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let stored: Option<String> = tx
+        .query_row("SELECT status FROM ai_run WHERE id=?1", [run_id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if stored.is_some_and(|st| st == "canceled") {
+        (status, waiting_ref, waiting, error, answer) = ("canceled", String::new(), "null".into(), String::new(), None);
     }
+    if let Some(text) = answer {
+        append_message(&tx, thread_id, run_id, "assistant", &text, &state.ui_blocks).map_err(|e| e.1)?;
+    }
+    tx.execute(
+        "UPDATE ai_run SET status=?2, waiting_ref=?3, waiting_json=?4, error=?5, turns=?6, input_tokens=?7, \
+         output_tokens=?8, cost_micros=?9, messages_json=?10, ended_ms=?11 WHERE id=?1",
+        params![
+            run_id,
+            status,
+            waiting_ref,
+            waiting,
+            error,
+            state.turns as i64,
+            state.input_tokens as i64,
+            state.output_tokens as i64,
+            state.cost_micros as i64,
+            messages,
+            now_ms(),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
-/// Queues run `run_id` in `thread_id` with the user's `text` (single flight: 409 while another runs).
+/// Queues run `run_id` in `thread_id` with the user's `text`. One run at a time: 409 while any other
+/// run of the thread is queued, running, or waits for an answer or an approval, which a new run would
+/// branch off. `close` names the waiting run this one continues, with what it waited on.
 fn queue_run(
     s: &State,
     thread_id: &str,
@@ -625,14 +672,21 @@ fn queue_run(
     let tx: ApiResult<i64> = (|| {
         let active: Option<String> = db
             .query_row(
-                "SELECT id FROM ai_run WHERE thread_id=?1 AND status IN ('queued', 'running') LIMIT 1",
-                [thread_id],
+                "SELECT status FROM ai_run WHERE thread_id=?1 AND id<>?2 \
+                 AND status IN ('queued', 'running', 'waiting_user', 'waiting_approval') \
+                 ORDER BY status IN ('queued', 'running') DESC LIMIT 1",
+                params![thread_id, close.map_or("", |c| c.0)],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        if active.is_some() {
-            return Err(err(StatusCode::CONFLICT, "thread already has a running AI run"));
+        if let Some(status) = active {
+            let why = match status.as_str() {
+                "waiting_user" => "the thread's run waits for your answer: reply to it or cancel it",
+                "waiting_approval" => "the thread's run waits for an approval: cancel it to send a new message",
+                _ => "thread already has a running AI run",
+            };
+            return Err(err(StatusCode::CONFLICT, why));
         }
         if let Some((prev, expected_ref)) = close {
             let n = db
@@ -771,6 +825,20 @@ fn requested_profile(s: &State, run_id: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+/// Cancels a run left waiting although its thread went on to a newer run (an earlier VPILOT let a
+/// message pass it), so it cannot resume beside the newer one. Idempotent; runs when pilot.db opens.
+pub fn supersede_orphaned_waits(db: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE ai_run SET status='canceled', waiting_ref='', waiting_json='null', error='superseded by a newer run',
+             ended_ms=CASE WHEN ended_ms=0 THEN started_ms ELSE ended_ms END
+         WHERE status IN ('waiting_user', 'waiting_approval')
+           AND EXISTS (SELECT 1 FROM ai_run n WHERE n.thread_id=ai_run.thread_id
+                       AND (n.started_ms > ai_run.started_ms
+                            OR (n.started_ms = ai_run.started_ms AND n.rowid > ai_run.rowid)))",
+        [],
+    )
+}
+
 /// Marks runs a previous VPILOT left `queued`/`running` as failed (on start). Idempotent.
 pub fn abandon_open_runs(s: &State) -> usize {
     let now = now_ms();
@@ -820,6 +888,11 @@ pub fn waiting_runs(s: &State) -> Vec<WaitingRun> {
     .unwrap_or_default()
 }
 
+/// A run's stored status; empty when there is no such run or it cannot be read.
+pub fn run_status(s: &State, run_id: &str) -> String {
+    load_run(s, run_id).map_or_else(|_| String::new(), |(run, _)| run.status)
+}
+
 /// Ends a waiting run (timed out, or its owner can no longer act).
 pub fn fail_waiting(s: &State, run_id: &str, reason: &str) {
     let _ = s.store.db.lock().unwrap().execute(
@@ -858,11 +931,19 @@ pub fn cancel_run(s: &State, p: &Principal, run_id: &str) -> ApiResult<Value> {
     let (run, _) = load_run(s, run_id)?;
     let thread = load_thread(s, &run.thread_id)?;
     ensure_thread_access(p, &thread)?;
-    let signaled = stream::hub().cancel(run_id);
-    if !signaled && matches!(run.status.as_str(), "queued" | "running" | "waiting_user" | "waiting_approval") {
-        let db = s.store.db.lock().unwrap();
-        let _ = db.execute("UPDATE ai_run SET status='canceled', ended_ms=?2 WHERE id=?1", params![run_id, now_ms()]);
-    }
+    // Stored first, whatever the hub says: it also tracks paused runs, and a signal alone would
+    // leave one waiting and resumable.
+    s.store
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE ai_run SET status='canceled', ended_ms=?2, waiting_ref='', waiting_json='null' \
+             WHERE id=?1 AND status IN ('queued', 'running', 'waiting_user', 'waiting_approval')",
+            params![run_id, now_ms()],
+        )
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    stream::hub().cancel(run_id);
     Ok(json!({ "run_id": run_id, "status": "canceled" }))
 }
 
@@ -877,23 +958,143 @@ pub fn run_events(
     let (run, _) = load_run(s, run_id)?;
     let thread = load_thread(s, &run.thread_id)?;
     ensure_thread_access(p, &thread)?;
-    let fallback = match run.status.as_str() {
-        "completed" | "canceled" => Some(RunEvent::RunDone {
-            run_id: run.id.clone(),
-            status: run.status.clone(),
-            usage: virca_ai::Usage {
-                input_tokens: run.input_tokens,
-                output_tokens: run.output_tokens,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_micros: run.cost_micros,
-            },
-        }),
-        "failed" => Some(RunEvent::RunError { run_id: run.id.clone(), message: run.error.clone() }),
-        "waiting_user" | "waiting_approval" => serde_json::from_value::<PauseReason>(run.waiting.clone())
-            .ok()
-            .map(|reason| RunEvent::RunPaused { run_id: run.id.clone(), reason }),
-        _ => None,
-    };
+    let fallback = terminal_event(&run);
     Ok(stream::events_for_run(run_id.to_string(), last_event_id, fallback))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_run_blocks_new_messages_until_it_is_canceled_or_answered() {
+        let s = State::for_test();
+        let kim = Principal::for_test(&s, "kim", "operator", false);
+        let t = create_thread(&s, &kim, &serde_json::from_value(json!({})).unwrap()).unwrap();
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        let insert = |id: &str, status: &str, started_ms: i64| {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO ai_run (id, thread_id, trigger, status, started_ms, waiting_ref)
+                 VALUES (?1, ?2, 'message', ?3, ?4, 'approval:a1')",
+                params![id, tid, status, started_ms],
+            )
+            .unwrap();
+        };
+        let status_of = |id: &str| load_run(&s, id).unwrap().0.status;
+        for (n, status) in ["queued", "running", "waiting_user", "waiting_approval"].into_iter().enumerate() {
+            let (id, next) = (format!("run_{n}"), format!("run_{n}_next"));
+            insert(&id, status, now_ms() + 1_000 * (n as i64 + 1));
+            let e = queue_run(&s, &tid, &next, "message", "hi", None).unwrap_err();
+            assert_eq!(e.0, StatusCode::CONFLICT, "{status}: {}", e.1);
+            // A waiting run is also tracked by the hub until it drops out of its memory.
+            stream::hub().register_run(&id);
+            cancel_run(&s, &kim, &id).unwrap();
+            assert_eq!(status_of(&id), "canceled", "{status}");
+            queue_run(&s, &tid, &next, "message", "hi", None).unwrap();
+            s.store.db.lock().unwrap().execute("UPDATE ai_run SET status='completed' WHERE id=?1", [&next]).unwrap();
+        }
+        // Any waiting run blocks, not only the newest one.
+        insert("run_old", "waiting_user", 0);
+        let e = queue_run(&s, &tid, "run_after", "message", "hi", None).unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+    }
+
+    #[test]
+    fn a_stale_waiting_run_is_superseded_and_never_resumes_beside_a_newer_one() {
+        let s = State::for_test();
+        let kim = Principal::for_test(&s, "kim", "operator", false);
+        let t = create_thread(&s, &kim, &serde_json::from_value(json!({})).unwrap()).unwrap();
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        for (id, status, waiting_ref, started) in
+            [("run_old", "waiting_approval", "approval:a1", 1), ("run_new", "waiting_user", "interrupt:q", 2)]
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO ai_run (id, thread_id, status, waiting_ref, started_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, tid, status, waiting_ref, started],
+            )
+            .unwrap();
+        }
+        // The older run cannot continue while the newer one waits.
+        let e = queue_run(&s, &tid, "run_resume", "approval_resume", "", Some(("run_old", "approval:a1"))).unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+
+        assert_eq!(supersede_orphaned_waits(&s.store.db.lock().unwrap()).unwrap(), 1);
+        assert!(waiting_runs(&s).is_empty());
+        let old = load_run(&s, "run_old").unwrap().0;
+        assert_eq!((old.status.as_str(), old.waiting_ref.as_str()), ("canceled", ""));
+        assert_eq!(load_run(&s, "run_new").unwrap().0.status, "waiting_user", "the newest one keeps waiting");
+        assert_eq!(supersede_orphaned_waits(&s.store.db.lock().unwrap()).unwrap(), 0, "once");
+    }
+
+    #[tokio::test]
+    async fn a_run_canceled_while_it_waited_is_reported_canceled_to_a_reconnect() {
+        let s = State::for_test();
+        let kim = Principal::for_test(&s, "kim", "operator", false);
+        let t = create_thread(&s, &kim, &serde_json::from_value(json!({})).unwrap()).unwrap();
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        let waiting = serde_json::to_string(&PauseReason::WaitingApproval { target: "approval:a1".into() }).unwrap();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO ai_run (id, thread_id, status, waiting_ref, waiting_json, started_ms)
+                 VALUES ('run_paused_then_canceled', ?1, 'waiting_approval', 'approval:a1', ?2, 1)",
+                params![tid, waiting],
+            )
+            .unwrap();
+        stream::hub().register_run("run_paused_then_canceled");
+        announce_end(&s, "run_paused_then_canceled", "unused");
+        cancel_run(&s, &kim, "run_paused_then_canceled").unwrap();
+        let run = load_run(&s, "run_paused_then_canceled").unwrap().0;
+        assert_eq!((run.waiting_ref.as_str(), run.waiting), ("", Value::Null));
+
+        // From the start, and from after the pause the client already saw.
+        for (last_id, seq) in [(0, 2), (1, 2)] {
+            let mut events = run_events(&s, &kim, "run_paused_then_canceled", last_id).unwrap();
+            let ev = events.recv().await.unwrap();
+            assert!(matches!(&ev.data, RunEvent::RunDone { status, .. } if status == "canceled"), "{:?}", ev.data);
+            assert_eq!(ev.seq, seq);
+            assert!(events.recv().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_answer_cannot_be_stored_is_failed_and_reported_not_completed() {
+        let s = State::for_test();
+        let kim = Principal::for_test(&s, "kim", "operator", false);
+        let t = create_thread(&s, &kim, &serde_json::from_value(json!({})).unwrap()).unwrap();
+        let tid = t["thread"]["id"].as_str().unwrap().to_string();
+        {
+            let db = s.store.db.lock().unwrap();
+            db.execute(
+                "INSERT INTO ai_run (id, thread_id, status, started_ms) VALUES ('run_unstorable', ?1, 'running', 1)",
+                [&tid],
+            )
+            .unwrap();
+            db.execute_batch("DROP TABLE ai_message").unwrap();
+        }
+        stream::hub().register_run("run_unstorable");
+        let state = RuntimeState {
+            messages: Vec::new(),
+            turns: 1,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_micros: 0,
+            last_provider: String::new(),
+            last_model: String::new(),
+            ui_blocks: Vec::new(),
+        };
+        finish_run(&s, &tid, "run_unstorable", RunOutcome::CompletedText { text: "done".into(), state });
+        let run = load_run(&s, "run_unstorable").unwrap().0;
+        assert_eq!(run.status, "failed", "no completed run without its answer: {}", run.error);
+        let mut events = run_events_of("run_unstorable");
+        assert!(matches!(events.recv().await.unwrap().data, RunEvent::RunError { .. }));
+    }
+
+    fn run_events_of(run_id: &str) -> tokio::sync::mpsc::UnboundedReceiver<virca_ai::SequencedRunEvent> {
+        stream::events_for_run(run_id.to_string(), 0, None)
+    }
 }

@@ -123,6 +123,7 @@ main:
       claimed_ms: {"kind": "timestamp_ms", "label": "Claimed ms"}
       created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
       last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
+      checkpoint_gen: {"kind": "integer", "label": "Conversation generation", "description": "raised when the request starts over, so VPILOT resumes nothing older"}
   run_token:
     description: "Short-lived tokens an AI run acts with (ask request, incident handling, Web AI chat run)"
     group: "Ask"
@@ -151,6 +152,7 @@ main:
       exit_code: {"kind": "integer", "label": "Exit code"}
       session: {"kind": "text", "label": "Session"}
       output: {"kind": "multiline", "label": "Output"}
+      committed: {"kind": "bool", "label": "Committed", "description": "this run's own finish ended the request"}
   ask_source:
     description: "Webhook sources for ask requests"
     group: "Ask"
@@ -300,6 +302,14 @@ main:
       status: {"kind": "enum", "label": "Status", "description": "started | skipped_overlap | skipped_misfire | flow_not_reviewed | owner_inactive | role_exceeded | ai_disabled | failed", "values": ["started", "skipped_overlap", "skipped_misfire", "flow_not_reviewed", "owner_inactive", "role_exceeded", "ai_disabled", "failed"]}
       ref: {"kind": "text", "label": "Ref"}
       detail: {"kind": "multiline", "label": "Detail"}
+  watcher_outbox:
+    description: "Alert events of AI schedule reports, waiting to be queued for incidents"
+    group: "Automation"
+    screens: ["#schedules"]
+    columns:
+      id: {"kind": "id", "label": "Id", "description": "order of observations"}
+      at_ms: {"kind": "timestamp_ms", "label": "Observed"}
+      body: {"kind": "json", "label": "Event"}
   schedule_observation:
     description: "What each run of an AI schedule (prompt job) reported with report_observation"
     group: "Automation"
@@ -979,6 +989,13 @@ incidents:
       tries: {"kind": "integer", "label": "Tries"}
       error: {"kind": "multiline", "label": "Error"}
       dead: {"kind": "bool", "label": "Dead"}
+  watcher_seen:
+    description: "Watcher events already queued, so one delivered again is not queued twice"
+    group: "Events"
+    screens: ["#incidents"]
+    columns:
+      key: {"kind": "text", "label": "Key"}
+      at_ms: {"kind": "timestamp_ms", "label": "At ms"}
   alert_item:
     description: "Normalized alerts"
     group: "Alerts"

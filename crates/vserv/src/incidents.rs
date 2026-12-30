@@ -95,6 +95,11 @@ CREATE TABLE IF NOT EXISTS event_in (
   dead         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS event_in_dead ON event_in(dead, id);
+-- Watcher events already queued: the outbox delivers one again when VSERV stopped before clearing it.
+CREATE TABLE IF NOT EXISTS watcher_seen (
+  key    TEXT PRIMARY KEY,   -- obs_id|starts_ms|fingerprint|status
+  at_ms  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS alert_item (
   id          INTEGER PRIMARY KEY,
   window_ms   INTEGER NOT NULL,
@@ -460,7 +465,8 @@ struct Source {
     overrides: SourceOverrides,
 }
 
-fn source(db: &Connection, name: &str) -> Option<Source> {
+/// A source that is not revoked. A failed lookup is an error, never "no such source".
+fn source(db: &Connection, name: &str) -> rusqlite::Result<Option<Source>> {
     db.query_row("SELECT channel, adapter, overrides FROM event_source WHERE name=?1 AND revoked=0", [name], |r| {
         Ok(Source {
             channel: r.get(0)?,
@@ -469,8 +475,6 @@ fn source(db: &Connection, name: &str) -> Option<Source> {
         })
     })
     .optional()
-    .ok()
-    .flatten()
 }
 
 fn list_sources() -> ApiResult<Value> {
@@ -706,7 +710,7 @@ fn test_adapter(s: &State, p: &Principal, b: &TestBody) -> ApiResult<Value> {
     let st = store()?;
     let c = st.conf.clone();
     let db = st.db.lock().unwrap();
-    let (src_name, ov) = match source(&db, &b.source) {
+    let (src_name, ov) = match source(&db, &b.source).map_err(anyhow::Error::from)? {
         Some(src) if !b.source.is_empty() => (b.source.clone(), (src.adapter, overrides_of(&src.overrides))),
         _ => (
             if b.source.is_empty() { "test".to_string() } else { b.source.clone() },
@@ -1153,6 +1157,7 @@ pub fn spawn(s: Arc<State>) {
     let Some(st) = STORE.get() else { return };
     intake::spawn_writer();
     actions::spawn(s.clone());
+    intake::watcher::spawn(s.clone());
     health::spawn_watchdog(s.clone());
     let tick = std::time::Duration::from_secs(st.conf.tick_sec);
     health::supervise("processor", move || {
@@ -1253,7 +1258,11 @@ fn parse_queue(st: &Store, c: &Conf) -> anyhow::Result<u64> {
     let tx = db.transaction()?;
     for (id, ev, tries) in jobs {
         let name = ev.source.clone();
-        let src = sources.entry(name.clone()).or_insert_with(|| source(&tx, &name)).clone();
+        let src = match sources.get(&name) {
+            Some(src) => src.clone(),
+            // A failed lookup ends the round with nothing changed; the events are read again.
+            None => sources.entry(name.clone()).or_insert(source(&tx, &name)?).clone(),
+        };
         let res = match src {
             None => Err(format!("source {name} no longer exists")),
             Some(src) => adapt(&tx, &ev, &src, c),
@@ -1327,7 +1336,7 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             let mut ov: BTreeMap<String, SourceOverrides> = BTreeMap::new();
             for (_, a, _) in &items {
                 if !ov.contains_key(&a.source) {
-                    ov.insert(a.source.clone(), source(&db, &a.source).map(|x| x.overrides).unwrap_or_default());
+                    ov.insert(a.source.clone(), source(&db, &a.source)?.map(|x| x.overrides).unwrap_or_default());
                 }
             }
             (items, ov, current_rules(&db).1)
@@ -1358,7 +1367,9 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
             t.hour() * 60 + t.minute()
         };
         // A sender's resolved events close what they resolve; they do not open incidents.
-        let (resolved, items): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|(_, a, _)| a.status == "resolved");
+        let (resolved, mut items): (Vec<Item>, Vec<Item>) =
+            items.into_iter().partition(|(_, a, _)| a.status == "resolved");
+        intake::watcher::carry_newest_report(items.iter_mut().map(|(_, a, _)| a));
         // Which bundle each received alert went into (same key rule as `bundle`).
         let item_keys: Vec<(i64, String)> = items
             .iter()
@@ -1427,7 +1438,9 @@ fn close_windows(s: &State, st: &Store, c: &Conf, now: i64) -> anyhow::Result<u6
                 let hit = matched.iter().find(|(m, _)| *m == i).map(|(_, iid)| *iid);
                 let note = match hit {
                     Some(iid) => format!("resolved: closes its alert in incident #{iid}"),
-                    None => "resolved: no open incident has this alert, nothing to close".into(),
+                    None => {
+                        "resolved: no open incident has this alert (or it fired again since), nothing to close".into()
+                    }
                 };
                 db.execute(
                     "UPDATE alert_trace SET incident_id=?2, note=?3 WHERE item_id=?1",
@@ -1663,6 +1676,8 @@ fn purge(st: &Store, c: &Conf, now: i64) {
         );
         let _ = db.execute("DELETE FROM incident WHERE created_ms < ?1", [cut]);
     }
+    // Only the newest delivery can come again; a generous tail is kept by write order, not by clock.
+    let _ = db.execute("DELETE FROM watcher_seen WHERE rowid <= (SELECT MAX(rowid) FROM watcher_seen) - 10000", []);
 }
 
 // ---- MCP ---------------------------------------------------------------------------------------
@@ -2361,6 +2376,230 @@ CREATE TABLE IF NOT EXISTS incident_state (
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
         put_rules(s, &admin, rules_yaml, "").unwrap();
         (admin, 1_800_000_000_000i64)
+    }
+
+    /// Watcher events carry the order of the reports (`obs_id`): a resolve of an earlier report never
+    /// closes what fired after it.
+    #[test]
+    fn a_late_watcher_resolve_leaves_a_newer_firing_open() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_, t0) = fresh(&s, "[]\n");
+        let st = STORE.get().unwrap();
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO event_source (name, channel, adapter, created_by, created_ms)
+                 VALUES ('watcher', 'watcher', 'native', 'vserv', 0)",
+                [],
+            )
+            .unwrap();
+        let finding = crate::watch::Finding {
+            key: "disk".into(),
+            severity: "critical".into(),
+            host: "web1".into(),
+            text: "disk full".into(),
+        };
+        let report = |status: &str, obs_id: i64, at: i64| {
+            let mut body = intake::watcher::body("w", "sid", 1, &finding, status, at);
+            body["labels"]["obs_id"] = json!(obs_id.to_string());
+            let event = intake::Event {
+                source: intake::watcher::SOURCE.into(),
+                channel: intake::watcher::SOURCE.into(),
+                received_ms: at,
+                content_type: "application/json".into(),
+                meta: json!({}),
+                body: body.to_string().into_bytes(),
+            };
+            intake::write_batch(st, &[event]).unwrap();
+        };
+        let open = || -> i64 {
+            let db = st.db.lock().unwrap();
+            db.query_row("SELECT COUNT(*) FROM incident WHERE opened=1 AND state='open'", [], |r| r.get(0)).unwrap()
+        };
+        let minute = |n: i64| t0 + n * 60_000;
+        report("firing", 1, minute(0) + 1000);
+        report("resolved", 2, minute(0) + 2000);
+        report("firing", 3, minute(0) + 3000);
+        tick_once(&s, minute(1) + 1000).unwrap();
+        assert_eq!(open(), 1, "resolved and fired again within one window");
+        report("resolved", 2, minute(2) + 1000);
+        tick_once(&s, minute(3) + 1000).unwrap();
+        assert_eq!(open(), 1, "a resolve delivered late");
+        report("resolved", 4, minute(4) + 1000);
+        tick_once(&s, minute(5) + 1000).unwrap();
+        assert_eq!(open(), 0);
+    }
+
+    /// One window keeps one member per alert: it carries the newest report's `obs_id` whatever the
+    /// arrival clocks say, and a resolve from before reports were numbered closes no numbered firing.
+    #[test]
+    fn a_window_keeps_the_newest_watcher_report_and_an_unnumbered_resolve_leaves_it_open() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_, t0) = fresh(&s, "[]\n");
+        let st = STORE.get().unwrap();
+        st.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO event_source (name, channel, adapter, created_by, created_ms)
+                 VALUES ('watcher', 'watcher', 'native', 'vserv', 0)",
+                [],
+            )
+            .unwrap();
+        let finding = crate::watch::Finding {
+            key: "disk".into(),
+            severity: "critical".into(),
+            host: "web1".into(),
+            text: "disk full".into(),
+        };
+        let report = |status: &str, obs_id: Option<i64>, at: i64| {
+            let mut body = intake::watcher::body("w", "sid", 1, &finding, status, at);
+            if let Some(id) = obs_id {
+                body["labels"]["obs_id"] = json!(id.to_string());
+            }
+            let event = intake::Event {
+                source: intake::watcher::SOURCE.into(),
+                channel: intake::watcher::SOURCE.into(),
+                received_ms: at,
+                content_type: "application/json".into(),
+                meta: json!({}),
+                body: body.to_string().into_bytes(),
+            };
+            intake::write_batch(st, &[event]).unwrap();
+        };
+        let open = || -> i64 {
+            let db = st.db.lock().unwrap();
+            db.query_row("SELECT COUNT(*) FROM incident WHERE opened=1 AND state='open'", [], |r| r.get(0)).unwrap()
+        };
+        let minute = |n: i64| t0 + n * 60_000;
+        // The first report is received last: the sender's clock went back between them.
+        report("firing", Some(3), minute(0) + 1000);
+        report("firing", Some(1), minute(0) + 2000);
+        tick_once(&s, minute(1) + 1000).unwrap();
+        assert_eq!(open(), 1);
+        report("resolved", Some(2), minute(2) + 1000);
+        tick_once(&s, minute(3) + 1000).unwrap();
+        assert_eq!(open(), 1, "it resolves report 1, not report 3");
+        report("resolved", None, minute(4) + 1000);
+        tick_once(&s, minute(5) + 1000).unwrap();
+        assert_eq!(open(), 1, "a resolve from before reports were numbered");
+        report("resolved", Some(4), minute(6) + 1000);
+        tick_once(&s, minute(7) + 1000).unwrap();
+        assert_eq!(open(), 0);
+    }
+
+    /// One finding key that moves from a host to another has one fingerprint but two incidents: the
+    /// second host's newer report number is not the first host's, so its resolve still closes it.
+    #[test]
+    fn a_newer_report_of_another_host_does_not_keep_a_resolved_one_open() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_, t0) = fresh(&s, "[]\n");
+        let st = STORE.get().unwrap();
+        st.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO event_source (name, channel, adapter, created_by, created_ms)
+                 VALUES ('watcher', 'watcher', 'native', 'vserv', 0);
+                 DELETE FROM watcher_seen;",
+            )
+            .unwrap();
+        let report = |host: &str, status: &str, obs_id: i64| {
+            let finding = crate::watch::Finding {
+                key: "disk".into(),
+                severity: "critical".into(),
+                host: host.into(),
+                text: "disk full".into(),
+            };
+            let mut body = intake::watcher::body("w", "sid", 1, &finding, status, t0);
+            body["labels"]["obs_id"] = json!(obs_id.to_string());
+            let event = intake::Event {
+                source: intake::watcher::SOURCE.into(),
+                channel: intake::watcher::SOURCE.into(),
+                received_ms: t0 + obs_id * 1000,
+                content_type: "application/json".into(),
+                meta: json!({}),
+                body: body.to_string().into_bytes(),
+            };
+            intake::write_batch(st, &[event]).unwrap();
+        };
+        report("web-a", "firing", 1);
+        report("web-a", "resolved", 2);
+        report("web-b", "firing", 3);
+        tick_once(&s, t0 + 61_000).unwrap();
+        let db = st.db.lock().unwrap();
+        let states: Vec<(bool, String)> = db
+            .prepare("SELECT members LIKE '%web-a%', state FROM incident WHERE opened=1 ORDER BY 1 DESC")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(states.len(), 2, "{states:?}");
+        assert_eq!((states[0].0, states[0].1.as_str() == "open"), (true, false), "web-a is resolved: {states:?}");
+        assert_eq!((states[1].0, states[1].1.as_str()), (false, "open"), "web-b still fires");
+    }
+
+    /// An outbox event delivered again (VSERV stopped before clearing it) is queued once, also after
+    /// the first delivery was processed and its incident opened.
+    #[test]
+    fn a_redelivered_watcher_event_is_queued_once() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (_, t0) = fresh(&s, "[]\n");
+        let st = STORE.get().unwrap();
+        st.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO event_source (name, channel, adapter, created_by, created_ms)
+                 VALUES ('watcher', 'watcher', 'native', 'vserv', 0);
+                 DELETE FROM watcher_seen;",
+            )
+            .unwrap();
+        let finding = crate::watch::Finding {
+            key: "disk".into(),
+            severity: "critical".into(),
+            host: "web1".into(),
+            text: "disk full".into(),
+        };
+        let delivery = |obs_id: &str, at: i64| {
+            let mut body = intake::watcher::body("w", "sid", 1, &finding, "firing", t0);
+            body["labels"]["obs_id"] = json!(obs_id);
+            intake::Event {
+                source: intake::watcher::SOURCE.into(),
+                channel: intake::watcher::SOURCE.into(),
+                received_ms: at,
+                content_type: "application/json".into(),
+                meta: json!({}),
+                body: body.to_string().into_bytes(),
+            }
+        };
+        let count = |table: &str| -> i64 {
+            let db = st.db.lock().unwrap();
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        intake::write_batch(st, &[delivery("7", t0 + 1000), delivery("7", t0 + 1500)]).unwrap();
+        assert_eq!(count("event_in"), 1, "twice in one batch");
+        tick_once(&s, t0 + 61_000).unwrap();
+        assert_eq!((count("event_in"), count("incident")), (0, 1));
+        intake::write_batch(st, &[delivery("7", t0 + 120_000)]).unwrap();
+        assert_eq!(count("event_in"), 0, "after it was processed, in a later window");
+        intake::write_batch(st, &[delivery("8", t0 + 121_000)]).unwrap();
+        assert_eq!(count("event_in"), 1, "the next report's event is new");
+    }
+
+    #[test]
+    fn a_source_lookup_that_fails_is_not_an_unknown_source() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        assert!(source(&db, "watcher").unwrap().is_none());
+        db.execute_batch("DROP TABLE event_source").unwrap();
+        assert!(source(&db, "watcher").is_err(), "the outbox keeps the event and tries again");
     }
 
     #[test]

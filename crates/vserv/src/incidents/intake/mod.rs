@@ -68,7 +68,7 @@ pub async fn enqueue(ev: Event) -> Result<(), Refused> {
     }
     let src = {
         let db = st.db.lock().unwrap();
-        source(&db, &ev.source)
+        source(&db, &ev.source).map_err(|e| Refused::Store(e.to_string()))?
     };
     let Some(src) = src.filter(|s| s.channel == ev.channel) else { return Err(Refused::UnknownSource) };
     let ov = &src.overrides;
@@ -181,6 +181,15 @@ pub(super) fn write_batch(st: &Store, events: &[Event]) -> Result<(), String> {
     let mut db = st.db.lock().unwrap();
     let tx = db.transaction().map_err(|e| e.to_string())?;
     for e in events {
+        // One delivered before counts as queued, whether or not it was processed meanwhile.
+        if let Some(key) = watcher::delivery_key(e) {
+            let new = tx
+                .execute("INSERT OR IGNORE INTO watcher_seen (key, at_ms) VALUES (?1,?2)", params![key, e.received_ms])
+                .map_err(|e| e.to_string())?;
+            if new == 0 {
+                continue;
+            }
+        }
         tx.execute(
             "INSERT INTO event_in (source, channel, received_ms, content_type, meta, raw) VALUES (?1,?2,?3,?4,?5,?6)",
             params![e.source, e.channel, e.received_ms, e.content_type, e.meta.to_string(), e.body],

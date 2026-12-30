@@ -284,13 +284,19 @@ pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> Api
     let now = now_ms();
     {
         let mut db = s.store.db.lock().unwrap();
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let was = overrides_in(&tx, role)?;
         tx.execute("DELETE FROM role_group_limit WHERE role=?1", [role])?;
         for l in &b.limits {
             tx.execute(
                 "INSERT INTO role_group_limit (role, action_group, level, updated_by, updated_ms) VALUES (?1,?2,?3,?4,?5)",
                 params![role, l.action_group, l.level, who, now],
             )?;
+        }
+        let set =
+            |v: &[GroupLimit]| v.iter().map(|l| (l.action_group.clone(), l.level.clone())).collect::<BTreeSet<_>>();
+        if set(&was) != set(&b.limits) {
+            crate::store::revoke_invites_of_role(&tx, role)?;
         }
         tx.commit()?;
     }

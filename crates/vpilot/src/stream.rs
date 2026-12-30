@@ -20,6 +20,24 @@ struct RunChannel {
     done: bool,
 }
 
+impl RunChannel {
+    fn push(&mut self, event: RunEvent) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let terminal = is_terminal(&event);
+        let wrapped = SequencedRunEvent { seq, data: event };
+        if self.ring.len() >= MAX_RING_EVENTS {
+            self.ring.pop_front();
+        }
+        self.ring.push_back(wrapped.clone());
+        let _ = self.tx.send(wrapped);
+        if terminal {
+            self.done = true;
+        }
+        seq
+    }
+}
+
 pub struct RunHub {
     runs: Mutex<HashMap<String, RunChannel>>,
     order: Mutex<VecDeque<String>>,
@@ -55,21 +73,15 @@ impl RunHub {
 
     pub fn publish(&self, run_id: &str, event: RunEvent) -> u64 {
         let mut runs = self.runs.lock().unwrap();
-        let Some(ch) = runs.get_mut(run_id) else { return 0 };
-        let seq = ch.next_seq;
-        ch.next_seq += 1;
-        let is_terminal =
-            matches!(event, RunEvent::RunDone { .. } | RunEvent::RunPaused { .. } | RunEvent::RunError { .. });
-        let wrapped = SequencedRunEvent { seq, data: event };
-        if ch.ring.len() >= MAX_RING_EVENTS {
-            ch.ring.pop_front();
+        runs.get_mut(run_id).map_or(0, |ch| ch.push(event))
+    }
+
+    /// Publishes a run's terminal (or paused) event, unless one already went out.
+    pub fn publish_terminal_once(&self, run_id: &str, event: RunEvent) {
+        let mut runs = self.runs.lock().unwrap();
+        if let Some(ch) = runs.get_mut(run_id).filter(|ch| !ch.done) {
+            ch.push(event);
         }
-        ch.ring.push_back(wrapped.clone());
-        let _ = ch.tx.send(wrapped);
-        if is_terminal {
-            ch.done = true;
-        }
-        seq
     }
 
     pub fn cancel(&self, run_id: &str) -> bool {
@@ -85,6 +97,12 @@ impl RunHub {
     pub fn is_canceled(&self, run_id: &str) -> bool {
         let runs = self.runs.lock().unwrap();
         runs.get(run_id).is_some_and(|c| *c.cancel_tx.borrow())
+    }
+
+    /// Whether the last thing the hub told about a run is that it paused.
+    fn ends_paused(&self, run_id: &str) -> bool {
+        let runs = self.runs.lock().unwrap();
+        runs.get(run_id).and_then(|c| c.ring.back()).is_some_and(|e| matches!(e.data, RunEvent::RunPaused { .. }))
     }
 
     pub fn subscribe(
@@ -110,24 +128,33 @@ fn is_terminal(ev: &RunEvent) -> bool {
 }
 
 /// A run's events after `last_event_id` (replayed from the ring, then live), ending with its terminal
-/// event; for a run the hub no longer tracks, `fallback_terminal` alone. VSERV turns them into SSE.
+/// event; for a run the hub no longer tracks, `stored_terminal` alone. A stored end (done or error)
+/// replaces a pause the hub still holds: the run was canceled or failed while it waited. VSERV turns
+/// them into SSE.
 pub fn events_for_run(
     run_id: String,
     last_event_id: u64,
-    fallback_terminal: Option<RunEvent>,
+    stored_terminal: Option<RunEvent>,
 ) -> tokio::sync::mpsc::UnboundedReceiver<SequencedRunEvent> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<SequencedRunEvent>();
     tokio::spawn(async move {
         if let Some((replay, mut brx, already_done)) = hub().subscribe(&run_id, last_event_id) {
+            let ended = stored_terminal.filter(|e| !matches!(e, RunEvent::RunPaused { .. }));
             let mut last_sent = last_event_id;
             for ev in replay {
                 let term = is_terminal(&ev.data);
                 last_sent = ev.seq;
+                if matches!(ev.data, RunEvent::RunPaused { .. }) && ended.is_some() {
+                    continue;
+                }
                 if tx.send(ev).is_err() || term {
                     return;
                 }
             }
             if already_done {
+                if let Some(data) = ended.filter(|_| hub().ends_paused(&run_id)) {
+                    let _ = tx.send(SequencedRunEvent { seq: last_sent.saturating_add(1), data });
+                }
                 return;
             }
             loop {
@@ -146,7 +173,7 @@ pub fn events_for_run(
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-        } else if let Some(ev) = fallback_terminal {
+        } else if let Some(ev) = stored_terminal {
             let _ = tx.send(SequencedRunEvent { seq: last_event_id.saturating_add(1), data: ev });
         }
     });

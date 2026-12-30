@@ -4,7 +4,8 @@
 //! - The tool list is what VSERV lists for the token (its roles and tool policy), read once when the
 //!   run starts. A model may still name any tool; VSERV refuses and audits what the token may not call.
 //! - A refused token (run ended or canceled, principal can no longer act, AI turned off) answers
-//!   `not run: <why>` and no tool runs.
+//!   `not run: <why>` and no tool runs. That includes the virtual tools answered here: VSERV is
+//!   asked before their result is used.
 //! - The wait tool (`wait_ask`) is only validated by VSERV (`validate_only`): the run pauses, and the
 //!   host commits the wait together with the run's checkpoint.
 //! - Completion tools (`complete_ask`, `complete_incident`) end the run when VSERV accepts them.
@@ -100,7 +101,12 @@ impl ToolExecutor for McpToolExecutor {
         Box::pin(async move {
             if self.interactive_tools {
                 if let Some(outcome) = handle_interactive_tool(call) {
-                    return outcome;
+                    // Answered here, so VSERV sees no tool call: ask it whether this run may still
+                    // act before the result is used (`ask_user` makes the run wait).
+                    return match self.mcp.ping().await {
+                        Ok(()) => outcome,
+                        Err(e) => refused(e),
+                    };
                 }
             }
             if self.wait_tool.as_deref() == Some(call.name.as_str()) {
@@ -209,6 +215,32 @@ mod tests {
             w.transition,
             Some(RunTransition::Pause(PauseReason::WaitingApproval { target: "approval:a1".into() }))
         );
+    }
+
+    #[tokio::test]
+    async fn a_virtual_tool_of_an_ended_run_returns_nothing_and_does_not_wait() {
+        let e = exec(
+            |req| match req["method"].as_str().unwrap() {
+                "tools/list" => Ok(json!({"id": req["id"], "result": {"tools": []}})),
+                _ => Err(McpError::Unauthorized("the run this token was issued for has ended".into())),
+            },
+            ToolSetup { interactive_tools: true, ..Default::default() },
+        )
+        .await;
+        for (name, input) in [
+            ("ask_user", json!({"question": "Restart web-1?"})),
+            ("emit_table", json!({"title": "t", "columns": ["a"], "rows": [["1"]]})),
+            ("emit_findings", json!({"title": "t", "items": [{"severity": "info", "title": "a", "detail": "b"}]})),
+            ("emit_action_proposal", json!({"title": "t", "risk": "normal", "steps": ["one"]})),
+        ] {
+            let r = e.execute(&call(name, input)).await;
+            assert_eq!(
+                (r.content.as_str(), r.is_error),
+                ("not run: the run this token was issued for has ended", true),
+                "{name}"
+            );
+            assert!(r.ui_blocks.is_empty() && r.transition.is_none(), "{name}");
+        }
     }
 
     #[tokio::test]

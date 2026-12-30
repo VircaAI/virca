@@ -6,7 +6,10 @@
 //!   pilot API. Everything else VPILOT reads over MCP with the token: the task's system prompt, the
 //!   context card, every tool.
 //! - **State:** the conversation checkpoint is VPILOT's (`run_checkpoint` in pilot.db), saved after
-//!   every turn, read back when VSERV hands the request over again after a wait.
+//!   every turn, read back when VSERV hands the request over again after a wait. It belongs to one
+//!   generation of the conversation (`checkpoint_gen`): VSERV starts the next one when a request
+//!   starts over (reopened after a cancel, reject, done or wait timeout), and any VPILOT then
+//!   ignores what it kept of an earlier one.
 //! - **Out:** the outcome (done, waiting on an approval or deploy request, failed) and a usage
 //!   summary; VSERV records it on the request. Each model call is traced here and reported to VSERV's
 //!   audit log over MCP (`report_ai_call`).
@@ -38,7 +41,9 @@ CREATE TABLE IF NOT EXISTS run_checkpoint (
   output_tokens INTEGER NOT NULL,
   cost_micros   INTEGER NOT NULL,
   messages_json TEXT NOT NULL,
-  updated_ms    INTEGER NOT NULL
+  updated_ms    INTEGER NOT NULL,
+  gen           INTEGER NOT NULL DEFAULT 0,  -- the conversation's generation (ask.checkpoint_gen)
+  run_id        INTEGER NOT NULL DEFAULT 0   -- the ask_run that saved it (0: incident)
 );
 ";
 
@@ -70,6 +75,9 @@ pub struct RunAskReq {
     pub max_tool_output_bytes: usize,
     /// What happened while the request waited ("approved ...", "reopened ..."), told to the model.
     pub resume: Option<String>,
+    /// The generation of the request's conversation: a checkpoint of another one is not resumed.
+    #[serde(default)]
+    pub checkpoint_gen: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -111,12 +119,13 @@ struct Checkpoint {
     cost_micros: u64,
     messages: Vec<CanonicalMsg>,
     updated_ms: i64,
+    gen: i64,
 }
 
 fn load_checkpoint(s: &State, key: &str) -> Option<Checkpoint> {
     let db = s.store.db.lock().unwrap();
     db.query_row(
-        "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms
+        "SELECT provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms, gen
          FROM run_checkpoint WHERE key=?1",
         [key],
         |r| {
@@ -130,6 +139,7 @@ fn load_checkpoint(s: &State, key: &str) -> Option<Checkpoint> {
                 cost_micros: r.get::<_, i64>(5)? as u64,
                 messages: serde_json::from_str(&msgs).unwrap_or_default(),
                 updated_ms: r.get(7)?,
+                gen: r.get(8)?,
             })
         },
     )
@@ -138,13 +148,24 @@ fn load_checkpoint(s: &State, key: &str) -> Option<Checkpoint> {
     .flatten()
 }
 
-fn save_checkpoint(s: &State, key: &str, snap: &TurnSnapshot<'_>) {
+/// Which run a conversation is from: the request's generation, then the run within it. A later one
+/// wins, so a run that answers late neither writes over nor drops what a newer run kept.
+#[derive(Debug, Clone, Copy)]
+struct Saver {
+    gen: i64,
+    run_id: i64,
+}
+
+/// Saves the conversation, unless a newer run or generation already saved its own.
+fn save_checkpoint(s: &State, key: &str, by: Saver, snap: &TurnSnapshot<'_>) {
     let json = virca_ai::serialize_checkpoint_messages(snap.messages, MAX_CHECKPOINT_BYTES);
     let r = s.store.db.lock().unwrap().execute(
-        "INSERT INTO run_checkpoint (key, provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+        "INSERT INTO run_checkpoint
+           (key, provider, model, turns, input_tokens, output_tokens, cost_micros, messages_json, updated_ms, gen, run_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
          ON CONFLICT(key) DO UPDATE SET provider=?2, model=?3, turns=?4, input_tokens=?5, output_tokens=?6,
-           cost_micros=?7, messages_json=?8, updated_ms=?9",
+           cost_micros=?7, messages_json=?8, updated_ms=?9, gen=?10, run_id=?11
+           WHERE gen<?10 OR (gen=?10 AND run_id<=?11)",
         params![
             key,
             snap.provider,
@@ -154,7 +175,9 @@ fn save_checkpoint(s: &State, key: &str, snap: &TurnSnapshot<'_>) {
             snap.output_tokens as i64,
             snap.cost_micros as i64,
             json,
-            now_ms()
+            now_ms(),
+            by.gen,
+            by.run_id
         ],
     );
     if let Err(e) = r {
@@ -162,9 +185,27 @@ fn save_checkpoint(s: &State, key: &str, snap: &TurnSnapshot<'_>) {
     }
 }
 
-/// Drops a run's checkpoint (the request finished).
-pub fn drop_checkpoint(s: &State, key: &str) {
-    let _ = s.store.db.lock().unwrap().execute("DELETE FROM run_checkpoint WHERE key=?1", [key]);
+/// Drops the conversation (the request is done), unless a newer run or generation saved it.
+fn drop_checkpoint(s: &State, key: &str, by: Saver) {
+    let _ = s.store.db.lock().unwrap().execute(
+        "DELETE FROM run_checkpoint WHERE key=?1 AND (gen<?2 OR (gen=?2 AND run_id<=?3))",
+        params![key, by.gen, by.run_id],
+    );
+}
+
+/// Whether the `complete_ask` that ended a run finished the request as failed: it keeps its
+/// conversation, so a reopen goes on from there.
+fn completed_as_failed(messages: &[CanonicalMsg]) -> bool {
+    let Some(at) = messages.iter().rposition(|m| matches!(m, CanonicalMsg::Assistant { .. })) else { return false };
+    let CanonicalMsg::Assistant { tool_calls, .. } = &messages[at] else { return false };
+    let taken = |id: &str| {
+        messages[at..].iter().any(|m| {
+            matches!(m, CanonicalMsg::ToolResults { results } if results.iter().any(|r| r.call_id == id && !r.is_error))
+        })
+    };
+    tool_calls.iter().any(|c| {
+        c.name == "complete_ask" && c.input["status"].as_str().is_some_and(|s| s.trim() == "failed") && taken(&c.id)
+    })
 }
 
 /// Checkpoints not touched for this long are purged (the request ended or was abandoned).
@@ -250,6 +291,8 @@ struct TurnHooks {
     state: Arc<State>,
     mcp: McpClient,
     key: String,
+    /// Who saves the conversation.
+    saver: Saver,
     actor: String,
     meta: TraceRunMeta,
     unreported: std::sync::Mutex<Vec<serde_json::Value>>,
@@ -270,7 +313,7 @@ impl RunHooks for TurnHooks {
     fn on_turn_complete<'a>(&'a self, snap: TurnSnapshot<'a>) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.state.live.progress(&self.meta.run_id, snap.model, snap.input_tokens, snap.output_tokens);
-            save_checkpoint(&self.state, &self.key, &snap);
+            save_checkpoint(&self.state, &self.key, self.saver, &snap);
             record_turn(&self.state, &self.meta, &self.actor, &snap);
             if let Some(tr) = snap.trace.filter(|tr| turn_made_a_call(tr)) {
                 let args = json!({
@@ -316,7 +359,7 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
         Err(e) => return failed(e.to_string(), matches!(e, crate::mcp::McpError::Unauthorized(_))),
     };
     let first = || CanonicalMsg::User { text: format!("{}\n\n{}", begin.card, r.request_text) };
-    let init = match load_checkpoint(&state, &key) {
+    let init = match load_checkpoint(&state, &key).filter(|c| c.gen == r.checkpoint_gen) {
         None => RuntimeState {
             messages: vec![first()],
             turns: 0,
@@ -375,6 +418,7 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
         state: state.clone(),
         mcp: mcp.clone(),
         key: key.clone(),
+        saver: Saver { gen: r.checkpoint_gen, run_id: r.run_id },
         actor: r.actor.clone(),
         meta: TraceRunMeta {
             run_id: r.trace_run_id.clone(),
@@ -404,10 +448,15 @@ pub async fn run_ask(state: Arc<State>, mcp: McpClient, r: RunAskReq) -> RunResp
         RunOutcome::Canceled { state } => (Outcome::Canceled, state),
         RunOutcome::Failed { reason, rejected, state } => (Outcome::Failed { reason, rejected }, state),
     };
-    // A finished request needs no conversation any more. A failed or canceled one keeps it: VSERV
-    // may hand the request over again (a claim that timed out), and old ones are purged.
-    if matches!(outcome, Outcome::Completed | Outcome::CompletedText(_)) {
-        drop_checkpoint(&state, &key);
+    // A request done needs no conversation any more. A failed or canceled one keeps it: it may be
+    // handed over or reopened and go on from there, and old ones are purged.
+    let done = match &outcome {
+        Outcome::CompletedText(_) => true,
+        Outcome::Completed => !completed_as_failed(&st.messages),
+        _ => false,
+    };
+    if done {
+        drop_checkpoint(&state, &key, hooks.saver);
     }
     RunResp {
         outcome,
@@ -512,6 +561,7 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
         state: state.clone(),
         mcp: mcp.clone(),
         key: key.clone(),
+        saver: Saver { gen: 0, run_id: 0 },
         actor: r.actor.clone(),
         meta: TraceRunMeta {
             run_id: r.trace_run_id.clone(),
@@ -565,6 +615,45 @@ mod tests {
                 Err(crate::mcp::McpError::Transport("recorder".into()))
             })
         }
+    }
+
+    #[test]
+    fn a_checkpoint_is_resumed_only_by_its_generation_and_a_late_run_cannot_replace_a_newer_one() {
+        let s = State::for_test();
+        let said = |s: &State| {
+            let c = load_checkpoint(s, "ask:1").unwrap();
+            (c.gen, serde_json::to_string(&c.messages).unwrap())
+        };
+        let save = |gen: i64, run_id: i64, text: &str| {
+            let messages = [CanonicalMsg::User { text: text.into() }];
+            let snap = TurnSnapshot {
+                provider: "openai",
+                model: "m",
+                turns: 1,
+                input_tokens: 1,
+                output_tokens: 1,
+                cost_micros: 0,
+                messages: &messages,
+                trace: None,
+            };
+            save_checkpoint(&s, "ask:1", Saver { gen, run_id }, &snap);
+        };
+        let drop = |gen: i64, run_id: i64| drop_checkpoint(&s, "ask:1", Saver { gen, run_id });
+        save(0, 1, "before the cancel");
+        // The reopened request (generation 1) resumes nothing of generation 0, on whichever VPILOT.
+        assert!(load_checkpoint(&s, "ask:1").filter(|c| c.gen == 1).is_none());
+        save(1, 3, "after the reopen");
+        save(0, 9, "the canceled run answering late");
+        drop(0, 9);
+        let (gen, messages) = said(&s);
+        assert!(gen == 1 && messages.contains("after the reopen"), "{gen} {messages}");
+        // Within a generation too: the run whose claim timed out answers after the one that followed.
+        save(1, 2, "the expired run answering late");
+        drop(1, 2);
+        let (_, messages) = said(&s);
+        assert!(messages.contains("after the reopen"), "{messages}");
+        drop(1, 3);
+        assert!(load_checkpoint(&s, "ask:1").is_none());
     }
 
     #[tokio::test]

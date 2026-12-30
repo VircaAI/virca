@@ -47,13 +47,34 @@ pub fn get(s: &State, key: &str) -> Option<(String, String)> {
 
 /// Records (or renews) where a key's conversation lives. `ttl_ms` 0 keeps it until [`forget`].
 pub fn record(s: &State, key: &str, vpilot: &str, alias: &str, ttl_ms: i64) {
+    record_for(s, key, vpilot, alias, ttl_ms, None);
+}
+
+/// An Ask run and the conversation generation it started in.
+#[derive(Debug, Clone, Copy)]
+pub struct AskRun {
+    pub ask_id: i64,
+    pub run_id: i64,
+    pub checkpoint_gen: i64,
+}
+
+/// [`record`], for an Ask run's answer only while that run is still the request's newest and the
+/// conversation has not started over: a late answer of a superseded run moves nothing back. False
+/// when nothing was written.
+fn record_for(s: &State, key: &str, vpilot: &str, alias: &str, ttl_ms: i64, run: Option<AskRun>) -> bool {
     let now = now_ms();
     let expires = if ttl_ms > 0 { now + ttl_ms } else { 0 };
-    let _ = s.store.db.lock().unwrap().execute(
-        "INSERT INTO vpilot_affinity (key, vpilot, alias, last_ms, expires_ms) VALUES (?1,?2,?3,?4,?5)
+    let (ask_id, run_id, checkpoint_gen) =
+        run.map_or((None, None, None), |r| (Some(r.ask_id), Some(r.run_id), Some(r.checkpoint_gen)));
+    let n = s.store.db.lock().unwrap().execute(
+        "INSERT INTO vpilot_affinity (key, vpilot, alias, last_ms, expires_ms)
+         SELECT ?1,?2,?3,?4,?5 WHERE ?6 IS NULL
+            OR (?7 = (SELECT MAX(id) FROM ask_run WHERE ask_id=?6)
+                AND EXISTS (SELECT 1 FROM ask WHERE id=?6 AND checkpoint_gen=?8))
          ON CONFLICT(key) DO UPDATE SET vpilot=?2, alias=?3, last_ms=?4, expires_ms=?5",
-        params![key, vpilot, alias, now, expires],
+        params![key, vpilot, alias, now, expires, ask_id, run_id, checkpoint_gen],
     );
+    n.is_ok_and(|n| n > 0)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -111,8 +132,16 @@ pub struct Routed {
     pub moved_from: Option<String>,
 }
 
+/// Whether that VPILOT did not take the call: down, busy, or too old to know the method.
 fn unavailable(r: &Result<String, CallError>) -> bool {
-    matches!(r, Err(CallError::Unavailable(_) | CallError::Busy))
+    matches!(
+        r,
+        Err(CallError::Unavailable(_) | CallError::Busy | CallError::Failed { code: tonic::Code::Unimplemented, .. })
+    )
+}
+
+fn too_old(r: &Result<String, CallError>) -> bool {
+    matches!(r, Err(CallError::Failed { code: tonic::Code::Unimplemented, .. }))
 }
 
 /// Logs and audits a conversation that moved to another VPILOT.
@@ -145,19 +174,44 @@ pub async fn call_or_hand_over(
     handover: Option<String>,
     timeout: Option<std::time::Duration>,
 ) -> Routed {
+    route(s, key, ttl_ms, method, body, handover, timeout, None).await
+}
+
+/// [`call_or_hand_over`] for one run of an Ask (key `ask:<id>`, kept until the Ask closes). The run
+/// lasts as long as the call, so what it answers is recorded only if nothing superseded it.
+pub async fn call_for_ask_run(s: &State, run: AskRun, method: &str, body: String, handover: Option<String>) -> Routed {
+    route(s, &format!("ask:{}", run.ask_id), 0, method, body, handover, None, Some(run)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn route(
+    s: &State,
+    key: &str,
+    ttl_ms: i64,
+    method: &str,
+    body: String,
+    handover: Option<String>,
+    timeout: Option<std::time::Duration>,
+    run: Option<AskRun>,
+) -> Routed {
     let pool = match crate::pilot_host::pool(s) {
         Ok(p) => p.clone(),
         Err(e) => return Routed { answer: Err(CallError::Unavailable(e)), vpilot: String::new(), moved_from: None },
     };
     let had = get(s, key);
     let mut exclude = None;
+    // What its own VPILOT answered when it did not take the call.
+    let mut owner_answer = None;
     if let Some((owner, alias)) = &had {
         match pool.call_on(owner, method, body.clone(), timeout).await {
             Some(r) if !unavailable(&r) => {
-                record(s, key, owner, alias, ttl_ms);
+                record_for(s, key, owner, alias, ttl_ms, run);
                 return Routed { answer: r, vpilot: owner.clone(), moved_from: None };
             }
-            Some(_) => exclude = Some(owner.clone()),
+            Some(r) => {
+                exclude = Some(owner.clone());
+                owner_answer = Some(r);
+            }
             None => {}
         }
     }
@@ -165,21 +219,24 @@ pub async fn call_or_hand_over(
         (Some(_), Some(h)) => h,
         _ => body,
     };
-    let (answer, name) = pool.call_pick(exclude.as_deref(), method, body, timeout).await;
-    if answer.is_ok() || !unavailable(&answer) {
-        record(s, key, &name, "", ttl_ms);
+    let (mut answer, mut name) = pool.call_pick(exclude.as_deref(), method, body, timeout).await;
+    match (owner_answer, exclude) {
+        // There is no other VPILOT: what its own one answered stands.
+        (Some(r), Some(owner)) if name.is_empty() => (answer, name) = (r, owner),
+        // The others are too old for this and its own one is only down or busy: it may take it later.
+        (Some(r), _) if too_old(&answer) && !too_old(&r) => answer = r,
+        _ => {}
     }
+    let recorded = !unavailable(&answer) && record_for(s, key, &name, "", ttl_ms, run);
     let moved_from = had.map(|(o, _)| o).filter(|o| *o != name && !name.is_empty());
-    if let Some(from) = &moved_from {
-        if !unavailable(&answer) {
-            moved(s, key, from, &name);
-        }
+    if let Some(from) = moved_from.as_ref().filter(|_| recorded) {
+        moved(s, key, from, &name);
     }
     Routed { answer, vpilot: name, moved_from }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
@@ -191,6 +248,70 @@ mod tests {
             ("a".into(), crate::pilot_host::Node::Local(app())),
             ("b".into(), crate::pilot_host::Node::Local(app())),
         ]);
+    }
+
+    /// A VPILOT whose first call answers only when released, and that is full for the rest.
+    struct Slow {
+        started: tokio::sync::mpsc::UnboundedSender<()>,
+        release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    impl vpilot::server::Handler for Slow {
+        fn call<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<String, tonic::Status>> {
+            Box::pin(async move {
+                let release = self.release.lock().unwrap().take();
+                let release = release.ok_or_else(|| tonic::Status::resource_exhausted("full"))?;
+                self.started.send(()).unwrap();
+                release.await.unwrap();
+                Ok("{}".into())
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_answer_of_a_superseded_ask_run_does_not_move_the_request_back() {
+        use crate::pilot_host::tests::serve_fake;
+        use virca_proto::pilot::method::RUN_ASK;
+        let s = Arc::new(State::for_test());
+        let sql = |q: &str| s.store.db.lock().unwrap().execute_batch(q).unwrap();
+        sql("INSERT INTO ask (id, source, requester, text, payload, reply_to, dedup_key, status, created_ms, last_ms)
+             VALUES (7, 'web', 'a', 't', 'null', '{}', '', 'claimed', 1, 1);
+             INSERT INTO ask_run (id, ask_id, runner, started_ms) VALUES (1, 7, 'builtin', 1);");
+        let (started, mut has_started) = tokio::sync::mpsc::unbounded_channel();
+        let (release, held) = tokio::sync::oneshot::channel();
+        let (a, _stop_a) = serve_fake(Arc::new(Slow { started, release: Some(held).into() })).await;
+        // b has a release nobody waits for: it answers at once.
+        let (now, at_once) = tokio::sync::oneshot::channel();
+        now.send(()).unwrap();
+        let (b_started, _b_log) = tokio::sync::mpsc::unbounded_channel();
+        let (b, _stop_b) = serve_fake(Arc::new(Slow { started: b_started, release: Some(at_once).into() })).await;
+        s.pilot.get().unwrap().replace(vec![("a".into(), a), ("b".into(), b)]);
+        record(&s, "ask:7", "a", "", 0);
+        let run = |run_id| AskRun { ask_id: 7, run_id, checkpoint_gen: 0 };
+
+        let first = tokio::spawn({
+            let s = s.clone();
+            async move { call_for_ask_run(&s, run(1), RUN_ASK, "{}".into(), None).await }
+        });
+        has_started.recv().await.unwrap();
+        // Its claim timed out: the next run takes the request and, a being full, goes to b.
+        sql("INSERT INTO ask_run (id, ask_id, runner, started_ms) VALUES (2, 7, 'builtin', 2)");
+        let second = call_for_ask_run(&s, run(2), RUN_ASK, "{}".into(), None).await;
+        assert_eq!((second.vpilot.as_str(), get(&s, "ask:7").unwrap().0.as_str()), ("b", "b"));
+        release.send(()).unwrap();
+        let first = first.await.unwrap();
+        assert!(first.answer.is_ok() && first.vpilot == "a", "{:?}", first.answer);
+        assert_eq!(get(&s, "ask:7").unwrap().0, "b", "the superseded run answered last");
+
+        // Nor does the newest run once the conversation started over.
+        sql("UPDATE ask SET checkpoint_gen=1 WHERE id=7");
+        record(&s, "ask:7", "gone", "", 0);
+        call_for_ask_run(&s, run(2), RUN_ASK, "{}".into(), None).await;
+        assert_eq!(get(&s, "ask:7").unwrap().0, "gone");
     }
 
     async fn health(s: &State, key: &str) -> Routed {
