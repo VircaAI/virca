@@ -2,8 +2,8 @@
 //! TLS of the pilot API.
 //!
 //! - **Server (VPILOT):** a self-signed certificate made on first start in `keys/pilot-grpc.crt` +
-//!   `keys/pilot-grpc.key` (not vserv's `grpc.*`, which may share the folder). VSERV trusts it by its SHA-256 fingerprint (`pilot.tls.fingerprint`), so no CA
-//!   or DNS name is needed, as for the VGENT port.
+//!   `keys/pilot-grpc.key` (not vserv's `grpc.*`, which may share the folder). VSERV trusts it by its SHA-256 fingerprint (kept in VSERV's database), so
+//!   no CA or DNS name is needed, as for the VGENT port.
 //! - **Client (VSERV):** [`channel`] connects with the fingerprint pinned; a different certificate
 //!   is refused until the pinned value is cleared.
 
@@ -64,7 +64,7 @@ pub fn load_or_create(keys_dir: &Path) -> anyhow::Result<Cert> {
 }
 
 /// A certificate and key the operator gave (`tls.cert` / `tls.key` in vpilot.conf), for VSERVs that
-/// check it against a CA (`pilot.tls.ca`) instead of pinning the fingerprint.
+/// check it against a CA file instead of pinning the fingerprint.
 pub fn load_files(cert: &Path, key: &Path) -> anyhow::Result<Cert> {
     let cert_pem = std::fs::read_to_string(cert).map_err(|e| anyhow::anyhow!("tls.cert {}: {e}", cert.display()))?;
     let key_pem = std::fs::read_to_string(key).map_err(|e| anyhow::anyhow!("tls.key {}: {e}", key.display()))?;
@@ -184,7 +184,7 @@ impl ServerCertVerifier for PinVerifier {
         *self.seen.lock().unwrap() = Some(fp.clone());
         match &self.expected {
             Some(want) if !want.eq_ignore_ascii_case(&fp) => Err(rustls::Error::General(format!(
-                "VPILOT TLS certificate {fp} is not the pinned one (clear pilot.tls.fingerprint in vserv.conf to trust a reinstalled VPILOT)"
+                "VPILOT TLS certificate {fp} is not the pinned one (to trust a reinstalled VPILOT, clear its fingerprint under Settings -> VPILOT instances)"
             ))),
             _ => Ok(ServerCertVerified::assertion()),
         }
@@ -216,10 +216,10 @@ impl ServerCertVerifier for PinVerifier {
 /// How VSERV trusts a VPILOT's certificate.
 #[derive(Clone, Default)]
 pub enum Trust {
-    /// By SHA-256 fingerprint (`pilot.tls.fingerprint`); None accepts the first one and reports it.
+    /// By SHA-256 fingerprint; None accepts the first one and reports it.
     #[default]
     Pin,
-    /// By a CA (`pilot.tls.ca`): the certificate must chain to it and name the address's host.
+    /// By a CA file: the certificate must chain to it and name the address's host.
     Ca(Arc<rustls::RootCertStore>),
 }
 
@@ -234,7 +234,7 @@ pub fn load_ca(path: &Path) -> anyhow::Result<Trust> {
     Ok(Trust::Ca(Arc::new(roots)))
 }
 
-/// `host:port` without an `https://` prefix (pilot.addrs may carry one).
+/// `host:port` without an `https://` prefix (a VPILOT address may carry one).
 pub fn bare_addr(addr: &str) -> &str {
     addr.trim().trim_start_matches("https://").trim_end_matches('/')
 }
