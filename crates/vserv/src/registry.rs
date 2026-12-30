@@ -66,8 +66,8 @@ pub struct State {
     pub runlog: crate::runlog::RunLog,
     /// The VPILOTs this server sends AI work to (empty until main configures them).
     pub pilot: std::sync::OnceLock<std::sync::Arc<crate::pilot_host::Pool>>,
-    /// The last AI summary VPILOT gave (`ai.info`), refreshed in the background; None: unreachable.
-    pub ai_info: Mutex<Option<vpilot::wire::AiInfo>>,
+    /// What VPILOT last said about AI (`ai.info`), refreshed in the background.
+    pub ai_info: Mutex<crate::ai::profiles::AiInfoState>,
     /// Inspections waiting for vgent: request envelope id -> the host it was sent to and where to deliver
     /// the answer. Only that host's session may answer it.
     pub inspects: Mutex<HashMap<String, Pending<virca_proto::msg::InspectResponse>>>,
@@ -116,7 +116,7 @@ impl State {
             log_meters: Default::default(),
             runlog: Default::default(),
             pilot: Default::default(),
-            ai_info: Mutex::new(None),
+            ai_info: Default::default(),
             inspects: Mutex::new(HashMap::new()),
             log_reads: Mutex::new(HashMap::new()),
             ai_calls: Mutex::new(HashMap::new()),
@@ -131,6 +131,8 @@ impl State {
         {
             let app = std::sync::Arc::new(vpilot::app::App::new(s.store.test_pilot.clone(), 64));
             let _ = s.pilot.set(std::sync::Arc::new(crate::pilot_host::Pool::local(app)));
+            // A test that takes the pool away sees an unreachable VPILOT, not one still awaited.
+            *s.ai_info.lock().unwrap() = crate::ai::profiles::AiInfoState::Unavailable;
         }
         s
     }

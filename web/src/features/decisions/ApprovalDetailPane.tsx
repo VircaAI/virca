@@ -261,11 +261,23 @@ export function ApprovalDetailPane({ id, me, onMutated }: ApprovalDetailPaneProp
       const res = await api.post<{
         approved?: boolean;
         fw_exid?: string;
-        start?: { br_exid: string } | null;
+        start?: { br_exid: string; sent?: boolean; err_msg?: string } | null;
+        starts?: { sent?: boolean; hostname?: string; err_msg?: string }[];
       }>(`/api/approvals/${encodeURIComponent(id)}/approve`, { note: note.trim() });
       setNote("");
       await refresh();
-      toast.push("Approved and started run", "ok");
+      const starts: { sent?: boolean; hostname?: string; err_msg?: string }[] =
+        res.starts ?? (res.start ? [res.start] : []);
+      const unsent = starts.filter((st) => st.sent === false).length;
+      if (starts.length > 0 && unsent === starts.length) {
+        const why = starts.map((st) => [st.hostname, st.err_msg].filter(Boolean).join(": ")).filter(Boolean);
+        toast.push(`Approved, but no run started${why.length ? `: ${why.join("; ")}` : ""}`, "info");
+      } else if (unsent > 0) {
+        const sent = starts.length - unsent;
+        toast.push(`Approved: started on ${sent} of ${starts.length} hosts (${unsent} failed to start)`, "info");
+      } else {
+        toast.push("Approved and started run", "ok");
+      }
       if (res.fw_exid) navigate(`runs/flow/${encodeURIComponent(res.fw_exid)}`);
       else if (res.start?.br_exid) navigate(`runs/exec/${encodeURIComponent(res.start.br_exid)}`);
       else navigate(`approvals/${encodeURIComponent(id)}`);

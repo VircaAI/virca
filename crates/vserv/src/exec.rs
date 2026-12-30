@@ -169,6 +169,17 @@ fn expand_hosts_scoped(s: &State, raw: &str, group: Option<&str>) -> Result<Vec<
 }
 
 pub async fn start(s: &State, req: StartRequest<'_>) -> anyhow::Result<StartResult> {
+    start_linked(s, req, None).await
+}
+
+/// [`start`] for one requested host (`req.host`) of an approved request: the run record and the
+/// link from the request's target row commit together before anything is sent, so a vserv that
+/// stops in between still knows the run.
+pub async fn start_for_approval(s: &State, req: StartRequest<'_>, approval_id: &str) -> anyhow::Result<StartResult> {
+    start_linked(s, req, Some(approval_id)).await
+}
+
+async fn start_linked(s: &State, req: StartRequest<'_>, approval_id: Option<&str>) -> anyhow::Result<StartResult> {
     let Some(host) = resolve_host(s, req.host)? else {
         return Ok(refused(&req, req.host, "", "no_host", format!("no host {}", req.host)));
     };
@@ -233,6 +244,8 @@ pub async fn start(s: &State, req: StartRequest<'_>) -> anyhow::Result<StartResu
     };
     start.signature = sign::sign(&s.keys.sign, &sign::exec_digest(&start));
 
+    // Everything that can fail short of sending comes before the run is recorded.
+    let env = virca_proto::envelope(kind::EXEC_START, br_exid.clone(), String::new(), &start)?;
     let params_json = serde_json::to_value(&req.params)?;
     s.store.add_execution_at(
         &br_exid,
@@ -244,13 +257,17 @@ pub async fn start(s: &State, req: StartRequest<'_>) -> anyhow::Result<StartResu
         req.requester,
         "sent",
         now_ms(),
+        approval_id.map(|approval_id| crate::repo::TargetLink { approval_id, host_id: req.host }),
     )?;
     let (wtx, _) = watch::channel("sent".to_string());
     s.execs.lock().unwrap().insert(br_exid.clone(), wtx);
 
-    let env = virca_proto::envelope(kind::EXEC_START, br_exid.clone(), String::new(), &start)?;
     if tx.send(Ok(env)).await.is_err() {
-        finish(s, &br_exid, "failed", &serde_json::Value::Null, "host_offline", "connection closed", 0, now_ms())?;
+        // The run is on record from here: the caller gets its id, never an error that hides it.
+        let link = approval_id.map(|approval_id| crate::repo::TargetLink { approval_id, host_id: req.host });
+        if let Err(e) = record_send_failure(s, &br_exid, link) {
+            tracing::warn!(target: "exec", %br_exid, "send failure not recorded: {e}");
+        }
         return Ok(StartResult {
             br_exid,
             host_id: host.virca_id,
@@ -259,7 +276,7 @@ pub async fn start(s: &State, req: StartRequest<'_>) -> anyhow::Result<StartResu
             sent: false,
             status: "failed".into(),
             err_code: "host_offline".into(),
-            err_msg: "connection closed".into(),
+            err_msg: SEND_FAILED.into(),
         });
     }
     s.store.audit(req.requester, "exec.start", &br_exid, &format!("{} on {}", book.name, host.hostname), now_ms());
@@ -276,6 +293,22 @@ pub async fn start(s: &State, req: StartRequest<'_>) -> anyhow::Result<StartResu
     })
 }
 
+/// Why a run whose start could not be queued to its host failed.
+const SEND_FAILED: &str = "connection closed";
+
+/// Records that a run was never sent: it fails and, for an approved request (`link`), its target
+/// row says `send_failed`, together. Only records, so it is safe to repeat.
+pub(crate) fn record_send_failure(
+    s: &State,
+    br_exid: &str,
+    link: Option<crate::repo::TargetLink<'_>>,
+) -> anyhow::Result<()> {
+    let ended = now_ms();
+    let changed = s.store.exec_send_failed(br_exid, "host_offline", SEND_FAILED, ended, link)?;
+    after_end(s, br_exid, changed, "failed", "host_offline", SEND_FAILED, ended);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish(
     s: &State,
@@ -288,14 +321,21 @@ fn finish(
     ended: i64,
 ) -> anyhow::Result<()> {
     let changed = s.store.exec_done(br_exid, status, result, code, msg, started, ended)?;
+    after_end(s, br_exid, changed, status, code, msg, ended);
+    Ok(())
+}
+
+/// What follows the write that ends a run (`changed`: false when it had ended already).
+fn after_end(s: &State, br_exid: &str, changed: bool, status: &str, code: &str, msg: &str, ended: i64) {
     s.ai_calls.lock().unwrap().remove(br_exid);
     s.run_seq.lock().unwrap().remove(br_exid);
     s.cancel_wanted.lock().unwrap().remove(br_exid);
     if !changed {
         let _ = s.log_meters.finish(br_exid);
         s.execs.lock().unwrap().remove(br_exid);
-        return Ok(());
+        return;
     }
+    crate::ask::wake_waiters();
     write_outcome(s, br_exid, status, code, msg, ended);
     crate::chat::run_finished(s, br_exid, status, if msg.is_empty() { code } else { msg });
     crate::notify::run_ended(s, br_exid, status, if msg.is_empty() { code } else { msg });
@@ -315,7 +355,6 @@ fn finish(
     if let Some(w) = s.execs.lock().unwrap().remove(br_exid) {
         let _ = w.send(status.to_string());
     }
-    Ok(())
 }
 
 /// The run's end as one `outcome` line in its log (level = status), and a server-log line when it
@@ -966,6 +1005,27 @@ mod resilience_tests {
         s.run_seq.lock().unwrap().clear();
         crate::runlog::delete_run(&s, crate::runlog::RunKind::Book, "r1").unwrap();
         assert_eq!(next_seq(&s, "r1"), 4, "the incident event seq is remembered in the database");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_finished_run_wakes_the_waiters_once() {
+        let (s, dir) = state();
+        open_run(&s, "r1", "h1", 1);
+        let d = ExecDone {
+            br_exid: "r1".into(),
+            status: "completed".into(),
+            result: serde_json::Value::Null,
+            err_code: String::new(),
+            err_msg: String::new(),
+            started_ms: 5,
+            ended_ms: now_ms(),
+        };
+        let before = crate::ask::WAKES.get();
+        on_done(&s, "h1", d.clone()).unwrap();
+        assert_eq!(crate::ask::WAKES.get(), before + 1);
+        on_done(&s, "h1", d).unwrap();
+        assert_eq!(crate::ask::WAKES.get(), before + 1, "an outcome vserv already has wakes nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

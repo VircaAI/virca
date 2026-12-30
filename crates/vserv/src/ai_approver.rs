@@ -148,8 +148,10 @@ pub fn spawn(s: Arc<State>) {
 }
 
 /// Finds the work: every pending request whose current step names a switched-on AI approver token.
-/// New ones are taken up (as when the step became current), waiting ones queued again.
+/// New ones are taken up (as when the step became current), waiting ones queued again. Rows left
+/// open on a request that is decided or withdrawn are closed.
 pub fn sweep(s: &State) -> usize {
+    close_decided(s);
     let mut n = 0;
     for a in s.store.approvals(true, 5000).unwrap_or_default() {
         if a.status != "pending" || step_token(s, &a.assignees).is_none() {
@@ -274,6 +276,58 @@ fn set_state(s: &State, id: &str, state: &str, reason: &str) {
         "UPDATE ai_approval SET state=?2, reason=?3, updated_ms=?4 WHERE approval_id=?1",
         params![id, state, reason, now_ms()],
     );
+}
+
+/// Closes the AI approver's open row for a request that `by` ended as `decision` (approved,
+/// rejected, canceled, ...): its own decision is recorded as such, anything else as why it passed.
+/// Runs in the transaction that decides the request, so a vserv that stops right after leaves
+/// nothing `running`.
+pub fn close_on_decision(
+    db: &rusqlite::Connection,
+    id: &str,
+    decision: &str,
+    by: &str,
+    note: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE ai_approval SET
+           state = CASE WHEN 'mcp:' || token = ?3 AND ?2 IN ('approved','rejected') THEN ?2 ELSE 'escalated' END,
+           reason = CASE WHEN 'mcp:' || token = ?3 AND ?2 IN ('approved','rejected') THEN ?4
+                         ELSE 'already ' || ?2 || ' by ' || ?3 END,
+           updated_ms = ?5
+         WHERE approval_id = ?1 AND state IN ('queued','running')",
+        params![id, decision, by, note, now],
+    )?;
+    Ok(())
+}
+
+/// What a request that is no longer pending was decided as.
+fn decision_of(status: &str) -> &str {
+    match status {
+        "approved_starting" | "approved" | "failed" => "approved",
+        other => other,
+    }
+}
+
+/// Closes rows whose request ended without them: withdrawn, or left open by a vserv that stopped.
+fn close_decided(s: &State) {
+    let db = s.store.db.lock().unwrap();
+    let open: Vec<(String, String, String, String)> = db
+        .prepare(
+            "SELECT r.approval_id, a.status, a.approver, a.note FROM ai_approval r
+             JOIN approval a ON a.id = r.approval_id
+             WHERE r.state IN ('queued','running') AND a.status <> 'pending'",
+        )
+        .and_then(|mut q| {
+            q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()
+        })
+        .unwrap_or_default();
+    for (id, status, by, note) in open {
+        if let Err(e) = close_on_decision(&db, &id, decision_of(&status), &by, &note, now_ms()) {
+            tracing::warn!(target: "approval", id, "AI approver row not closed: {e}");
+        }
+    }
 }
 
 /// Claims a queued request for deciding (`queued` -> `running`); false when someone else has it.
@@ -459,12 +513,15 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
                         now_ms(),
                     );
                 }
-                // An approval is recorded before its run starts: a start failure keeps the decision.
-                Err(e) => match s.store.approval(id).ok().flatten().map(|a| a.status) {
-                    Some(st) if matches!(st.as_str(), "approved" | "rejected" | "failed") => {
-                        // "failed": approved, then the run could not start.
-                        let st = if st == "rejected" { "rejected".to_string() } else { "approved".to_string() };
-                        set_state(s, id, &st, &format!("{reason} (then: {})", e.1));
+                // An approval is recorded before its run starts: a later failure keeps the decision.
+                // Only the AI's own recorded decision is claimed; someone else may have got there first.
+                Err(e) => match s.store.approval(id).ok().flatten() {
+                    Some(a)
+                        if a.approver == format!("mcp:{token}")
+                            && matches!(decision_of(&a.status), "approved" | "rejected") =>
+                    {
+                        let st = decision_of(&a.status);
+                        set_state(s, id, st, &format!("{reason} (then: {})", e.1));
                         s.store.audit(
                             &actor(&token),
                             &format!("approval.ai.{st}"),
@@ -472,6 +529,11 @@ pub async fn handle(s: &Arc<State>, id: &str) -> Result<(), String> {
                             &format!("{reason} (trace: {trace})"),
                             now_ms(),
                         );
+                    }
+                    Some(a) if a.status != "pending" => {
+                        let db = s.store.db.lock().unwrap();
+                        close_on_decision(&db, id, decision_of(&a.status), &a.approver, &a.note, now_ms())
+                            .map_err(|e| e.to_string())?;
                     }
                     _ => escalate(s, id, &format!("the decision failed: {}", e.1)),
                 },
@@ -489,6 +551,9 @@ fn short(s: &str) -> String {
 
 #[cfg(test)]
 static FAKE: std::sync::Mutex<Option<Result<(String, String), String>>> = std::sync::Mutex::new(None);
+/// Tests: runs once while the model "thinks", before its fake answer is returned.
+#[cfg(test)]
+static MEANWHILE: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 /// Tests: the system prompt and the request data of the last run.
 #[cfg(test)]
 static LAST: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
@@ -674,6 +739,10 @@ async fn ask(
     #[cfg(test)]
     {
         *LAST.lock().unwrap() = Some((system.clone(), user.clone()));
+        let meanwhile = MEANWHILE.lock().unwrap().take();
+        if let Some(f) = meanwhile {
+            f();
+        }
         if let Some(f) = FAKE.lock().unwrap().clone() {
             return f.map(|(decision, reason)| {
                 // "reason | quote | item"
@@ -1550,6 +1619,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_person_who_decides_while_the_model_answers_keeps_the_decision() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        let id = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai", "kim"]);
+        fake(Ok(("reject", "too risky")));
+        // kim approves while the model answers, so the AI's reject is then refused (409).
+        let (s2, id2) = (s.clone(), id.clone());
+        *MEANWHILE.lock().unwrap() = Some(Box::new(move || {
+            let kim = Principal::for_test(&s2, "kim", "admin", false);
+            crate::approval::record_decision(&s2, &kim, &id2, "approved", "ok").unwrap();
+        }));
+        handle(&s, &id).await.unwrap();
+        let a = s.store.approval(&id).unwrap().unwrap();
+        assert_eq!((a.status.as_str(), a.approver.as_str()), ("approved_starting", "kim"));
+        assert_eq!(state(&s, &id), ("escalated".into(), "already approved by kim".into()));
+        let audit = s.store.audit_recent(50).unwrap();
+        assert!(!audit.iter().any(|e| e.action.starts_with("approval.ai.")), "no decision is claimed for the AI");
+    }
+
+    #[tokio::test]
+    async fn the_ai_approvers_row_closes_with_the_decision_and_rows_left_open_are_closed() {
+        let _g = SERIAL.lock().await;
+        let s = setup();
+        let taken = || {
+            let id = request(&s, "mcp:ops_ai", "warning", &["mcp:boss_ai"]);
+            assert!(claim(&s, &id));
+            id
+        };
+        // Its own decision closes the row in the same transaction: a vserv that stops before the
+        // start is settled leaves nothing running.
+        let own = taken();
+        let ai = principal(&s, "boss_ai").unwrap();
+        crate::approval::record_decision(&s, &ai, &own, "approved", "log cleanup").unwrap();
+        assert_eq!(state(&s, &own), ("approved".into(), "log cleanup".into()));
+        // Withdrawn, or left running by an earlier process: the sweep closes it.
+        let withdrawn = taken();
+        assert!(s.store.decide_approval(&withdrawn, "canceled", "mcp:ops_ai", false, "", now_ms()).unwrap());
+        let left = taken();
+        s.store
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE approval SET status='failed', approver='mcp:boss_ai', note='fine' WHERE id=?1", [&left])
+            .unwrap();
+        sweep(&s);
+        assert_eq!(state(&s, &withdrawn), ("escalated".into(), "already canceled by mcp:ops_ai".into()));
+        assert_eq!(state(&s, &left), ("approved".into(), "fine".into()));
+    }
+
+    #[tokio::test]
     async fn takes_up_a_request_at_its_group_level_above_the_default() {
         let _g = SERIAL.lock().await;
         let s = setup();
@@ -1886,7 +2005,7 @@ mod tests {
             assert!(row["reason"].as_str().unwrap().len() > 5);
         }
         // The run outcome is linked when the run finishes (no polling).
-        s.store.set_approval_target(&ap, "approved", "run-ap-1", "").unwrap();
+        s.store.db.lock().unwrap().execute("UPDATE approval SET target='run-ap-1' WHERE id=?1", [&ap]).unwrap();
         on_run_done(&s, "run-ap-1", "failed");
         // A person decides the deferred one.
         s.store.create_user("kim", "x", "admin", 0).unwrap();

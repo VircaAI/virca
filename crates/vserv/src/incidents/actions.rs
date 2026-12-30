@@ -27,7 +27,7 @@ fn wake_signal() -> &'static tokio::sync::Notify {
     N.get_or_init(tokio::sync::Notify::new)
 }
 
-/// Tells the action loop there may be work (after a processor tick).
+/// Tells the action loop there may be work (after a processor tick, or when a run or approval ends).
 pub fn wake() {
     wake_signal().notify_one();
 }
@@ -409,7 +409,7 @@ fn follow(s: &State, st: &Store, now: i64) -> anyhow::Result<()> {
             .collect();
         v
     };
-    for (aid, iid, kind, status, rf, started) in open {
+    for (aid, iid, kind, status, mut rf, started) in open {
         let Some(inc) = load(&st.db.lock().unwrap(), iid) else { continue };
         if status == "approval" {
             let id = rf.strip_prefix("approval:").unwrap_or(&rf);
@@ -428,25 +428,20 @@ fn follow(s: &State, st: &Store, now: i64) -> anyhow::Result<()> {
                         &format!("approval {id} approved by {}: run {}", ap.approver, ap.target),
                         now,
                     );
+                    // The flow may have ended already: it is looked at below, in this pass.
+                    rf = ap.target.clone();
                 }
-                "pending" | "approved" => {}
-                other => fail(
-                    s,
-                    st,
-                    aid,
-                    &inc,
-                    &format!(
-                        "approval {id} {other}{}",
-                        if ap.note.is_empty() { String::new() } else { format!(": {}", ap.note) }
-                    ),
-                    now,
-                ),
+                "pending" | "approved_starting" | "approved" => continue,
+                other => {
+                    let why = if ap.note.is_empty() { String::new() } else { format!(": {}", ap.note) };
+                    fail(s, st, aid, &inc, &format!("approval {id} {other}{why}"), now);
+                    continue;
+                }
             }
-            continue;
         }
         if kind == "flow" {
             let Some(r) = s.store.flow_run(&rf)? else { continue };
-            if !matches!(r.status.as_str(), "completed" | "failed" | "canceled") {
+            if !matches!(r.status.as_str(), "completed" | "failed" | "canceled" | "timeout") {
                 continue;
             }
             let ok = r.status == "completed";
@@ -586,9 +581,14 @@ pub(super) fn claim_ai(s: &State, c: &Conf, now: i64) -> Option<AiJob> {
         fail(s, st, aid, &inc, &why, now);
         return None;
     }
-    if let Err(why) = crate::ai::profiles::ai_gate(s, "incident_remediate") {
-        fail(s, st, aid, &inc, why, now);
-        return None;
+    match crate::ai::profiles::gate(s, "incident_remediate") {
+        crate::ai::profiles::Gate::Open => {}
+        // Before VPILOT first answered the action stays queued.
+        crate::ai::profiles::Gate::Wait => return None,
+        crate::ai::profiles::Gate::Refused(why) => {
+            fail(s, st, aid, &inc, why, now);
+            return None;
+        }
     }
     let last: i64 = {
         let db = st.db.lock().unwrap();

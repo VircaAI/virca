@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS approval (
   severity    TEXT NOT NULL,
   requester   TEXT NOT NULL,
   via         TEXT NOT NULL,              -- web | mcp
-  status      TEXT NOT NULL,              -- pending | approved | rejected | canceled | failed
+  status      TEXT NOT NULL,              -- pending | approved_starting | approved | rejected | canceled | failed
   created_ms  INTEGER NOT NULL,
   approver    TEXT NOT NULL DEFAULT '',
   self_approved INTEGER NOT NULL DEFAULT 0,
@@ -145,6 +145,17 @@ CREATE TABLE IF NOT EXISTS approval (
   target      TEXT NOT NULL DEFAULT ''    -- br_exid or fw_exid once started
 );
 CREATE INDEX IF NOT EXISTS approval_status ON approval(status, created_ms);
+-- What an approval starts, one row per requested host, written with the decision. A row gets its
+-- run id in the transaction that records the run, before anything is dispatched. It records how each
+-- start went; how a started run ends is the run's own status.
+CREATE TABLE IF NOT EXISTS approval_target (
+  approval_id TEXT NOT NULL REFERENCES approval(id) ON DELETE CASCADE,
+  host_id     TEXT NOT NULL,              -- the requested host; '' = the flow run of a flow request
+  target_id   TEXT NOT NULL DEFAULT '',   -- br_exid or fw_exid, once there is one
+  state       TEXT NOT NULL DEFAULT 'unsent', -- unsent | starting | started | send_failed | uncertain_after_restart
+  err_msg     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (approval_id, host_id)
+);
 CREATE TABLE IF NOT EXISTS principal_approver (
   principal   TEXT NOT NULL,              -- username, or mcp:<token name>
   approver    TEXT NOT NULL,              -- username
@@ -639,6 +650,58 @@ pub struct Approval {
     pub stage: usize,
 }
 
+/// One row of `approval_target`: a requested host (or the flow run) and how its start went.
+#[derive(Debug, Clone)]
+pub struct ApprovalTarget {
+    /// The requested host; "" for the flow run of a flow request.
+    pub host_id: String,
+    /// br_exid or fw_exid, once there is one.
+    pub target_id: String,
+    /// unsent | starting | started | send_failed | uncertain_after_restart
+    pub state: String,
+    pub err_msg: String,
+}
+
+/// The `approval_target` row a new run is dispatched for.
+#[derive(Debug, Clone, Copy)]
+pub struct TargetLink<'a> {
+    pub approval_id: &'a str,
+    /// As in the row; "" for the flow run of a flow request.
+    pub host_id: &'a str,
+}
+
+/// Ends an open run; false when it had ended already.
+#[allow(clippy::too_many_arguments)]
+fn end_execution(
+    db: &Connection,
+    br_exid: &str,
+    status: &str,
+    result: &serde_json::Value,
+    err_code: &str,
+    err_msg: &str,
+    started_ms: i64,
+    ended_ms: i64,
+) -> rusqlite::Result<bool> {
+    let n = db.execute(
+        "UPDATE execution SET status=?2, result=?3, err_code=?4, err_msg=?5,
+             started_ms=CASE WHEN ?6>0 THEN ?6 ELSE started_ms END, ended_ms=?7
+         WHERE br_exid=?1 AND status IN ('sent','running')",
+        params![br_exid, status, capped_result(result, br_exid), err_code, err_msg, started_ms, ended_ms],
+    )?;
+    Ok(n > 0)
+}
+
+/// Points a target row at the run about to be dispatched; fails unless that row still has none.
+fn link_target(db: &Connection, link: TargetLink<'_>, run_id: &str) -> anyhow::Result<()> {
+    let n = db.execute(
+        "UPDATE approval_target SET target_id=?3, state='starting'
+         WHERE approval_id=?1 AND host_id=?2 AND state='unsent' AND target_id=''",
+        params![link.approval_id, link.host_id, run_id],
+    )?;
+    anyhow::ensure!(n == 1, "approval {} has no unsent target {:?}", link.approval_id, link.host_id);
+    Ok(())
+}
+
 const APPROVAL_COLS: &str = "id, kind, name, version, host, params, severity, requester, via, status, created_ms,
     approver, self_approved, decided_ms, note, target, assignees, assign_reason, deps, purpose, stages, stage";
 
@@ -1024,11 +1087,23 @@ impl Store {
         status: &str,
         now: i64,
     ) -> anyhow::Result<()> {
-        self.add_execution_at(br_exid, book, host_id, hostname, (fw_exid, -1), params_json, requester, status, now)
+        self.add_execution_at(
+            br_exid,
+            book,
+            host_id,
+            hostname,
+            (fw_exid, -1),
+            params_json,
+            requester,
+            status,
+            now,
+            None,
+        )
     }
 
     /// Like [`Store::add_execution`], with the call index of the flow run that starts it
-    /// (`flow.1`, -1 = none) so a resumed durable flow finds the book run it already started.
+    /// (`flow.1`, -1 = none) so a resumed durable flow finds the book run it already started, and
+    /// with the approval target it is for: the run and the link commit together.
     #[allow(clippy::too_many_arguments)]
     pub fn add_execution_at(
         &self,
@@ -1041,10 +1116,12 @@ impl Store {
         requester: &str,
         status: &str,
         now: i64,
+        link: Option<TargetLink<'_>>,
     ) -> anyhow::Result<()> {
         let (fw_exid, fw_call) = flow;
-        let db = self.db.lock().unwrap();
-        db.execute(
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "INSERT INTO execution (br_exid, book, version, host_id, hostname, fw_exid, status, severity, params, requester, created_ms, fw_call)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
@@ -1062,6 +1139,10 @@ impl Store {
                 fw_call
             ],
         )?;
+        if let Some(link) = link {
+            link_target(&tx, link, br_exid)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1086,13 +1167,33 @@ impl Store {
         ended_ms: i64,
     ) -> anyhow::Result<bool> {
         let db = self.db.lock().unwrap();
-        let n = db.execute(
-            "UPDATE execution SET status=?2, result=?3, err_code=?4, err_msg=?5,
-                 started_ms=CASE WHEN ?6>0 THEN ?6 ELSE started_ms END, ended_ms=?7
-             WHERE br_exid=?1 AND status IN ('sent','running')",
-            params![br_exid, status, capped_result(result, br_exid), err_code, err_msg, started_ms, ended_ms],
-        )?;
-        Ok(n > 0)
+        Ok(end_execution(&db, br_exid, status, result, err_code, err_msg, started_ms, ended_ms)?)
+    }
+
+    /// Fails a run that was never sent and, for an approved request (`link`), marks the target row
+    /// that points at it `send_failed`, in one transaction. Safe to repeat; false when the run had
+    /// ended already.
+    pub fn exec_send_failed(
+        &self,
+        br_exid: &str,
+        err_code: &str,
+        err_msg: &str,
+        ended_ms: i64,
+        link: Option<TargetLink<'_>>,
+    ) -> anyhow::Result<bool> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = end_execution(&tx, br_exid, "failed", &serde_json::Value::Null, err_code, err_msg, 0, ended_ms)?;
+        if let Some(link) = link {
+            let n = tx.execute(
+                "UPDATE approval_target SET state='send_failed', err_msg=?4
+                 WHERE approval_id=?1 AND host_id=?2 AND target_id=?3",
+                params![link.approval_id, link.host_id, br_exid, err_msg],
+            )?;
+            anyhow::ensure!(n == 1, "approval {}: target {:?} was not updated", link.approval_id, link.host_id);
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn open_executions_for_host(&self, host_id: &str) -> anyhow::Result<Vec<String>> {
@@ -1473,17 +1574,77 @@ impl Store {
         Ok(n)
     }
 
-    pub fn set_approval_target(&self, id: &str, status: &str, target: &str, note: &str) -> anyhow::Result<()> {
+    /// What an approval starts, in the order it was requested.
+    pub fn approval_targets(&self, id: &str) -> anyhow::Result<Vec<ApprovalTarget>> {
         let db = self.db.lock().unwrap();
-        db.execute(
-            "UPDATE approval SET status=?2, target=?3, note=CASE WHEN ?4='' THEN note ELSE ?4 END WHERE id=?1",
+        let mut st = db.prepare(
+            "SELECT host_id, target_id, state, err_msg FROM approval_target WHERE approval_id=?1 ORDER BY rowid",
+        )?;
+        let v = st
+            .query_map([id], |r| {
+                Ok(ApprovalTarget { host_id: r.get(0)?, target_id: r.get(1)?, state: r.get(2)?, err_msg: r.get(3)? })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(v)
+    }
+
+    /// Records how a target's start went. `linked` says whether the row must already have a run:
+    /// the link itself is never rewritten here, and a row with a run is never turned into one for
+    /// which nothing was started. Fails unless exactly that row was written.
+    pub fn set_target_state(
+        &self,
+        id: &str,
+        host_id: &str,
+        linked: bool,
+        state: &str,
+        err_msg: &str,
+    ) -> anyhow::Result<()> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "UPDATE approval_target SET state=?4, err_msg=?5
+             WHERE approval_id=?1 AND host_id=?2 AND (target_id<>'')=?3",
+            params![id, host_id, linked, state, err_msg],
+        )?;
+        anyhow::ensure!(n == 1, "approval {id}: target {host_id:?} was not updated");
+        Ok(())
+    }
+
+    /// Ends `approved_starting`: `status` is approved or failed. An empty note keeps the approver's.
+    pub fn settle_approval(&self, id: &str, status: &str, target: &str, note: &str) -> anyhow::Result<()> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "UPDATE approval SET status=?2, target=?3, note=CASE WHEN ?4='' THEN note ELSE ?4 END
+             WHERE id=?1 AND status='approved_starting'",
             params![id, status, target, note],
         )?;
+        anyhow::ensure!(n == 1, "approval {id} is not approved_starting");
         Ok(())
+    }
+
+    /// Ids of approvals whose starts are not settled.
+    pub fn approvals_starting(&self) -> anyhow::Result<Vec<String>> {
+        let db = self.db.lock().unwrap();
+        let mut st = db.prepare("SELECT id FROM approval WHERE status='approved_starting' ORDER BY decided_ms")?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(v)
+    }
+
+    /// A book or flow run's (status, why it did not complete); None when there is no such run.
+    pub fn run_outcome(&self, run_id: &str) -> anyhow::Result<Option<(String, String)>> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT status, CASE WHEN err_msg<>'' THEN err_msg ELSE err_code END FROM execution WHERE br_exid=?1
+             UNION ALL SELECT status, error FROM flow_run WHERE fw_exid=?1",
+            [run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     // ---- flow runs -----------------------------------------------------------
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn add_flow_run(
         &self,
@@ -1495,13 +1656,35 @@ impl Store {
         pins: Option<&BTreeMap<String, i64>>,
         now: i64,
     ) -> anyhow::Result<()> {
-        let db = self.db.lock().unwrap();
+        self.add_flow_run_linked(fw_exid, flow, params_json, requester, durable, pins, now, None)
+    }
+
+    /// [`Store::add_flow_run`] for an approved request: the run and the link from the approval's
+    /// target row commit together.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_flow_run_linked(
+        &self,
+        fw_exid: &str,
+        flow: &Book,
+        params_json: &serde_json::Value,
+        requester: &str,
+        durable: bool,
+        pins: Option<&BTreeMap<String, i64>>,
+        now: i64,
+        link: Option<TargetLink<'_>>,
+    ) -> anyhow::Result<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let pins = serde_json::to_value(pins).unwrap_or(serde_json::Value::Null);
-        db.execute(
+        tx.execute(
             "INSERT INTO flow_run (fw_exid, name, version, status, params, requester, created_ms, durable, sha256, pins)
              VALUES (?1,?2,?3,'running',?4,?5,?6,?7,?8,?9)",
             params![fw_exid, flow.name, flow.version, params_json.to_string(), requester, now, durable as i64, flow.sha256, pins.to_string()],
         )?;
+        if let Some(link) = link {
+            link_target(&tx, link, fw_exid)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

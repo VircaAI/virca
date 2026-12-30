@@ -193,6 +193,13 @@ fn main() -> anyhow::Result<()> {
     if abandoned > 0 {
         tracing::warn!(target: "boot", count = abandoned, "marked flow runs left open by the previous process as failed");
     }
+    // Approvals the previous process was still starting are settled from the runs on record: the
+    // non-durable flows just ended above count as ended, book runs and durable flows go on below.
+    // Nothing is started again.
+    let unsettled = approval::recover_starting(&state)?;
+    if unsettled > 0 {
+        tracing::warn!(target: "boot", count = unsettled, "settled approvals left starting by the previous process");
+    }
     let waiting = exec::restore_open_runs(&state, virca_proto::now_ms());
     if waiting > 0 {
         tracing::info!(target: "boot", count = waiting, "book runs still open; waiting for their hosts to reconnect");
