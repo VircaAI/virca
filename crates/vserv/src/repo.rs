@@ -388,6 +388,14 @@ pub struct FlowRun {
     pub resumed_ms: i64,
 }
 
+/// A run of a flow that is running now: what a `flow_busy` refusal names.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RunningFlowRun {
+    pub fw_exid: String,
+    pub requester: String,
+    pub created_ms: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct McpToken {
     pub id: i64,
@@ -1658,11 +1666,13 @@ impl Store {
         pins: Option<&BTreeMap<String, i64>>,
         now: i64,
     ) -> anyhow::Result<()> {
-        self.add_flow_run_linked(fw_exid, flow, params_json, requester, durable, pins, now, None)
+        self.add_flow_run_limited(fw_exid, flow, params_json, requester, durable, pins, now, None, usize::MAX)
+            .map(|_| ())
     }
 
     /// [`Store::add_flow_run`] for an approved request: the run and the link from the approval's
-    /// target row commit together.
+    /// target row commit together (runs start through [`Store::add_flow_run_limited`]).
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn add_flow_run_linked(
         &self,
@@ -1675,8 +1685,42 @@ impl Store {
         now: i64,
         link: Option<TargetLink<'_>>,
     ) -> anyhow::Result<()> {
+        self.add_flow_run_limited(fw_exid, flow, params_json, requester, durable, pins, now, link, usize::MAX)
+            .map(|_| ())
+    }
+
+    /// [`Store::add_flow_run_linked`] unless `limit` runs of this flow are running already (status
+    /// running, so resumed durable runs count): then nothing is added and those runs come back.
+    /// The count and the insert are one transaction under the store lock, so two starts at once
+    /// cannot both pass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_flow_run_limited(
+        &self,
+        fw_exid: &str,
+        flow: &Book,
+        params_json: &serde_json::Value,
+        requester: &str,
+        durable: bool,
+        pins: Option<&BTreeMap<String, i64>>,
+        now: i64,
+        link: Option<TargetLink<'_>>,
+        limit: usize,
+    ) -> anyhow::Result<Result<(), Vec<RunningFlowRun>>> {
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if limit != usize::MAX {
+            let running: Vec<RunningFlowRun> = tx
+                .prepare(
+                    "SELECT fw_exid, requester, created_ms FROM flow_run WHERE name=?1 AND status='running' ORDER BY created_ms",
+                )?
+                .query_map([&flow.name], |r| {
+                    Ok(RunningFlowRun { fw_exid: r.get(0)?, requester: r.get(1)?, created_ms: r.get(2)? })
+                })?
+                .collect::<Result<_, _>>()?;
+            if running.len() >= limit {
+                return Ok(Err(running));
+            }
+        }
         let pins = serde_json::to_value(pins).unwrap_or(serde_json::Value::Null);
         tx.execute(
             "INSERT INTO flow_run (fw_exid, name, version, status, params, requester, created_ms, durable, sha256, pins)
@@ -1687,7 +1731,7 @@ impl Store {
             link_target(&tx, link, fw_exid)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(Ok(()))
     }
 
     pub fn finish_flow_run(

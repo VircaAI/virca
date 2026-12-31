@@ -3394,6 +3394,52 @@ mod tests {
         s.store.db.lock().unwrap().execute("UPDATE role_def SET run_max='normal' WHERE name='boss-ai'", []).unwrap();
     }
 
+    /// A flow step whose flow already runs @concurrency times is marked busy, links the running run
+    /// and is handled as refused: the rest of do is skipped and on: refused follows.
+    #[test]
+    fn a_flow_step_over_the_flow_s_concurrency_is_busy_and_follows_on_refused() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = Arc::new(setup());
+        let (admin, t0) = fresh(&s, "[]\n");
+        let src = "/**\n * @concurrency = 1\n */\nACTION \"Scan\" { STEP \"s\" { ok(\"ok\"); } }\n";
+        crate::content::save_script(&s, "flow", "scan", src, "boss").unwrap();
+        let f = s.store.book("flow", "scan", None).unwrap().unwrap();
+        crate::api_ops::review_flow(&s, &admin, "scan", &f.sha256, "ok").unwrap();
+        // Someone is running it already.
+        s.store.add_flow_run("7001", &f, &json!({}), "kim", false, None, now_ms()).unwrap();
+        save_response(
+            &s,
+            &admin,
+            "sc",
+            "when: {incident: other}\ndo:\n  - flow: {name: scan, run_as: boss_ai}\n  - record: {}\non:\n  refused:\n    - notify: {level: warning}\n",
+        )
+        .unwrap();
+        incident_at(&s, t0, "Critical");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        actions::pass(&s, now_ms()).unwrap();
+        actions::pass(&s, now_ms()).unwrap();
+        let iid = action_rows()[0].0;
+        let rec = incident_one(&s, &admin, iid).unwrap();
+        let steps: Vec<(String, String, String, String)> = rec["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let t = |k: &str| a[k].as_str().unwrap_or("").to_string();
+                (t("phase"), t("kind"), t("status"), t("ref"))
+            })
+            .collect();
+        assert_eq!(steps[0], ("do".into(), "flow".into(), "busy".into(), "7001".into()), "{steps:?}");
+        assert!(!steps.iter().any(|x| x.1 == "record"), "the rest of do is skipped: {steps:?}");
+        assert!(steps.iter().any(|x| x.0 == "on:refused" && x.1 == "notify"), "busy follows on: refused: {steps:?}");
+        let result = action_rows()[0].2.clone();
+        assert!(result.contains("flow scan is busy") && result.contains("run 7001 by kim"), "{result}");
+        assert_eq!(rec["response_runs"][0]["outcome"], json!("refused"));
+        // Nothing new started.
+        assert_eq!(s.store.flow_runs_for_flow("scan", 10).unwrap().len(), 1);
+    }
+
     fn pipeline_notices(s: &State) -> Vec<(String, String)> {
         let db = s.store.db.lock().unwrap();
         let mut q =

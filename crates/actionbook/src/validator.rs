@@ -497,6 +497,14 @@ pub(crate) fn validate_with(
         let pos = prog.action.body.first().map(|st| st.pos).unwrap_or_default();
         v.error(pos, "@durable applies only to ActionFlow".into());
     }
+    if let Some(raw) = script.header.tag("concurrency") {
+        let pos = Pos { line: 1, col: 1 };
+        if mode != Mode::Flow {
+            v.error(pos, "@concurrency applies only to ActionFlow".into());
+        } else if script.header.concurrency.is_none() {
+            v.error(pos, format!("@concurrency = {raw}: a whole number, 1 or more (runs of this flow at once)"));
+        }
+    }
     v.block(&prog.action.body);
     v.diags
 }

@@ -29,11 +29,23 @@ pub struct Header {
     pub timeout_sec: Option<u64>,
     /// `@durable = true` (ActionFlow only): the run is journaled and resumed after a vserv restart.
     pub durable: bool,
+    /// `@concurrency = N` (ActionFlow only): at most N runs of this flow at once (absent:
+    /// [`DEFAULT_FLOW_CONCURRENCY`]). None also when the value is not a whole number (the validator
+    /// reports it).
+    pub concurrency: Option<u64>,
     /// Every `@key = value` in source order (duplicates kept; later wins in [`Header::tag`]).
     pub tags: Vec<(String, String)>,
 }
 
+/// Runs of one flow at once when it sets no `@concurrency`.
+pub const DEFAULT_FLOW_CONCURRENCY: u64 = 5;
+
 impl Header {
+    /// `@concurrency`, or the default.
+    pub fn concurrency_or_default(&self) -> u64 {
+        self.concurrency.unwrap_or(DEFAULT_FLOW_CONCURRENCY)
+    }
+
     /// Last value of `@key` (Go `meta(key)` semantics: later blocks/lines override).
     pub fn tag(&self, key: &str) -> Option<&str> {
         self.tags.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
@@ -197,6 +209,7 @@ pub(crate) fn build_header(source: &str, title: &str) -> Header {
             "description" => h.description = Some(v.clone()),
             "timeout" => h.timeout_sec = v.parse().ok(),
             "durable" => h.durable = v.trim().eq_ignore_ascii_case("true"),
+            "concurrency" => h.concurrency = v.trim().parse().ok().filter(|n| *n >= 1),
             "param" => h.params.extend(parse_param(v)),
             _ => {}
         }
@@ -208,6 +221,17 @@ pub(crate) fn build_header(source: &str, title: &str) -> Header {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_concurrency() {
+        let h = |src: &str| build_header(src, "x");
+        assert_eq!(h("/**\n * @concurrency = 1\n */").concurrency, Some(1));
+        assert_eq!(h("/**\n * @concurrency = 12\n */").concurrency_or_default(), 12);
+        assert_eq!(h("/**\n * @owner = a\n */").concurrency_or_default(), DEFAULT_FLOW_CONCURRENCY);
+        // Not a whole number of 1 or more: no value (the validator reports the tag).
+        assert_eq!(h("/**\n * @concurrency = 0\n */").concurrency, None);
+        assert_eq!(h("/**\n * @concurrency = many\n */").concurrency, None);
+    }
 
     #[test]
     fn parses_durable() {

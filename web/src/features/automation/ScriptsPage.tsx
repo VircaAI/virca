@@ -11,7 +11,7 @@ import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../
 import { Input, Select } from "../../components/ui/Input";
 import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
-import { DurableBadge } from "./DurableBadge";
+import { ConcurrencyBadge, DurableBadge } from "./DurableBadge";
 import { REVIEW_STATES, ReviewStateCell } from "./ReviewState";
 import type { RoutePageProps } from "../../router/routes";
 import {
@@ -204,6 +204,7 @@ export function ScriptsPage({ me, route, kind }: RoutePageProps & { kind: Script
                           {b.name}
                         </a>{" "}
                         {b.durable && <DurableBadge />}
+                        {typeof b.concurrency === "number" && b.concurrency !== 5 && <ConcurrencyBadge n={b.concurrency} />}
                       </td>
                       <td className="text-[var(--text-primary)]">{b.title || "—"}</td>
                       <td className="font-mono">v{b.version}</td>

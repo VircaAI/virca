@@ -609,6 +609,28 @@ fn flow_snapshots_at_step_end_and_before_waits_and_elapsed_uses_host_time() {
 }
 
 #[test]
+fn concurrency_header_is_a_whole_number_of_one_or_more_in_flows_only() {
+    let check = |src: &str, mode: Mode| -> Vec<String> {
+        let s = parse(src).unwrap();
+        validate(&s, &FunctionCatalog::new(), mode)
+            .iter()
+            .map(|x| x.to_string())
+            .filter(|x| x.contains("@concurrency"))
+            .collect()
+    };
+    assert!(check("/**\n * @concurrency = 1\n */\nACTION \"f\" { report(1); }", Mode::Flow).is_empty());
+    assert!(check("/**\n * @concurrency = 12\n */\nACTION \"f\" { report(1); }", Mode::Flow).is_empty());
+    for bad in ["0", "-1", "two", "1.5", ""] {
+        let d = check(&format!("/**\n * @concurrency = {bad}\n */\nACTION \"f\" {{ report(1); }}"), Mode::Flow);
+        assert!(d.iter().any(|x| x.contains("a whole number, 1 or more")), "{bad}: {d:?}");
+    }
+    let d = check("/**\n * @concurrency = 2\n */\nACTION \"b\" { ok(); }", Mode::Book);
+    assert!(d.iter().any(|x| x.contains("@concurrency applies only to ActionFlow")), "{d:?}");
+    let s = parse("ACTION \"f\" { report(1); }").unwrap();
+    assert_eq!(s.header().concurrency_or_default(), actionbook::DEFAULT_FLOW_CONCURRENCY);
+}
+
+#[test]
 fn durable_header_only_in_flows() {
     let s = parse("/**\n * @durable = true\n */\nACTION \"b\" { ok(); }").unwrap();
     assert!(s.header().durable);
@@ -616,4 +638,85 @@ fn durable_header_only_in_flows() {
     assert!(d.iter().any(|x| x.to_string().contains("@durable applies only to ActionFlow")), "{d:?}");
     let d = validate(&s, &FunctionCatalog::new(), Mode::Flow);
     assert!(!d.iter().any(|x| x.to_string().contains("@durable")), "{d:?}");
+}
+
+/// A host whose sleep waits in short slices and wakes on a cancel, like vserv's flow sleep.
+#[derive(Default)]
+struct SleepHost {
+    cancel: AtomicBool,
+    reports: Mutex<Vec<Value>>,
+}
+
+impl Host for SleepHost {
+    fn param(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn report(&self, _: &str, data: &Value) {
+        self.reports.lock().unwrap().push(data.clone());
+    }
+    fn log(&self, _: LogLevel, _: Option<&str>, _: &str) {}
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+    fn call_host_fn(&self, name: &str, args: Vec<Value>) -> Option<Result<Value, String>> {
+        match name {
+            "sleep" => {
+                let until = Instant::now() + Duration::from_millis(args[0].as_number() as u64);
+                while Instant::now() < until && !self.cancelled() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Some(Ok(Value::Null))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Runs `src` in `mode` and cancels it after 300 ms: the outcome, what it reported and how long it took.
+fn cancel_during_sleep(src: &str, mode: Mode) -> (Outcome, Vec<Value>, Duration) {
+    let s = parse(src).unwrap_or_else(|d| panic!("{}", d[0]));
+    let h = SleepHost::default();
+    let t = Instant::now();
+    let out = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            h.cancel.store(true, Ordering::SeqCst);
+        });
+        run(&s, &FunctionCatalog::new(), mode, &h, RunOptions::default())
+    });
+    let reports = h.reports.lock().unwrap().clone();
+    (out, reports, t.elapsed())
+}
+
+#[test]
+fn a_flow_cancelled_during_sleep_ends_cancelled_and_runs_nothing_after_it() {
+    // Statements after the sleep, in the STEP and after it.
+    let (out, reports, took) = cancel_during_sleep(
+        "ACTION \"f\" { STEP \"s\" { report(\"before\"); sleep(100000); report(\"after\"); } report(\"end\"); }",
+        Mode::Flow,
+    );
+    assert_eq!(out.status, OutcomeStatus::Cancelled, "{:?}", out.error);
+    assert_eq!(reports, vec![Value::from("before")], "nothing after the sleep runs");
+    assert!(took < Duration::from_millis(1300), "a cancel stops sleep(100000) within about a second: {took:?}");
+    // The sleep is the last statement: still cancelled, not ok.
+    let (out, _, took) = cancel_during_sleep("ACTION \"f\" { sleep(100000); }", Mode::Flow);
+    assert_eq!(out.status, OutcomeStatus::Cancelled, "{:?}", out.error);
+    assert!(took < Duration::from_millis(1300), "{took:?}");
+    // Woken inside an expression: the call around it does not run either.
+    let (out, reports, _) = cancel_during_sleep("ACTION \"f\" { STEP \"s\" { report(sleep(100000)); } }", Mode::Flow);
+    assert_eq!(out.status, OutcomeStatus::Cancelled);
+    assert!(reports.is_empty(), "{reports:?}");
+}
+
+#[test]
+fn a_book_cancelled_during_sleep_ends_cancelled_and_runs_nothing_after_it() {
+    let (out, reports, took) = cancel_during_sleep(
+        "ACTION \"b\" { STEP \"s\" { report(\"before\"); sleep(100000); report(\"after\"); ok(); } }",
+        Mode::Book,
+    );
+    assert_eq!(out.status, OutcomeStatus::Cancelled, "{:?}", out.error);
+    assert_eq!(reports, vec![Value::from("before")]);
+    assert!(took < Duration::from_millis(1300), "{took:?}");
+    let (out, _, _) = cancel_during_sleep("ACTION \"b\" { sleep(100000); }", Mode::Book);
+    assert_eq!(out.status, OutcomeStatus::Cancelled);
 }
