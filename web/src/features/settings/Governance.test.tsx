@@ -727,6 +727,23 @@ describe("Governance & Settings (PR7)", () => {
     expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
   });
 
+  it("HelpPage shows a prose reference topic unwrapped in the normal font, and a syntax topic as written", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/reference/setup")) return jsonResponse({ topic: "setup", text: "Setting up VIRCA, step\nby step.\n\n1. Hosts. vgent runs\n   on each server.\n2. Groups." });
+      if (url.endsWith("/api/reference/function")) return jsonResponse({ topic: "function", text: "disk:\n  type: shell" });
+      return jsonResponse({}, 404);
+    });
+    const { container, unmount } = renderWithProviders(<HelpPage me={ADMIN_ME} route={parseHash("#help/setup")} />);
+    expect((await screen.findByText(/Setting up VIRCA, step\s+by step\./)).tagName).toBe("P");
+    expect(container.querySelectorAll(".help-markdown ol > li")).toHaveLength(2);
+    expect(container.querySelector(".virca-docs pre")).toBeNull();
+    unmount();
+    const fn = renderWithProviders(<HelpPage me={ADMIN_ME} route={parseHash("#help/function")} />);
+    await waitFor(() => expect(fn.container.querySelector(".virca-docs pre")?.textContent).toContain("type: shell"));
+    expect(fn.container.querySelector(".virca-docs pre")!.className).toContain("whitespace-pre ");
+  });
+
   it("HelpPage #help/start creates a 24h ai-setup token and generates the exact claude mcp add command", async () => {
     let postedBody: Record<string, unknown> | null = null;
 

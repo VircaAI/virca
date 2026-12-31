@@ -40,6 +40,100 @@ pub(super) struct RuleBody {
     pub update_responses: bool,
     /// New rules: the webhook source whose own list it goes in ("" = the shared rules).
     pub source: String,
+    /// The 1-based place in its list (push-in: the rules from there move down one). New rules:
+    /// instead of `before`; existing ones: moved there after the save. Past the end or at the
+    /// catch-all = just above the catch-all.
+    pub priority: Option<i64>,
+    /// The list's order version the priority was chosen from (checked when given).
+    pub order_version: Option<i64>,
+}
+
+impl RuleBody {
+    /// Where a new rule goes.
+    pub(super) fn place(&self) -> rulesets::Place {
+        match (self.priority, self.before) {
+            (Some(n), _) => rulesets::Place::At(n),
+            (None, Some(b)) => rulesets::Place::Before(b),
+            _ => rulesets::Place::End,
+        }
+    }
+}
+
+/// `{priority, order_version}`: moves one rule to a place in its list.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub(super) struct MoveBody {
+    pub priority: i64,
+    pub order_version: i64,
+}
+
+/// A stale order version (when one is given) is refused before anything changes.
+pub(super) fn check_order(db: &Connection, k: Kind, owner: &str, given: Option<i64>) -> ApiResult<()> {
+    match given {
+        Some(v) if v != rulesets::order_version_of(db, k, owner) => Err(err(
+            StatusCode::CONFLICT,
+            format!(
+                "the order of the {}s changed meanwhile (now version {}, you had {v}); reload it",
+                k.word(),
+                rulesets::order_version_of(db, k, owner)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// After a save with a priority: moves the rule there when it is not there yet.
+pub(super) fn move_after_save(
+    s: &State,
+    p: &Principal,
+    k: Kind,
+    r: &rulesets::Rule,
+    n: i64,
+    given: Option<i64>,
+) -> ApiResult<()> {
+    let (at, version) = {
+        let st = store()?;
+        let db = st.db.lock().unwrap();
+        (rulesets::position(&db, k, r), given.unwrap_or_else(|| rulesets::order_version_of(&db, k, &r.owner)))
+    };
+    if at != n {
+        move_rule(s, p, k, r.id, &MoveBody { priority: n, order_version: version })?;
+    }
+    Ok(())
+}
+
+/// Moves rule `id` (push-in) and audits it with every rule it shifted. Shared by both kinds.
+pub(super) fn move_rule(s: &State, p: &Principal, k: Kind, id: i64, b: &MoveBody) -> ApiResult<Value> {
+    let st = store()?;
+    let (name, from, version, shifts, order) = {
+        let db = st.db.lock().unwrap();
+        let r = rulesets::get(&db, k, id)
+            .map_err(db_err)?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no such {}", k.word())))?;
+        let from = rulesets::position(&db, k, &r);
+        let (v, shifts) =
+            rulesets::move_to(&db, k, id, b.priority, b.order_version, &p.who(), now_ms()).map_err(refused)?;
+        let order: Vec<String> =
+            rulesets::list_owner(&db, k, &r.owner).unwrap_or_default().into_iter().map(|x| x.name).collect();
+        (r.name, from, v, shifts, order)
+    };
+    let to = shifts.first().map(|x| x.to).unwrap_or(from);
+    if !shifts.is_empty() {
+        s.store.audit_change(
+            &p.who(),
+            &format!("{}.move", k.audit()),
+            &name,
+            "",
+            Some(&format!("priority {from}")),
+            &format!("priority {to}; shifted: {}", rulesets::shifts_text(&shifts[1..])),
+            false,
+            now_ms(),
+        );
+    }
+    Ok(json!({
+        "moved": name, "from": from, "priority": to, "order_version": version, "order": order,
+        "shifted": shifts.iter().skip(1).map(|x| json!({"name": x.name, "from": x.from, "to": x.to})).collect::<Vec<_>>(),
+    }))
 }
 
 /// `?source=`: one webhook source's own list ("" or absent = the shared rules).
@@ -188,7 +282,8 @@ pub(super) fn create(s: &State, p: &Principal, b: &RuleBody) -> ApiResult<Value>
         let db = st.db.lock().unwrap();
         let (owner, w) = owner_of(&db, &b.source)?;
         warnings.extend(w);
-        rulesets::create_owned(&db, K, &owner, name, &spec_value(&spec), b.note.trim(), b.before, &p.who(), now_ms())
+        check_order(&db, K, &owner, b.order_version.filter(|_| b.priority.is_some()))?;
+        rulesets::create_owned(&db, K, &owner, name, &spec_value(&spec), b.note.trim(), b.place(), &p.who(), now_ms())
             .map_err(refused)?
     };
     audit(s, p, "create", &r.name, None, &text(&r.spec));
@@ -214,6 +309,9 @@ pub(super) fn update(s: &State, p: &Principal, id: i64, b: &RuleBody) -> ApiResu
         (old, new)
     };
     audit(s, p, "update", &new.name, Some(&text(&old.spec)), &text(&new.spec));
+    if let Some(n) = b.priority {
+        move_after_save(s, p, K, &new, n, b.order_version)?;
+    }
     if old.name != new.name {
         let using = super::responses::referencing(&old.name);
         if b.update_responses {
@@ -285,6 +383,12 @@ pub(super) struct OrderBody {
     pub source: String,
 }
 
+/// `POST /api/incidents/grouping/:id/move`: one rule to a priority in its own list (push-in).
+pub(super) fn move_one(s: &State, p: &Principal, id: i64, b: &MoveBody) -> ApiResult<Value> {
+    p.need(PERM)?;
+    move_rule(s, p, K, id, b)
+}
+
 /// `PUT /api/incidents/grouping/order`: the whole order at once (the catch-all last).
 pub(super) fn reorder(s: &State, p: &Principal, b: &OrderBody) -> ApiResult<Value> {
     p.need(PERM)?;
@@ -353,9 +457,36 @@ pub(super) struct PreviewBody {
     /// just above the catch-all when new.
     pub candidate: Option<Proposed>,
     pub before: Option<String>,
+    /// The candidate at this 1-based priority instead (push-in), to see a move before saving it.
+    #[serde(default)]
+    pub priority: Option<i64>,
     /// Whose list the proposal is: "" the shared rules, else a webhook source.
     #[serde(default)]
     pub source: String,
+}
+
+/// Puts `cand` in `list`: at `priority` (push-in, never below the catch-all), else in its own place
+/// (same name), above `before`, or just above the catch-all.
+pub(super) fn place_candidate(list: &mut Vec<Proposed>, cand: &Proposed, before: Option<&str>, priority: Option<i64>) {
+    let catch_all =
+        |r: &Proposed| rulesets::is_catch_all(&yaml_or_object::<Value>(&r.spec, "spec").unwrap_or(Value::Null));
+    let name = cand.name.trim();
+    if let Some(n) = priority {
+        list.retain(|r| r.name.trim() != name);
+        let movable = list.iter().filter(|r| !catch_all(r)).count();
+        list.insert(((n.max(1) - 1) as usize).min(movable), cand.clone());
+        return;
+    }
+    match list.iter().position(|r| r.name.trim() == name) {
+        Some(i) => list[i] = cand.clone(),
+        None => {
+            let at = before
+                .and_then(|n| list.iter().position(|r| r.name == n))
+                .or_else(|| list.iter().position(catch_all))
+                .unwrap_or(list.len());
+            list.insert(at, cand.clone());
+        }
+    }
 }
 
 type Replay = (BTreeMap<String, (u64, u64)>, Vec<Option<String>>, u64);
@@ -485,21 +616,7 @@ pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
     let now_list = now_lists.get(&owner).cloned().unwrap_or_default();
     let mut proposed = b.rules.clone().unwrap_or_else(|| now_list.clone());
     if let Some(cand) = &b.candidate {
-        match proposed.iter().position(|r| r.name == cand.name.trim()) {
-            Some(i) => proposed[i] = cand.clone(),
-            None => {
-                let catch = proposed.iter().position(|r| {
-                    rulesets::is_catch_all(&yaml_or_object::<Value>(&r.spec, "spec").unwrap_or(Value::Null))
-                });
-                let at = b
-                    .before
-                    .as_deref()
-                    .and_then(|n| proposed.iter().position(|r| r.name == n))
-                    .or(catch)
-                    .unwrap_or(proposed.len());
-                proposed.insert(at, cand.clone());
-            }
-        }
+        place_candidate(&mut proposed, cand, b.before.as_deref(), b.priority);
     }
     let (old_per, old_took, old_none) = replay(&alerts, &read_lists(&now_lists)?, &defaults, &c);
     let new_specs = read_specs(&proposed)?;
@@ -648,7 +765,8 @@ pub(super) fn import(s: &State, p: &Principal, b: &ImportBody) -> ApiResult<Valu
                 rulesets::update(&tx, K, r.id, r.version, name, spec, note, &who, now).map_err(refused)?
             }
             Some(r) => r,
-            None => rulesets::create_owned(&tx, K, &owner, name, spec, note, None, &who, now).map_err(refused)?,
+            None => rulesets::create_owned(&tx, K, &owner, name, spec, note, rulesets::Place::End, &who, now)
+                .map_err(refused)?,
         };
         if r.enabled != *enabled {
             rulesets::set_enabled(&tx, K, r.id, r.version, *enabled, &who, now).map_err(refused)?;
@@ -679,9 +797,10 @@ pub(super) fn mcp_tools() -> Vec<Value> {
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
     vec![
         t("list_grouping", "One list of grouping rules in the order it applies (first match wins): source absent = the shared rules (built-in sources and grouping across sources; the catch-all when: {} last), source = a webhook source's own rules (used for that source's alerts before its default grouping and the shared rules). Each rule: name (= the incident name; unique across lists), enabled, version, summary, definition (when on alert fields incl. action_group, by, time {gap,max}|{window}, title, attrs, open), alerts and incidents in 7 and 30 days, a rule hidden by one above it in the same list, unused rules, response rules using the name; order_version for reorder_grouping; source_rules = how many rules each webhook source owns.", json!({"source": s}), &[]),
-        t("propose_grouping", "Check a grouping rule without saving it: validation errors and warnings, and a replay of the last 7 days of alerts with it in place (per rule alerts and incidents, alerts that would move, the rules above that take its alerts). Anyone with incident.view may propose; saving needs incident.grouping. spec: YAML or an object {when, by, time, title, attrs, open}. source: the webhook source whose list it goes in (absent = the shared rules). before: put a new rule above this rule (name) instead of at the end of a source's list or just above the catch-all.", json!({"name": s, "spec": {}, "before": s, "source": s}), &["name", "spec"]),
-        t("save_grouping", "Save a grouping rule: a new one in source's list (a webhook source; absent = the shared rules, just above the catch-all), or above before; or a new version of the rule with this name, wherever it is (version = the version you read; a stale one is refused). Put rules for one tool on its source; shared rules are for built-in sources and grouping across sources. Same checks as the Web UI; audited. Needs incident.grouping. Check it with propose_grouping first.", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "enabled": {"type": "boolean"}, "source": s}), &["name", "spec"]),
+        t("propose_grouping", "Check a grouping rule without saving it: validation errors and warnings, and a replay of the last 7 days of alerts with it in place (per rule alerts and incidents, alerts that would move, the rules above that take its alerts). Anyone with incident.view may propose; saving needs incident.grouping. spec: YAML or an object {when, by, time, title, attrs, open}. source: the webhook source whose list it goes in (absent = the shared rules). before: put a new rule above this rule (name) instead of at the end of a source's list or just above the catch-all.", json!({"priority": n, "name": s, "spec": {}, "before": s, "source": s}), &["name", "spec"]),
+        t("save_grouping", "Save a grouping rule: a new one in source's list (a webhook source; absent = the shared rules, just above the catch-all), or above before, or at priority (1-based, push-in: the rules from there move down one; past the end = just above the catch-all; order_version from list_grouping is checked when given); or a new version of the rule with this name, wherever it is (version = the version you read; a stale one is refused), moved to priority when given. Put rules for one tool on its source; shared rules are for built-in sources and grouping across sources. Same checks as the Web UI; audited. Needs incident.grouping. Check it with propose_grouping first.", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "priority": n, "order_version": n, "enabled": {"type": "boolean"}, "source": s}), &["name", "spec"]),
         t("delete_grouping", "Delete one grouping rule by name: version is the version read with list_grouping (a stale one is refused); source = the webhook source whose list it is in (absent = shared). The shared catch-all cannot be deleted. Before deleting, check used_by_responses in list_grouping: response rules that match the name stop matching (the result warns). Turning a rule off (save_grouping with enabled: false) is the reversible choice; prefer it when unsure. Audited. Needs incident.grouping.", json!({"name": s, "version": n, "source": s}), &["name", "version"]),
+        t("move_grouping", "Move one grouping rule to a priority (1 = first) in its own list, push-in: the rules between its old and new place move by one, priorities stay 1, 2, 3, ... Past the end or at the catch-all = just above the catch-all (which never moves). order_version from list_grouping (for that list; a stale one is refused). Returns the rules it shifted. source (optional) must be the rule's list. Needs incident.grouping.", json!({"name": s, "priority": n, "order_version": n, "source": s}), &["name", "priority", "order_version"]),
         t("reorder_grouping", "Set the whole order of one list at once: names lists every rule of it (the shared list keeps the catch-all last); source = the webhook source whose list it is (absent = shared); version is that list's order_version from list_grouping (a stale one is refused). Needs incident.grouping.", json!({"names": {"type": "array", "items": s}, "version": n, "source": s}), &["names", "version"]),
     ]
 }
@@ -726,6 +845,7 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                         rules: None,
                         candidate: Some(Proposed { name: st("name"), spec, enabled: true }),
                         before,
+                        priority: a.get("priority").and_then(Value::as_i64),
                         source: st("source"),
                     },
                 )?)
@@ -747,6 +867,8 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                 before,
                 update_responses: false,
                 source: st("source"),
+                priority: a.get("priority").and_then(Value::as_i64),
+                order_version: a.get("order_version").and_then(Value::as_i64),
             };
             let mut v = match rule_id(&body.name)? {
                 Some(r) => {
@@ -772,6 +894,19 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                 }
             }
             Ok(v)
+        }
+        "move_grouping" => {
+            let n = st("name");
+            let r = rule_id(&n)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no grouping rule {n}")))?;
+            let source = st("source");
+            if !source.is_empty() && r.owner != source {
+                return Err(err(StatusCode::BAD_REQUEST, format!("grouping rule {n} is not in {source}'s list")));
+            }
+            let b = MoveBody {
+                priority: a.get("priority").and_then(Value::as_i64).unwrap_or(0),
+                order_version: a.get("order_version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            move_one(s, p, r.id, &b)
         }
         "reorder_grouping" => {
             let names: Vec<String> = a
@@ -829,6 +964,12 @@ pub(super) fn routes() -> Router<Arc<State>> {
         .route(
             "/api/incidents/grouping/order",
             put(|AxState(s): S, a: Auth, Json(b): Json<OrderBody>| async move { reorder(&s, &(&a).into(), &b).map(Json) }),
+        )
+        .route(
+            "/api/incidents/grouping/:id/move",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, Json(b): Json<MoveBody>| async move {
+                move_one(&s, &(&a).into(), id, &b).map(Json)
+            }),
         )
         .route(
             "/api/incidents/grouping/:id",

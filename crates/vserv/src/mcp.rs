@@ -249,11 +249,13 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("propose_grouping", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("save_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
     rw("reorder_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
+    rw("move_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
     rw("delete_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
     ro("list_responses", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("propose_response", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("save_response", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     rw("reorder_responses", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
+    rw("move_response", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     rw("put_response_defaults", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("get_incident_status", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_incidents", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
@@ -1729,7 +1731,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 133);
+        assert_eq!(TOOL_META.len(), 135);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1899,8 +1901,10 @@ mod tests {
             "put_event_adapter",
             "save_grouping",
             "reorder_grouping",
+            "move_grouping",
             "delete_grouping",
             "save_response",
+            "move_response",
             "put_response_defaults",
             "set_incident_processor",
             "set_event_source_enabled",
@@ -1966,7 +1970,7 @@ mod tests {
         assert!(viewer.contains("get_page_run") && !viewer.contains("run_page"));
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (44, 72, 63, 83, 49, 119, 125)
+            (44, 72, 63, 83, 49, 121, 127)
         );
     }
 

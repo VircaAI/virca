@@ -12,7 +12,7 @@ import { parseHash } from "../../../router/hashRouter";
 import { SettingsLayout } from "../SettingsLayout";
 import { AskSourcesPage } from "./AskSourcesPage";
 import { EventSourcesPage, receiveOverrides, receiveText } from "./EventSourcesPage";
-import { ResponseDefaults, RuleSet, setWhenIncident, stepSpec } from "./IncidentRuleSet";
+import { ResponseDefaults, RuleSet, setWhenIncident, shiftText, stepSpec } from "./IncidentRuleSet";
 import { IncidentRulesPage } from "./IncidentRulesPage";
 import { NotificationsSettingsPage } from "./NotificationsSettingsPage";
 
@@ -1046,6 +1046,71 @@ describe("response rules review", () => {
     expect(setWhenIncident("when:\n  incident: a\ndo: []\n", "b")).toBe("when:\n  incident: b\ndo: []\n");
     expect(setWhenIncident("when:\n  severity: {at_least: critical}\n", "b")).toBe("when:\n  incident: b\n  severity: {at_least: critical}\n");
     expect(setWhenIncident("do: []\n", "b")).toBe("when:\n  incident: b\ndo: []\n");
+  });
+});
+
+describe("rule priority", () => {
+  it("says what a move does to the other rules", () => {
+    expect(shiftText(3, 1, 3)).toEqual({ to: 1, text: "moves 2 rules down" });
+    expect(shiftText(1, 2, 3)).toEqual({ to: 2, text: "moves 1 rule up" });
+    expect(shiftText(2, 9, 3)).toEqual({ to: 3, text: "moves 1 rule up" });
+    expect(shiftText(2, 2, 3)).toEqual({ to: 2, text: "stays where it is" });
+  });
+
+  it("the position number moves a rule (push-in) and the editor creates a rule at a priority", async () => {
+    const rule = (id: number, name: string, priority: number, catchAll = false) => ({
+      id, name, priority, enabled: false, version: 1, note: "", catch_all: catchAll, yaml: `when: {incident: ${name}}\n`,
+      spec: catchAll ? { when: {} } : { when: { incident: name } }, summary: name,
+      stats: { hits_7d: 0, incidents_7d: 0, hits_30d: 0, incidents_30d: 0, last_hit_ms: 0 }, updated_by: "admin", updated_ms: 0,
+    });
+    let moved = false;
+    const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method || "GET").toUpperCase();
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (url.endsWith("/api/incidents/responses/3/move")) {
+        moved = true;
+        return jsonResponse({ moved: "c", from: 3, priority: 1, order_version: 6, order: ["c", "a", "b", "default"], shifted: [{ name: "a", from: 1, to: 2 }, { name: "b", from: 2, to: 3 }] });
+      }
+      if (url.endsWith("/api/incidents/responses") && method === "POST") return jsonResponse({ id: 9, name: "n", version: 1, warnings: [] });
+      if (url.endsWith("/api/incidents/responses")) {
+        const rules = moved
+          ? [rule(3, "c", 1), rule(1, "a", 2), rule(2, "b", 3), rule(4, "default", 4, true)]
+          : [rule(1, "a", 1), rule(2, "b", 2), rule(3, "c", 3), rule(4, "default", 4, true)];
+        return jsonResponse({ rules, order_version: moved ? 6 : 5, warnings: [], defaults: {}, defaults_version: 1, opened_7d: 0 });
+      }
+      return jsonResponse({ tokens: [] });
+    });
+    renderWithProviders(<RuleSet kind="responses" me={ADMIN_ME} />);
+    // The catch-all's number is not editable.
+    expect(await screen.findByLabelText("Position 4")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Position 3: change the priority of c" }));
+    const input = screen.getByLabelText("Priority of c");
+    fireEvent.change(input, { target: { value: "1" } });
+    expect(screen.getByTestId("position-hint")).toHaveTextContent("to 1: moves 2 rules down");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/responses/3/move"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/responses/3/move"))!.body).toEqual({ priority: 1, order_version: 5 });
+    await waitFor(() => expect(screen.getByTestId("rule-c")).toHaveAttribute("data-moved", "true"));
+    const list = screen.getByRole("list", { name: "Response rules" });
+    expect(Array.from(list.children).map((li) => li.getAttribute("data-testid"))).toEqual(["rule-c", "rule-a", "rule-b", "rule-default"]);
+    // Escape leaves the number as it was.
+    fireEvent.click(screen.getByRole("button", { name: "Position 2: change the priority of a" }));
+    fireEvent.keyDown(screen.getByLabelText("Priority of a"), { key: "Escape" });
+    expect(screen.queryByLabelText("Priority of a")).toBeNull();
+    // A new rule: Priority defaults to just above the catch-all; at 2 the rules from 2 move down.
+    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    const dialog = screen.getByRole("dialog");
+    const prio = within(dialog).getByLabelText("Priority");
+    expect(prio).toHaveValue(4);
+    expect(within(dialog).getByTestId("priority-hint")).toHaveTextContent("default: 4, just above the catch-all");
+    fireEvent.change(prio, { target: { value: "2" } });
+    expect(within(dialog).getByTestId("priority-hint")).toHaveTextContent("the rules from 2 on move down one");
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "n" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/api/incidents/responses"))).toBe(true));
+    expect(calls.find((c) => c.method === "POST" && c.url.endsWith("/api/incidents/responses"))!.body).toMatchObject({ name: "n", priority: 2, order_version: 6 });
   });
 });
 

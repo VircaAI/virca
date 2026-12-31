@@ -2143,11 +2143,13 @@ pub const MCP_TOOLS: &[&str] = &[
     "propose_grouping",
     "save_grouping",
     "reorder_grouping",
+    "move_grouping",
     "delete_grouping",
     "list_responses",
     "propose_response",
     "save_response",
     "reorder_responses",
+    "move_response",
     "put_response_defaults",
     "create_event_source",
     "revoke_event_source",
@@ -2264,12 +2266,14 @@ pub fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiResult<Va
             set_processor(s, p, &b)
         }
         "reprocess_dead_events" => reprocess(s, p, a.get("id").and_then(Value::as_i64)),
-        "list_grouping" | "propose_grouping" | "save_grouping" | "reorder_grouping" | "delete_grouping" => {
-            grouping::mcp_call(s, p, name, a)
-        }
-        "list_responses" | "propose_response" | "save_response" | "reorder_responses" | "put_response_defaults" => {
-            responses::mcp_call(s, p, name, a)
-        }
+        "list_grouping" | "propose_grouping" | "save_grouping" | "reorder_grouping" | "move_grouping"
+        | "delete_grouping" => grouping::mcp_call(s, p, name, a),
+        "list_responses"
+        | "propose_response"
+        | "save_response"
+        | "reorder_responses"
+        | "move_response"
+        | "put_response_defaults" => responses::mcp_call(s, p, name, a),
         _ => Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}"))),
     }
 }
@@ -2424,7 +2428,7 @@ mod tests {
             let items: Vec<Value> = serde_yaml::from_str(yaml).unwrap();
             for v in items {
                 let (name, enabled, note, spec) = grouping::import_item(&v).unwrap();
-                let r = rulesets::create(&db, k, &name, &spec, &note, None, "test", 0).unwrap();
+                let r = rulesets::create(&db, k, &name, &spec, &note, rulesets::Place::End, "test", 0).unwrap();
                 if !enabled {
                     rulesets::set_enabled(&db, k, r.id, r.version, false, "test", 0).unwrap();
                 }
@@ -3795,7 +3799,12 @@ mod tests {
         };
         let v = responses::preview(
             &admin,
-            &responses::PreviewBody { rules: None, candidate: Some(cand), before: Some("quiet".into()) },
+            &responses::PreviewBody {
+                rules: None,
+                candidate: Some(cand),
+                before: Some("quiet".into()),
+                priority: None,
+            },
         )
         .unwrap();
         assert_eq!(v["incidents"], json!(2), "{v}");
@@ -3960,6 +3969,191 @@ mod tests {
             json!(["no action group named web", "no event source named nowhere", "no known host matches ghost-*"]),
             "{row}"
         );
+    }
+
+    /// Priorities are 1, 2, 3, ... per list; moving or inserting at N pushes the others along,
+    /// deleting closes the gap, the catch-all stays last, a stale order is refused, every move is
+    /// audited with what it shifted.
+    #[test]
+    fn rules_move_to_a_priority_and_push_the_others_along() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rule = |n: &str| format!("- name: {n}\n  when: {{incident: {n}}}\n  do: [record: {{}}]\n");
+        let (admin, _) = fresh(
+            &s,
+            &format!("{}{}{}- name: default\n  when: {{}}\n  do: [notify: {{}}]\n", rule("a"), rule("b"), rule("c")),
+        );
+        let st = STORE.get().unwrap();
+        let order = || -> Vec<(String, i64)> {
+            responses::list(&s, &admin).unwrap()["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| (r["name"].as_str().unwrap().to_string(), r["priority"].as_i64().unwrap()))
+                .collect()
+        };
+        let want = |names: &[&str]| -> Vec<(String, i64)> {
+            names.iter().enumerate().map(|(i, n)| (n.to_string(), i as i64 + 1)).collect()
+        };
+        let ov = || responses::list(&s, &admin).unwrap()["order_version"].as_i64().unwrap();
+        // Each helper drops the store lock before it returns (the call it feeds locks it again).
+        let get = |n: &str| {
+            let db = st.db.lock().unwrap();
+            rulesets::by_name(&db, rulesets::Kind::Response, n).unwrap().unwrap()
+        };
+        let mv = |n: &str, to: i64, v: i64| {
+            responses::move_one(&s, &admin, get(n).id, &grouping::MoveBody { priority: to, order_version: v })
+        };
+        assert_eq!(order(), want(&["a", "b", "c", "default"]));
+        // Up: c to 1, a and b move down one.
+        let r = mv("c", 1, ov()).unwrap();
+        assert_eq!((r["from"].as_i64(), r["priority"].as_i64()), (Some(3), Some(1)));
+        assert_eq!(r["shifted"], json!([{"name": "a", "from": 1, "to": 2}, {"name": "b", "from": 2, "to": 3}]));
+        assert_eq!(order(), want(&["c", "a", "b", "default"]));
+        // Down: c back to 3.
+        mv("c", 3, ov()).unwrap();
+        assert_eq!(order(), want(&["a", "b", "c", "default"]));
+        // A stale order version is refused and nothing moves.
+        assert_eq!(mv("a", 2, ov() - 1).unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(order(), want(&["a", "b", "c", "default"]));
+        // Past the end (or at the catch-all) is just above the catch-all; the catch-all never moves.
+        mv("a", 99, ov()).unwrap();
+        assert_eq!(order(), want(&["b", "c", "a", "default"]));
+        mv("b", 4, ov()).unwrap();
+        assert_eq!(order(), want(&["c", "a", "b", "default"]));
+        assert_eq!(mv("default", 1, ov()).unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(mv("a", 0, ov()).unwrap_err().0, StatusCode::BAD_REQUEST);
+        // Insert a new rule at 2: the rules from 2 on move down one.
+        let body = |name: &str, priority: i64, version: i64, order_version: Option<i64>| grouping::RuleBody {
+            name: name.into(),
+            spec: json!(format!("when: {{incident: {name}}}\ndo: [record: {{}}]\n")),
+            version,
+            priority: Some(priority),
+            order_version,
+            ..Default::default()
+        };
+        responses::create(&s, &admin, &body("n", 2, 0, Some(ov()))).unwrap();
+        assert_eq!(order(), want(&["c", "n", "a", "b", "default"]));
+        // ... a stale order version on an insert is refused.
+        assert_eq!(
+            responses::create(&s, &admin, &body("m", 1, 0, Some(ov() - 1))).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        // Saving an existing rule with a priority moves it there.
+        responses::update(&s, &admin, get("b").id, &body("b", 1, get("b").version, None)).unwrap();
+        assert_eq!(order(), want(&["b", "c", "n", "a", "default"]));
+        // Deleting closes the gap.
+        responses::delete(&s, &admin, get("c").id, get("c").version).unwrap();
+        assert_eq!(order(), want(&["b", "n", "a", "default"]));
+        // Every move is audited with the rules it shifted.
+        let audit: Vec<(String, String)> = s
+            .store
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT target, COALESCE(new_value,'') FROM audit_log WHERE action='incident.response.move' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(
+            audit.first(),
+            Some(&("c".to_string(), "priority 1; shifted: a 1→2, b 2→3".to_string())),
+            "{audit:?}"
+        );
+        assert!(audit.iter().any(|(t, _)| t == "b"), "the move after a save is audited too: {audit:?}");
+        // The history records the move and the shifts.
+        let a_id = get("a").id;
+        let hist = {
+            let db = st.db.lock().unwrap();
+            rulesets::versions(&db, rulesets::Kind::Response, a_id).unwrap()
+        };
+        assert!(hist.iter().any(|h| h["action"] == "reorder"), "{hist:?}");
+    }
+
+    /// Each list (shared grouping, each source's own) keeps its own 1, 2, 3 and order version.
+    #[test]
+    fn grouping_lists_move_independently() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "");
+        let st = STORE.get().unwrap();
+        let k = rulesets::Kind::Grouping;
+        {
+            let db = st.db.lock().unwrap();
+            for (owner, name) in
+                [("", "s1"), ("", "s2"), ("srca", "a1"), ("srca", "a2"), ("srca", "a3"), ("srcb", "b1")]
+            {
+                let spec = json!({"when": {"name": name}, "by": ["host"]});
+                rulesets::create_owned(&db, k, owner, name, &spec, "", rulesets::Place::End, "test", 0).unwrap();
+            }
+        }
+        let prio = |owner: &str| -> Vec<(String, i64)> {
+            let db = st.db.lock().unwrap();
+            rulesets::list_owner(&db, k, owner).unwrap().into_iter().map(|r| (r.name, r.priority)).collect()
+        };
+        let rule = |n: &str| {
+            let db = st.db.lock().unwrap();
+            rulesets::by_name(&db, k, n).unwrap().unwrap()
+        };
+        let version_of = |owner: &str| {
+            let db = st.db.lock().unwrap();
+            rulesets::order_version_of(&db, k, owner)
+        };
+        let versions = || {
+            let db = st.db.lock().unwrap();
+            (rulesets::order_version_of(&db, k, ""), rulesets::order_version_of(&db, k, "srcb"))
+        };
+        let before = (prio(""), prio("srcb"), versions());
+        let a3 = rule("a3");
+        let v = version_of("srca");
+        grouping::move_one(&s, &admin, a3.id, &grouping::MoveBody { priority: 1, order_version: v }).unwrap();
+        assert_eq!(prio("srca"), [("a3".into(), 1), ("a1".into(), 2), ("a2".into(), 3)]);
+        assert_eq!((prio(""), prio("srcb"), versions()), before, "other lists keep their order and version");
+        assert_eq!(prio(""), [("s1".into(), 1), ("s2".into(), 2), ("other".into(), 3)]);
+        // In a source's list there is no catch-all: past the end is last.
+        let a1 = rule("a1");
+        let v = version_of("srca");
+        grouping::move_one(&s, &admin, a1.id, &grouping::MoveBody { priority: 9, order_version: v }).unwrap();
+        assert_eq!(prio("srca"), [("a3".into(), 1), ("a2".into(), 2), ("a1".into(), 3)]);
+    }
+
+    /// Preview of a rule at another priority shows the effect there before anything moves.
+    #[test]
+    fn a_preview_at_a_priority_shows_the_move_before_saving() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(&s, "- name: wide\n  when: {}\n  do: [record: {}]\n");
+        set_rules("", "- name: wide\n  when: {severity: {at_least: warning}}\n  do: [record: {}]\n- name: crit\n  when: {severity: {at_least: critical}}\n  do: [record: {}]\n- name: default\n  when: {}\n  do: [notify: {}]\n");
+        native_source(&s, &admin);
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        let cand = || grouping::Proposed {
+            name: "crit".into(),
+            spec: json!("when: {severity: {at_least: critical}}\ndo: [record: {}]\n"),
+            enabled: true,
+        };
+        let at = |priority: Option<i64>| {
+            responses::preview(
+                &admin,
+                &responses::PreviewBody { candidate: Some(cand()), priority, ..Default::default() },
+            )
+            .unwrap()
+        };
+        assert_eq!(at(None)["candidate"]["to_rules_above"], json!({"wide": 1}), "in place: wide above takes it");
+        let up = at(Some(1));
+        assert_eq!(up["candidate"]["to_rules_above"], json!({}), "{up}");
+        assert_eq!(up["candidate"]["from_rules_below"], json!({"wide": 1}), "{up}");
+        let order: Vec<&str> = up["rules"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(order, ["crit", "wide", "default"]);
+        // Nothing moved.
+        let stored: Vec<String> = responses::list(&s, &admin).unwrap()["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(stored, ["wide", "crit", "default"]);
     }
 
     #[test]
