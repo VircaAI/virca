@@ -21,7 +21,8 @@
 use virca_incident::response::{self as rsp, Defaults, Facts, Spec};
 
 use super::grouping::{
-    import_item, refused, yaml_or_object, ImportBody, OrderBody, Proposed, RuleBody, VersionBody, VersionQuery,
+    import_item, refused, yaml_or_object, ImportBody, MoveBody, OrderBody, Proposed, RuleBody, VersionBody,
+    VersionQuery,
 };
 use super::rulesets::{self, Kind};
 use super::*;
@@ -772,13 +773,14 @@ pub(super) fn create(s: &State, p: &Principal, b: &RuleBody) -> ApiResult<Value>
     let st = store()?;
     let r = {
         let db = st.db.lock().unwrap();
+        super::grouping::check_order(&db, K, "", b.order_version.filter(|_| b.priority.is_some()))?;
         rulesets::create(
             &db,
             K,
             name,
             &serde_json::to_value(&spec).unwrap_or_default(),
             b.note.trim(),
-            b.before,
+            b.place(),
             &p.who(),
             now_ms(),
         )
@@ -819,6 +821,9 @@ pub(super) fn update(s: &State, p: &Principal, id: i64, b: &RuleBody) -> ApiResu
         .map_err(refused)?
     };
     audit(s, p, "update", &new.name, Some(&text(&old.spec)), &text(&new.spec));
+    if let Some(n) = b.priority {
+        super::grouping::move_after_save(s, p, K, &new, n, b.order_version)?;
+    }
     let d = defaults_in(&st.db.lock().unwrap()).0;
     run_as::audit_changes(s, p, &new.name, before.as_ref().map(|b| (b, &d)), (&spec, &d));
     let mut v = one(id)?;
@@ -853,6 +858,12 @@ pub(super) fn delete(s: &State, p: &Principal, id: i64, version: i64) -> ApiResu
     };
     audit(s, p, "delete", &r.name, Some(&text(&r.spec)), "");
     Ok(json!({"deleted": r.name, "warnings": []}))
+}
+
+/// `POST /api/incidents/responses/:id/move`: one rule to a priority (push-in).
+pub(super) fn move_one(s: &State, p: &Principal, id: i64, b: &MoveBody) -> ApiResult<Value> {
+    p.need(PERM)?;
+    super::grouping::move_rule(s, p, K, id, b)
 }
 
 pub(super) fn reorder(s: &State, p: &Principal, b: &OrderBody) -> ApiResult<Value> {
@@ -956,6 +967,8 @@ pub(super) struct PreviewBody {
     pub rules: Option<Vec<Proposed>>,
     pub candidate: Option<Proposed>,
     pub before: Option<String>,
+    /// The candidate at this 1-based priority instead (push-in).
+    pub priority: Option<i64>,
 }
 
 /// `POST /api/incidents/responses/preview`: which response rule the incidents of the last 7 days
@@ -982,22 +995,9 @@ pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
     };
     let mut proposed = b.rules.clone().unwrap_or_else(|| stored.clone());
     if let Some(cand) = &b.candidate {
-        match proposed.iter().position(|r| r.name == cand.name.trim()) {
-            Some(i) => proposed[i] = cand.clone(),
-            None => {
-                let catch = proposed.iter().position(|r| {
-                    rulesets::is_catch_all(&yaml_or_object::<Value>(&r.spec, "spec").unwrap_or(Value::Null))
-                });
-                let at = b
-                    .before
-                    .as_deref()
-                    .and_then(|n| proposed.iter().position(|r| r.name == n))
-                    .or(catch)
-                    .unwrap_or(proposed.len());
-                proposed.insert(at, cand.clone());
-            }
-        }
+        super::grouping::place_candidate(&mut proposed, cand, b.before.as_deref(), b.priority);
     }
+
     let read = |list: &[Proposed]| -> ApiResult<Vec<(String, Spec)>> {
         list.iter()
             .filter(|r| r.enabled)
@@ -1201,8 +1201,9 @@ pub(super) fn mcp_tools() -> Vec<Value> {
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
     vec![
         t("list_responses", "The response rules in the order they apply (first match on the incident's name and attributes wins, the catch-all when: {} last), with their steps, outcomes, who they act as, counts, order_version and the defaults (run_as, notify).", json!({}), &[]),
-        t("propose_response", "Check a response rule without saving it: errors and warnings, and which incidents of the last 7 days it would be chosen for. spec: YAML or {when: {incident, by, attrs, severity, count, action_groups, hosts, services, sources, labels, time, recurred}, do: [steps], on: {resolved, unchanged, failed, refused, recurred}, run_as?, notify?}; steps: book {name, host?, params?}, flow {name, params?}, ai {guide}, ask {text?, to?, as?}, notify {to?, level?}, record (only writes a step in the response record; notifications still go out by the notification rules), close {note?} (only in on:), each with an optional if (one comparison). Values: {{incident.title}}, {{by.host}}, {{steps.1.report.used_pct}} ... The first matching rule runs when an incident opens; when its severity rises or it comes back after closing automatically (recurred true), the first rule that has not run on it yet and matches runs too (each rule once per incident), after the ran rules' on: recurred. Needs incident.view.", json!({"name": s, "spec": {}, "before": s}), &["name", "spec"]),
-        t("save_response", "Save a response rule (new: just above the catch-all or above before; existing: pass the version you read). Take a book step's host from {{by.host}} or name it, never from event content (alert.*, labels, summary): the sender would pick the target; saving warns when it does. book, flow and ai run as their run_as token (yours or admin-issued, within your own level), above its level refused (then on: refused); ask goes through its requester's level and approver chain. record only writes a step in the response record: it does not stop notifications (incident.opened always goes out by the notification rules). A comeback (recurred) runs the ran rules' on: recurred, then chooses again among the rules that have not run. Needs incident.rules (notify to/level also notify.manage).", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "enabled": {"type": "boolean"}}), &["name", "spec"]),
+        t("propose_response", "Check a response rule without saving it: errors and warnings, and which incidents of the last 7 days it would be chosen for. spec: YAML or {when: {incident, by, attrs, severity, count, action_groups, hosts, services, sources, labels, time, recurred}, do: [steps], on: {resolved, unchanged, failed, refused, recurred}, run_as?, notify?}; steps: book {name, host?, params?}, flow {name, params?}, ai {guide}, ask {text?, to?, as?}, notify {to?, level?}, record (only writes a step in the response record; notifications still go out by the notification rules), close {note?} (only in on:), each with an optional if (one comparison). Values: {{incident.title}}, {{by.host}}, {{steps.1.report.used_pct}} ... The first matching rule runs when an incident opens; when its severity rises or it comes back after closing automatically (recurred true), the first rule that has not run on it yet and matches runs too (each rule once per incident), after the ran rules' on: recurred. Needs incident.view.", json!({"priority": n, "name": s, "spec": {}, "before": s}), &["name", "spec"]),
+        t("save_response", "Save a response rule (new: just above the catch-all, above before, or at priority (1-based, push-in: the rules from there move down one; order_version from list_responses is checked when given); existing: pass the version you read, and priority to move it there). Take a book step's host from {{by.host}} or name it, never from event content (alert.*, labels, summary): the sender would pick the target; saving warns when it does. book, flow and ai run as their run_as token (yours or admin-issued, within your own level), above its level refused (then on: refused); ask goes through its requester's level and approver chain. record only writes a step in the response record: it does not stop notifications (incident.opened always goes out by the notification rules). A comeback (recurred) runs the ran rules' on: recurred, then chooses again among the rules that have not run. Needs incident.rules (notify to/level also notify.manage).", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "priority": n, "order_version": n, "enabled": {"type": "boolean"}}), &["name", "spec"]),
+        t("move_response", "Move one response rule to a priority (1 = first), push-in: the rules between its old and new place move by one, priorities stay 1, 2, 3, ... Past the end or at the catch-all = just above the catch-all (which never moves). order_version from list_responses (a stale one is refused). Returns the rules it shifted. Needs incident.rules.", json!({"name": s, "priority": n, "order_version": n}), &["name", "priority", "order_version"]),
         t("reorder_responses", "Set the whole order of the response rules at once (names: every rule, the catch-all last; version: order_version). Needs incident.rules.", json!({"names": {"type": "array", "items": s}, "version": n}), &["names", "version"]),
         t("put_response_defaults", "Set the response defaults {run_as?, notify?: {to?, level?}} used by rules that set none (version: defaults_version). Needs incident.rules.", json!({"spec": {}, "version": n}), &["spec", "version"]),
     ]
@@ -1236,6 +1237,7 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                             rules: None,
                             candidate: Some(Proposed { name: st("name"), spec, enabled: true }),
                             before,
+                            priority: a.get("priority").and_then(Value::as_i64),
                         },
                     )?;
                     Ok(json!({"valid": true, "warnings": warnings, "preview": pv, "saved": false}))
@@ -1256,6 +1258,8 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                 before,
                 update_responses: false,
                 source: String::new(),
+                priority: a.get("priority").and_then(Value::as_i64),
+                order_version: a.get("order_version").and_then(Value::as_i64),
             };
             let mut v = match by_name(&body.name)? {
                 Some(r) => {
@@ -1280,6 +1284,15 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
                 }
             }
             Ok(v)
+        }
+        "move_response" => {
+            let n = st("name");
+            let r = by_name(&n)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no response rule {n}")))?;
+            let b = MoveBody {
+                priority: a.get("priority").and_then(Value::as_i64).unwrap_or(0),
+                order_version: a.get("order_version").and_then(Value::as_i64).unwrap_or(0),
+            };
+            move_one(s, p, r.id, &b)
         }
         "reorder_responses" => {
             let names: Vec<String> = a
@@ -1337,6 +1350,12 @@ pub(super) fn routes() -> Router<Arc<State>> {
         .route(
             "/api/incidents/responses/order",
             put(|AxState(s): S, a: Auth, Json(b): Json<OrderBody>| async move { reorder(&s, &(&a).into(), &b).map(Json) }),
+        )
+        .route(
+            "/api/incidents/responses/:id/move",
+            post(|AxState(s): S, a: Auth, Path(id): Path<i64>, Json(b): Json<MoveBody>| async move {
+                move_one(&s, &(&a).into(), id, &b).map(Json)
+            }),
         )
         .route(
             "/api/incidents/responses/:id",

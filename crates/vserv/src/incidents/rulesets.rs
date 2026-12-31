@@ -125,7 +125,7 @@ pub fn seed(db: &Connection) -> rusqlite::Result<()> {
             db.execute(
                 &format!(
                     "INSERT INTO {} (name, priority, enabled, spec, version, note, created_by, created_ms, updated_by, updated_ms)
-                     VALUES (?1, 10, 1, ?2, 1, ?3, 'vserv', ?4, 'vserv', ?4)",
+                     VALUES (?1, 1, 1, ?2, 1, ?3, 'vserv', ?4, 'vserv', ?4)",
                     k.table()
                 ),
                 params![name, spec, note, now],
@@ -272,8 +272,19 @@ impl From<rusqlite::Error> for Refused {
     }
 }
 
-/// Adds a shared rule just above the catch-all, or above `before` (another rule's id). A second
-/// catch-all is refused.
+/// Where a new rule goes in its list: above another rule (its id), or at a 1-based priority.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum Place {
+    /// Last in a source's list, just above the catch-all in the shared one.
+    #[default]
+    End,
+    Before(i64),
+    /// Position N; the rules from N on move down one. Past the end (or at the catch-all) means just
+    /// above the catch-all.
+    At(i64),
+}
+
+/// Adds a shared rule just above the catch-all, or where `place` says. A second catch-all is refused.
 #[allow(clippy::too_many_arguments)]
 pub fn create(
     db: &Connection,
@@ -281,15 +292,15 @@ pub fn create(
     name: &str,
     spec: &Value,
     note: &str,
-    before: Option<i64>,
+    place: Place,
     by: &str,
     now: i64,
 ) -> Result<Rule, Refused> {
-    create_owned(db, k, "", name, spec, note, before, by, now)
+    create_owned(db, k, "", name, spec, note, place, by, now)
 }
 
 /// Adds a rule to `owner`'s list ("" = shared): last in a source's list, just above the catch-all
-/// in the shared one, or above `before`.
+/// in the shared one, or where `place` says. One transaction: the list is never seen half-numbered.
 #[allow(clippy::too_many_arguments)]
 pub fn create_owned(
     db: &Connection,
@@ -298,7 +309,33 @@ pub fn create_owned(
     name: &str,
     spec: &Value,
     note: &str,
-    before: Option<i64>,
+    place: Place,
+    by: &str,
+    now: i64,
+) -> Result<Rule, Refused> {
+    atomically(db, |db| create_in(db, k, owner, name, spec, note, place, by, now))
+}
+
+/// Runs `f` in one transaction (or in the caller's, when one is open already: an import).
+fn atomically<T>(db: &Connection, f: impl FnOnce(&Connection) -> Result<T, Refused>) -> Result<T, Refused> {
+    if !db.is_autocommit() {
+        return f(db);
+    }
+    let tx = db.unchecked_transaction()?;
+    let v = f(&tx)?;
+    tx.commit()?;
+    Ok(v)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_in(
+    db: &Connection,
+    k: Kind,
+    owner: &str,
+    name: &str,
+    spec: &Value,
+    note: &str,
+    place: Place,
     by: &str,
     now: i64,
 ) -> Result<Rule, Refused> {
@@ -318,9 +355,13 @@ pub fn create_owned(
         params![name, spec.to_string(), note, by, now, owner],
     )?;
     let id = db.last_insert_rowid();
-    // Its place: above `before`, else just above the catch-all (or last when there is none).
+    // Its place: above `before`, at a priority, else just above the catch-all (or last).
     let mut order: Vec<i64> = rules.iter().filter(|r| !r.catch_all()).map(|r| r.id).collect();
-    let at = before.and_then(|b| order.iter().position(|x| *x == b)).unwrap_or(order.len());
+    let at = match place {
+        Place::End => order.len(),
+        Place::Before(b) => order.iter().position(|x| *x == b).unwrap_or(order.len()),
+        Place::At(n) => slot(n, order.len())?,
+    };
     order.insert(at, id);
     order.extend(rules.iter().filter(|r| r.catch_all()).map(|r| r.id));
     if owner.is_empty() && is_catch_all(spec) {
@@ -333,10 +374,19 @@ pub fn create_owned(
     Ok(get(db, k, id)?.expect("just made"))
 }
 
+/// The 0-based slot for priority `n` among `len` movable rules (past the end: the last slot).
+fn slot(n: i64, len: usize) -> Result<usize, Refused> {
+    if n < 1 {
+        return Err(Refused::Bad(format!("priority {n}: it starts at 1")));
+    }
+    Ok(((n - 1) as usize).min(len))
+}
+
+/// Gives the rules of one list the priorities 1, 2, 3, ... in `order` (dense: no gaps, no ties).
 fn renumber(db: &Connection, k: Kind, order: &[i64]) -> rusqlite::Result<Vec<i64>> {
     let mut moved = Vec::new();
     for (i, id) in order.iter().enumerate() {
-        let p = (i as i64 + 1) * 10;
+        let p = i as i64 + 1;
         let n =
             db.execute(&format!("UPDATE {} SET priority=?2 WHERE id=?1 AND priority<>?2", k.table()), params![id, p])?;
         if n > 0 {
@@ -420,11 +470,15 @@ pub fn delete(db: &Connection, k: Kind, id: i64, version: i64, by: &str, now: i6
     if r.catch_all() {
         return Err(Refused::Bad(format!("{} is the catch-all: it cannot be deleted", r.name)));
     }
-    history(db, k, id, "delete", by, now)?;
-    db.execute(&format!("DELETE FROM {} WHERE id=?1", k.table()), [id])?;
-    let rest: Vec<i64> = list_owner(db, k, &r.owner)?.iter().map(|x| x.id).collect();
-    renumber(db, k, &rest)?;
-    bump_order(db, k, &r.owner)?;
+    atomically(db, |db| {
+        history(db, k, id, "delete", by, now)?;
+        db.execute(&format!("DELETE FROM {} WHERE id=?1", k.table()), [id])?;
+        // The rules below move up one: the list stays 1, 2, 3, ...
+        let rest: Vec<i64> = list_owner(db, k, &r.owner)?.iter().map(|x| x.id).collect();
+        renumber(db, k, &rest)?;
+        bump_order(db, k, &r.owner)?;
+        Ok(())
+    })?;
     Ok(r)
 }
 
@@ -476,6 +530,79 @@ pub fn reorder_owned(
         history(db, k, *id, "reorder", by, now)?;
     }
     Ok((bump_order(db, k, owner)?, moved))
+}
+
+/// One rule whose priority a move changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shift {
+    pub name: String,
+    pub from: i64,
+    pub to: i64,
+}
+
+/// Moves rule `id` to priority `n` in its own list (push-in): the rules between its old and new
+/// place move by one, the list stays 1, 2, 3, ... Past the end or at the catch-all means just above
+/// the catch-all; the catch-all itself never moves. `version` is the list's order version (a stale
+/// one is refused). Returns the new order version and every rule whose priority changed, the moved
+/// one first.
+#[allow(clippy::too_many_arguments)]
+pub fn move_to(
+    db: &Connection,
+    k: Kind,
+    id: i64,
+    n: i64,
+    version: i64,
+    by: &str,
+    now: i64,
+) -> Result<(i64, Vec<Shift>), Refused> {
+    let r = get(db, k, id)?.ok_or_else(|| Refused::NotFound(format!("no such {}", k.word())))?;
+    let cur = order_version_of(db, k, &r.owner);
+    if cur != version {
+        return Err(Refused::Conflict(format!(
+            "the order of the {}s changed meanwhile (now version {cur}, you had {version}); reload it",
+            k.word()
+        )));
+    }
+    if r.catch_all() {
+        return Err(Refused::Bad(format!("{} is the catch-all: it stays last", r.name)));
+    }
+    let rules = list_owner(db, k, &r.owner)?;
+    let mut order: Vec<i64> = rules.iter().filter(|x| !x.catch_all() && x.id != id).map(|x| x.id).collect();
+    order.insert(slot(n, order.len())?, id);
+    order.extend(rules.iter().filter(|x| x.catch_all()).map(|x| x.id));
+    let pos = |ids: &[i64], id: i64| ids.iter().position(|x| *x == id).map(|i| i as i64 + 1).unwrap_or(0);
+    let old: Vec<i64> = rules.iter().map(|x| x.id).collect();
+    let mut shifts: Vec<Shift> = rules
+        .iter()
+        .filter(|x| pos(&old, x.id) != pos(&order, x.id))
+        .map(|x| Shift { name: x.name.clone(), from: pos(&old, x.id), to: pos(&order, x.id) })
+        .collect();
+    shifts.sort_by_key(|s| (s.name != r.name, s.to));
+    if shifts.is_empty() {
+        return Ok((cur, shifts));
+    }
+    let v = atomically(db, |db| {
+        renumber(db, k, &order)?;
+        for x in rules.iter().filter(|x| pos(&old, x.id) != pos(&order, x.id)) {
+            history(db, k, x.id, if x.id == id { "move" } else { "reorder" }, by, now)?;
+        }
+        Ok(bump_order(db, k, &r.owner)?)
+    })?;
+    Ok((v, shifts))
+}
+
+/// A rule's 1-based place in its own list.
+pub fn position(db: &Connection, k: Kind, r: &Rule) -> i64 {
+    list_owner(db, k, &r.owner)
+        .ok()
+        .and_then(|l| l.iter().position(|x| x.id == r.id))
+        .map(|i| i as i64 + 1)
+        .unwrap_or(0)
+}
+
+/// "a 3→4, b 4→5": the rules a move changed, for the audit and the answer.
+pub fn shifts_text(shifts: &[Shift]) -> String {
+    shifts.iter().map(|s| format!("{} {}→{}", s.name, s.from, s.to)).collect::<Vec<_>>().join(", ")
 }
 
 /// A rule's versions, newest first (deleted rules keep theirs).
@@ -745,18 +872,20 @@ mod tests {
     fn new_rules_go_above_the_catch_all_which_stays_last() {
         let db = db();
         assert_eq!(names(&db), ["other"]);
-        let a = create(&db, Kind::Grouping, "disk", &json!({"when": {"name": "Disk*"}}), "", None, "kim", 1).unwrap();
-        let b =
-            create(&db, Kind::Grouping, "web", &json!({"when": {"action_group": "web"}}), "", None, "kim", 2).unwrap();
+        let a =
+            create(&db, Kind::Grouping, "disk", &json!({"when": {"name": "Disk*"}}), "", Place::End, "kim", 1).unwrap();
+        let b = create(&db, Kind::Grouping, "web", &json!({"when": {"action_group": "web"}}), "", Place::End, "kim", 2)
+            .unwrap();
         assert_eq!(names(&db), ["disk", "web", "other"]);
         // Above another rule.
-        create(&db, Kind::Grouping, "db", &json!({"when": {"action_group": "db"}}), "", Some(a.id), "kim", 3).unwrap();
+        create(&db, Kind::Grouping, "db", &json!({"when": {"action_group": "db"}}), "", Place::Before(a.id), "kim", 3)
+            .unwrap();
         assert_eq!(names(&db), ["db", "disk", "web", "other"]);
         let pr: Vec<i64> = list(&db, Kind::Grouping).unwrap().iter().map(|r| r.priority).collect();
-        assert_eq!(pr, [10, 20, 30, 40], "10 apart");
+        assert_eq!(pr, [1, 2, 3, 4], "1, 2, 3, ...: dense");
         // A second catch-all is refused; the catch-all is not deleted, moved or turned off.
         assert!(matches!(
-            create(&db, Kind::Grouping, "all", &json!({"when": {}}), "", None, "kim", 4),
+            create(&db, Kind::Grouping, "all", &json!({"when": {}}), "", Place::End, "kim", 4),
             Err(Refused::Bad(_))
         ));
         let other = by_name(&db, Kind::Grouping, "other").unwrap().unwrap();
@@ -789,7 +918,7 @@ mod tests {
             "disk",
             &json!({"when": {"incident": "disk"}, "do": [{"record": {}}]}),
             "why",
-            None,
+            Place::End,
             "kim",
             1,
         )
@@ -913,9 +1042,9 @@ mod tests {
     #[test]
     fn a_new_rule_never_takes_a_deleted_rule_s_id_or_history() {
         let db = db();
-        let a = create(&db, Kind::Grouping, "a", &json!({"when": {"source": "x"}}), "", None, "t", 1).unwrap();
+        let a = create(&db, Kind::Grouping, "a", &json!({"when": {"source": "x"}}), "", Place::End, "t", 1).unwrap();
         delete(&db, Kind::Grouping, a.id, a.version, "t", 2).unwrap();
-        let b = create(&db, Kind::Grouping, "b", &json!({"when": {"source": "y"}}), "", None, "t", 3).unwrap();
+        let b = create(&db, Kind::Grouping, "b", &json!({"when": {"source": "y"}}), "", Place::End, "t", 3).unwrap();
         assert_ne!(a.id, b.id);
         let h: Vec<String> = versions(&db, Kind::Grouping, b.id)
             .unwrap()

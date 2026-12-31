@@ -103,6 +103,10 @@ export function buildGettingStartedCommand(token: string, origin?: string): stri
 }
 
 const WIDE_HELP_TOPICS = new Set(["roles", "builtins", "setup"]);
+/** Reference topics whose text is plain prose (paragraphs and lists): shown in the normal font, unwrapped.
+ * The syntax topics keep their text as written (it holds code samples); approval and vgent have their own
+ * views. */
+const PROSE_TOPICS = new Set(["setup", "roles", "builtins"]);
 
 export function HelpPage({ me, route }: RoutePageProps) {
   const rawTopic = route.segments[0];
@@ -947,10 +951,16 @@ function ReferenceTopicView({ topic, title, me }: { topic: string; title: string
               </>
             )}
             {data?.text && data.format === "markdown" && <HelpMarkdown text={data.text} />}
-            {data?.text && data.format !== "markdown" && (
+            {data?.text && data.format !== "markdown" && PROSE_TOPICS.has(topic) && (
+              <section className="virca-stack">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Reference</h3>
+                <HelpMarkdown text={data.text} />
+              </section>
+            )}
+            {data?.text && data.format !== "markdown" && !PROSE_TOPICS.has(topic) && (
               <section className="virca-stack">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">{["function", "actionbook", "actionflow"].includes(topic) ? "Syntax reference" : "Reference"}</h3>
-                {/* Plain text keeps its own line breaks: no wrapping, scroll sideways. */}
+                {/* Syntax text with code samples keeps its own line breaks: no wrapping, scroll sideways. */}
                 <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono text-xs whitespace-pre overflow-x-auto text-[var(--text-primary)]" tabIndex={0}>
                   {data.text}
                 </pre>

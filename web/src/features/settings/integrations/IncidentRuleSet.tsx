@@ -330,6 +330,63 @@ export function setWhenIncident(yaml: string, name: string): string {
   return `when:\n  incident: ${name}\n${yaml}`;
 }
 
+/** What moving a rule from `from` to `to` (1-based, in a list of `movable` rules) does to the others. */
+export function shiftText(from: number, to: number, movable: number): { to: number; text: string } {
+  const at = Math.min(Math.max(1, to), movable);
+  const n = Math.abs(at - from);
+  if (n === 0) return { to: at, text: "stays where it is" };
+  return { to: at, text: `moves ${n} rule${n === 1 ? "" : "s"} ${at < from ? "down" : "up"}` };
+}
+
+/** The editable place of one rule: a number; click, type a priority, Enter moves (push-in), Escape cancels. */
+function PositionField({ name, position, movable, disabled, onMove }: {
+  name: string;
+  position: number;
+  /** How many rules can take a place (all but the catch-all). */
+  movable: number;
+  disabled: boolean;
+  onMove: (to: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const badge = "mt-0.5 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[var(--bg-subtle)] px-1.5 text-xs font-bold";
+  if (draft === null) {
+    return disabled ? (
+      <span className={badge} aria-label={`Position ${position}`}>{position}</span>
+    ) : (
+      <button type="button" className={`${badge} cursor-pointer border-0 hover:bg-[var(--bg-hover)]`} aria-label={`Position ${position}: change the priority of ${name}`} title="Change the priority (the others move along)" onClick={() => setDraft(String(position))}>
+        {position}
+      </button>
+    );
+  }
+  const n = Number.parseInt(draft, 10);
+  const hint = Number.isFinite(n) && n >= 1 ? shiftText(position, n, movable) : null;
+  return (
+    <span className="inline-flex flex-col gap-0.5">
+      <input
+        type="number"
+        min={1}
+        max={movable}
+        autoFocus
+        value={draft}
+        aria-label={`Priority of ${name}`}
+        className="h-6 w-14 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-xs"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => setDraft(null)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setDraft(null);
+          if (e.key === "Enter" && hint) {
+            setDraft(null);
+            if (hint.to !== position) onMove(hint.to);
+          }
+        }}
+      />
+      <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]" data-testid="position-hint">
+        {hint ? `to ${hint.to}: ${hint.text}` : "1 or more"}
+      </span>
+    </span>
+  );
+}
+
 /** Splits the list's warnings: each rule's own (by its "name: " prefix), and the rest. */
 export function warningsByRule(rules: RuleItem[], all: string[]): { mine: Map<number, string[]>; rest: string[] } {
   const mine = new Map<number, string[]>();
@@ -369,7 +426,13 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
   const [deleting, setDeleting] = useState<RuleItem | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [porting, setPorting] = useState<"export" | "import" | null>(null);
+  const [moved, setMoved] = useState<number | null>(null);
   const dragFrom = useRef<number | null>(null);
+  useEffect(() => {
+    if (moved === null) return;
+    const t = setTimeout(() => setMoved(null), 2500);
+    return () => clearTimeout(t);
+  }, [moved]);
 
   const refresh = () => {
     setOrder(null);
@@ -414,6 +477,20 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
       if (e instanceof ApiError && e.status === 409) refresh();
     } finally {
       setOrderBusy(false);
+    }
+  }
+
+  /** One rule to a priority (push-in) on the server; the others move along. */
+  async function moveTo(r: RuleItem, to: number) {
+    try {
+      const v = await api.post<{ priority: number; shifted: { name: string }[] }>(`${base(kind)}/${r.id}/move`, { priority: to, order_version: data.order_version });
+      const n = v.shifted.length;
+      toast.push(`Moved ${r.name} to ${v.priority}${n ? ` (${n} rule${n === 1 ? "" : "s"} moved along)` : ""}.`, "ok");
+      setMoved(r.id);
+      refresh();
+    } catch (e) {
+      toast.push(message(e, "Failed to move the rule"), "error");
+      if (e instanceof ApiError && e.status === 409) refresh();
     }
   }
 
@@ -467,7 +544,7 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
                 ? owner
                   ? `For ${owner}'s alerts these come first (top to bottom, first match wins; the rule name is the incident's name), then the source's default grouping, then the shared rules.`
                   : "For VIRCA's built-in sources and grouping across sources; a webhook source's own rules and default grouping come before these. Top to bottom, the first rule whose when matches takes the alert; its name is the incident's name. The catch-all rule (matches every alert) stays last."
-                : "When an incident opens, the first rule whose when matches runs; a rise in severity chooses again (each rule once per incident). The catch-all rule (matches every incident) stays last."}
+                : "When an incident opens, the first rule whose when matches runs; a rise in severity, or the incident coming back after an automatic close, chooses again among the rules that have not run (each rule once per incident). Rules apply in priority order; setting a priority pushes the others along. The catch-all rule (matches every incident) stays last."}
             </p>
             {kind === "grouping" && !owner && Object.keys(data.source_rules ?? {}).length > 0 && (
               <p className="m-0 mt-1 text-xs text-[var(--text-muted)]" data-testid="source-rule-links">
@@ -541,14 +618,15 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
                 key={r.id}
                 data-testid={`rule-${r.name}`}
                 data-off={r.enabled ? undefined : "true"}
-                className={`rounded-lg border border-[var(--line-default)] bg-[var(--bg-surface)] p-2 ${r.enabled ? "" : "opacity-60"}`}
+                data-moved={moved === r.id ? "true" : undefined}
+                className={`rounded-lg border bg-[var(--bg-surface)] p-2 transition-colors ${moved === r.id ? "border-[var(--accent)] ring-2 ring-[var(--accent)]/30" : "border-[var(--line-default)]"} ${r.enabled ? "" : "opacity-60"}`}
                 draggable={movable(i)}
                 onDragStart={() => { dragFrom.current = i; }}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => { if (dragFrom.current !== null) move(dragFrom.current, i); dragFrom.current = null; }}
               >
                 <div className="flex flex-wrap items-start gap-2">
-                  <span className="mt-0.5 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-[var(--bg-subtle)] px-1.5 text-xs font-bold" aria-label={`Position ${i + 1}`}>{i + 1}</span>
+                  <PositionField name={r.name} position={i + 1} movable={rules.filter((x) => !x.catch_all).length} disabled={!movable(i) || order !== null} onMove={(to) => void moveTo(r, to)} />
                   {movable(i) && <span className="mt-1 cursor-grab select-none text-[var(--text-muted)]" title="Drag to reorder" aria-hidden>⋮⋮</span>}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -643,6 +721,9 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
           me={me}
           canEdit={canEdit}
           start={editing}
+          position={editing.rule ? rules.findIndex((x) => x.id === editing.rule?.id) + 1 : undefined}
+          movable={rules.filter((x) => !x.catch_all).length}
+          orderVersion={data.order_version}
           onClose={() => setEditing(null)}
           onSaved={(v) => {
             toast.push(`Saved ${v.name} v${v.version}.`, "ok");
@@ -827,7 +908,7 @@ function StepBuilder({ me, onAdd }: { me: MeResponse; onAdd: (step: Record<strin
   );
 }
 
-function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, onSaved }: {
+function RuleEditor({ kind, source, incidentNames, me, canEdit, start, position, movable, orderVersion, onClose, onSaved }: {
   kind: RuleKind;
   /** Responses: grouping rule names to pick when.incident from, by list ("" = shared). */
   incidentNames?: Record<string, string[]>;
@@ -836,10 +917,22 @@ function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, 
   me: MeResponse;
   canEdit: boolean;
   start: { rule?: RuleItem; name: string; yaml: string; before?: number };
+  /** The rule's place now (1-based); absent for a new rule. */
+  position?: number;
+  /** Rules that can take a place (all but the catch-all). */
+  movable: number;
+  orderVersion: number;
   onClose: () => void;
   onSaved: (v: Saved) => void;
 }) {
   const [name, setName] = useState(start.name);
+  // New: just above the catch-all (or last); existing: where it is. The catch-all has no priority to set.
+  const startPriority = position ?? (start.before === undefined ? movable + 1 : undefined);
+  const [priority, setPriority] = useState(startPriority === undefined ? "" : String(startPriority));
+  const wantPriority = (() => {
+    const n = Number.parseInt(priority, 10);
+    return Number.isFinite(n) && n >= 1 && String(n) !== String(startPriority) ? n : undefined;
+  })();
   const [yaml, setYaml] = useState(start.yaml);
   const fmt = useFormat(yaml, setYaml, kind);
   /** A step goes to the end of do: through the same writer as Format (nothing changes if the text cannot be read). */
@@ -861,6 +954,7 @@ function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, 
     try {
       const v = await api.post<GroupingPreview & ResponsePreview>(`${base(kind)}/preview`, {
         candidate: { name: (rule?.name ?? name).trim(), spec: yaml, enabled: true },
+        ...(wantPriority !== undefined ? { priority: wantPriority } : {}),
         ...(source ? { source } : {}),
       });
       setPreview(kind === "grouping" ? { kind, v } : { kind, v });
@@ -875,7 +969,11 @@ function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, 
     setBusy(true);
     setError(null);
     try {
-      const body = { name: name.trim(), spec: yaml, note: note.trim(), version: rule?.version ?? 0, before: start.before, update_responses: Boolean(renamed && alsoResponses), ...(source ? { source } : {}) };
+      const body = {
+        name: name.trim(), spec: yaml, note: note.trim(), version: rule?.version ?? 0, before: start.before,
+        update_responses: Boolean(renamed && alsoResponses), ...(source ? { source } : {}),
+        ...(wantPriority !== undefined ? { priority: wantPriority, order_version: orderVersion } : {}),
+      };
       const v = rule ? await api.put<Saved>(`${base(kind)}/${rule.id}`, body) : await api.post<Saved>(base(kind), body);
       onSaved(v);
     } catch (e) {
@@ -900,9 +998,24 @@ function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, 
       }
     >
       <div className="space-y-3">
-        <div>
-          <Label htmlFor="rule-name">Name{kind === "grouping" && " (the incident's name)"}</Label>
-          <Input id="rule-name" value={name} disabled={!canEdit || rule?.catch_all} onChange={(e) => setName(e.target.value)} placeholder={kind === "grouping" ? "disk-full" : "disk-clean"} />
+        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_9rem]">
+          <div>
+            <Label htmlFor="rule-name">Name{kind === "grouping" && " (the incident's name)"}</Label>
+            <Input id="rule-name" value={name} disabled={!canEdit || rule?.catch_all} onChange={(e) => setName(e.target.value)} placeholder={kind === "grouping" ? "disk-full" : "disk-clean"} />
+          </div>
+          {startPriority !== undefined && !rule?.catch_all && (
+            <div>
+              <Label htmlFor="rule-priority">Priority</Label>
+              <Input id="rule-priority" type="number" min={1} value={priority} disabled={!canEdit} onChange={(e) => setPriority(e.target.value)} />
+              <p className="m-0 mt-0.5 text-[11px] text-[var(--text-muted)]" data-testid="priority-hint">
+                {wantPriority === undefined
+                  ? position ? "where it is now" : `default: ${movable + 1}, ${source ? "last" : "just above the catch-all"}`
+                  : position
+                    ? `to ${shiftText(position, wantPriority, movable).to}: ${shiftText(position, wantPriority, movable).text}`
+                    : wantPriority <= movable ? `the rules from ${wantPriority} on move down one` : source ? "last" : "just above the catch-all"}
+              </p>
+            </div>
+          )}
         </div>
         {kind === "responses" && canEdit && !rule?.catch_all && Object.keys(incidentNames ?? {}).length > 0 && (
           <div>

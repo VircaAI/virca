@@ -445,6 +445,8 @@ The defaults (Responses → Defaults) give every rule a `run_as` and `notify` un
 
 ## Choosing a rule
 
+Each list has a priority order: `1` is checked first, then `2`, `3`, ... with no gaps or ties, and the catch-all always last. Setting a rule's priority to N moves it there and pushes the rules in between along by one (push-in), so a rule can be put in the middle; a new rule can be created straight at a priority, and deleting a rule closes the gap. N past the end means just above the catch-all; the catch-all never moves. A move is refused when the list changed meanwhile (its order version), and every move is audited with the rules it shifted. Grouping lists (the shared one and each source's own) are ordered the same way, each on its own.
+
 When an incident opens, the first enabled response rule (in order) whose `when` holds runs. The choice is made again when the incident's highest severity rises, and when it comes back after closing automatically: first the rules that ran on it run their `on: recurred` steps, then the first rule that has not run on it yet and matches now (with `recurred: true`) runs its `do`. Each rule runs at most once per incident. An incident its sender reopened after VIRCA closed it is held: no step runs on it any more, and people act by hand. The catch-all response `default` (`when: {}`) is last.
 
 ## Steps
@@ -492,6 +494,7 @@ Sender-controlled values (whoever can post to the source chooses them): SENDER_C
 
 - Format (Shift+Alt+F) knows these keywords. It puts text back in shape (a nested key written on one line, a step key at the wrong place, `when` keys or outcomes at the top), writes one style (keys in this order, lists at column 0 under their key), keeps comments and lists what it fixed; a line it cannot read changes nothing.
 - Add step builds a step and puts it at the end of `do`.
+- The number on each row is the rule's priority: click it, type a new one, Enter moves the rule (the hint says how many rules move along), Escape cancels; the arrows and drag still work. The rule editor has a Priority field (a new rule: just above the catch-all by default), and Preview of an edited rule at another priority shows the effect there before saving.
 - Preview shows which rule each of the last 7 days' incidents would choose, which would be chosen again on a comeback, and what rules above take.
 - Each row shows its warnings (missing or risky Run as, names in `when` that do not exist), who it runs as, where it notifies, "ran on N" and "would be chosen for N of M".
 - Turning a rule on or off keeps its version; History shows every version, and Revert brings one back.

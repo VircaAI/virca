@@ -155,23 +155,34 @@
 
 /* Limit the reading column of documents (Help, docs-style pages). Card text spans its card like the
    tables and forms in it, so it does not leave half a wide screen empty. */
-:where(.virca-layout-docs-content, .virca-prose) p:not(:where(td *, th *)),
-:where(.help-guide, .virca-prose, .virca-layout-docs-content) li:not(:where(td *, th *)) {
+:where(.virca-prose) p:not(:where(td *, th *)),
+:where(.help-guide, .virca-prose) li:not(:where(td *, th *)) {
   max-inline-size: var(--measure-prose);
   overflow-wrap: break-word;
 }
-:where(.virca-layout-docs-content, .virca-prose) pre:not(:where(td *, th *)),
+:where(.virca-prose) pre:not(:where(td *, th *)),
 .virca-command {
   max-inline-size: min(100%, var(--measure-command));
   overflow-x: auto;
 }
+/* Docs (Help): the column is the reading width; prose fills it (at most --docs-prose on a wide page),
+   while code, tables and the header use the whole column, so their edges line up. */
+:where(.virca-layout-docs-content) :is(p, li):not(:where(td *, th *)) {
+  max-inline-size: var(--docs-prose);
+  overflow-wrap: break-word;
+}
+:where(.virca-layout-docs-content) pre:not(:where(td *, th *)) {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+:where(.virca-layout-docs-content) .virca-command { max-inline-size: 100%; }
 .virca-command > pre { min-width: 0; }
 
 /* Shell geometry uses pixels even when the design system sets a 14px root. */
 main:is([data-page-archetype="fluid"], [data-page-archetype="dashboard"], [data-page-archetype="settings"]) { padding: 20px 24px; }
 
 main[data-page-archetype="docs"] { padding: 0; }
-.virca-layout-docs { --docs-content-max: var(--layout-docs); min-height: 100%; }
+.virca-layout-docs { --docs-prose: 92ch; --docs-content-max: var(--docs-prose); min-height: 100%; }
 [data-docs-width="wide"] { --docs-content-max: var(--layout-docs-wide); }
 [data-settings-density="form"] { --settings-content-max: var(--layout-settings-form); }
 [data-settings-density="table"] { --settings-content-max: var(--layout-settings-table); }
@@ -490,8 +501,8 @@ main[data-page-archetype="docs"] { padding: 0; }
 }
 /* Lists read at the same size as the paragraphs and tables around them. */
 .help-markdown :is(ul, ol) { font-size: 0.875rem; }
-/* The block keeps the code column's width so the copy button stays on the code. */
-.help-code { max-inline-size: min(100%, var(--measure-command)); }
+/* Code takes the whole column, so its copy button lines up with the header's. */
+.help-code { max-inline-size: 100%; }
 .help-code > pre { max-inline-size: 100%; }
 .help-code-copy {
   position: absolute;
