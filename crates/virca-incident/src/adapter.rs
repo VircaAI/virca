@@ -15,8 +15,22 @@
 //!   host:     {path: labels.instance, regex: "^([^:]+)"}
 //!   starts_ms: {path: time, time: auto}
 //! fingerprint: [pcode, oid, metricName]   # keys, or a field spec such as {path: fingerprint}
-//! group_by: [group, host]
 //! ```
+//!
+//! A definition also gives a source's receiving defaults (a source may override them):
+//!
+//! - `mode: alerts` (default): alerts go through the grouping rules; `group_default: {by, time}`
+//!   groups what no priority rule took before the catch-all does.
+//! - `mode: incidents`: the sender sends incidents with states. `incident:` says where the
+//!   sender's id (`key`), the VIRCA name and attrs, the state (mapped by `states`), the page
+//!   (`url`) and who acted (`actor`) are; one sender id is one VIRCA incident.
+//! - `close: sender` (default) closes on the sender's resolve; `close: manual` leaves closing to
+//!   people, the AI and response rules (for senders that never resolve).
+//! - `only: {path, in: [...]}` keeps only the events whose value at `path` is listed (others are
+//!   recorded and make no alert).
+//! - `signature: {header, format, list}` says where a sender puts its HMAC-SHA256 signature of the
+//!   body when the source has a secret (default: `X-Virca-Signature` or `X-Hub-Signature-256`,
+//!   `sha256=<hex>`).
 
 use std::collections::BTreeMap;
 
@@ -24,7 +38,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Alert, Severity};
+use crate::grouping::Time;
+use crate::{Alert, SenderIncident, Severity};
 
 pub const FIELDS: &[&str] =
     &["name", "status", "severity", "host", "service", "group", "summary", "description", "starts_ms"];
@@ -46,8 +61,189 @@ pub struct Definition {
     pub fields: BTreeMap<String, Spec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<Fingerprint>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub group_by: Vec<String>,
+    /// The receiving defaults for a source using this adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<Close>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_default: Option<GroupDefault>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+    /// Incidents mode: where the sender's incident is in the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident: Option<IncidentMap>,
+    /// Where the sender puts its signature (checked only when the source has a secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Signature>,
+}
+
+/// A sender's HMAC-SHA256 signature of the raw body, keyed with the source's secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signature {
+    /// The header it comes in (case-insensitive).
+    pub header: String,
+    /// The value with `<hex>` where the lowercase hex digest goes: `sha256=<hex>`, `v1=<hex>`, `<hex>`.
+    #[serde(default = "default_signature_format")]
+    pub format: String,
+    /// The header may hold several comma-separated values (a sender rotating its secret); one must match.
+    #[serde(default)]
+    pub list: bool,
+}
+
+fn default_signature_format() -> String {
+    "sha256=<hex>".into()
+}
+
+impl Signature {
+    /// The signature value expected for a digest.
+    pub fn expected(&self, digest_hex: &str) -> String {
+        self.format.replace("<hex>", digest_hex)
+    }
+
+    /// Whether the header value carries the expected signature (constant-time comparison).
+    pub fn matches(&self, header_value: &str, digest_hex: &str) -> bool {
+        let want = self.expected(digest_hex);
+        let same = |got: &str| {
+            let got = got.trim();
+            want.len() == got.len() && want.bytes().zip(got.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        };
+        if self.list {
+            // Every value is compared, so the time does not tell which one matched.
+            header_value.split(',').fold(false, |any, v| same(v) | any)
+        } else {
+            same(header_value)
+        }
+    }
+}
+
+/// Checks a signature config.
+pub fn check_signature(s: &Signature) -> Result<(), String> {
+    if s.header.trim().is_empty() || !s.header.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("signature.header: a header name (letters, digits, - and _)".into());
+    }
+    if s.format.matches("<hex>").count() != 1 {
+        return Err("signature.format: put <hex> once where the digest goes, e.g. sha256=<hex>".into());
+    }
+    Ok(())
+}
+
+/// How a source's events become incidents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Alerts, grouped by the grouping rules.
+    #[default]
+    Alerts,
+    /// The sender's own incidents, one VIRCA incident each.
+    Incidents,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Alerts => "alerts",
+            Mode::Incidents => "incidents",
+        }
+    }
+}
+
+/// Who closes a source's incidents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Close {
+    /// The sender's resolve (alerts mode: every alert resolved; incidents mode: its resolved state).
+    #[default]
+    Sender,
+    /// Only people, the AI and response rules; the sender's resolves are recorded.
+    Manual,
+}
+
+impl Close {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Close::Sender => "sender",
+            Close::Manual => "manual",
+        }
+    }
+}
+
+/// Alerts mode: how a source groups what no priority grouping rule took (before the catch-all).
+/// The incident is named after the source and carries the attr `source`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupDefault {
+    #[serde(default)]
+    pub by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
+}
+
+/// Keep only events whose value at `path` is one of `in` (case-insensitive).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Only {
+    pub path: String,
+    #[serde(rename = "in")]
+    pub values: Vec<String>,
+}
+
+/// Incidents mode: where the sender's incident is in an event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncidentMap {
+    /// The sender's incident id (required).
+    pub key: Spec,
+    /// The VIRCA incident name; absent or empty: the source name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Spec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, Spec>,
+    /// The sender's state, mapped by `states`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Spec>,
+    #[serde(default)]
+    pub states: States,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<Spec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<Spec>,
+}
+
+/// The sender's state values for open, acknowledged and resolved (case-insensitive). A value in
+/// none of them changes nothing (an update).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    #[serde(default)]
+    pub open: Vec<String>,
+    #[serde(default)]
+    pub ack: Vec<String>,
+    #[serde(default)]
+    pub resolved: Vec<String>,
+}
+
+impl States {
+    /// `open`, `ack` or `resolved` for a sender's value; "" when none lists it.
+    pub fn of(&self, v: &str) -> &'static str {
+        let has = |l: &[String]| l.iter().any(|x| x.eq_ignore_ascii_case(v.trim()));
+        if has(&self.resolved) {
+            "resolved"
+        } else if has(&self.ack) {
+            "ack"
+        } else if has(&self.open) {
+            "open"
+        } else {
+            ""
+        }
+    }
+}
+
+/// Checks a group_default's `by` and `time` as a grouping rule's.
+pub fn check_group_default(g: &GroupDefault) -> Result<(), String> {
+    let spec = crate::grouping::Spec { by: g.by.clone(), time: g.time.clone(), ..Default::default() };
+    crate::grouping::validate("group_default", &spec).map(|_| ()).map_err(|e| format!("group_default: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,16 +293,16 @@ impl Spec {
     }
 }
 
-/// Where the fingerprint and group keys come from when neither the source nor the definition says.
+/// Where the fingerprint comes from when neither the source nor the definition says. How alerts
+/// group into incidents is the grouping rules' business ([`crate::grouping`]).
 #[derive(Debug, Clone)]
 pub struct Keys {
     pub fingerprint_by: Vec<String>,
-    pub group_by: Vec<String>,
 }
 
 impl Default for Keys {
     fn default() -> Self {
-        Keys { fingerprint_by: vec!["source".into(), "name".into(), "host".into()], group_by: vec!["host".into()] }
+        Keys { fingerprint_by: vec!["source".into(), "name".into(), "host".into()] }
     }
 }
 
@@ -115,8 +311,6 @@ impl Default for Keys {
 pub struct Overrides {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fingerprint_by: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub group_by: Vec<String>,
 }
 
 pub fn parse(yaml: &str) -> Result<Definition, String> {
@@ -164,6 +358,35 @@ pub fn validate(d: &Definition) -> Result<(), String> {
     if let Some(Fingerprint::Spec(s)) = &d.fingerprint {
         check_spec("fingerprint", &s.full())?;
     }
+    if let Some(o) = &d.only {
+        if o.path.trim().is_empty() || o.values.is_empty() {
+            return Err("only: give path and in: [values]".into());
+        }
+    }
+    if let Some(g) = &d.group_default {
+        check_group_default(g)?;
+    }
+    if let Some(s) = &d.signature {
+        check_signature(s)?;
+    }
+    if let Some(m) = &d.incident {
+        check_spec("incident.key", &m.key.full())?;
+        for (k, s) in m.name.iter().map(|s| ("name", s)).chain(m.state.iter().map(|s| ("state", s))) {
+            check_spec(&format!("incident.{k}"), &s.full())?;
+        }
+        for (k, s) in &m.attrs {
+            check_spec(&format!("incident.attrs.{k}"), &s.full())?;
+        }
+        if m.state.is_some() && m.states == States::default() {
+            return Err("incident.states: list the sender's open, ack and resolved values".into());
+        }
+    }
+    if d.mode == Some(Mode::Incidents) && d.incident.is_none() {
+        return Err("mode: incidents needs incident: {key, ...}".into());
+    }
+    if d.mode == Some(Mode::Incidents) && d.group_default.is_some() {
+        return Err("group_default is for mode: alerts".into());
+    }
     Ok(())
 }
 
@@ -200,6 +423,12 @@ pub fn apply(
     };
     let mut out = Vec::new();
     for item in items {
+        if let Some(o) = &d.only {
+            let v = lookup(body, item, &o.path).and_then(scalar).unwrap_or_default();
+            if !o.values.iter().any(|x| x.eq_ignore_ascii_case(&v)) {
+                continue;
+            }
+        }
         let mut a = Alert { source: source.to_string(), ..Default::default() };
         for p in &d.labels_from {
             if let Some(Value::Object(m)) = lookup(body, item, p) {
@@ -242,20 +471,30 @@ pub fn apply(
         if a.name.is_empty() {
             a.name = "alert".into();
         }
-        finish(&mut a, d.fingerprint.as_ref().map(|f| (f, body, item)), &d.group_by, ov, defaults);
+        finish(&mut a, d.fingerprint.as_ref().map(|f| (f, body, item)), ov, defaults);
+        if let Some(m) = &d.incident {
+            let get = |s: &Spec| eval(&s.full(), body, item).unwrap_or_default();
+            a.sender = SenderIncident {
+                key: get(&m.key),
+                state: m.state.as_ref().map(|s| m.states.of(&get(s)).to_string()).unwrap_or_default(),
+                name: m.name.as_ref().map(get).unwrap_or_default(),
+                attrs: m.attrs.iter().map(|(k, s)| (k.clone(), get(s))).filter(|(_, v)| !v.is_empty()).collect(),
+                url: m.url.as_ref().map(get).unwrap_or_default(),
+                actor: m.actor.as_ref().map(get).unwrap_or_default(),
+            };
+            if !a.sender.key.is_empty() {
+                // One member per sender incident: every message about it updates that member.
+                a.fingerprint = crate::short_hash(&format!("{}\n{}", a.source, a.sender.key));
+                a.status = if a.sender.state == "resolved" { "resolved".into() } else { "firing".into() };
+            }
+        }
         out.push(a);
     }
     Ok(out)
 }
 
-/// Fills fingerprint and group key. Source overrides win, then the definition, then the defaults.
-fn finish(
-    a: &mut Alert,
-    fp: Option<(&Fingerprint, &Value, &Value)>,
-    def_group: &[String],
-    ov: &Overrides,
-    defaults: &Keys,
-) {
+/// Fills the fingerprint. Source overrides win, then the definition, then the defaults.
+fn finish(a: &mut Alert, fp: Option<(&Fingerprint, &Value, &Value)>, ov: &Overrides, defaults: &Keys) {
     a.fingerprint = if !ov.fingerprint_by.is_empty() {
         a.key_of(&ov.fingerprint_by)
     } else {
@@ -271,14 +510,6 @@ fn finish(
     if a.fingerprint.is_empty() {
         a.fingerprint = crate::short_hash(&format!("{}\n{}", a.source, a.name));
     }
-    let gb = if !ov.group_by.is_empty() {
-        &ov.group_by
-    } else if !def_group.is_empty() {
-        def_group
-    } else {
-        &defaults.group_by
-    };
-    a.group_key = a.key_of(gb);
 }
 
 /// The built-in `native` adapter: the body already is the common form (an object or an array of them),
@@ -313,7 +544,7 @@ pub fn native(source: &str, body: &Value, ov: &Overrides, defaults: &Keys) -> Re
             }
         }
         let given = s("fingerprint");
-        finish(&mut a, None, &[], ov, defaults);
+        finish(&mut a, None, ov, defaults);
         if !given.is_empty() && ov.fingerprint_by.is_empty() {
             a.fingerprint = given;
         }
@@ -436,20 +667,10 @@ mod tests {
         let b = apply(&d, "whatap", &json!({"pcode": "1234", "oid": "-55", "metricName": "cpu", "title": "other", "status": "off", "level": "Warning"}), &Overrides::default(), &Keys::default()).unwrap();
         assert_eq!(b[0].fingerprint, a.fingerprint);
         assert_eq!(b[0].status, "resolved");
-        // Group key = group + host, so another host in the same project is another incident.
-        let c = apply(
-            &d,
-            "whatap",
-            &json!({"pcode": "1234", "oid": "1", "oname": "web2", "title": "x"}),
-            &Overrides::default(),
-            &Keys::default(),
-        )
-        .unwrap();
-        assert_ne!(c[0].group_key, a.group_key);
     }
 
     #[test]
-    fn alertmanager_each_common_labels_group_key() {
+    fn alertmanager_each_and_common_labels() {
         let d = lib("alertmanager");
         let body = json!({"status": "firing", "groupKey": "{}:{alertname=\"HostDiskFull\"}",
         "commonLabels": {"env": "prod", "severity": "warning"},
@@ -466,7 +687,6 @@ mod tests {
         assert_eq!(v[1].severity, Severity::Warning, "falls back to the common severity label");
         assert_eq!(v[1].status, "resolved");
         assert_eq!(v[0].group, "{}:{alertname=\"HostDiskFull\"}");
-        assert_eq!(v[0].group_key, v[1].group_key, "group_by [group] keeps the sender's group");
         assert_eq!(v[0].starts_ms, 1796837399000);
         assert_eq!(v[0].summary, "disk 95%");
     }
@@ -490,16 +710,14 @@ mod tests {
         .unwrap()[0];
         assert_eq!((a.name.as_str(), a.host.as_str(), a.severity), ("Backup failed", "db1", Severity::Major));
         assert_eq!(a.labels.get("job").map(String::as_str), Some("backup"));
-        assert_eq!(a.group_key, a.key_of(&["host".into()]), "default group key: host");
     }
 
     #[test]
     fn overrides_and_native() {
         let d = lib("generic");
-        let ov = Overrides { group_by: vec!["service".into()], fingerprint_by: vec!["name".into()] };
+        let ov = Overrides { fingerprint_by: vec!["name".into()] };
         let a =
             &apply(&d, "x", &json!({"name": "n", "host": "h", "service": "svc"}), &ov, &Keys::default()).unwrap()[0];
-        assert_eq!(a.group_key, a.key_of(&["service".into()]));
         assert_eq!(a.fingerprint, a.key_of(&["name".into()]));
         let v = native(
             "cw",
@@ -522,5 +740,18 @@ mod tests {
         assert_eq!(parse_time("1796837399", "auto"), Some(1796837399000));
         assert_eq!(parse_time("2026-12-09T17:29:59+09:00", "auto"), Some(1796804999000));
         assert_eq!(parse_time("nope", "auto"), None);
+    }
+
+    #[test]
+    fn a_signature_config_matches_its_format_and_any_listed_value() {
+        let s = Signature { header: "X-Tool-Signature".into(), format: "v1=<hex>".into(), list: true };
+        assert!(check_signature(&s).is_ok());
+        assert!(s.matches("v1=0000, v1=abcd", "abcd"), "one of several values (rotation)");
+        assert!(!s.matches("v1=0000", "abcd"));
+        assert!(!s.matches("abcd", "abcd"), "the format counts");
+        let one = Signature { list: false, ..s.clone() };
+        assert!(!one.matches("v1=0000, v1=abcd", "abcd"), "not a list: the whole value");
+        assert!(check_signature(&Signature { format: "sha256".into(), ..s.clone() }).is_err());
+        assert!(check_signature(&Signature { header: "bad header".into(), ..s }).is_err());
     }
 }

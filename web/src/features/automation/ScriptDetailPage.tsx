@@ -80,6 +80,8 @@ interface ScriptDetailResponse {
   review_history?: { id: string; version: number; status: string; assignees: string[]; assign_reason: string; created_ms: number;
     decided_by: string; decided_ms: number; note: string }[] | null;
   runs?: RecentRunRecord[];
+  /** Incident response rules with a step that runs this book or flow. */
+  used_by_responses?: string[];
 }
 
 interface DeleteScriptDryRunResponse {
@@ -88,7 +90,7 @@ interface DeleteScriptDryRunResponse {
   versions: number;
   schedules: string[];
   flows: string[];
-  incident_rules: string[];
+  responses: string[];
   pending_approvals: number;
 }
 
@@ -173,7 +175,7 @@ export function DeleteScriptDialog({
     pre &&
       (pre.schedules.length > 0 ||
         pre.flows.length > 0 ||
-        pre.incident_rules.length > 0 ||
+        pre.responses.length > 0 ||
         pre.pending_approvals > 0),
   );
 
@@ -272,10 +274,10 @@ export function DeleteScriptDialog({
                           ))}
                         </li>
                       )}
-                      {pre.incident_rules.length > 0 && (
+                      {pre.responses.length > 0 && (
                         <li>
-                          Incident rules:{" "}
-                          {pre.incident_rules.map((r, idx) => (
+                          Incident response rules:{" "}
+                          {pre.responses.map((r, idx) => (
                             <span key={r}>
                               {idx > 0 && ", "}
                               <a
@@ -812,6 +814,18 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
       {!item!.valid && item!.last_error && (
         <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-2.5 font-mono text-xs text-[var(--danger)]">
           {item!.last_error}
+        </div>
+      )}
+
+      {(detailQuery.data?.used_by_responses?.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs" data-testid="used-by-responses">
+          Used by incident response rules:{" "}
+          {detailQuery.data!.used_by_responses!.map((r, idx) => (
+            <span key={r}>
+              {idx > 0 && ", "}
+              <a className="font-mono text-[var(--accent)] hover:underline" href="#settings/incidentrules">{r}</a>
+            </span>
+          ))}
         </div>
       )}
 

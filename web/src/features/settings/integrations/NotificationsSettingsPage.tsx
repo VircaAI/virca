@@ -163,8 +163,8 @@ const FILTER_FIELDS: Array<[keyof NotifyFilter, string, string]> = [
   ["labels", "Book labels", "Book @labels, e.g. db, web"],
   ["requesters", "Requesters", "user, mcp:<token>, schedule:<name>; * allowed"],
   ["origins", "Origins", "manual, schedule, flow, or mcp"],
-  ["rules", "Incident rules", "Incidents: names of the incident rules that hit; * allowed"],
-  ["sources", "Alert sources", "Incidents: alert sources, e.g. whatap"],
+  ["rules", "Response rules", "Incidents: names of the response rules that ran; * allowed"],
+  ["sources", "Alert sources", "Incidents: alert sources (event source names), e.g. prod_monitoring"],
   ["alert_labels", "Alert labels", "Incidents: alert labels as key=value; * allowed, e.g. env=prod*"],
 ];
 

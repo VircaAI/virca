@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Open and resolved incidents. An incident that opened stays open until one of these closes it:
+//! Open and resolved incidents. An incident that opened stays open, also after its session went
+//! quiet, until one of these closes it:
 //!
 //! - **A person** (or a token) with `incident.resolve`, from the Web UI or the MCP tool
 //!   `resolve_incident`; `reopen_incident` opens it again.
-//! - **A check that found it resolved:** the incident AI agent finishing with outcome `recovered`,
-//!   or an ActionFlow started by an incident rule that completes with a result saying
-//!   `resolved: true` (an ActionBook step inside it checked and found the problem gone).
+//! - **The AI agent** finishing a response step with outcome `recovered`.
+//! - **A response**: its steps ended `resolved` (a book or flow said `resolved: true`) and its
+//!   `on: resolved` closes it (`close`), or it has no `on: resolved` at all.
 //! - **The sender:** a `resolved` event from the source that sent the alert (same source and
 //!   fingerprint: a webhook, Alertmanager, a watcher). Each such event marks its alert resolved; when
-//!   every alert of the incident is resolved, the incident is.
+//!   every alert of the incident is resolved, the incident is, unless a source of its alerts closes
+//!   manually (`close: manual`). In incidents mode the sender's resolved state closes its incident
+//!   ([`super::sender`]).
 //!
-//! Who or what closed it is kept with it and in its timeline. Nothing running is stopped by it.
+//! The last three close it automatically: when the same name and key come back within
+//! incident.reopen.min, the incident opens again (`recurred`) instead of a new one. Who or what
+//! closed it is kept with it and in its timeline. Nothing running is stopped by it.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -53,15 +58,16 @@ fn emit(s: &State, iid: i64, kind: &str, title: &str, text: String) {
 }
 
 /// Closes an open incident. `by` says who or what (`kim`, `source:alertmanager`,
-/// `admin (incident #3, ai agent)`, `flow disk_fix run fw_1`). False when it was not open.
-pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str) -> anyhow::Result<bool> {
+/// `admin (incident #3, ai agent)`, `response disk-clean`); `auto` when it was not a person (such an
+/// incident may reopen when it recurs). False when it was not open.
+pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str, auto: bool) -> anyhow::Result<bool> {
     let now = now_ms();
     let title = {
         let db = st.db.lock().unwrap();
         let n = db.execute(
-            "UPDATE incident SET state='resolved', resolved_ms=?2, resolved_by=?3, resolved_note=?4
+            "UPDATE incident SET state='resolved', resolved_ms=?2, resolved_by=?3, resolved_note=?4, resolved_auto=?5
              WHERE id=?1 AND opened=1 AND state='open'",
-            params![iid, now, by, note],
+            params![iid, now, by, note, auto as i64],
         )?;
         if n == 0 {
             return Ok(false);
@@ -79,13 +85,26 @@ pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str) -> 
     Ok(true)
 }
 
+/// Notification `incident.reopened` for an incident its sender reopened after we closed it.
+pub(super) fn emit_reopened_by_sender(s: &State, st: &Store, iid: i64) {
+    let title = title_of(&st.db.lock().unwrap(), iid);
+    emit(s, iid, "incident.reopened", "reopened by sender", format!("{title}\nautomatic response held"));
+}
+
+/// Notification `incident.reopened` for an incident that came back by itself (the grouping pass
+/// already opened it again).
+pub(super) fn emit_recurred(s: &State, st: &Store, iid: i64) {
+    let title = title_of(&st.db.lock().unwrap(), iid);
+    emit(s, iid, "incident.reopened", "came back", title);
+}
+
 /// Opens a resolved incident again (a person who disagrees). False when it was not resolved.
 pub(super) fn reopen(s: &State, st: &Store, iid: i64, by: &str, note: &str) -> anyhow::Result<bool> {
     let now = now_ms();
     let title = {
         let db = st.db.lock().unwrap();
         let n = db.execute(
-            "UPDATE incident SET state='open', resolved_ms=0, resolved_by='', resolved_note='', resolved_members='[]'
+            "UPDATE incident SET state='open', resolved_ms=0, resolved_by='', resolved_auto=0, resolved_note='', resolved_members='[]'
              WHERE id=?1 AND opened=1 AND state='resolved'",
             params![iid],
         )?;
@@ -126,7 +145,12 @@ fn fired_again_since(resolved: &Alert, key: &str, members: &[Value]) -> bool {
 /// Resolved events from senders: each marks its alert resolved in every open incident that has it;
 /// an incident whose alerts are all resolved is closed. Returns (alert index, incident id) for the
 /// alerts that matched an incident.
-pub(super) fn apply_resolved(s: &State, st: &Store, alerts: &[(usize, &Alert)]) -> anyhow::Result<Vec<(usize, i64)>> {
+pub(super) fn apply_resolved(
+    s: &State,
+    st: &Store,
+    alerts: &[(usize, &Alert)],
+    manual: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<Vec<(usize, i64)>> {
     let now = now_ms();
     let mut matched = vec![];
     let mut to_close: Vec<(i64, String)> = vec![];
@@ -167,13 +191,29 @@ pub(super) fn apply_resolved(s: &State, st: &Store, alerts: &[(usize, &Alert)]) 
                 }
                 matched.push((*idx, iid));
                 if keys.iter().all(|k| done.contains(k)) {
-                    to_close.push((iid, a.source.clone()));
+                    // A source that closes manually (close: manual) never closes an incident.
+                    let kept: Vec<&str> = members
+                        .iter()
+                        .filter_map(|m| m["alert"]["source"].as_str())
+                        .filter(|src| manual(src))
+                        .collect();
+                    if kept.is_empty() {
+                        to_close.push((iid, a.source.clone()));
+                    } else {
+                        log(
+                            &db,
+                            iid,
+                            "alert",
+                            &format!("every alert reported resolved; {} closes manually, so it stays open", kept[0]),
+                            now,
+                        );
+                    }
                 }
             }
         }
     }
     for (iid, source) in to_close {
-        resolve(s, st, iid, &format!("source:{source}"), "every alert of the incident was reported resolved")?;
+        resolve(s, st, iid, &format!("source:{source}"), "every alert of the incident was reported resolved", true)?;
     }
     Ok(matched)
 }
@@ -199,11 +239,13 @@ pub(super) fn state_of(db: &Connection, iid: i64) -> Value {
     .unwrap_or(json!({"state": "open"}))
 }
 
-/// Whether a flow's result says the check found the problem gone: `resolved: true` in its result
-/// object or in one of its reports.
+/// Whether a book's or flow's result says the check found the problem gone: `resolved: true` in its
+/// result object, in one of its reports, or in a report's data.
 pub(super) fn says_resolved(result: &Value) -> bool {
     match result {
-        Value::Object(o) => o.get("resolved").and_then(Value::as_bool) == Some(true),
+        Value::Object(o) => {
+            o.get("resolved").and_then(Value::as_bool) == Some(true) || o.get("data").is_some_and(says_resolved)
+        }
         Value::Array(v) => v.iter().any(says_resolved),
         _ => false,
     }

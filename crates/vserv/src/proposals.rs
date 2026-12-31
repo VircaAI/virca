@@ -201,6 +201,7 @@ fn check(s: &State, kind: &str, payload: &Value) -> ApiResult<String> {
             }
             if let Some(d) = c.audit_keep_days {
                 crate::retention::check_keep_days(d)?;
+                crate::retention::check_audit_keep_days(d)?;
                 parts.push(format!("keep audit log {d} days (0 = forever)"));
             }
             if parts.is_empty() {
@@ -374,9 +375,16 @@ pub(crate) fn may_confirm(p: &Principal, pr: &Proposal) -> ApiResult<()> {
 }
 
 fn apply_change(s: &State, p: &Principal, pr: &Proposal, password: &str) -> ApiResult<()> {
-    match pr.kind.as_str() {
+    apply_kind(s, p, &pr.kind, &pr.payload, Some(password))
+}
+
+/// Applies a change of `kind` with `p`'s own permissions. `password`: the first password a person
+/// confirming an invite gives; `None` when the caller applies it directly (`apply_change` tool),
+/// so an invited account gets no password and its person sets one from an invite link.
+fn apply_kind(s: &State, p: &Principal, kind: &str, payload: &Value, password: Option<&str>) -> ApiResult<()> {
+    match kind {
         "settings" => {
-            let c: SettingsChange = parse(&pr.payload)?;
+            let c: SettingsChange = parse(payload)?;
             if let Some(v) = &c.language {
                 crate::approval::set_language(s, p, v)?;
             }
@@ -391,26 +399,32 @@ fn apply_change(s: &State, p: &Principal, pr: &Proposal, password: &str) -> ApiR
             }
         }
         "role_limits" => {
-            let c: RoleLimitsChange = parse(&pr.payload)?;
+            let c: RoleLimitsChange = parse(payload)?;
             crate::limits::set_for_role(s, p, &c.role, &crate::limits::LimitsBody { limits: c.limits })?;
         }
         "default_approvers" => {
-            let c: DefaultChange = parse(&pr.payload)?;
+            let c: DefaultChange = parse(payload)?;
             crate::approvers::set_default(s, p, &c.default_approvers)?;
         }
         "upper_approver" => {
-            let c: UpperChange = parse(&pr.payload)?;
+            let c: UpperChange = parse(payload)?;
             let list: Vec<String> =
                 if c.approver.trim().is_empty() { vec![] } else { vec![c.approver.trim().to_string()] };
             crate::approvers::set_approvers(s, p, c.principal.trim(), &list)?;
         }
         "invite_user" => {
-            let c: InviteChange = parse(&pr.payload)?;
-            if password.is_empty() {
-                return Err(err(StatusCode::BAD_REQUEST, "set a first password for the new user"));
-            }
+            let c: InviteChange = parse(payload)?;
             let expires = crate::mcp::expiry_from(c.expires_hours)?;
-            crate::api::add_user(s, p, &c.username, password, &c.roles)?;
+            crate::guard::may_outlive(s, p, expires)?;
+            match password {
+                Some("") => return Err(err(StatusCode::BAD_REQUEST, "set a first password for the new user")),
+                Some(pw) => {
+                    crate::api::add_user(s, p, &c.username, pw, &c.roles)?;
+                }
+                None => {
+                    crate::api::add_invited_user(s, p, &c.username, &c.roles)?;
+                }
+            }
             let admin = p.who();
             if expires != 0 {
                 s.store.set_user_expiry(&c.username, expires)?;
@@ -422,21 +436,51 @@ fn apply_change(s: &State, p: &Principal, pr: &Proposal, password: &str) -> ApiR
                     now_ms(),
                 );
             }
-            // The admin who confirms the invite becomes the new person's upper approver.
-            // A confirmer who is not an admin leaves it unset (default approvers).
-            match crate::approvers::set_approvers(s, p, &c.username, &[admin]) {
-                Err(e) if e.0 != StatusCode::FORBIDDEN => return Err(e),
-                _ => {}
+            // The admin who confirms the invite becomes the new person's upper approver. A
+            // confirmer who is not an admin, or a direct change (an AI token is no person's
+            // approver), leaves it unset: the default approvers decide until it is set.
+            if password.is_some() {
+                match crate::approvers::set_approvers(s, p, &c.username, &[admin]) {
+                    Err(e) if e.0 != StatusCode::FORBIDDEN => return Err(e),
+                    _ => {}
+                }
             }
         }
         "change_user" => {
-            let c: UserEdit = parse(&pr.payload)?;
+            let c: UserEdit = parse(payload)?;
             let roles = Some(c.roles.trim()).filter(|r| !r.is_empty());
             crate::api::change_user(s, p, &c.username, None, roles, c.disabled, c.expires_hours)?;
         }
         _ => return Err(err(StatusCode::BAD_REQUEST, "unknown proposal kind")),
     }
     Ok(())
+}
+
+/// `apply_change` (MCP): makes a change of the same kinds as a proposal directly, with the caller's
+/// own permissions and the same checks (the kind's permission, nothing beyond the caller's own:
+/// `guard`). An invited account gets no password: its person sets one from the invite link an
+/// admin sends from Users in the Web UI.
+pub fn apply_direct(s: &State, p: &Principal, kind: &str, payload: &Value) -> ApiResult<Value> {
+    p.need(needs(kind))?;
+    // Whose chain or account it is decides first: nobody changes their own or an admin's.
+    match kind {
+        "upper_approver" => {
+            let c: UpperChange = parse(payload)?;
+            crate::guard::may_set_approvers_of(s, p, c.principal.trim())?;
+        }
+        "change_user" => {
+            let c: UserEdit = parse(payload)?;
+            crate::guard::may_change_user(s, p, &c.username)?;
+        }
+        _ => {}
+    }
+    let summary = check(s, kind, payload)?;
+    apply_kind(s, p, kind, payload, None)?;
+    let mut v = json!({"applied": true, "kind": kind, "summary": summary});
+    if kind == "invite_user" {
+        v["note"] = json!("the account has no password yet: the person sets one from a one-time invite link (Users -> Send invite in the Web UI); it has no upper approver until one is set (upper_approver), so the default approvers decide for it");
+    }
+    Ok(v)
 }
 
 /// Confirms and applies a proposal with the confirming person's permissions.

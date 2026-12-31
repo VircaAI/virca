@@ -114,10 +114,30 @@ pub fn check_keep_days(d: i64) -> ApiResult<()> {
     Ok(())
 }
 
+/// The audit log is kept at least this long (or forever, 0), for everyone.
+pub const AUDIT_KEEP_MIN: i64 = 30;
+
+pub fn check_audit_keep_days(d: i64) -> ApiResult<()> {
+    if d != 0 && d < AUDIT_KEEP_MIN {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            format!("the audit log is kept at least {AUDIT_KEEP_MIN} days (or 0, forever)"),
+        ));
+    }
+    Ok(())
+}
+
 /// Sets `run.keep.days` or `audit.keep.days` (settings.manage, audited like other General settings).
 pub fn set_keep_days(s: &State, p: &Principal, key: &str, d: i64) -> ApiResult<Value> {
     p.need("settings.manage")?;
     check_keep_days(d)?;
+    if key == AUDIT_KEEP_KEY {
+        check_audit_keep_days(d)?;
+        // How long the record of everyone's actions is kept is an admin's decision.
+        if !p.perms.is_admin() {
+            return Err(err(StatusCode::FORBIDDEN, "how long the audit log is kept is changed only by an admin"));
+        }
+    }
     let now = virca_proto::now_ms();
     s.store.set_setting(key, &d.to_string(), &p.who(), now)?;
     Ok(json!(d))

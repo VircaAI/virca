@@ -288,8 +288,9 @@ mod tests {
             crate::mcp::tools_for(&s, &Principal::user("alice", "operator", s.store.perms_of("operator")))
                 .iter()
                 .map(|t| t["name"].as_str().unwrap().to_string())
+                .filter(|n| crate::guard::tool_allowed_in_context(&p, n))
                 .collect();
-        assert_eq!(tools, own, "a run token offers exactly its role's tools");
+        assert_eq!(tools, own, "a run token offers exactly its role's tools, less the setup tools");
 
         // Demoted: the next use carries the new roles.
         s.store.update_user("alice", None, Some("viewer"), None).unwrap();

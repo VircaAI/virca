@@ -55,8 +55,9 @@ vgent.auto.register=true
 
 # Incidents from monitoring systems. Event: a body a monitoring tool posts to
 # POST /api/hook/event/<source> (Settings -> Webhook - Event); an adapter turns it into alerts.
-# Incident: the alerts of one time window with the same group key. Incident rules decide the
-# actions (notify, record, flow, ai).
+# Incident: the alerts the first matching grouping rule took with the same by values in one session.
+# Response rules decide the steps (book, flow, ai, ask, notify, record, close). Both are records
+# edited in Settings -> Incident rules.
 # event.*: taking events in.
 event.rate.per_sec=100
 event.rate.burst=1000
@@ -68,18 +69,20 @@ event.raw.keep.days=7
 # incident.*: the incident processor and how alerts group into incidents.
 incident.tick.sec=60
 incident.tick.max=50000
-incident.window.min=1
-incident.group.by=host
+# A session (grouping rule without a window) takes alerts of its key until quiet for gap.min or older than max.hours;
+# an incident closed automatically (sender, AI, response) reopens when its key comes back within reopen.min.
+incident.session.gap.min=10
+incident.session.max.hours=24
+incident.reopen.min=60
 incident.fingerprint.by=source,name,host
 incident.open_level=warning
 incident.min_count=1
 incident.keep.days=90
-# action.*: what incident rules start. flow: reviewed ActionFlows at the same time.
-action.rerun.min=30
+# action.*: what response rules start. flow: reviewed ActionFlows at the same time.
 action.flow.max=4
 # ai: the built-in AI agent (model of the incident_remediate route in VPILOT console -> AI settings; without one the
 # action fails with the reason). max: agents at the same time; timeout: seconds before it fails.
-# Each group key continues its conversation (kept in the incident DB) for action.ai.session.hours.
+# Each incident name and key continues its conversation (kept in the incident DB) for action.ai.session.hours.
 action.ai.max=2
 action.ai.timeout=900
 action.ai.session.hours=24

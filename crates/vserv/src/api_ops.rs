@@ -53,7 +53,7 @@ pub struct Principal {
     /// Set when the ask run was claimed by an external runner (`external:<name>` in `ask_run.runner`).
     external_runner: bool,
     /// Set only when a trigger started the run with no person present (a schedule firing, an
-    /// incident rule action) and for what that run starts (flow books, handoffs, the AI's runs).
+    /// response step) and for what that run starts (flow books, handoffs, the AI's runs).
     /// Never set because an AI or an MCP token is involved: an external MCP client or an
     /// interactive Ask is a person's request. Unattended, a run above the Run-as level is refused
     /// instead of being sent for approval.
@@ -65,7 +65,7 @@ pub struct Principal {
 pub struct Trigger {
     /// "schedule" or "incident".
     pub kind: &'static str,
-    /// The schedule's or incident rule's name.
+    /// The schedule's or response rule's name.
     pub name: String,
     /// Its Run as (a user or `mcp:<token>`).
     pub run_as: String,
@@ -85,7 +85,7 @@ impl Trigger {
         format!("{prefix}:{} as {}", self.name, self.run_as)
     }
     fn label(&self) -> String {
-        let what = if self.kind == "schedule" { "schedule" } else { "incident rule" };
+        let what = if self.kind == "schedule" { "schedule" } else { "response rule" };
         format!("{what} {} as {}", self.name, self.run_as)
     }
 }
@@ -277,6 +277,12 @@ impl Principal {
     pub fn for_model(mut self) -> Self {
         self.model = true;
         self
+    }
+
+    /// Whether an agent acts for someone: an Ask run, the incident AI, an AI thread (a model choosing
+    /// the calls) or an unattended run. Such a principal gets no setup tools (`guard`).
+    pub fn delegated(&self) -> bool {
+        self.ask.is_some() || self.incident.is_some() || self.model || self.unattended.is_some()
     }
 
     /// Whether the call's arguments come from an MCP client or a model rather than a person's own
@@ -641,11 +647,18 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
         s.store.flow_runs_for_flow(name, 10)?.into_iter().map(|r| json!(r)).collect()
     };
     let durable = kind == "flow" && crate::flow::is_durable(&b);
-    Ok(json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "review": review,
+    let used_by_responses = match kind {
+        "flow" => crate::incidents::rules_using_flow(name),
+        "book" => crate::incidents::rules_using_book(name),
+        _ => vec![],
+    };
+    Ok(
+        json!({ "item": b, "used_by_responses": used_by_responses, "versions": s.store.book_versions(kind, name)?, "review": review,
                "review_state": if kind == "flow" { crate::flow_reviews::state_of(s, &b) } else { Value::Null },
                "review_history": if kind == "flow" { json!(crate::flow_reviews::history(s, name)) } else { Value::Null },
                "analysis": analysis, "runs": runs,
-               "durable": durable }))
+               "durable": durable }),
+    )
 }
 
 pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str) -> ApiResult<Value> {
@@ -670,7 +683,7 @@ pub fn validate_book(s: &State, p: &Principal, kind: &str, content: &str) -> Api
 }
 
 /// Deletes an ActionBook or ActionFlow with all versions. Refused while schedules, workflows,
-/// incident rules or waiting approvals use it, unless `force`. `dry_run` only reports the users.
+/// response rules or waiting approvals use it, unless `force`. `dry_run` only reports the users.
 pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool, dry_run: bool) -> ApiResult<Value> {
     p.need("book.delete")?;
     check_kind(kind)?;
@@ -688,12 +701,16 @@ pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool
     } else {
         vec![]
     };
-    let rules = if kind == "flow" { crate::incidents::rules_using_flow(name) } else { vec![] };
+    let rules = if kind == "flow" {
+        crate::incidents::rules_using_flow(name)
+    } else {
+        crate::incidents::rules_using_book(name)
+    };
     let approvals: Vec<String> =
         s.store.approvals(true, 1000)?.into_iter().filter(|a| a.kind == kind && a.name == name).map(|a| a.id).collect();
     let used = !(schedules.is_empty() && flows.is_empty() && rules.is_empty() && approvals.is_empty());
     let report = json!({"name": name, "kind": kind, "versions": book.version, "schedules": schedules, "flows": flows,
-        "incident_rules": rules, "pending_approvals": approvals.len()});
+        "responses": rules, "pending_approvals": approvals.len()});
     if dry_run {
         return Ok(report);
     }

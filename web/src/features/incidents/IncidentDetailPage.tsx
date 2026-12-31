@@ -40,7 +40,14 @@ export interface IncidentActionResultObj {
 
 export interface IncidentActionRecord {
   id: number;
-  rule: string;
+  /** The response rule that ran the step. */
+  response: string;
+  /** `do` or `on:<outcome>`. */
+  phase: string;
+  round: number;
+  step: number;
+  /** resolved, unchanged, failed or refused once it ended. */
+  outcome?: string;
   kind: string;
   spec: unknown;
   status: string;
@@ -76,10 +83,41 @@ export interface IncidentRawBody {
   body: unknown;
 }
 
+/** One response rule running (or done) on an incident. */
+export interface IncidentResponseRun {
+  id: number;
+  response: string;
+  version: number;
+  round: number;
+  phase: string;
+  outcome: string;
+  state: string;
+  created_ms: number;
+  ended_ms: number;
+}
+
 export interface IncidentDetail {
   id: number;
-  window_ms: number;
+  /** The grouping rule that made it. */
+  name: string;
   group_key: string;
+  by?: Record<string, string>;
+  attrs?: Record<string, string>;
+  grouping_version?: number;
+  last_alert_ms?: number;
+  session_open?: boolean;
+  session_until_ms?: number;
+  recurred?: number;
+  /** `alerts` (grouped) or `incidents` (one sender incident, one VIRCA incident). */
+  mode?: string;
+  sender_key?: string;
+  sender_url?: string;
+  sender_state?: string;
+  /** Acknowledged at the sender (shown only; responses go on). */
+  ack_ms?: number;
+  ack_by?: string;
+  /** Its sender reopened it after we closed it: no automatic response any more. */
+  held?: boolean;
   title: string;
   max_severity: string;
   count: number;
@@ -87,7 +125,8 @@ export interface IncidentDetail {
   root_id: number;
   prev_id: number;
   next_id?: number;
-  rules: string[];
+  responses?: string[];
+  response_runs?: IncidentResponseRun[];
   sources?: string[];
   members: IncidentMember[];
   timeline?: IncidentTimelineEntry[];
@@ -274,8 +313,39 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
               </p>
             )}
             <p className="mt-1 text-sm font-medium text-[var(--text-primary)] m-0">{d.title}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <Badge tone="neutral">{d.name}</Badge>
+              {d.grouping_version ? <span>grouping v{d.grouping_version}</span> : null}
+              {Object.entries(d.by ?? {}).map(([k, v]) => <span key={k} className="font-mono">{k}={v}</span>)}
+              {Object.entries(d.attrs ?? {}).map(([k, v]) => <Badge key={k} tone="info">{k}: {v}</Badge>)}
+              {(d.recurred ?? 0) > 0 && <Badge tone="warn">recurred ×{d.recurred}</Badge>}
+              {d.mode === "incidents" && <Badge tone="neutral">incidents mode</Badge>}
+              {(d.ack_ms ?? 0) > 0 && (
+                <Badge tone="info">
+                  acknowledged at sender{d.ack_by ? ` by ${d.ack_by}` : ""} · {when(d.ack_ms ?? 0)}
+                </Badge>
+              )}
+              {d.held && <Badge tone="warn">automatic response held</Badge>}
+            </div>
+            {d.mode === "incidents" && d.sender_key && (
+              <p className="mt-1 text-xs text-[var(--text-muted)] m-0" data-testid="sender-incident">
+                sender incident{" "}
+                {d.sender_url ? (
+                  <a className="font-mono text-[var(--accent)] hover:underline" href={d.sender_url} target="_blank" rel="noreferrer noopener">
+                    {d.sender_key}
+                  </a>
+                ) : (
+                  <span className="font-mono">{d.sender_key}</span>
+                )}
+                {d.sender_state ? ` · ${d.sender_state} at the sender` : ""}
+                {d.held ? " · reopened by its sender after it was closed here: nothing runs on its own; run things by hand" : ""}
+              </p>
+            )}
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              window {when(d.window_ms)} · {d.count} alert{d.count === 1 ? "" : "s"} · group key{" "}
+              created {when(d.created_ms)} · {d.count} alert{d.count === 1 ? "" : "s"}
+              {d.last_alert_ms ? ` · last alert ${when(d.last_alert_ms)}` : ""}
+              {d.mode === "incidents" ? "" : d.session_open ? ` · new alerts join until ${when(d.session_until_ms ?? 0)}` : " · its session ended"}
+              {" · key "}
               <span className="font-mono">{d.group_key}</span>
             </p>
             {(d.prev_id > 0 || (d.root_id > 0 && d.root_id !== d.id) || (d.next_id ?? 0) > 0) && (
@@ -386,6 +456,28 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
         </div>
       </Card>
 
+      {(d.response_runs ?? []).length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Responses</CardTitle>
+          </CardHeader>
+          <CardBody>
+            <ol className="m-0 list-none space-y-1 p-0 text-xs" aria-label="Response chain">
+              {(d.response_runs ?? []).map((run) => (
+                <li key={run.id} className="flex flex-wrap items-center gap-1.5">
+                  <button type="button" className="cursor-pointer font-mono text-[var(--accent)] hover:underline" onClick={() => navigate("settings/incidentrules")}>
+                    {run.response}
+                  </button>
+                  <span className="text-[var(--text-muted)]">v{run.version}{run.round > 1 ? ` · round ${run.round}` : ""}</span>
+                  {run.outcome && <Badge tone={run.outcome === "resolved" ? "ok" : run.outcome === "unchanged" ? "neutral" : "danger"}>{run.outcome}</Badge>}
+                  <span className="text-[var(--text-muted)]">{run.state === "done" ? `done ${when(run.ended_ms)}` : `running (${run.phase})`}</span>
+                </li>
+              ))}
+            </ol>
+          </CardBody>
+        </Card>
+      )}
+
       {actions.length > 0 && (
         <Card>
           <CardHeader>
@@ -396,7 +488,7 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
               <thead>
                 <tr>
                   <th>Kind</th>
-                  <th>Rule</th>
+                  <th>Response · step</th>
                   <th>Status</th>
                   <th>Run</th>
                   <th>Result</th>
@@ -418,11 +510,13 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
                           className="text-[var(--accent)] hover:underline cursor-pointer"
                           onClick={() => navigate("settings/incidentrules")}
                         >
-                          {a.rule}
+                          {a.response}
                         </button>
+                        <span className="ml-1 text-[var(--text-muted)]">{a.phase} · {a.step}</span>
                       </td>
                       <td>
                         <StatePill state={a.status} />
+                        {a.outcome && a.outcome !== a.status && <span className="ml-1 text-xs text-[var(--text-muted)]">{a.outcome}</span>}
                       </td>
                       <td className="font-mono">
                         {a.ref && a.kind === "flow" && (UUID_RE.test(a.ref) || /^\d{16}$/.test(a.ref)) ? (

@@ -19,17 +19,18 @@ import { IncidentDetailPage } from "./IncidentDetailPage";
 
 export interface AlertItem {
   id: number;
-  window_ms: number;
   received_ms: number;
   source: string;
   name: string;
   status: string;
   severity: string;
   host: string;
-  group_key: string;
+  /** The VIRCA host's action group ("" when VIRCA does not know the host). */
+  action_group: string;
   fingerprint: string;
   count_in_incident: number;
   incident_id: number;
+  incident_name: string;
   opened: boolean;
   outcome: string;
   raw_kept: boolean;
@@ -51,7 +52,7 @@ export interface DeadEvent {
 export interface IncidentStatusResponse {
   processor?: { enabled: boolean };
   queued: number;
-  in_open_windows: number;
+  waiting_alerts: number;
   dead: DeadEvent[];
   last_tick_ms?: number;
   parsed_total?: number;
@@ -112,6 +113,9 @@ function IncidentsListView({
   const [sourceInput, setSourceInput] = useState("");
   const [sevInput, setSevInput] = useState("");
   const [openedInput, setOpenedInput] = useState(true);
+  const [nameInput, setNameInput] = useState("");
+  const [attrInput, setAttrInput] = useState("");
+  const [stateInput, setStateInput] = useState("");
 
   // Applied filter values + cursor stack per tab
   const [applied, setApplied] = useState({
@@ -120,6 +124,9 @@ function IncidentsListView({
     source: "",
     severity: "",
     opened: true,
+    name: "",
+    attr: "",
+    state: "",
     appliedAt: Date.now(),
   });
   const [cursors, setCursors] = useState<{ incidents: number[]; alerts: number[] }>({
@@ -141,6 +148,9 @@ function IncidentsListView({
     if (applied.source) qs.set("source", applied.source);
     if (applied.severity) qs.set("severity", applied.severity);
     if (tab === "incidents" && applied.opened) qs.set("opened", "true");
+    if (tab === "incidents" && applied.name) qs.set("name", applied.name);
+    if (tab === "incidents" && applied.attr) qs.set("attr", applied.attr);
+    if (tab === "incidents" && applied.state) qs.set("state", applied.state);
     return qs.toString();
   }, [applied, before, tab]);
 
@@ -175,6 +185,9 @@ function IncidentsListView({
       source: sourceInput.trim(),
       severity: sevInput,
       opened: openedInput,
+      name: nameInput.trim(),
+      attr: attrInput.trim(),
+      state: stateInput,
       appliedAt: Date.now(),
     });
     setCursors({ incidents: [0], alerts: [0] });
@@ -270,7 +283,7 @@ function IncidentsListView({
                 {proc?.enabled ? "processor on" : "processor off"}
               </Badge>
               <span className="text-[var(--text-muted)]">
-                · {statusQ.data.queued} queued · {statusQ.data.in_open_windows} in open windows
+                · {statusQ.data.queued} queued · {statusQ.data.waiting_alerts} alerts waiting
               </span>
               {deadEvents.length > 0 && (
                 <Badge tone="danger" className="gap-1">
@@ -305,7 +318,7 @@ function IncidentsListView({
                 </Select>
                 <Input
                   aria-label="Search incidents"
-                  placeholder="host, group key or title"
+                  placeholder="host, title or key"
                   value={qInput}
                   onChange={(e) => setQInput(e.target.value)}
                   className="w-56"
@@ -330,6 +343,29 @@ function IncidentsListView({
                     </option>
                   ))}
                 </Select>
+                {tab === "incidents" && (
+                  <>
+                    <Input
+                      aria-label="Filter by name"
+                      placeholder="name (grouping rule, glob)"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      className="w-48"
+                    />
+                    <Input
+                      aria-label="Filter by attribute"
+                      placeholder="attr key=value"
+                      value={attrInput}
+                      onChange={(e) => setAttrInput(e.target.value)}
+                      className="w-36"
+                    />
+                    <Select aria-label="State" value={stateInput} onChange={(e) => setStateInput(e.target.value)} className="w-28">
+                      <option value="">any state</option>
+                      <option value="open">open</option>
+                      <option value="resolved">resolved</option>
+                    </Select>
+                  </>
+                )}
                 {tab === "incidents" && (
                   <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none px-1">
                     <input
@@ -362,12 +398,12 @@ function IncidentsListView({
                       <thead>
                         <tr>
                           <th>#</th>
-                          <th>Window</th>
+                          <th>Created</th>
                           <th>Incident</th>
                           <th>Severity</th>
                           <th>Alerts</th>
                           <th>Sources</th>
-                          <th>Rules</th>
+                          <th>Responses</th>
                           <th>Done</th>
                           <th>Chain</th>
                         </tr>
@@ -385,7 +421,7 @@ function IncidentsListView({
                               </button>
                             </td>
                             <td className="text-xs text-[var(--text-muted)] whitespace-nowrap">
-                              {when(inc.window_ms)}
+                              {when(inc.created_ms)}
                             </td>
                             <td>
                               <button
@@ -395,6 +431,15 @@ function IncidentsListView({
                               >
                                 {inc.title}
                               </button>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                                <Badge tone="neutral">{inc.name}</Badge>
+                                {Object.entries(inc.by ?? {}).map(([k, v]) => <span key={k} className="font-mono">{k}={v}</span>)}
+                                {Object.entries(inc.attrs ?? {}).map(([k, v]) => <Badge key={k} tone="info">{k}: {v}</Badge>)}
+                                {inc.recurred > 0 && <Badge tone="warn">recurred ×{inc.recurred}</Badge>}
+                                {inc.mode === "incidents" && <Badge tone="neutral">{inc.sender_key || "sender incident"}</Badge>}
+                                {inc.ack_ms > 0 && <Badge tone="info">acknowledged at sender</Badge>}
+                                {inc.held && <Badge tone="warn">automatic response held</Badge>}
+                              </div>
                             </td>
                             <td className="space-x-1">
                               <SeverityPill severity={inc.max_severity} />
@@ -403,9 +448,9 @@ function IncidentsListView({
                             <td>{inc.count}</td>
                             <td className="font-mono">{(inc.sources ?? []).join(", ") || "—"}</td>
                             <td className="font-mono">
-                              {(inc.rules ?? []).length > 0 ? (
+                              {(inc.responses ?? []).length > 0 ? (
                                 <div className="flex flex-wrap gap-1">
-                                  {inc.rules.map((r) => (
+                                  {inc.responses.map((r) => (
                                     <button
                                       key={r}
                                       type="button"
@@ -417,7 +462,7 @@ function IncidentsListView({
                                   ))}
                                 </div>
                               ) : (
-                                <span className="text-xs text-[var(--text-muted)]">{inc.opened ? "no rule" : "—"}</span>
+                                <span className="text-xs text-[var(--text-muted)]">{inc.opened ? "none" : "—"}</span>
                               )}
                             </td>
                             <td className="space-y-1">
@@ -487,9 +532,9 @@ function IncidentsListView({
                         <th>Alert</th>
                         <th>Severity</th>
                         <th>Host</th>
-                        <th>Group key</th>
+                        <th>Action group</th>
                         <th>×</th>
-                        <th>Window</th>
+                        <th>Incident</th>
                         <th>Became</th>
                       </tr>
                     </thead>
@@ -513,12 +558,10 @@ function IncidentsListView({
                           </td>
                           <td>{a.host || "—"}</td>
                           <td className="text-xs font-mono text-[var(--text-muted)]" title={a.fingerprint}>
-                            {a.group_key || "(none)"}
+                            {a.action_group || "—"}
                           </td>
                           <td>{a.count_in_incident}</td>
-                          <td className="text-xs text-[var(--text-muted)] whitespace-nowrap">
-                            {new Date(a.window_ms).toLocaleTimeString()}
-                          </td>
+                          <td className="text-xs font-mono text-[var(--text-muted)]">{a.incident_name || "—"}</td>
                           <td>
                             {a.incident_id > 0 ? (
                               <button

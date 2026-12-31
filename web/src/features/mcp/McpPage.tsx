@@ -466,7 +466,7 @@ export function McpPage({ me }: RoutePageProps) {
                           </div>
                         </td>
                         <td>
-                          {t.revoked && canManage && (
+                          {t.revoked && canManage && me.permissions.includes("tokens.delete") && (
                             <Button size="sm" variant="ghost" onClick={() => { setDeleteErr(null); setDeleteTarget(t); }}
                               title={t.refs?.length ? `Still referred to: ${t.refs.join("; ")}` : undefined}>
                               <Trash2 className="h-3.5 w-3.5" />

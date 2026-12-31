@@ -157,8 +157,9 @@ ACTION "Disk report" {                        // title: always English
 
 const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows where you are; this is the why.
 
-1. Hosts. vgent runs on each server and connects to vserv (port 7800). A person accepts each new host in the Web UI
-   (Hosts). Check: every host you expect is accepted, none is left waiting. Mistake: accepting hosts you do not know.
+1. Hosts. vgent runs on each server and connects to vserv (port 7800). Each new host is accepted (accept_host, after
+   the person confirms it is theirs). Check: every host you expect is accepted, none is left waiting. Mistake:
+   accepting hosts you do not know.
 2. What the hosts are, then action groups. An action group is OS + business: hosts that do the same work for the
    business on one OS (order-api-linux, billing-db-linux). Ask the person which host to look at first;
    match_library(host) reads its processes and packages and names the software it runs (VIRCA library add-ons).
@@ -170,7 +171,8 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    reaches every host.
 3. Who decides. Each person and token has one upper approver; the chain is what requests walk up. Have at
    least one person supervisor. Typical chain: ai_operator -> ai_supervisor -> person supervisor -> admin. Setup
-   tokens propose this (propose_change: invite_user, upper_approver); an admin applies it in Settings -> Proposals.
+   tokens propose the supervisor account (propose_change: invite_user; a role that decides is beyond theirs) and an
+   admin applies it in Settings -> Proposals; upper approvers they set directly (apply_change: upper_approver).
    Then the person signs in as that supervisor and decides from there; the admin account is for setup and
    administration. Requests already waiting stay with the person they went to.
 4. Functions, VIRCA library first. Each group has base; add the software its hosts run as add-ons
@@ -188,16 +190,28 @@ const SETUP: &str = r#"Setting up VIRCA, step by step. get_setup_status shows wh
    or below it start without approval, and as an upper approver it decides requests at or below it. Ask which
    groups differ, such as development groups where operators may run up to warning without waiting, or production
    where only normal runs start at once and supervisors decide less. Read them with get_role_limits. Raising what
-   runs without approval is a person's decision: propose it (propose_change kind role_limits); an admin applies it
-   in Settings -> Proposals or edits it in Admin -> Roles and permissions.
+   runs without approval for a custom role, up to your own level, you set directly (apply_change kind role_limits);
+   a built-in role's levels or a level above your own you propose (propose_change kind role_limits) and an admin
+   applies it in Settings -> Proposals or Admin -> Roles.
 7. ActionFlows and schedules (optional). A flow coordinates ActionBooks across hosts and needs a review by someone
    other than its author; a schedule repeats a run and is approved for its exact content.
-8. Daily tokens. Setup tokens are temporary. The admin adds the people who will run VIRCA (Users, or apply an
-   invite_user proposal). Each person then makes their own AI token in Account -> My AI tokens (for example
+8. Daily tokens. Setup tokens are temporary. The people who will run VIRCA are invited: viewer (and roles within the
+   setup token's own) directly with apply_change invite_user; operator, ai-operator and supervisor hold flow.review or
+   run.approve, decisions a setup token does not hold, so it proposes them (propose_change) and an admin applies them
+   in Settings -> Proposals. Each person sets a password from the invite link an admin sends from Users. Each person then makes their own AI token in Account -> My AI tokens (for example
    operator); its upper approver is that person. An admin can also issue shared tokens in MCP, such as an
    ai-supervisor token that decides run approvals and flow reviews as an AI approver (function deploys stay with people).
 9. AI for ActionBooks (optional). ai_ask / ai_struct need an LLM provider key (Anthropic, OpenAI or Gemini)
    set by the admin in VPILOT console -> AI settings.
+10. Incidents from monitoring (optional). Run the prompts setup_incident_source, setup_incident_grouping and
+   setup_incident_response in order. One webhook source per monitoring tool (create_event_source; later
+   update_event_source, reissue_event_source_token, revoke_event_source); the person enters its URL and token in
+   the tool and types its HMAC secret on the Event page (a secret never goes through MCP). Grouping rules for one
+   tool go on its source (source param); shared rules are for VIRCA's built-in sources (actionbook, watcher,
+   switched with set_event_source_enabled) and grouping across sources; delete_grouping only after checking the
+   response rules that use the name (turning a rule off is reversible). Response rules per incident name, then the
+   notification rule for incident.* (preview_notify_rule, put_notify_rule). Turn the processor on
+   (set_incident_processor). Check: a webhook source has sent events and they made the incidents you expect.
 
 How to lead: one step at a time, say what is done and what is next, ask before changing anything, hand the
 person's steps to them with the exact Web UI place, and call get_setup_status again after each step."#;
@@ -333,9 +347,10 @@ For AI agents
 - Before sending many runs to one host, keep the number running there under run.max.concurrent; a max_runs_exceeded result means the host was full, not that the book is wrong.
 - Use inspect_host to look at a host before writing or running anything; it works even while every run slot is taken."#;
 
-const APPROVAL: &str = r#"How approval works. People and AI tokens follow the same rules, except that only a person
-(Web UI) raises what runs without approval (a role's level, or a group override) or moves a host into a group where
-a role runs more without approval; tokens and the built-in AI propose it instead (propose_change kind role_limits).
+const APPROVAL: &str = r#"How approval works. People and AI tokens follow the same rules: nobody sets a role's level or a
+group override above their own level, nor gives a role, permission or level they do not hold. Only a person (Web UI)
+moves a host into a group where a role runs more without approval; tokens and the built-in AI propose a level above
+their own instead (propose_change kind role_limits).
 
 1. Does a run need approval?
 - No run.execute: the run is refused.
@@ -346,9 +361,13 @@ a role runs more without approval; tokens and the built-in AI propose it instead
   role default. A holder of several roles gets the most permissive role.
 - An ActionFlow is judged once when it starts, over the hosts in its hosts params; at run time book_run and
   book_start may only use those hosts.
-- AI schedules and incident AI or flow actions running as a token need a person's approval once, bound to the
-  Run-as role's run limit; their runs up to that limit then start (audited run.no_approval) and runs above it are
-  refused. A raised limit expires the approval; a lowered one keeps it.
+- AI schedules running as a token need a person's approval once, bound to the Run-as role's run limit; their
+  runs up to that limit then start (audited run.no_approval) and runs above it are refused. A raised limit
+  expires the approval; a lowered one keeps it.
+- Incident response steps book, flow and ai run unattended as the response's Run-as token: runs up to its level
+  start (audited run.no_approval), runs above it are refused (never sent for approval) and the response's
+  on: refused decides what next. An ask step is not unattended: its requester's level and approver chain apply,
+  so work above the level waits in Approvals.
 
 2. Who decides?
 - One step. Everyone has one upper approver; following them gives the Approver chain. The first one up the
@@ -374,7 +393,7 @@ People and MCP tokens hold one or more roles and follow exactly the same rules. 
 (2) The Approver chain: who decides. Everyone has at most one upper approver; following them gives a chain, and the \
 first one up whose level covers the request decides it, in one step. Approvers who are inactive or whose level \
 is too low are passed over; when the chain runs out, the default approvers decide. \
-Accounts and tokens may be temporary: they stop working at their end time and the chain passes over them; an ai-setup token is the admin's management token (temporary, usually 24 hours, extended when it ends; Getting started in the Web UI makes one): it sets up and manages hosts, groups, functions, automation, schedules, role levels and notifications, and proposes other settings or account changes (propose_change) for a person to apply; it decides nothing. Always: deciding your own request needs self.decide; approvals hold only \
+Accounts and tokens may be temporary: they stop working at their end time and the chain passes over them; an ai-setup token is the admin's management token (temporary, usually 24 hours, extended when it ends; Getting started in the Web UI makes one): it sets up everything directly with its own permissions (hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, functions, books, flows, reports, schedules, event sources and incident rules), gives nothing beyond them, and proposes the rest (a role that decides, a level above its own) with propose_change; secret values and first passwords are entered by a person on the web; it decides and deletes nothing. Always: deciding your own request needs self.decide; approvals hold only \
 for the exact content that was requested.";
 
 /// The roles reference: built from the role table, so added roles and edited permissions show up.

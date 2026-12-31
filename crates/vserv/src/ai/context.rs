@@ -137,7 +137,7 @@ pub fn build_turn0_context_card(s: &State, p: &Principal, focus: ContextFocus<'_
             }
         }
         ContextFocus::Incident { hosts: inc_hosts, rule, guide } => {
-            out.push_str(&format!("Scope: incident (rule={rule})\n"));
+            out.push_str(&format!("Scope: incident (response={rule})\n"));
             out.push_str(&run_line(p));
             if !inc_hosts.is_empty() {
                 let matched: Vec<String> = inc_hosts

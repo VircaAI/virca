@@ -90,6 +90,23 @@ const fn rw(name: &'static str, rule: PermRule, category: ToolCategory) -> ToolM
     ToolMeta { name, rule, category, read_only: false, audit_call: true }
 }
 
+/// The incident setup prompts (library/prompts/<name>.md): connect a monitoring tool, group its
+/// alerts into incidents, and decide what happens to them.
+pub(crate) const INCIDENT_SETUP_PROMPTS: &[(&str, &str)] = &[
+    (
+        "setup_incident_source",
+        "Set up incidents: connect a monitoring tool as an event source (analyse what it sends, adapter, mode, close)",
+    ),
+    (
+        "setup_incident_grouping",
+        "Set up incidents: grouping rules from the alerts that arrived (preview against the last 7 days)",
+    ),
+    (
+        "setup_incident_response",
+        "Set up incidents: response rules per incident name (notify, book, flow, ai, ask, outcomes, who acts)",
+    ),
+];
+
 /// Declarative single source of truth for every MCP tool's permission rule,
 /// category, read-only classification, and `mcp.call` audit behavior.
 pub const TOOL_META: &[ToolMeta] = &[
@@ -190,6 +207,20 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("get_setup_status", PermRule::Need("view"), ToolCategory::SystemAdmin),
     rw("propose_change", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
     ro("list_people", PermRule::Need("settings.propose"), ToolCategory::SystemAdmin),
+    // Setup done directly, with the caller's own permissions and the no-escalation guard (9).
+    rw("accept_host", PermRule::Need("host.accept"), ToolCategory::SystemAdmin),
+    rw(
+        "apply_change",
+        PermRule::Any(&["settings.manage", "roles.manage", "approvers.manage", "users.manage"]),
+        ToolCategory::SystemAdmin,
+    ),
+    rw("save_role", PermRule::Need("roles.manage"), ToolCategory::SystemAdmin),
+    rw("issue_token", PermRule::Need("tokens.manage"), ToolCategory::SystemAdmin),
+    rw("revoke_token", PermRule::Need("tokens.manage"), ToolCategory::SystemAdmin),
+    rw("create_ask_source", PermRule::Need("ask.manage"), ToolCategory::SystemAdmin),
+    rw("revoke_ask_source", PermRule::Need("ask.manage"), ToolCategory::SystemAdmin),
+    rw("put_vpilot", PermRule::Need("vpilot.manage"), ToolCategory::SystemAdmin),
+    rw("set_ai_enabled", PermRule::Need("vpilot.manage"), ToolCategory::SystemAdmin),
     ro("list_proposals", PermRule::Need("view"), ToolCategory::SystemAdmin),
     ro("get_role_limits", PermRule::Need("view"), ToolCategory::Governance),
     rw("cancel_approval", PermRule::Any(&["run.execute", "users.manage"]), ToolCategory::ActionExec),
@@ -208,18 +239,22 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("set_my_notifications", PermRule::Need("notify.self"), ToolCategory::NotifyAdmin),
     rw("set_notify_connection", PermRule::Need("notify.connect"), ToolCategory::NotifyAdmin),
     rw("send_test_notification", PermRule::Any(&["notify.manage", "notify.connect"]), ToolCategory::NotifyAdmin),
-    // Incident management tools (18)
+    // Incident management tools (33)
     ro("list_event_sources", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_event_adapters", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("get_event_adapter", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("put_event_adapter", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     ro("test_event_adapter", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    ro("get_incident_rules", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    rw("put_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
-    ro("preview_incident_rules", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    ro("validate_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
-    ro("incident_rules_history", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    rw("revert_incident_rules", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
+    ro("list_grouping", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    ro("propose_grouping", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    rw("save_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
+    rw("reorder_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
+    rw("delete_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
+    ro("list_responses", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    ro("propose_response", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
+    rw("save_response", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
+    rw("reorder_responses", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
+    rw("put_response_defaults", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("get_incident_status", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_incidents", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_alerts", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
@@ -228,6 +263,9 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("reopen_incident", PermRule::Need("incident.resolve"), ToolCategory::IncidentAdmin),
     rw("create_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("revoke_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
+    rw("update_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
+    rw("reissue_event_source_token", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
+    rw("set_event_source_enabled", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("set_incident_processor", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     rw("reprocess_dead_events", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     // Ask lifecycle tools (4)
@@ -257,7 +295,10 @@ pub fn tools_for(s: &State, p: &Principal) -> Vec<Value> {
     if p.incident.is_some() {
         all.extend(crate::incidents::incident_tools());
     }
-    all.into_iter().filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p))).collect()
+    all.into_iter()
+        .filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p)))
+        .filter(|t| t["name"].as_str().is_some_and(|n| crate::guard::tool_allowed_in_context(p, n)))
+        .collect()
 }
 
 fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
@@ -494,9 +535,18 @@ fn tools(language_rule: &str) -> Vec<Value> {
         tool("list_approvals", "Pending run approval requests.", json!({}), &[]),
         tool("get_role_limits", "Every role's level, a default plus overrides per action group: at or below it a holder's own run starts without approval (above it the run is sent for approval), and as an upper approver with run.approve it decides requests at or below it (above it the request goes further up the chain). A run on several groups uses the strictest group; a holder of several roles the most permissive role. Raising what runs without approval is a person's decision: propose it with propose_change kind role_limits.", json!({}), &[]),
         tool("get_setup_status", "The setup checklist from the live state: each step's state (done, partial, todo), facts, what to do next, the tools to use, what a person does in the Web UI, and whether you may do it. Call it first while setting up, and again after each step.", json!({}), &[]),
-        tool("propose_change", "Propose a settings change for a person to confirm in Settings -> Proposals (needs settings.propose). kind and payload: settings {language?, host_auto_remove_hours?, run_keep_days?, audit_keep_days?} (days, 0..3650, 0 = keep forever); role_limits {role, limits: [{action_group, level}]} (the role's whole list of group levels; level a severity or an empty string for none); default_approvers {default_approvers: [..]}; upper_approver {principal, approver}; invite_user {username, roles, expires_hours?} (the person sets the password); change_user {username, roles?, disabled?, expires_hours?} (roles, disable/enable, end date; never passwords). reason: why.", json!({"kind": s, "payload": {"type": "object"}, "reason": s}), &["kind", "payload"]),
+        tool("propose_change", "Propose a change for a person to confirm in Settings -> Proposals (needs settings.propose): for what is beyond your own permissions or level (a role that decides, a level above yours); within them, apply_change makes it directly. kind and payload: settings {language?, host_auto_remove_hours?, run_keep_days?, audit_keep_days?} (days, 0..3650, 0 = keep forever); role_limits {role, limits: [{action_group, level}]} (the role's whole list of group levels; level a severity or an empty string for none); default_approvers {default_approvers: [..]}; upper_approver {principal, approver}; invite_user {username, roles, expires_hours?} (the person sets the password); change_user {username, roles?, disabled?, expires_hours?} (roles, disable/enable, end date; never passwords). reason: why.", json!({"kind": s, "payload": {"type": "object"}, "reason": s}), &["kind", "payload"]),
         tool("list_people", "Everyone who can act: people and AI tokens with roles, upper approver, approval chain and gaps (no approver), plus each person's end date and each token's owner, end date and last use. For reviewing access as the team grows.", json!({}), &[]),
         tool("list_proposals", "Change proposals and their status (pending, applied, rejected, failed).", json!({}), &[]),
+        tool("accept_host", "Accept (accept: true) or reject (false) a host waiting in Hosts. host: its vid from list_hosts (not the hostname, which any host can claim); check the hostname and OS in the result with the person. An accepted host gets its group's function files. Needs host.accept.", json!({"host": s, "accept": {"type": "boolean"}}), &["host", "accept"]),
+        tool("apply_change", "Make a change directly, with your own permissions (the same kinds and payloads as propose_change; nothing beyond what you hold yourself): settings {language?, host_auto_remove_hours?, run_keep_days?, audit_keep_days?} (settings.manage); role_limits {role, limits: [{action_group, level}]} (roles.manage; the role's whole list; a custom role only, never above your own level); default_approvers {default_approvers: [..]} and upper_approver {principal, approver} (approvers.manage; not your own chain, not an admin's); invite_user {username, roles, expires_hours?} and change_user {username, roles?, disabled?, expires_hours?} (users.manage; roles within yours, such as viewer; operator, ai-operator and supervisor decide (flow.review, run.approve): propose those with propose_change; not your own account or an admin's). Passwords never go through MCP: an invited person sets theirs from a one-time link an admin sends from Users in the Web UI. Audited.", json!({"kind": s, "payload": {"type": "object"}}), &["kind", "payload"]),
+        tool("save_role", "Create (create: true) or edit a role: description, permissions (only ones you hold), run_max (the level its holder runs without approval: empty for none, never above your own). Built-in roles and roles that can do more than you are changed only by an admin. Group levels: apply_change role_limits. Needs roles.manage; audited.", json!({"name": s, "description": s, "permissions": {"type": "array", "items": s}, "run_max": s, "create": {"type": "boolean"}}), &["name", "permissions"]),
+        tool("issue_token", "Issue an MCP token with roles within yours (role: comma separated; expires_hours: temporary, 0 = no end). Returns the token value once: give it to the person who will use it; never store, log or repeat it. Needs tokens.manage; audited.", json!({"name": s, "role": s, "expires_hours": n}), &["name", "role"]),
+        tool("revoke_token", "Revoke an MCP token by name: it stops working at once. Not your own token, an admin token, or one that can do more than you. What still runs as it (schedules, approver links) must be moved first; the error lists it. Needs tokens.manage; audited.", json!({"name": s}), &["name"]),
+        tool("create_ask_source", "Make an Ask webhook source: name, owner (an active person whose roles are within yours; requests run as them). Returns its URL and token once: give them to the person to enter in the sending system; never store or repeat the token. An HMAC secret, when the sender signs, is entered by the person in Settings -> Webhook - Ask (never through MCP). Needs ask.manage.", json!({"name": s, "owner": s}), &["name", "owner"]),
+        tool("revoke_ask_source", "Revoke an Ask webhook source by name: its token stops working at once. Needs ask.manage.", json!({"name": s}), &["name"]),
+        tool("put_vpilot", "Change a VPILOT that VIRCA sends AI work to (a new one is added by the person, with its shared secret, in Settings -> VPILOT instances): name, addr (host:port or https://host:port), fingerprint (SHA-256 to pin, empty = pin on first contact), enabled. A new address or pin clears the stored secret and turns the VPILOT off until the person enters the secret again; a CA file is set by an admin. The shared secret (the VPILOT's pilot.secret) is entered by the person in Settings -> VPILOT instances; it never goes through MCP. Needs vpilot.manage; audited.", json!({"name": s, "addr": s, "fingerprint": s, "ca_path": s, "enabled": {"type": "boolean"}}), &["name", "addr"]),
+        tool("set_ai_enabled", "Turn all AI in VIRCA on or off (enabled). Off, nothing calls a model: no Ask agent, AI schedules, incident AI or AI approver. LLM keys and routes are set by the person in the VPILOT console. Needs vpilot.manage; audited.", json!({"enabled": {"type": "boolean"}}), &["enabled"]),
         tool("cancel_approval", "Withdraw your own pending approval request.", json!({"approval_id": s}), &["approval_id"]),
     ];
     v.extend(crate::notify::mcp_tools());
@@ -764,6 +814,88 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
                 serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
             crate::proposals::propose(s, p, &b)
         }
+        "accept_host" => {
+            // By the host's id only: a hostname can be claimed by any host that connects.
+            let key = str_arg(a, "host");
+            let h = s.store.get(key)?.ok_or_else(|| {
+                err(
+                    StatusCode::NOT_FOUND,
+                    format!("no host with id {key}: give the vid shown by list_hosts (not the hostname)"),
+                )
+            })?;
+            let accept = a
+                .get("accept")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "accept: true or false"))?;
+            let state = if accept { "accepted" } else { "rejected" };
+            crate::api::change_state(s, p, &h.virca_id, state).await?;
+            Ok(json!({"vid": h.virca_id, "hostname": h.hostname, "os": h.os_name, "state": state}))
+        }
+        "apply_change" => {
+            crate::proposals::apply_direct(s, p, str_arg(a, "kind"), a.get("payload").unwrap_or(&Value::Null))
+        }
+        "save_role" => {
+            let b: crate::perms::RoleBody =
+                serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+            let create = a.get("create").and_then(Value::as_bool).unwrap_or(false);
+            crate::perms::save_role(s, p, &b.name.clone(), &b, create)
+        }
+        "issue_token" => {
+            let b: NewToken =
+                serde_json::from_value(a.clone()).map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+            issue_token(s, p, &b).map(|mut v| {
+                v["note"] = json!("shown once: give it to the person who will use it; never store, log or repeat it");
+                v
+            })
+        }
+        "revoke_token" => {
+            p.need("tokens.manage")?;
+            let name = str_arg(a, "name");
+            let t = s
+                .store
+                .mcp_tokens()?
+                .into_iter()
+                .find(|t| t.name == name && !t.is_revoked_flag())
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no active token {name}")))?;
+            revoke_token_by(s, p, t.id)
+        }
+        "create_ask_source" => {
+            // The HMAC secret never comes through MCP: a person enters it on the web.
+            let b = crate::ask::NewSource {
+                name: str_arg(a, "name").into(),
+                owner: str_arg(a, "owner").into(),
+                secret: String::new(),
+            };
+            crate::ask::create_source(s, p, &b).map(|mut v| {
+                v["note"] = json!("shown once: give the URL and token to the person; a signing secret is entered in Settings -> Webhook - Ask");
+                v
+            })
+        }
+        "revoke_ask_source" => crate::ask::revoke_source(s, p, str_arg(a, "name")),
+        "put_vpilot" => {
+            // The shared secret never comes through MCP: the current one is kept.
+            let b = crate::vpilots::VpilotBody {
+                addr: str_arg(a, "addr").into(),
+                fingerprint: a.get("fingerprint").and_then(Value::as_str).map(String::from),
+                ca_path: a.get("ca_path").and_then(Value::as_str).map(String::from),
+                secret: None,
+                enabled: a.get("enabled").and_then(Value::as_bool),
+            };
+            crate::vpilots::put_vpilot(s, p, str_arg(a, "name"), &b).map_err(|e| {
+                if e.1.starts_with("secret:") {
+                    err(StatusCode::BAD_REQUEST, "a new VPILOT needs its shared secret: the person adds it in Settings -> VPILOT instances (with the secret); put_vpilot then changes it")
+                } else {
+                    e
+                }
+            })
+        }
+        "set_ai_enabled" => {
+            let on = a
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "enabled: true or false"))?;
+            crate::ai::profiles::set_ai_enabled(s, p, on)
+        }
         "list_proposals" => {
             p.need("view")?;
             Ok(json!({ "proposals": crate::proposals::list(s, false)? }))
@@ -951,6 +1083,12 @@ pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
     let Some(m) = tool_meta(name) else {
         return Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}")));
     };
+    if !crate::guard::tool_allowed_in_context(p, name) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!("tool_not_allowed: {name}: setup tools are for a direct caller, not an agent acting for someone"),
+        ));
+    }
     if !m.rule.matches(p) {
         let why = match m.rule {
             PermRule::Need(perm) => format!("missing permission {perm}"),
@@ -1059,6 +1197,9 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
                 json!({"name": "work_ask", "description": "Handle the ask request this token was made for"}),
                 json!({"name": "work_incident", "description": "Handle the incident this token was made for"}),
             ];
+            for (name, description) in INCIDENT_SETUP_PROMPTS {
+                prompts.push(json!({"name": name, "description": description}));
+            }
             for (name, title) in crate::setup::optional_prompts(&s) {
                 prompts.push(json!({"name": name, "description": format!("Set up: {title}")}));
             }
@@ -1094,6 +1235,12 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
                     &id,
                     json!({"description": "Handle an incident",
                            "messages": [{"role": "user", "content": {"type": "text", "text": crate::ai::prompt_store::prompt_body("work_incident").unwrap_or("")}}]}),
+                )
+            } else if let Some((_, description)) = INCIDENT_SETUP_PROMPTS.iter().find(|(n, _)| *n == name) {
+                rpc_ok(
+                    &id,
+                    json!({"description": description,
+                           "messages": [{"role": "user", "content": {"type": "text", "text": crate::ai::prompt_store::prompt_body(name).unwrap_or("")}}]}),
                 )
             } else if let Some(text) = crate::setup::optional_prompt(&s, name) {
                 rpc_ok(
@@ -1177,6 +1324,7 @@ pub fn issue_token(s: &State, p: &crate::api_ops::Principal, b: &NewToken) -> Ap
         return Err(err(StatusCode::BAD_REQUEST, "name must be 1-64 chars of a-z 0-9 _"));
     }
     let expires = expiry_from(b.expires_hours)?;
+    crate::guard::may_outlive(s, p, expires)?;
     let token = format!("vmcp_{}", crate::auth::token(24));
     if !s.store.add_mcp_token(&b.name, &crate::auth::token_hash(&token), &roles, &who, now_ms())? {
         return Err(err(StatusCode::CONFLICT, "a token with that name exists"));
@@ -1186,9 +1334,11 @@ pub fn issue_token(s: &State, p: &crate::api_ops::Principal, b: &NewToken) -> Ap
             s.store.set_token_expiry(t.id, expires)?;
         }
     }
-    // An ai-setup token asks the person who made it: its deploy requests and runs go to them.
+    // An ai-setup token asks the person who made it: its deploy requests and runs go to them. When
+    // a token issues it, that is the person behind the issuing token, never a token.
     if roles.split(',').any(|r| r.trim() == "ai-setup") {
-        s.store.set_approvers(&format!("mcp:{}", b.name), std::slice::from_ref(&who), &who, now_ms())?;
+        let person = person_behind(s, &who);
+        s.store.set_approvers(&format!("mcp:{}", b.name), std::slice::from_ref(&person), &who, now_ms())?;
     }
     let what =
         if expires == 0 { roles.clone() } else { format!("{roles}; temporary {}h", b.expires_hours.unwrap_or(0)) };
@@ -1197,8 +1347,22 @@ pub fn issue_token(s: &State, p: &crate::api_ops::Principal, b: &NewToken) -> Ap
     Ok(json!({"name": b.name, "token": token}))
 }
 
+/// The person behind `who`: itself for a person, else the owner (or maker) of the token, followed
+/// until a person (a few steps at most).
+pub(crate) fn person_behind(s: &State, who: &str) -> String {
+    let mut cur = who.to_string();
+    for _ in 0..8 {
+        let Some(name) = cur.strip_prefix("mcp:") else { return cur };
+        let Some(t) = s.store.mcp_tokens().ok().and_then(|v| v.into_iter().find(|t| t.name == name)) else {
+            return cur;
+        };
+        cur = if t.owner.is_empty() { t.created_by } else { t.owner };
+    }
+    cur
+}
+
 /// What still refers to MCP token `name` (a delete or retention must not leave these dangling):
-/// the approver chain, default approvers, schedules and incident rules running as it, the AI
+/// the approver chain, default approvers, schedules and response rules running as it, the AI
 /// approver switch or policy, and pending approval or review steps assigned to it. History
 /// (audit, decisions, runs) keeps the name and is no blocker.
 pub fn token_refs(s: &State, name: &str) -> Vec<String> {
@@ -1220,7 +1384,7 @@ pub fn token_refs(s: &State, name: &str) -> Vec<String> {
         }
     }
     for r in crate::incidents::rules_running_as(name) {
-        out.push(format!("incident rule {r} runs as it"));
+        out.push(format!("response rule {r} runs as it"));
     }
     if crate::ai_approver::is_on(s, name) {
         out.push("AI approver switch is on".into());
@@ -1245,8 +1409,10 @@ pub fn token_refs(s: &State, name: &str) -> Vec<String> {
 
 /// `DELETE /api/mcp-tokens/:id`: deletes a revoked token that nothing refers to any more.
 pub fn delete_token(s: &State, who: &str, perms: &crate::perms::Perms, id: i64) -> ApiResult<Value> {
-    if !perms.has("tokens.manage") {
-        return Err(err(StatusCode::FORBIDDEN, "missing permission tokens.manage"));
+    for need in ["tokens.manage", "tokens.delete"] {
+        if !perms.has(need) {
+            return Err(err(StatusCode::FORBIDDEN, format!("missing permission {need}")));
+        }
     }
     let t = s
         .store
@@ -1256,6 +1422,9 @@ pub fn delete_token(s: &State, who: &str, perms: &crate::perms::Perms, id: i64) 
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such token"))?;
     if !t.is_revoked() {
         return Err(err(StatusCode::CONFLICT, "revoke the token first; only revoked tokens can be deleted"));
+    }
+    if !perms.is_admin() && crate::perms::split_roles(&t.role).iter().any(|r| r == "admin") {
+        return Err(err(StatusCode::FORBIDDEN, format!("mcp:{} has the admin role: only an admin deletes it", t.name)));
     }
     let refs = token_refs(s, &t.name);
     if !refs.is_empty() {
@@ -1273,20 +1442,31 @@ async fn revoke_token(
     a: Auth,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    a.need("tokens.manage")?;
-    let name = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.name);
+    revoke_token_by(&s, &(&a).into(), id).map(Json)
+}
+
+/// Revokes an MCP token (`tokens.manage`), from the Web UI or the MCP tool `revoke_token`: never
+/// the caller's own token or an admin one unless the caller is admin (`guard`).
+pub fn revoke_token_by(s: &State, p: &crate::api_ops::Principal, id: i64) -> ApiResult<Value> {
+    p.need("tokens.manage")?;
+    let tok = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id);
+    if let Some(t) = &tok {
+        crate::guard::may_change_token(s, p, t)?;
+    }
+    let name = tok.map(|t| t.name);
     if let Some(n) = &name {
-        crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(&s, n)?, n)?;
+        crate::deactivate::refuse_if_blocked(&crate::deactivate::token_blockers(s, n)?, n)?;
     }
     if !s.store.revoke_mcp_token(id)? {
         return Err(err(StatusCode::NOT_FOUND, "no active token with that id"));
     }
+    let who = p.who();
     if let Some(n) = &name {
-        crate::approvers::on_token_revoked(&s, n, &a.user.username)?;
+        crate::approvers::on_token_revoked(s, n, &who)?;
     }
     let target = name.unwrap_or_else(|| id.to_string());
-    s.store.audit_change(&a.user.username, "mcp.token.revoke", &target, "", Some("active"), "revoked", false, now_ms());
-    Ok(Json(json!({"revoked": true})))
+    s.store.audit_change(&who, "mcp.token.revoke", &target, "", Some("active"), "revoked", false, now_ms());
+    Ok(json!({"revoked": true, "name": target}))
 }
 
 // ---- my tokens (Account, tokens.own) ---------------------------------------------
@@ -1453,7 +1633,9 @@ pub fn routes() -> Router<Arc<State>> {
                         .into_iter()
                         .find(|t| t.id == id && !t.is_revoked_flag())
                         .ok_or_else(|| err(StatusCode::NOT_FOUND, "no such live token"))?;
+                    crate::guard::may_change_token(&s, &(&a).into(), &t)?;
                     let e = expiry_from(b.expires_hours)?;
+                    crate::guard::may_outlive(&s, &(&a).into(), e)?;
                     s.store.set_token_expiry(id, e)?;
                     let what = if e == 0 { "no end".to_string() } else { format!("{}h", b.expires_hours.unwrap_or(0)) };
                     let (o, n) = crate::store::field_diff(&[(
@@ -1485,6 +1667,9 @@ pub fn routes() -> Router<Arc<State>> {
                     a.need("tokens.manage")?;
                     let roles = s.store.normalize_roles(&b.role).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
                     roles_within(&s, &a.perms, &roles).map_err(|m| err(StatusCode::FORBIDDEN, m))?;
+                    if let Some(t) = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id) {
+                        crate::guard::may_change_token(&s, &(&a).into(), &t)?;
+                    }
                     let before = s.store.mcp_tokens()?.into_iter().find(|t| t.id == id).map(|t| t.role);
                     if !s.store.set_token_roles(id, &roles)? {
                         return Err(err(StatusCode::NOT_FOUND, "no such live token"));
@@ -1544,7 +1729,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 117);
+        assert_eq!(TOOL_META.len(), 133);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1648,7 +1833,8 @@ mod tests {
             "set_host_config",
             "create_action_group",
             "create_event_source",
-            "put_incident_rules",
+            "save_response",
+            "save_grouping",
             "approve_run",
             "undeploy_function",
         ] {
@@ -1707,21 +1893,49 @@ mod tests {
             "create_function",
             "request_deploy",
             "create_schedule",
+            // It sets up incidents itself: sources, grouping and response rules, the processor.
+            "create_event_source",
+            "update_event_source",
+            "put_event_adapter",
+            "save_grouping",
+            "reorder_grouping",
+            "delete_grouping",
+            "save_response",
+            "put_response_defaults",
+            "set_incident_processor",
+            "set_event_source_enabled",
+            "reissue_event_source_token",
+            // Notifications: the rules and the connections (secret values only on the web).
+            "get_notify_settings",
+            "preview_notify_rule",
+            "put_notify_rule",
+            "delete_notify_rule",
+            "notify_history",
+            "revert_notify_rules",
+            "send_test_notification",
+            "set_notify_connection",
+            // Everything else that is setup, directly (no proposal).
+            "set_host_config",
+            "accept_host",
+            "apply_change",
+            "save_role",
+            "issue_token",
+            "revoke_token",
+            "create_ask_source",
+            "revoke_ask_source",
+            "put_vpilot",
+            "set_ai_enabled",
         ] {
             assert!(ai_setup.contains(yes), "ai-setup should see {yes}");
         }
+        // Decisions, operations and deletes stay out.
         for no in [
             "approve_run",
+            "reject_run",
             "decide_deploy_request",
             "review_actionflow",
             "undeploy_function",
             "delete_function_file",
-            "create_event_source",
-            "put_incident_rules",
-            "set_incident_processor",
-            "put_notify_rule",
-            "silence",
-            "set_host_config",
         ] {
             assert!(!ai_setup.contains(no), "ai-setup must not see {no}");
         }
@@ -1752,7 +1966,7 @@ mod tests {
         assert!(viewer.contains("get_page_run") && !viewer.contains("run_page"));
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (44, 71, 62, 82, 49, 83, 109)
+            (44, 72, 63, 83, 49, 119, 125)
         );
     }
 
@@ -1776,7 +1990,9 @@ mod tests {
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(!ask_names.contains(t), "ask runner must not see {t}");
         }
-        assert_eq!(ask_names.len(), normal_names.len() + 5);
+        // ... and no setup tools (operator holds accept_host), as an agent acting for kim.
+        assert!(!ask_names.contains("accept_host"));
+        assert_eq!(ask_names.len(), normal_names.len() + 5 - 1);
 
         let inc_p = Principal::for_test(&s, "kim", "operator", true).for_incident(99);
         let inc_names = tool_names(&tools_for(&s, &inc_p));
@@ -1786,7 +2002,8 @@ mod tests {
         for t in ["get_ask", "reply_ask", "complete_ask", "wait_ask"] {
             assert!(!inc_names.contains(t), "incident principal must not see {t}");
         }
-        assert_eq!(inc_names.len(), normal_names.len() + 3);
+        assert!(!inc_names.contains("accept_host"), "no setup tools for the incident agent");
+        assert_eq!(inc_names.len(), normal_names.len() + 3 - 1);
     }
 
     #[test]
@@ -1845,12 +2062,16 @@ mod tests {
             }
         }
 
-        // An incident run is its principal's role plus the incident tools: nothing is hidden.
+        // An incident run is its principal's role plus the incident tools, less the setup tools
+        // (an agent acting for someone never gets them, even for an admin).
         let s = State::for_test();
         let admin = Principal::for_test(&s, "admin", "admin", true);
         let inc_names = tool_names(&tools_for(&s, &admin.clone().for_incident(77)));
         let admin_names = tool_names(&tools_for(&s, &admin));
-        assert_eq!(inc_names.len(), admin_names.len() + 3);
+        assert_eq!(inc_names.len(), admin_names.len() + 3 - crate::guard::DIRECT_ONLY_TOOLS.len());
+        for t in crate::guard::DIRECT_ONLY_TOOLS {
+            assert!(admin_names.contains(*t) && !inc_names.contains(*t), "{t}");
+        }
         for t in ["get_incident", "note_incident", "complete_incident", "create_function", "execute"] {
             assert!(inc_names.contains(t), "{t}");
         }

@@ -666,12 +666,18 @@ async fn list_hosts(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json<
     ))
 }
 
-async fn change_state(s: &State, a: &Auth, id: &str, state: &str) -> ApiResult<StatusCode> {
-    a.need("host.accept")?;
+/// Accepts or rejects a host (`host.accept`), from the Web UI or the MCP tool `accept_host`.
+pub(crate) async fn change_state(
+    s: &State,
+    p: &crate::api_ops::Principal,
+    id: &str,
+    state: &str,
+) -> ApiResult<StatusCode> {
+    p.need("host.accept")?;
     if !s.store.set_state(id, state)? {
         return Err(err(StatusCode::NOT_FOUND, format!("host {id} not found")));
     }
-    s.store.audit(&a.user.username, &format!("host.{state}"), id, "", now_ms());
+    s.store.audit(&p.who(), &format!("host.{state}"), id, "", now_ms());
     if let Some(tx) = s.sender(id) {
         let ack = msg::HelloAck {
             accepted: state == "accepted",
@@ -704,7 +710,7 @@ async fn change_state(s: &State, a: &Auth, id: &str, state: &str) -> ApiResult<S
 }
 
 async fn remove_host(AxState(s): AxState<Arc<State>>, a: Auth, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    a.need("host.accept")?;
+    a.need("host.remove")?;
     if s.store.get(&id)?.is_none() {
         return Err(err(StatusCode::NOT_FOUND, format!("host {id} not found")));
     }
@@ -716,7 +722,7 @@ async fn remove_host(AxState(s): AxState<Arc<State>>, a: Auth, Path(id): Path<St
 
 /// Removes every host that is neither connected nor heartbeating.
 async fn remove_inactive(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<Json<serde_json::Value>> {
-    a.need("host.accept")?;
+    a.need("host.remove")?;
     let now = now_ms();
     let mut removed = Vec::new();
     for h in s.store.list()? {
@@ -728,11 +734,11 @@ async fn remove_inactive(AxState(s): AxState<Arc<State>>, a: Auth) -> ApiResult<
 }
 
 async fn accept(AxState(s): AxState<Arc<State>>, a: Auth, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    change_state(&s, &a, &id, "accepted").await
+    change_state(&s, &(&a).into(), &id, "accepted").await
 }
 
 async fn reject(AxState(s): AxState<Arc<State>>, a: Auth, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    change_state(&s, &a, &id, "rejected").await
+    change_state(&s, &(&a).into(), &id, "rejected").await
 }
 
 #[derive(Deserialize)]
@@ -875,6 +881,7 @@ struct NewUser {
 
 async fn create_user(AxState(s): AxState<Arc<State>>, a: Auth, Json(b): Json<NewUser>) -> ApiResult<StatusCode> {
     let expires = crate::mcp::expiry_from(b.expires_hours)?;
+    crate::guard::may_outlive(&s, &(&a).into(), expires)?;
     add_user(&s, &(&a).into(), &b.username, &b.password, &b.role)?;
     if expires != 0 {
         s.store.set_user_expiry(&b.username, expires)?;
@@ -961,6 +968,7 @@ pub fn issue_invite_and_notify(
     username: &str,
 ) -> ApiResult<serde_json::Value> {
     p.need("users.manage")?;
+    crate::guard::may_change_user(s, p, username)?;
     let actor = &p.who();
     let now = now_ms();
     // One transaction from the role check to the invite: no role change slips between them.
@@ -1017,9 +1025,7 @@ async fn unlock_user(
     Path(name): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     a.need("users.manage")?;
-    if s.store.user(&name)?.is_none() {
-        return Err(err(StatusCode::NOT_FOUND, format!("user {name} not found")));
-    }
+    crate::guard::may_change_user(&s, &(&a).into(), &name)?;
     s.store.login_ok(&name)?;
     s.store.audit(&a.user.username, "user.unlocked", &name, "", now_ms());
     Ok(Json(json!({ "ok": true })))
@@ -1127,6 +1133,7 @@ pub fn change_user(
 ) -> ApiResult<()> {
     let by = p.who();
     let target = s.store.user(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("user {name} not found")))?;
+    crate::guard::may_change_principal(s, p, name, &target.role)?;
     let role = match role {
         Some(r) => {
             let norm = s.store.normalize_roles(r).map_err(|m| err(StatusCode::BAD_REQUEST, m))?;
@@ -1148,7 +1155,11 @@ pub fn change_user(
         None => None,
     };
     let expiry = match expires_hours {
-        Some(h) => Some(crate::mcp::expiry_from(Some(h))?),
+        Some(h) => {
+            let e = crate::mcp::expiry_from(Some(h))?;
+            crate::guard::may_outlive(s, p, e)?;
+            Some(e)
+        }
         None => None,
     };
     s.store.update_user(name, hash.as_deref(), role.as_deref(), disabled)?;
@@ -1598,6 +1609,31 @@ mod tests {
         let mut olly = Client::new(state.clone(), "127.0.0.1:5001");
         assert_eq!(olly.login("olly", "password1").await, StatusCode::OK);
         (admin, olly)
+    }
+
+    /// Route handlers follow the no-escalation guard: a temporary ai-setup person cannot unlock an
+    /// admin, make a token last longer than itself, unlink an admin's Slack account or remove a host.
+    #[tokio::test]
+    async fn route_handlers_keep_a_temporary_setup_person_within_its_reach() {
+        let state = Arc::new(State::for_test());
+        let (mut admin, _olly) = admin_and_onboarder(&state).await;
+        let body = json!({"username":"sam","password":"password1","role":"ai-setup","expires_hours":24});
+        assert_eq!(admin.call("POST", "/api/users", Some(body)).await.0, StatusCode::CREATED);
+        let mut sam = Client::new(state.clone(), "127.0.0.1:5002");
+        assert_eq!(sam.login("sam", "password1").await, StatusCode::OK);
+        let (st, v) = sam.call("POST", "/api/users/admin/unlock", None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        let (st, v) = admin.call("POST", "/api/mcp-tokens", Some(json!({"name":"helper","role":"onboarder"}))).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let id = state.store.mcp_tokens().unwrap().into_iter().find(|t| t.name == "helper").unwrap().id;
+        let (st, v) = sam.call("PUT", &format!("/api/mcp-tokens/{id}/expiry"), Some(json!({"expires_hours": 0}))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert!(v.to_string().contains("temporary"), "{v}");
+        let (st, v) = sam.call("DELETE", "/api/chat/links/admin", None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        let (st, v) = sam.call("DELETE", "/api/hosts/vid-x", None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+        assert!(v.to_string().contains("host.remove"), "{v}");
     }
 
     #[tokio::test]
@@ -2091,6 +2127,19 @@ mod tests {
         assert_eq!(prompts["result"]["prompts"][0]["name"], json!("setup"));
         let got = rpc(&state, &setup_tok, "prompts/get", json!({"name": "setup"})).await;
         assert!(got["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("get_setup_status"));
+        // The three incident setup prompts: listed, and each returns its text from library/prompts.
+        let names: Vec<&str> =
+            prompts["result"]["prompts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+        for (name, must) in [
+            ("setup_incident_source", "create_event_source"),
+            ("setup_incident_grouping", "propose_grouping"),
+            ("setup_incident_response", "propose_response"),
+        ] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+            let got = rpc(&state, &setup_tok, "prompts/get", json!({"name": name})).await;
+            let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap_or("");
+            assert!(text.contains(must) && !text.contains("---"), "{name}: {text}");
+        }
 
         let (ok, v) = mcp(&state, &setup_tok, "get_setup_status", json!({})).await;
         assert!(ok, "{v}");

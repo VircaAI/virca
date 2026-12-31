@@ -171,6 +171,7 @@ mod tests {
         let store = crate::store::Store::memory();
         let inc = rusqlite::Connection::open_in_memory().unwrap();
         inc.execute_batch(crate::incidents::SCHEMA).unwrap();
+        inc.execute_batch(&crate::incidents::rulesets::schema()).unwrap();
         let runlog = rusqlite::Connection::open_in_memory().unwrap();
         runlog.execute_batch(crate::runlog::SCHEMA).unwrap();
         let mut missing = Vec::new();

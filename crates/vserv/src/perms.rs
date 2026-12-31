@@ -4,8 +4,9 @@
 //! severity its holder may approve or deploy). People and MCP tokens hold one or more roles; what
 //! they may do is the union. Seven roles are built in (viewer, operator, ai-operator, supervisor,
 //! ai-supervisor, ai-setup, admin); admins add more in the Web UI. People and AI tokens follow the same
-//! permissions; only Web-only actions (accounts, settings, deleting content, accepting hosts) and
-//! "a token never decides its own request" differ by channel.
+//! permissions; only a few Web-only actions (deleting content, the VPILOT console, entering secrets
+//! and first passwords) and "a token never decides its own request" differ by channel. Nobody gives
+//! more than they hold (`guard`).
 
 use std::collections::BTreeSet;
 
@@ -25,7 +26,8 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
         false,
     ),
-    ("host.accept", "Hosts", "Accept, reject or remove hosts", false, true),
+    ("host.accept", "Hosts", "Accept or reject hosts", false, false),
+    ("host.remove", "Hosts", "Remove inactive hosts", false, true),
     ("host.tags", "Hosts", "Edit host tags", false, false),
     ("host.move", "Hosts", "Move a host to another action group (its function files are replaced)", false, false),
     ("group.manage", "Groups", "Create and edit action groups", false, false),
@@ -64,11 +66,13 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
     ("run.approve", "Runs", "Approve or reject runs and risky schedules", true, false),
     ("schedule.manage", "Runs", "Create, edit, turn on/off and delete schedules", false, false),
     ("self.decide", "Decisions", "Decide your own requests (approve your own run or schedule, deploy your own file, review your own flow); recorded as self-approved", false, false),
-    ("users.manage", "Admin", "Manage users and their roles", false, true),
-    ("roles.manage", "Admin", "Create and edit roles", false, true),
-    ("tokens.manage", "Admin", "Issue and revoke MCP tokens", false, true),
+    ("users.manage", "Admin", "Manage users and their roles", false, false),
+    ("users.delete", "Admin", "Delete disabled accounts that nothing depends on", false, true),
+    ("roles.manage", "Admin", "Create and edit roles", false, false),
+    ("tokens.manage", "Admin", "Issue and revoke MCP tokens", false, false),
+    ("tokens.delete", "Admin", "Delete revoked MCP tokens that nothing refers to", false, true),
     ("tokens.own", "Account", "Create and revoke your own MCP tokens, with roles that do not go beyond yours", false, true),
-    ("approvers.manage", "Admin", "Set approvers and default approvers", false, true),
+    ("approvers.manage", "Admin", "Set approvers and default approvers", false, false),
     (
         "settings.propose",
         "Admin",
@@ -76,7 +80,7 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
         false,
     ),
-    ("settings.manage", "Admin", "Change Settings (approval level, log limits, host removal)", false, true),
+    ("settings.manage", "Admin", "Change Settings (approval level, log limits, host removal)", false, false),
     (
         "ai.harness.view",
         "AI",
@@ -103,7 +107,7 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         "AI",
         "Register and change the VPILOTs VIRCA sends AI work to (addresses, trust, secrets) and turn all AI on or off",
         false,
-        true,
+        false,
     ),
     ("notify.self", "Notifications", "Choose your own notifications and mute what you requested yourself", false, false),
     ("notify.silence", "Notifications", "Mute notifications for any scope for a while (with a reason)", false, false),
@@ -124,9 +128,10 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
         true,
     ),
-    ("incident.view", "Incidents", "See event sources, adapters, incident rules, alerts, incidents and the incident processor", false, false),
+    ("incident.view", "Incidents", "See event sources, adapters, grouping and response rules, alerts, incidents and the incident processor", false, false),
     ("event.manage", "Incidents", "Make and revoke event sources, write adapter definitions, reprocess dead events", false, false),
-    ("incident.rules", "Incidents", "Change the incident rules and turn the incident processor on or off", false, false),
+    ("incident.grouping", "Incidents", "Add, change, reorder, turn off and delete grouping rules (which alerts make one incident, and its name)", false, false),
+    ("incident.rules", "Incidents", "Change the response rules (what happens to each kind of incident) and turn the incident processor on or off", false, false),
     ("incident.resolve", "Incidents", "Close an open incident and open a resolved one again", false, false),
     ("ask.view", "Ask", "See everyone's ask requests (people always see their own)", false, true),
     (
@@ -136,7 +141,7 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
         false,
     ),
-    ("ask.manage", "Ask", "Make and revoke webhook sources; reject and reopen any request", false, true),
+    ("ask.manage", "Ask", "Make and revoke webhook sources; reject and reopen any request", false, false),
 ];
 
 pub fn known(p: &str) -> bool {
@@ -171,6 +176,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "view",
             "host.inspect",
             "host.accept",
+            "host.remove",
             "host.tags",
             "function.write",
             "deploy.request",
@@ -231,13 +237,22 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-setup",
-        "Sets up the environment with an admin: everything ai-operator does, plus writing functions, ActionBooks, ActionFlows and reports, creating action groups (setup needs them first), asking for deploys, creating schedules (running in a name whose level it covers) and proposing every other change for a person to confirm. Decides and administers nothing.",
+        "Sets up everything with an admin: hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, functions, books, flows, reports, schedules, event sources and incident rules; secrets and first passwords are entered by a person on the web. Decides nothing: no approvals, deploy decisions or flow reviews; deletes nothing.",
         &[
             "view",
             "host.inspect",
+            "host.accept",
+            "host.tags",
+            "host.move",
             "run.execute",
             "incident.view",
             "incident.resolve",
+            "event.manage",
+            "incident.grouping",
+            "incident.rules",
+            "notify.self",
+            "notify.manage",
+            "notify.connect",
             "function.write",
             "book.write",
             "page.view",
@@ -246,10 +261,19 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "deploy.request",
             "schedule.manage",
             "group.manage",
+            "users.manage",
+            "roles.manage",
+            "tokens.own",
+            "tokens.manage",
+            "approvers.manage",
+            "settings.manage",
             "settings.propose",
             "audit.read",
             "ai.harness.view",
             "pilot.view",
+            "pilot.manage",
+            "vpilot.manage",
+            "ask.manage",
         ],
         None,
     ),
@@ -376,7 +400,7 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
             "view", "host.inspect", "host.accept", "host.tags", "host.move", "group.manage", "function.write", "deploy.request",
             "book.write", "page.view", "page.run", "page.write", "run.execute", "schedule.manage", "audit.read", "settings.propose",
             "notify.self", "notify.silence", "notify.manage", "notify.connect", "incident.view",
-            "incident.resolve", "event.manage", "incident.rules",
+            "incident.resolve", "event.manage", "incident.grouping", "incident.rules",
         ].iter().map(|x| x.to_string()).collect())],
     )?;
     db.execute(
@@ -677,6 +701,7 @@ pub fn set_enabled(s: &State, p: &crate::api_ops::Principal, name: &str, b: &Ena
         return Err(err(StatusCode::BAD_REQUEST, "the admin role cannot be turned off"));
     }
     s.store.role(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no role {name}")))?;
+    crate::guard::may_change_role(s, p, name)?;
     if !b.enabled && p.perms.roles.iter().any(|r| r == name) {
         let rest: Vec<&str> = p.perms.roles.iter().filter(|r| *r != name).map(String::as_str).collect();
         if !s.store.perms_of(&rest.join(",")).has("roles.manage") {
@@ -785,7 +810,10 @@ pub(crate) fn role_diff_for_test(before: Option<&Role>, after: &Role) -> (String
     role_diff(before, after)
 }
 
-fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> ApiResult<Value> {
+/// Creates or edits a role (`roles.manage`), from the Web UI or the MCP tool `save_role`: nobody
+/// grants a permission or a level they do not hold, nor changes a built-in role or a role that can
+/// do more than they can unless admin (`guard`).
+pub fn save_role(s: &State, a: &crate::api_ops::Principal, name: &str, b: &RoleBody, create: bool) -> ApiResult<Value> {
     a.need("roles.manage")?;
     let ok_name = !name.is_empty()
         && name.len() <= 40
@@ -803,6 +831,7 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
     if !create && existing.is_none() {
         return Err(err(StatusCode::NOT_FOUND, format!("no role {name}")));
     }
+    crate::guard::may_change_role(s, a, name)?;
     if let Some(bad) = b.permissions.iter().find(|p| !known(p)) {
         return Err(err(StatusCode::BAD_REQUEST, format!("unknown permission {bad}")));
     }
@@ -840,11 +869,11 @@ fn save_role(s: &State, a: &Auth, name: &str, b: &RoleBody, create: bool) -> Api
         builtin: existing.as_ref().is_some_and(|e| e.builtin),
     };
     let now = virca_proto::now_ms();
-    s.store.put_role(&r, &a.user.username, now)?;
+    s.store.put_role(&r, &a.who(), now)?;
     let (old, new) = role_diff(existing.as_ref(), &r);
     if existing.is_none() || !new.is_empty() {
         s.store.audit_change(
-            &a.user.username,
+            &a.who(),
             if create { "role.create" } else { "role.update" },
             name,
             &format!("{} | level {}", r.permissions.join(","), r.run_max),
@@ -868,7 +897,7 @@ pub fn routes() -> Router<Arc<State>> {
                 roles_view(&s).map(Json)
             })
             .post(|AxState(s): S, a: Auth, Json(b): Json<RoleBody>| async move {
-                save_role(&s, &a, &b.name.clone(), &b, true).map(Json)
+                save_role(&s, &(&a).into(), &b.name.clone(), &b, true).map(Json)
             }),
         )
         .route(
@@ -880,7 +909,7 @@ pub fn routes() -> Router<Arc<State>> {
         .route(
             "/api/roles/:name",
             put(|AxState(s): S, a: Auth, Path(n): Path<String>, Json(b): Json<RoleBody>| async move {
-                save_role(&s, &a, &n, &b, false).map(Json)
+                save_role(&s, &(&a).into(), &n, &b, false).map(Json)
             })
             .delete(|AxState(s): S, a: Auth, Path(n): Path<String>| async move {
                 a.need("roles.manage")?;
@@ -888,6 +917,7 @@ pub fn routes() -> Router<Arc<State>> {
                 if r.builtin {
                     return Err(err(StatusCode::BAD_REQUEST, "built-in roles cannot be deleted"));
                 }
+                crate::guard::may_change_role(&s, &(&a).into(), &n)?;
                 let holders = s.store.role_holders(&n)?;
                 if !holders.is_empty() {
                     return Err(err(StatusCode::CONFLICT, format!("still given to {}", holders.join(", "))));

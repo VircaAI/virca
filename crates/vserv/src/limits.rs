@@ -214,14 +214,14 @@ pub struct LimitsBody {
 }
 
 /// `PUT /api/roles/:name/group-limits`: replaces a role's per-group levels. Needs roles.manage;
-/// nobody sets a level above their own, and raising what runs without approval is a person's
-/// decision in the Web UI: an MCP token may only propose it.
+/// nobody sets a level above their own (people and tokens alike).
 pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> ApiResult<Value> {
     p.need("roles.manage")?;
     if role == "admin" {
         return Err(err(StatusCode::BAD_REQUEST, "admin is critical on every target"));
     }
     s.store.role(role)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no role {role}")))?;
+    crate::guard::may_change_role(s, p, role)?;
     let mut seen = BTreeSet::new();
     for l in &b.limits {
         if s.store.group(&l.action_group)?.is_none() {
@@ -265,18 +265,6 @@ pub fn set_for_role(s: &State, p: &Principal, role: &str, b: &LimitsBody) -> Api
                     crate::approval::limit_text(default),
                     crate::approval::limit_text(mine)
                 ),
-            ));
-        }
-    }
-    if p.via_mcp {
-        // A token may lower but never raise what runs without approval.
-        let db = s.store.db.lock().unwrap();
-        let raised = b.limits.iter().any(|l| sev(&l.level) > role_level_in(&db, role, Some(&l.action_group)))
-            || removed.iter().any(|o| default > sev(&o.level));
-        if raised {
-            return Err(err(
-                StatusCode::FORBIDDEN,
-                "raising what runs without approval is decided by a person in the Web UI; propose it instead",
             ));
         }
     }
@@ -376,6 +364,18 @@ mod tests {
         assert_eq!(delete_group(&s, "prod").unwrap(), 2);
     }
 
+    /// A custom role (built-in ones are changed only by an admin): view and run.execute, `run_max`.
+    fn custom(s: &State, name: &str, run_max: &str) {
+        let r = crate::perms::Role {
+            name: name.into(),
+            description: String::new(),
+            permissions: vec!["view".into(), "run.execute".into()],
+            run_max: run_max.into(),
+            builtin: false,
+        };
+        s.store.put_role(&r, "boss", 0).unwrap();
+    }
+
     #[test]
     fn a_group_level_is_set_only_within_the_setter_s_own_level_on_that_group() {
         let (s, boss) = setup();
@@ -391,12 +391,16 @@ mod tests {
         set_for_role(&s, &boss, "lead-role", &LimitsBody { limits: vec![lim("prod", "minor")] }).unwrap();
         s.store.create_user("lead", "x", "lead-role", 0).unwrap();
         let lead = Principal::for_test(&s, "lead", "lead-role", false);
+        custom(&s, "worker", "minor");
         // Above lead's level on prod, though below lead's default: refused.
-        let e = set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("prod", "warning")] }).unwrap_err();
+        let e = set_for_role(&s, &lead, "worker", &LimitsBody { limits: vec![lim("prod", "warning")] }).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
         // Within lead's level there: allowed.
-        set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "warning"), lim("prod", "minor")] })
+        set_for_role(&s, &lead, "worker", &LimitsBody { limits: vec![lim("dev", "warning"), lim("prod", "minor")] })
             .unwrap();
+        // A built-in role is changed only by an admin.
+        let e = set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "minor")] }).unwrap_err();
+        assert!(e.1.contains("built-in"), "{}", e.1);
     }
 
     #[test]
@@ -414,34 +418,41 @@ mod tests {
         set_for_role(&s, &boss, "lead-role", &LimitsBody { limits: vec![lim("prod", "minor")] }).unwrap();
         s.store.create_user("lead", "x", "lead-role", 0).unwrap();
         let lead = Principal::for_test(&s, "lead", "lead-role", false);
-        // supervisor (default major) is held to normal on prod; removing that row gives it major there.
-        set_for_role(&s, &boss, "supervisor", &LimitsBody { limits: vec![lim("prod", "normal"), lim("dev", "minor")] })
+        // senior (default major) is held to normal on prod; removing that row gives it major there.
+        custom(&s, "senior", "major");
+        set_for_role(&s, &boss, "senior", &LimitsBody { limits: vec![lim("prod", "normal"), lim("dev", "minor")] })
             .unwrap();
-        let e = set_for_role(&s, &lead, "supervisor", &LimitsBody { limits: vec![lim("dev", "minor")] }).unwrap_err();
+        let e = set_for_role(&s, &lead, "senior", &LimitsBody { limits: vec![lim("dev", "minor")] }).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
         assert!(e.1.contains("removing prod"), "{}", e.1);
         // Removing dev's row is fine: lead's level on dev (major) covers the default there.
-        set_for_role(&s, &lead, "supervisor", &LimitsBody { limits: vec![lim("prod", "normal")] }).unwrap();
-        // A token may not raise by removing either.
-        s.store.add_mcp_token("setup_ai", "h", "admin", "boss", 0).unwrap();
-        let tok = Principal::for_test(&s, "mcp:setup_ai", "admin", true);
-        let e = set_for_role(&s, &tok, "supervisor", &LimitsBody { limits: vec![] }).unwrap_err();
-        assert!(e.1.contains("propose"), "{}", e.1);
+        set_for_role(&s, &lead, "senior", &LimitsBody { limits: vec![lim("prod", "normal")] }).unwrap();
+        // A token follows the same rules: senior runs more than an ai-setup token (minor) anywhere.
+        s.store.add_mcp_token("setup_ai", "h", "ai-setup", "boss", 0).unwrap();
+        let tok = Principal::for_test(&s, "mcp:setup_ai", "ai-setup", true);
+        let e = set_for_role(&s, &tok, "senior", &LimitsBody { limits: vec![] }).unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
     }
 
     #[test]
-    fn nobody_sets_a_level_above_their_own_and_a_token_cannot_raise_runs() {
+    fn nobody_sets_a_level_above_their_own_people_and_tokens_alike() {
         let (s, _boss) = setup();
         s.store.create_user("lead", "x", "supervisor", 0).unwrap();
         let mut lead = Principal::for_test(&s, "lead", "supervisor", false);
         lead.perms.set.insert("roles.manage".into());
-        let e = set_for_role(&s, &lead, "operator", &LimitsBody { limits: vec![lim("dev", "critical")] }).unwrap_err();
+        custom(&s, "worker", "minor");
+        let e = set_for_role(&s, &lead, "worker", &LimitsBody { limits: vec![lim("dev", "critical")] }).unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN);
-        s.store.add_mcp_token("setup_ai", "h", "admin", "boss", 0).unwrap();
-        let tok = Principal::for_test(&s, "mcp:setup_ai", "admin", true);
-        let e = set_for_role(&s, &tok, "operator", &LimitsBody { limits: vec![lim("dev", "warning")] }).unwrap_err();
-        assert!(e.1.contains("propose"), "{}", e.1);
-        set_for_role(&s, &tok, "operator", &LimitsBody { limits: vec![lim("dev", "normal")] }).unwrap();
-        assert!(set_for_role(&s, &tok, "operator", &LimitsBody { limits: vec![lim("nope", "normal")] }).is_err());
+        // An ai-setup token (level minor) sets levels up to its own, directly; above it, refused.
+        s.store.add_mcp_token("setup_ai", "h", "ai-setup", "boss", 0).unwrap();
+        let tok = Principal::for_test(&s, "mcp:setup_ai", "ai-setup", true);
+        let e = set_for_role(&s, &tok, "worker", &LimitsBody { limits: vec![lim("dev", "warning")] }).unwrap_err();
+        assert!(e.1.contains("higher than your own"), "{}", e.1);
+        set_for_role(&s, &tok, "worker", &LimitsBody { limits: vec![lim("dev", "minor")] }).unwrap();
+        // An admin token raises like an admin person, built-in roles too.
+        s.store.add_mcp_token("admin_ai", "h2", "admin", "boss", 0).unwrap();
+        let adm = Principal::for_test(&s, "mcp:admin_ai", "admin", true);
+        set_for_role(&s, &adm, "operator", &LimitsBody { limits: vec![lim("dev", "warning")] }).unwrap();
+        assert!(set_for_role(&s, &tok, "worker", &LimitsBody { limits: vec![lim("nope", "normal")] }).is_err());
     }
 }

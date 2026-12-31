@@ -49,12 +49,13 @@ Approval follows each ActionBook's severity (the highest severity of the functio
 
 Built-in levels: operator, ai-operator, and ai-setup `minor`; supervisor and ai-supervisor `major`; admin `critical`. A group can differ, for example operators `warning` on development groups and `normal` on production. ActionFlows are judged once over the hosts in their `hosts` params and may run books only on those hosts.
 
-Run levels and approval routing work the same way for people and AI tokens. Management does not:
+Run levels, approval routing and management rules work the same way for people and AI tokens:
 
-- only a person, in the Web UI, raises what runs without approval;
-- account, token and general server settings changes, host acceptance (`host.accept`), reading the audit and program logs, and deleting ActionBooks and pages have no MCP tool;
-- no built-in AI role can decide a function deploy;
-- a built-in AI run never records a flow review.
+- nobody gives a role, a permission or a level beyond their own, or changes their own account, token or approver chain, an admin's, or a built-in role (admin excepted);
+- the `ai-setup` role sets up everything directly within those rules (hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, automation, event sources and incident rules); it decides nothing, deletes nothing, and proposes what is beyond it (a role that decides, a level above its own) for an admin to confirm;
+- secret values (SMTP password, webhook keys, Slack and LLM keys, VPILOT and webhook secrets) and first passwords are entered by a person in the Web UI; no MCP tool takes them;
+- reading the audit and program logs, the database tools, and deleting ActionBooks and pages have no MCP tool;
+- no built-in AI role can decide a function deploy, and a built-in AI run never records a flow review.
 
 See [Concepts](docs/concepts.md#approvals).
 

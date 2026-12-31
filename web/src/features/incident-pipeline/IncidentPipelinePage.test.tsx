@@ -15,9 +15,9 @@ const me = (permissions: string[]): MeResponse => ({
 const status: PipelineStatus = {
   processor: { enabled: true },
   queued: 3,
-  in_open_windows: 2,
+  waiting_alerts: 2,
   dead: [{ id: 7, source: "wt", received_ms: 1, tries: 5, error: "bad json" }],
-  in_flight: [{ id: 1, incident_id: 42, rule: "disk", kind: "flow", status: "running", ref: "fw1", started_ms: 1 }],
+  in_flight: [{ id: 1, incident_id: 42, response: "disk", kind: "flow", status: "running", ref: "fw1", started_ms: 1 }],
   health: {
     tasks: [
       { task: "writer", last_run_ms: 1, last_duration_ms: 2, history: [[1, 2], [2, 3]], runs: 2, processed: 4, in_flight: 0, last_error: "", last_error_ms: 0, restarts: 0 },
@@ -34,9 +34,15 @@ const status: PipelineStatus = {
 
 const harness: PipelineHarness = {
   intake: { channels: ["webhook"], sources: [{ name: "wt", channel: "webhook", adapter: "whatap", overrides: {}, config: { signed: true }, last_ms: 1 }], rate_per_sec: 10, rate_burst: 50, queue_max: 100000, body_max_kb: 256, commit_ms: 50, retry_max: 5 },
-  adapters: { fingerprint_by: ["source", "name", "host"], group_by: ["host"] },
-  grouping: { window_min: 1, tick_sec: 60, group_by: ["host"], open_level: "warning", min_count: 1, rerun_min: 30 },
-  rules: { version: 3, processor_on: true, rules: [{ name: "disk", when: {}, actions: [{ kind: "flow", subject: "triage", run_as: "mcp:ops_ai", role: "ai-operator", run_max: "minor", refused_now: "would be refused now (major > minor)" }, { kind: "notify" }] }] },
+  adapters: { fingerprint_by: ["source", "name", "host"] },
+  grouping: {
+    tick_sec: 60, session_gap_min: 10, session_max_hours: 24, reopen_min: 60, open_level: "warning", min_count: 1,
+    rules: [
+      { name: "web-tier", enabled: true, version: 2, catch_all: false, summary: "action_group=web · by action_group · session 10m/4h" },
+      { name: "other", enabled: true, version: 1, catch_all: true, summary: "every alert · by host · session (default)" },
+    ],
+  },
+  responses: { processor_on: true, rules: [{ name: "disk", enabled: true, version: 3, when: {}, acts: [{ kind: "flow", subject: "triage", run_as: "mcp:ops_ai", role: "ai-operator", run_max: "minor", refused_now: "would be refused now (major > minor)" }] }] },
   actions: { flow_max: 4, ai_max: 2, ai_timeout_sec: 900, ai_session_hours: 24, raw_keep_days: 7, incident_keep_days: 90 },
 };
 
@@ -85,6 +91,8 @@ describe("Incident pipeline page", () => {
     expect(screen.getByText("mcp:ops_ai (ai-operator)")).toBeInTheDocument();
     expect(screen.getByText("flow: triage")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Incident rules →" })).toHaveAttribute("href", "#settings/incidentrules");
+    expect(screen.getByText("web-tier v2")).toBeInTheDocument();
+    expect(screen.getByText("other v1 (catch-all)")).toBeInTheDocument();
   });
 
   it("traces an incident through the stages", async () => {

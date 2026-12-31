@@ -73,6 +73,8 @@ Archives fetched with `gh release download` or `curl` are not quarantined, so ma
 
 Reports now need `page.view` (and `page.run` to run one). An existing install gives neither to its roles other than admin (custom and built-in roles alike), so Reports disappears for those roles until an admin adds `page.view` (and `page.run` to run) in Admin → Roles and permissions; new installs get them in the built-in roles.
 
+The built-in `ai-setup` role now sets up accounts, roles, tokens, approvers, settings, notification connections, Ask sources and VPILOTs directly (new permissions: `host.accept`, `host.move`, `users.manage`, `roles.manage`, `tokens.manage`, `approvers.manage`, `settings.manage`, `notify.connect`, `ask.manage`, `pilot.manage`, `vpilot.manage`). An existing install keeps its stored `ai-setup` role until an admin adds these in Admin → Roles and permissions. For everyone, nobody gives a role, permission or level beyond their own, or changes their own account, token or approver chain, an admin's, or a built-in role (admin excepted). Removing inactive hosts now needs `host.remove` (built in for operator), and deleting accounts and revoked tokens needs `users.delete` and `tokens.delete` (admin); an existing install's stored operator role gets `host.remove` only when an admin adds it. Changing where a stored secret is sent (a VPILOT address or pin, the Slack API base, a webhook URL, the mail server) clears that secret: enter it again.
+
 ## License and contact
 
 VIRCA is licensed under AGPL-3.0-only, or a commercial license from Whatap Global Inc. (`COMMERCIAL.md`); the function library under `library/` is Apache-2.0. Questions and security reports: ask@virca.ai, or a private vulnerability report on this repository.

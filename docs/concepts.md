@@ -52,6 +52,7 @@ Details: [Approvals and permissions](https://virca.ai/docs/approvals/).
 
 - **Users** sign in to the Web UI. **MCP tokens** are AI users. Both get **roles**, and roles hold permissions from a closed catalog.
 - Built-in roles: `viewer`, `operator`, `ai-operator`, `supervisor`, `ai-supervisor`, `ai-setup`, `admin`.
+- `ai-setup` sets up everything with an admin, directly and never beyond its own permissions and level: hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, automation, event sources and incident rules. It decides and deletes nothing; a role that decides or a level above its own goes as a proposal an admin confirms. Secret values and first passwords are entered by a person on the web.
 - `ai-supervisor` is for the AI approver. It holds `view`, `run.execute`, `flow.review` and `run.approve` up to `major`. As the AI approver it decides run approvals routed to it, never its own. It records a flow review only when a person drives the token from an external MCP client. It holds no permission to decide function deploys.
 
 ## Requests in, results out
@@ -59,8 +60,8 @@ Details: [Approvals and permissions](https://virca.ai/docs/approvals/).
 | Concept | What it is |
 |---|---|
 | **Ask** | A request from a person or system, from the Web UI, Slack `/virca ask` or a webhook, handled with the requester's own permissions |
-| **Event, Alert, Incident** | Monitoring sends events; an adapter turns them into alerts; alerts with the same group key inside a time window form an incident |
-| **Incident rule** | What to do with an incident: notify, run an ActionFlow, start an AI agent, or only record it |
+| **Event, Alert, Incident** | Monitoring sends events; an adapter turns them into alerts; the first matching grouping rule puts alerts with the same values into one incident, named after the rule. Each webhook source (one token per tool) has grouping rules of its own, tried before the shared rules; VIRCA's built-in sources use the shared rules. A source in incidents mode (a tool that sends incidents with state changes) skips the grouping rules: each of its own incidents is one VIRCA incident |
+| **Response rule** | What to do with an incident: run an ActionBook or ActionFlow, start an AI agent, ask a person, notify, record or close it |
 | **Schedule** | Runs a book, flow or AI Ask on a cron expression, as its Run as |
 | **Notification** | What VIRCA sends to people, routed by rules to Slack, email, webhooks or an MCP feed |
 | **Library** | Ready-made function files and ActionBooks under [`library/`](../library/README.md), Apache-2.0 |

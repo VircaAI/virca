@@ -3,16 +3,21 @@
 //! The incident engine, free of vserv internals and of any channel (HTTP, polling, queues).
 //!
 //! - [`adapter`]: mapping definitions (YAML) that turn a product's event body into [`Alert`]s.
-//! - [`incident`]: bundles the alerts of one time window by group key; repeats of the same
-//!   fingerprint inside the window are counted, not stored twice.
-//! - [`rules`]: conditions + actions, first match wins unless `continue: true`.
+//! - [`grouping`]: grouping rules: which alerts, by which values and over which time make one
+//!   incident, and that incident's name.
+//! - [`incident`]: the members of an incident: repeats of the same fingerprint are counted, not
+//!   stored twice.
+//! - [`response`]: response rules: chosen by an incident's name and attributes, they run steps
+//!   (books, flows, asks, the AI agent, notifications) and follow up on the outcome.
+//! - [`template`]: `{{path}}` values in titles, params and texts, and simple `if` comparisons.
 //!
 //! vserv stores and schedules; this crate only decides. See https://virca.ai/docs/incidents/.
 
 pub mod adapter;
+pub mod grouping;
 pub mod incident;
-pub mod rules;
-pub mod rules_fix;
+pub mod response;
+pub mod template;
 
 use std::collections::BTreeMap;
 
@@ -66,18 +71,52 @@ pub struct Alert {
     pub service: String,
     /// The sender's own grouping (Alertmanager groupKey, WhaTap pcode), when it has one.
     pub group: String,
+    /// The VIRCA action group of the host this alert is about (matched by hostname or host id when
+    /// it comes in); empty when no VIRCA host matches. Not the sender's `group`.
+    #[serde(default)]
+    pub action_group: String,
     pub labels: BTreeMap<String, String>,
     pub summary: String,
     pub description: String,
     pub starts_ms: i64,
-    /// Same value = same alert repeating (merged inside one window).
+    /// Same value = same alert repeating (one member of an incident, with a count).
     pub fingerprint: String,
-    /// Same value = same incident within a window. Empty = this alert is an incident on its own.
-    pub group_key: String,
+    /// Incidents mode: what the adapter read of the sender's incident (empty in alerts mode).
+    #[serde(default, skip_serializing_if = "SenderIncident::is_empty")]
+    pub sender: SenderIncident,
+}
+
+/// A sender's incident as one message describes it (incidents mode): its id, state and where it
+/// lives at the sender. One sender id is one VIRCA incident.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SenderIncident {
+    /// The sender's incident id.
+    #[serde(default)]
+    pub key: String,
+    /// `open`, `ack` or `resolved`; empty when the message does not change the state (an update).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub state: String,
+    /// The VIRCA incident name (the sender's service, say); empty: the source name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
+    /// The incident's page at the sender.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Who acted at the sender (who acknowledged it, say), when the message says.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub actor: String,
+}
+
+impl SenderIncident {
+    pub fn is_empty(&self) -> bool {
+        self.key.is_empty()
+    }
 }
 
 impl Alert {
-    /// A field by key for fingerprints, group keys and rules: a common field name, else a label.
+    /// A field by key for fingerprints, grouping keys and rules: a common field name, else a label.
     pub fn field(&self, key: &str) -> String {
         match key {
             "source" => self.source.clone(),
@@ -87,6 +126,7 @@ impl Alert {
             "host" => self.host.clone(),
             "service" => self.service.clone(),
             "group" => self.group.clone(),
+            "action_group" => self.action_group.clone(),
             "summary" => self.summary.clone(),
             k => self.labels.get(k.strip_prefix("labels.").unwrap_or(k)).cloned().unwrap_or_default(),
         }

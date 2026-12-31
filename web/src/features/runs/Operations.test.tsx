@@ -586,24 +586,36 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
           incidents: [
             {
               id: 101,
-              window_ms: Date.now() - 60_000,
-              group_key: "host:web-01",
+              name: "other",
+              by: { host: "web-01" },
+              attrs: { tier: "web" },
+              group_key: "76a179e080d37962",
               title: "CPU high on web-01",
               max_severity: "critical",
               count: 3,
               opened: true,
               root_id: 101,
               prev_id: 0,
-              rules: ["auto_triage"],
+              responses: ["auto_triage"],
               created_ms: Date.now() - 60_000,
+              last_alert_ms: Date.now() - 60_000,
+              session_open: true,
+              recurred: 0,
               sources: ["whatap"],
               notified: true,
-              actions: [{ kind: "flow", status: "done", ref: "flow-1", outcome: null }],
+              actions: [{ response: "auto_triage", phase: "do", kind: "flow", status: "done", ref: "flow-1", outcome: "unchanged" }],
               runs: [{ kind: "flow", name: "triage_cpu", status: "completed", link: "runs/flow/flow-1" }],
               state: "open",
               resolved_ms: 0,
               resolved_by: "",
               resolved_note: "",
+              mode: "alerts",
+              sender_key: "",
+              sender_url: "",
+              sender_state: "",
+              ack_ms: 0,
+              ack_by: "",
+              held: false,
             },
           ],
           next_before: null,
@@ -615,7 +627,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
         const res: IncidentStatusResponse = {
           processor: { enabled: true },
           queued: 0,
-          in_open_windows: 1,
+          waiting_alerts: 1,
           dead: [
             {
               id: 77,
@@ -871,8 +883,8 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
   });
   it("resolves an open incident with a note and shows who resolved it", async () => {
     const base = {
-      id: 7, window_ms: 1000, group_key: "host:web-1", title: "CPU high", max_severity: "critical", count: 1,
-      opened: true, root_id: 7, prev_id: 0, rules: [], members: [], created_ms: 1000,
+      id: 7, name: "other", by: { host: "web-1" }, group_key: "k1", title: "CPU high", max_severity: "critical", count: 1,
+      opened: true, root_id: 7, prev_id: 0, responses: [], members: [], created_ms: 1000,
     };
     let resolved = false;
     const posts: Array<[string, string]> = [];
@@ -894,6 +906,20 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(JSON.parse(posts[0][1])).toEqual({ note: "fixed by hand" });
     expect(screen.getByRole("button", { name: /Reopen/ })).toBeInTheDocument();
     expect(screen.getByText("boss")).toBeInTheDocument();
+  });
+
+  it("shows a sender incident: its id and link, the ack at the sender and a held automatic response", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({
+      id: 9, name: "checkout", by: { source: "tool", key: "INC-9" }, attrs: { priority: "P1" }, group_key: "k9",
+      title: "Checkout errors", max_severity: "critical", count: 3, opened: true, root_id: 9, prev_id: 0, responses: ["shop"],
+      members: [], created_ms: 1000, state: "open", mode: "incidents", sender_key: "INC-9",
+      sender_url: "https://tool.example/incidents/INC-9", sender_state: "ack", ack_ms: 2000, ack_by: "kim", held: true,
+    }));
+    renderWithProviders(<IncidentsPage me={ADMIN_ME} route={parseHash("#incidents/9")} />);
+    expect(await screen.findByText("automatic response held")).toBeInTheDocument();
+    expect(screen.getByText(/acknowledged at sender by kim/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "INC-9" })).toHaveAttribute("href", "https://tool.example/incidents/INC-9");
+    expect(screen.getByTestId("sender-incident")).toHaveTextContent("ack at the sender");
   });
 
   it("shows what an AI schedule saw: the latest observation and earlier ones", async () => {

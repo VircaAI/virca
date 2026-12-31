@@ -3,15 +3,39 @@
 import type { IncidentAction } from "./IncidentAction";
 import type { IncidentRun } from "./IncidentRun";
 
-export type IncidentSummary = { id: number, window_ms: number, group_key: string, title: string, max_severity: string, count: number, 
+export type IncidentSummary = { id: number, 
 /**
- * False for a record-only bundle.
+ * The grouping rule that made it.
+ */
+name: string, 
+/**
+ * The values it was grouped by.
+ */
+by: { [key in string]: string }, 
+/**
+ * The grouping rule's fixed attributes.
+ */
+attrs: { [key in string]: string }, group_key: string, title: string, max_severity: string, count: number, 
+/**
+ * False while the session is below the open level (recorded only).
  */
 opened: boolean, root_id: number, prev_id: number, 
 /**
- * Names of the rules that matched.
+ * The response rules that ran on it.
  */
-rules: Array<string>, created_ms: number, sources: Array<string>, notified: boolean, actions: Array<IncidentAction>, runs: Array<IncidentRun>, 
+responses: Array<string>, created_ms: number, last_alert_ms: number, 
+/**
+ * New alerts of its key still join it.
+ */
+session_open: boolean, 
+/**
+ * Times it came back after closing automatically.
+ */
+recurred: number, sources: Array<string>, 
+/**
+ * Sent as incident.opened (every opened incident is).
+ */
+notified: boolean, actions: Array<IncidentAction>, runs: Array<IncidentRun>, 
 /**
  * `open` or `resolved` (meaningful when `opened`).
  */
@@ -19,4 +43,20 @@ state: string, resolved_ms: number,
 /**
  * A person, `source:<name>`, an AI run or a flow run.
  */
-resolved_by: string, resolved_note: string, };
+resolved_by: string, resolved_note: string, 
+/**
+ * `alerts` (grouped) or `incidents` (one sender incident, one VIRCA incident).
+ */
+mode: string, 
+/**
+ * Incidents mode: the sender's incident id, its page there and its state as the sender last said.
+ */
+sender_key: string, sender_url: string, sender_state: string, 
+/**
+ * When it was acknowledged at the sender (0: not), and by whom when the sender said; shown only.
+ */
+ack_ms: number, ack_by: string, 
+/**
+ * Its sender reopened it after we closed it: its automatic response is held.
+ */
+held: boolean, };

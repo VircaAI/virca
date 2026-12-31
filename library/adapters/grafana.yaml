@@ -3,6 +3,8 @@
 name: grafana
 version: 1
 description: Grafana alerting webhook contact point
+mode: alerts      # each alert, grouped by the grouping rules
+close: sender     # the sender resolves each alert
 each: alerts
 labels_from: [^commonLabels, labels]
 fields:

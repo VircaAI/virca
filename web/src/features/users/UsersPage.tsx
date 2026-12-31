@@ -402,7 +402,7 @@ function UserManagement({ me, route }: RoutePageProps) {
                               <UserCog className="h-3.5 w-3.5" />
                               Edit
                             </Button>
-                            {u.disabled && u.username !== "admin" && u.username !== me.username && (
+                            {u.disabled && u.username !== "admin" && u.username !== me.username && me.permissions.includes("users.delete") && (
                               <Button size="sm" variant="danger" onClick={() => setDeleteTarget(u.username)}>
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Delete…

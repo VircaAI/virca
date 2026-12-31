@@ -94,6 +94,7 @@ pub fn blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
 
 fn check(s: &State, p: &Principal, name: &str) -> ApiResult<()> {
     p.need("users.manage")?;
+    p.need("users.delete")?;
     let u = s.store.user(name)?.ok_or_else(|| err(StatusCode::NOT_FOUND, format!("no user {name}")))?;
     if name == BUILTIN_ADMIN {
         return Err(err(StatusCode::CONFLICT, "the built-in admin account cannot be deleted"));
@@ -101,6 +102,7 @@ fn check(s: &State, p: &Principal, name: &str) -> ApiResult<()> {
     if name == p.who() {
         return Err(err(StatusCode::CONFLICT, "you cannot delete your own account"));
     }
+    crate::guard::may_change_principal(s, p, name, &u.role)?;
     if !u.is_disabled_flag() {
         return Err(err(StatusCode::CONFLICT, "disable the account first, then delete it"));
     }

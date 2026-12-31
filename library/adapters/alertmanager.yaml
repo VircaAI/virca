@@ -3,6 +3,8 @@
 name: alertmanager
 version: 1
 description: Prometheus Alertmanager webhook
+mode: alerts      # each alert, grouped by the grouping rules
+close: sender     # the sender resolves each alert
 each: alerts
 labels_from: [^commonLabels, labels]
 fields:
@@ -16,4 +18,3 @@ fields:
   description: {path: annotations.description}
   starts_ms:   {path: startsAt, time: rfc3339}
 fingerprint: {path: fingerprint}
-group_by: [group]
