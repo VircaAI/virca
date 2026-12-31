@@ -3300,10 +3300,10 @@ mod tests {
         );
     }
 
-    /// AI follows the same rules as people: a webhook Ask of a requester with an approver role
-    /// approves within its ceiling, and never its own request without self.decide.
+    /// An agent acting for someone never decides: a webhook Ask of a requester with an approver role
+    /// cannot approve, not someone else's run and not its own; a person decides.
     #[tokio::test]
-    async fn a_webhook_ask_decides_as_its_requester_s_role_allows_and_never_its_own_request() {
+    async fn a_webhook_ask_never_decides_even_when_its_requester_could() {
         let state = Arc::new(State::for_test());
         let mut admin = Client::new(state.clone(), "127.0.0.1:5110");
         assert_eq!(
@@ -3345,7 +3345,8 @@ mod tests {
         let ap = crate::approval::request(&state, &op_p, "flow", &flow, sev, "", &none, "go").unwrap();
         let ap_id = ap["approval_id"].as_str().unwrap().to_string();
         let (ok, res) = mcp(&state, &claimed.token, "approve_run", json!({"approval_id": ap_id})).await;
-        assert!(ok, "{res}");
+        assert!(!ok && res.to_string().contains("decision tools are for a direct caller"), "{res}");
+        assert_eq!(state.store.approval(&ap_id).unwrap().unwrap().status, "pending");
         // Its own request: refused, as for the person (supervisor has no self.decide).
         let sup_p = crate::api_ops::Principal::for_test(&state, "sup", "supervisor", false);
         let own = crate::approval::request(&state, &sup_p, "flow", &flow, sev, "", &none, "go").unwrap();

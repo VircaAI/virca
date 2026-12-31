@@ -13,6 +13,7 @@ import { FieldError, Input } from "../../components/ui/Input";
 import { useToast } from "../../components/ui/Toast";
 import { cn } from "../../lib/format";
 import { ApprovalHelp } from "./ApprovalHelp";
+import { HelpMarkdown } from "./HelpMarkdown";
 import { StepOptions } from "./StepOptions";
 import { VgentHelp } from "./VgentHelp";
 import { SubNav } from "../../components/layout/SubNav";
@@ -51,6 +52,8 @@ interface BuiltinDoc {
 
 interface ReferenceTopicResponse {
   topic?: string;
+  /** "markdown": the text is light markdown (sections, tables, code), rendered as Help sections. */
+  format?: string;
   text?: string;
   builtins?: BuiltinDoc[];
   role_names?: string[];
@@ -77,6 +80,7 @@ const HELP_SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [str
     "Use",
     [
       ["ask", "Ask and VPILOT"],
+      ["incident", "Incident rules"],
       ["vgent", "VGENT on hosts: runs and settings"],
     ],
   ],
@@ -743,28 +747,22 @@ function AskHelpView() {
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Rule actions and the Incident pipeline page</h3>
         <p className="m-0">
-          A rule's flow and AI actions each name a Run-as MCP token (<code className="font-mono">run_as</code>); that token's
-          role decides what they may do and its level caps what they start. Operations → Incident pipeline shows the
+          A response rule's book, flow and ai steps act as a Run-as MCP token (<code className="font-mono">run_as</code>); that
+          token's role decides what they may do and its level caps what they start. Operations → Incident pipeline shows the
           four background tasks (queue writer, processor tick, actions loop, AI starts) with their health, dead events to
           reprocess, the effective settings of every stage, and a trace that follows one event, alert or incident to the
           incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}
           <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
           again when it recovers.
         </p>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Validating incident rules</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Incident rules</h3>
         <p className="m-0">
-          In Settings → Incident rules, the AI or flow action builder adds its action into the rule you pick (under its{" "}
-          <code className="font-mono">do:</code>) or as a new rule, then validates at once. Validate checks the YAML with the
-          same parser as saving and fixes the format right away in the editor: each rule as{" "}
-          <code className="font-mono">- name:</code> / <code className="font-mono">when:</code> /{" "}
-          <code className="font-mono">do:</code> with its actions listed under <code className="font-mono">do:</code>, 2-space
-          indentation, and mechanical mistakes corrected (tabs, a bare action line, a <code className="font-mono">do</code>{" "}
-          written as a map, a missing <code className="font-mono">when</code> or name, a misspelled key such as{" "}
-          <code className="font-mono">run-as</code>). It lists what it changed by line; Undo brings back the text from
-          before (also any comment after a value, which the fix cannot keep), and nothing is saved until you save. Other
-          problems are listed with their line, and a rule that can never match (after a catch-all{" "}
-          <code className="font-mono">when: {"{}"}</code> rule without <code className="font-mono">continue: true</code>) is a
-          warning.
+          Grouping and response rules, their keywords, steps, outcomes and the editor (Format, Add step, Preview) are
+          described in{" "}
+          <a href="#help/incident" className="text-[var(--accent)]">
+            Help → Incident rules
+          </a>
+          .
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Step timeout</h3>
         <p className="m-0">
@@ -789,8 +787,9 @@ function AskHelpView() {
         <p className="m-0">
           An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}
           (Resolve on the incident page), by a check that found it resolved (the AI agent's outcome{" "}
-          <code className="font-mono">recovered</code>, or a rule's ActionFlow ending with{" "}
-          <code className="font-mono">resolved: true</code>), or by its sender's resolved events. It can be reopened.
+          <code className="font-mono">recovered</code>, or a response rule's book or flow step returning{" "}
+          <code className="font-mono">resolved: true</code>, then <code className="font-mono">close</code> under{" "}
+          <code className="font-mono">on: resolved</code>), or by its sender's resolved events. It can be reopened.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
         <p className="m-0">
@@ -947,10 +946,12 @@ function ReferenceTopicView({ topic, title, me }: { topic: string; title: string
                 <StepOptions flow={topic === "actionflow"} />
               </>
             )}
-            {data?.text && (
+            {data?.text && data.format === "markdown" && <HelpMarkdown text={data.text} />}
+            {data?.text && data.format !== "markdown" && (
               <section className="virca-stack">
                 <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">{["function", "actionbook", "actionflow"].includes(topic) ? "Syntax reference" : "Reference"}</h3>
-                <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono text-xs whitespace-pre-wrap overflow-x-auto text-[var(--text-primary)]">
+                {/* Plain text keeps its own line breaks: no wrapping, scroll sideways. */}
+                <pre className="m-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 font-mono text-xs whitespace-pre overflow-x-auto text-[var(--text-primary)]" tabIndex={0}>
                   {data.text}
                 </pre>
               </section>

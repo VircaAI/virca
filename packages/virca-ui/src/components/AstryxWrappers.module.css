@@ -27,3 +27,32 @@
   font-size: var(--fs-sm, 12px);
   font-variant-numeric: tabular-nums;
 }
+
+/* Every dialog is resizable by its bottom-right corner (a visible handle, clear of the footer buttons). */
+.resizable {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: inherit;
+}
+
+.resizable > :first-child {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.resizeHandle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 2;
+  background:
+    linear-gradient(135deg, transparent 0 55%, var(--line-strong, #a3a3a3) 55% 62%, transparent 62% 72%,
+      var(--line-strong, #a3a3a3) 72% 79%, transparent 79%);
+  border-bottom-right-radius: 6px;
+}

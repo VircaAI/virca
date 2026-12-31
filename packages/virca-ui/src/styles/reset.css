@@ -47,6 +47,12 @@
     outline-offset: 2px;
   }
 
+  /* A tab sits in a scrolling strip that clips anything outside it: its ring is drawn inside, whole and rounded. */
+  [role="tab"]:focus-visible {
+    outline-offset: -3px;
+    border-radius: 6px;
+  }
+
   [data-theme-switching] *,
   [data-theme-switching] *::before,
   [data-theme-switching] *::after {

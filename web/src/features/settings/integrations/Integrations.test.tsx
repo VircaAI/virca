@@ -12,7 +12,7 @@ import { parseHash } from "../../../router/hashRouter";
 import { SettingsLayout } from "../SettingsLayout";
 import { AskSourcesPage } from "./AskSourcesPage";
 import { EventSourcesPage, receiveOverrides, receiveText } from "./EventSourcesPage";
-import { appendStep, ResponseDefaults, RuleSet, stepYaml } from "./IncidentRuleSet";
+import { ResponseDefaults, RuleSet, setWhenIncident, stepSpec } from "./IncidentRuleSet";
 import { IncidentRulesPage } from "./IncidentRulesPage";
 import { NotificationsSettingsPage } from "./NotificationsSettingsPage";
 
@@ -613,7 +613,7 @@ describe("Settings -> Integrations (PR8)", () => {
         return jsonResponse({
           rules: [{
             id: 4, name: "disk-clean", priority: 10, enabled: true, version: 3, note: "", catch_all: false,
-            yaml: "when:\n  incident: disk-full\ndo:\n  - notify: {}\n", summary: "disk-full -> notify",
+            yaml: "when:\n  incident: disk-full\ndo:\n- notify: {}\n", summary: "disk-full -> notify",
             stats: { hits_7d: 2, incidents_7d: 2, hits_30d: 2, incidents_30d: 2, last_hit_ms: 0 }, run_as: [],
             updated_by: "admin", updated_ms: 0,
           }],
@@ -639,15 +639,15 @@ describe("Settings -> Integrations (PR8)", () => {
     fireEvent.change(screen.getByLabelText("Step"), { target: { value: "book" } });
     fireEvent.change(screen.getByLabelText("Name", { selector: "#step-subject" }), { target: { value: "clean_logs" } });
     fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-    expect(screen.getByLabelText("Rule YAML")).toHaveValue("when:\n  incident: disk-full\ndo:\n  - notify: {}\n  - book: {name: clean_logs}\n");
+    expect(screen.getByLabelText("Rule YAML")).toHaveValue("when:\n  incident: disk-full\ndo:\n- notify: {}\n- book:\n    name: clean_logs\n    host: '{{by.host}}'\n");
 
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    expect(await screen.findByTestId("rule-preview")).toHaveTextContent("Last 7 days: 4 incidents as they opened");
+    expect(await screen.findByTestId("rule-preview")).toHaveTextContent("Last 7 days: which rule would be chosen for each of the 4 incidents opened");
     expect(screen.getByRole("button", { name: "#42" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/api/incidents/responses/4"))).toBe(true));
     const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/api/incidents/responses/4"))!;
-    expect(put.body).toMatchObject({ name: "disk-clean", version: 3, spec: expect.stringContaining("book: {name: clean_logs}") });
+    expect(put.body).toMatchObject({ name: "disk-clean", version: 3, spec: expect.stringContaining("- book:\n    name: clean_logs\n") });
   });
 });
 
@@ -947,15 +947,115 @@ describe("event sources: edit, built-in rows and default grouping", () => {
   });
 });
 
+describe("response rules review", () => {
+  const tokens = [
+    { id: 1, name: "ai_superman", role: "ai-supervisor", owner: "", revoked: false, expires_ms: 0, created_ms: 0, last_used_ms: 0 },
+    { id: 2, name: "runner_ai", role: "runner", owner: "", revoked: false, expires_ms: 0, created_ms: 0, last_used_ms: 0 },
+  ];
+  const roles = { roles: [
+    { name: "ai-supervisor", description: "", permissions: ["view", "run.execute", "run.approve", "flow.review"], run_max: "major", builtin: true, holders: [] },
+    { name: "runner", description: "", permissions: ["view", "run.execute", "incident.view", "incident.resolve"], run_max: "minor", builtin: false, holders: [] },
+  ], permissions: [] };
+  const rule = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
+    id, name, priority: id * 10, enabled: true, version: 1, note: "", catch_all: false, yaml: "when: {incident: disk}\ndo: [record: {}]\n",
+    summary: name, stats: { hits_7d: 4, incidents_7d: 4, hits_30d: 4, incidents_30d: 4, last_hit_ms: 0 },
+    updated_by: "admin", updated_ms: 0, ...extra,
+  });
+  function mock(list: Record<string, unknown>) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/incidents/responses")) return jsonResponse(list);
+      if (url.endsWith("/api/roles")) return jsonResponse(roles);
+      if (url.includes("tokens")) return jsonResponse({ tokens });
+      if (url.endsWith("/api/incident-status")) return jsonResponse({ processor: { enabled: true } });
+      return jsonResponse({ tokens: [] });
+    });
+  }
+
+  it("the defaults Run as shows None while none is stored, never the first token, and warns about a deciding token", async () => {
+    mock({ rules: [], order_version: 1, defaults: {}, defaults_yaml: "{}\n", defaults_version: 1, warnings: [] });
+    renderWithProviders(<ResponseDefaults me={ADMIN_ME} />);
+    const select = await screen.findByLabelText("Run as (MCP token)");
+    await screen.findByRole("option", { name: /^ai_superman/ });
+    expect(select).toHaveValue("");
+    expect(screen.getByRole("option", { name: "None: book, flow, ai and ask steps need run_as on the rule" })).toBeInTheDocument();
+    expect(screen.getByTestId("notify-to-empty")).toHaveTextContent("notification rules");
+    fireEvent.change(select, { target: { value: "ai_superman" } });
+    expect(await screen.findByTestId("run-as-risky")).toHaveTextContent("Unattended steps act with this token's permissions");
+    fireEvent.change(select, { target: { value: "runner_ai" } });
+    expect(screen.queryByTestId("run-as-risky")).toBeNull();
+  });
+
+  it("each rule shows its own warnings (muted when off), who it runs as, where it notifies and what shadows it", async () => {
+    mock({
+      order_version: 1, defaults: {}, defaults_version: 1, opened_7d: 10,
+      incident_names: { "": ["disk", "other"], mon: ["mon-db"] },
+      warnings: ["fix: its book step has no run_as and there is no default Run as: it fails when it runs", "off-one: no grouping rule makes incidents named zz"],
+      rules: [
+        rule(1, "fix", { would_choose_7d: 3, runs_as: [{ kind: "book", run_as: "", from: "" }], notify_to: [],
+          warnings: ["its book step has no run_as and there is no default Run as: it fails when it runs"] }),
+        rule(2, "off-one", { enabled: false, warnings: ["no grouping rule makes incidents named zz"] }),
+        rule(3, "low", { would_choose_7d: 0, shadowed_by_7d: { fix: 2 }, runs_as: [{ kind: "ai", run_as: "runner_ai", from: "defaults" }], notify_to: ["defaults: none set, uses notification rules"], warnings: [] }),
+      ],
+    });
+    renderWithProviders(<RuleSet kind="responses" me={ADMIN_ME} />);
+    const fix = await screen.findByTestId("rule-fix");
+    expect(within(fix).getByRole("list", { name: "Warnings of fix" })).toHaveTextContent("its book step has no run_as");
+    const off = screen.getByTestId("rule-off-one");
+    expect(off).toHaveAttribute("data-off", "true");
+    expect(off.className).toContain("opacity-60");
+    expect(within(off).getByText("off-one", { selector: "span" }).className).not.toContain("line-through");
+    expect(within(off).getByRole("list", { name: "Warnings of off-one" })).toHaveTextContent("(rule is off)");
+    expect(screen.getByTestId("warning-count")).toHaveTextContent("1 warning");
+    expect(screen.queryByRole("list", { name: "Warnings" })).toBeNull();
+    const low = screen.getByTestId("rule-low");
+    expect(within(low).getByTestId("rule-detail-low")).toHaveTextContent("ai runs as runner_ai (defaults) · notify → defaults: none set, uses notification rules");
+    expect(low).toHaveTextContent("shadowed by fix in the last 7 days: 2");
+    expect(low).toHaveTextContent("ran on 4 · would be chosen for 0 of 10 opened");
+    expect(screen.getByTestId("rule-actions").className).toContain("flex-nowrap");
+    expect(screen.getByRole("link", { name: "Help → Incident rules" })).toHaveAttribute("href", "#help/incident");
+    // A new rule: a response-style name, the defaults Run as named, and incident names to pick.
+    fireEvent.click(screen.getByRole("button", { name: /Add rule/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("placeholder", "disk-clean");
+    expect((within(dialog).getByLabelText("Rule YAML") as HTMLTextAreaElement).value).toContain("# run_as: (empty = defaults: none)");
+    fireEvent.change(within(dialog).getByLabelText("Incident (when.incident)"), { target: { value: "mon-db" } });
+    expect((within(dialog).getByLabelText("Rule YAML") as HTMLTextAreaElement).value).toContain("incident: mon-db");
+    expect(within(dialog).getByRole("separator", { name: "Resize the dialog" })).toBeInTheDocument();
+    // Format: a parse error is shown at its line and nothing changes; valid YAML takes the one style.
+    const editor = within(dialog).getByLabelText("Rule YAML") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "when:\n  incident: db\ndo: [\n  notify\n" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Format" }));
+    expect(within(dialog).getByTestId("format-error")).toHaveTextContent("nothing was changed");
+    expect(editor.value).toBe("when:\n  incident: db\ndo: [\n  notify\n");
+    fireEvent.change(editor, { target: { value: "do:\n- notify: {}\nwhen:\n    incident: db\n" } });
+    fireEvent.keyDown(editor, { key: "F", code: "KeyF", shiftKey: true, altKey: true });
+    expect(editor.value).toBe("when:\n  incident: db\ndo:\n- notify: {}\n");
+    expect(within(dialog).queryByTestId("format-error")).toBeNull();
+    // Text that is not valid YAML but reads by the rule keywords is put back in shape, with a note.
+    fireEvent.change(editor, { target: { value: "do:\n- ai: guide: Find the cause first\n- notify: {}\ncolor: red\n" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Format" }));
+    expect(editor.value).toBe("do:\n- ai:\n    guide: Find the cause first\n- notify: {}\ncolor: red\n");
+    expect(within(dialog).getByTestId("format-fixed")).toHaveTextContent("Format fixed: line 2 ai: guide nested");
+    expect(within(dialog).getByTestId("format-warnings")).toHaveTextContent("Line 4: unknown key color");
+    fireEvent.change(editor, { target: { value: editor.value + "# more\n" } });
+    expect(within(dialog).queryByTestId("format-fixed")).toBeNull();
+  });
+
+  it("sets when.incident in place, under when:, or with a new when:", () => {
+    expect(setWhenIncident("when:\n  incident: a\ndo: []\n", "b")).toBe("when:\n  incident: b\ndo: []\n");
+    expect(setWhenIncident("when:\n  severity: {at_least: critical}\n", "b")).toBe("when:\n  incident: b\n  severity: {at_least: critical}\n");
+    expect(setWhenIncident("do: []\n", "b")).toBe("when:\n  incident: b\ndo: []\n");
+  });
+});
+
 describe("response rule steps", () => {
-  it("writes a step and adds it at the end of do:, or starts do: before on:", () => {
-    expect(stepYaml("ai", "Fix the disk", "ops_ai")).toBe('  - ai: {guide: "Fix the disk", run_as: ops_ai}');
-    expect(stepYaml("ask", "", "boss")).toBe('  - ask: {text: "{{incident.title}}: please look", as: boss}');
-    expect(stepYaml("notify", "ignored", "ops_ai")).toBe("  - notify: {}");
-    const rule = "when: {}\ndo:\n  - notify: {}\non:\n  failed: [record: {}]\n";
-    expect(appendStep(rule, "  - record: {}")).toBe("when: {}\ndo:\n  - notify: {}\n  - record: {}\non:\n  failed: [record: {}]\n");
-    expect(appendStep("when: {}\non:\n  failed: []\n", "  - record: {}")).toBe("when: {}\ndo:\n  - record: {}\non:\n  failed: []\n");
-    expect(appendStep("when: {}\n", "  - record: {}")).toBe("when: {}\ndo:\n  - record: {}\n");
+  it("builds a step from the step builder's fields", () => {
+    expect(stepSpec("ai", "Fix the disk", "ops_ai")).toEqual({ ai: { guide: "Fix the disk", run_as: "ops_ai" } });
+    expect(stepSpec("ask", "", "boss")).toEqual({ ask: { text: "{{incident.title}}: please look", as: "boss" } });
+    expect(stepSpec("notify", "ignored", "ops_ai")).toEqual({ notify: {} });
+    expect(stepSpec("book", "abc", "", "{{by.host}}")).toEqual({ book: { name: "abc", host: "{{by.host}}" } });
+    expect(stepSpec("flow", "", "")).toEqual({ flow: { name: "my_flow" } });
   });
 });
 

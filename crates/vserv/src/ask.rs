@@ -3914,8 +3914,8 @@ mod tests {
         assert!(listed.contains("\"execute\""), "the admin role's tools are offered");
         assert!(listed.contains("\"complete_ask\""));
         let results = reqs[1].1.to_string();
-        // The admin role's decision tools too: AI follows the same rules as people.
-        assert!(listed.contains("\"approve_run\""), "{listed}");
+        // But no decision tools: an agent acting for someone never decides, even for an admin.
+        assert!(!listed.contains("\"approve_run\""), "{listed}");
         let _ = results;
         assert_eq!(load(&s, ask_id).unwrap().unwrap().status, "done");
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MeResponse } from "../../api/types";
@@ -679,6 +679,54 @@ describe("Governance & Settings (PR7)", () => {
     });
   });
 
+  it("HelpPage #help/incident renders the markdown reference: sections, a table, highlighted yaml and inline code", async () => {
+    const urls: string[] = [];
+    const text = [
+      "Incident rules: how alerts become incidents.",
+      "",
+      "## Steps",
+      "",
+      "Each step is one of these; `record` writes only.",
+      "",
+      "| Step | Keys |",
+      "| --- | --- |",
+      "| `book` | `name`, `host` |",
+      "",
+      "## Example",
+      "",
+      "```yaml",
+      "when:",
+      "  incident: disk-full",
+      "do:",
+      "- book:",
+      "    host: '{{by.host}}'",
+      "```",
+    ].join("\n");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      urls.push(url);
+      if (url.endsWith("/api/reference/incident")) return jsonResponse({ topic: "incident", format: "markdown", text });
+      return jsonResponse({});
+    });
+    const { container } = renderWithProviders(<HelpPage me={ADMIN_ME} route={parseHash("#help/incident")} />);
+    expect(await screen.findByRole("heading", { name: "Steps" })).toBeInTheDocument();
+    expect(urls.some((u) => u.endsWith("/api/reference/incident"))).toBe(true);
+    // Sections are the page's own headings, listed in On this page; prose is not a <pre>.
+    const toc = await screen.findByRole("navigation", { name: "On this page" });
+    expect(within(toc).getByRole("button", { name: "Steps" })).toBeInTheDocument();
+    expect(within(toc).getByRole("button", { name: "Example" })).toBeInTheDocument();
+    expect(screen.getByText(/how alerts become incidents/).tagName).toBe("P");
+    // A table, inline code, and a yaml block highlighted with token classes and marked values.
+    expect(container.querySelector("table.virca-table")).toBeInTheDocument();
+    expect(container.querySelector("code.help-inline-code")?.textContent).toBe("record");
+    const block = container.querySelector('.help-code[data-lang="yaml"] pre')!;
+    expect(block.className).toContain("whitespace-pre");
+    expect(block.className).toContain("overflow-x-auto");
+    expect(Array.from(block.querySelectorAll("span[class]")).some((s) => s.textContent === "incident")).toBe(true);
+    expect(block.querySelector(".help-tpl")?.textContent).toContain("{{by.host}}");
+    expect(screen.getByRole("button", { name: "Copy code" })).toBeInTheDocument();
+  });
+
   it("HelpPage #help/start creates a 24h ai-setup token and generates the exact claude mcp add command", async () => {
     let postedBody: Record<string, unknown> | null = null;
 
@@ -839,7 +887,7 @@ describe("Page layouts", () => {
       .toHaveAttribute("data-settings-density", density);
   });
 
-  it.each(["start", "ask", "roles", "setup", "builtins"])("sizes the %s document", (topic) => {
+  it.each(["start", "ask", "roles", "setup", "builtins", "incident"])("sizes the %s document", (topic) => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResponse({}, 404));
     const { container } = renderWithProviders(<HelpPage route={parseHash("#help/" + topic)} me={ADMIN_ME} />);
     const surface = container.querySelector("[data-docs-surface]");
@@ -847,13 +895,13 @@ describe("Page layouts", () => {
     expect(surface?.querySelector('[class*="card-border"]')).toBeNull();
     const menu = container.querySelector("[data-docs-subnav]");
     expect(menu?.nextElementSibling).toBe(surface);
-    expect(menu?.querySelectorAll("button")).toHaveLength(11);
+    expect(menu?.querySelectorAll("button")).toHaveLength(12);
     expect(menu?.querySelector('[data-docs-toc], [class*="card-border"]')).toBeNull();
     if (topic === "start" || topic === "ask") {
       expect(surface?.querySelector('[data-docs-pair] > [data-docs-content] + [data-docs-toc="rail"]')).toBeInTheDocument();
     }
     expect(container.querySelector("[data-docs-subnav]")?.parentElement)
-      .toHaveAttribute("data-docs-width", ["start", "ask"].includes(topic) ? "default" : "wide");
+      .toHaveAttribute("data-docs-width", ["start", "ask", "incident"].includes(topic) ? "default" : "wide");
   });
 
   it("creates the About outline after the product loads", async () => {

@@ -12,7 +12,7 @@ A summary of what VIRCA protects and what it does not. The full model is at [vir
 
 ## What is protected
 
-- **Deploys and runs.** Only deployed function versions run. A run above the requester's level waits for an approver; an unattended run above its Run as level is refused.
+- **Deploys and runs.** Only deployed function versions run. A run above the requester's level waits for an approver; an unattended run above its Run as level is refused. An AI agent acting for someone never approves, reviews flows or decides deploys.
 - **Same run rules for people and AI.** Run levels and approval routing do not depend on whether the principal is a person or a token.
 - **No escalation, for everyone.** Nobody gives a role, a permission or a level beyond their own, nor changes their own account, token or approver chain, an admin's, or a built-in role (admin excepted). The `ai-setup` role sets up accounts, roles, tokens, approvers and settings directly within these rules; how approvals are decided (the AI approver and its policy) is set only by someone who decides approvals. Secret values and first passwords are entered by a person in the Web UI; no MCP tool takes them. Reading the audit and program logs, the database tools and deleting ActionBooks and pages have no MCP tool. No built-in AI role can decide a function deploy, and a built-in AI run never records a flow review.
 - **Credentials.** Passwords are hashed with argon2id, a per-user salt and a per-install pepper. Session and MCP tokens are stored as hashes. Slack, SMTP, webhook and model API secrets are stored encrypted under per-install keys.

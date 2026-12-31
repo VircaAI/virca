@@ -124,7 +124,7 @@ fn item(
     let stats = st.cloned().unwrap_or_default();
     json!({
         "id": r.id, "name": r.name, "source": r.owner, "priority": r.priority, "enabled": r.enabled, "version": r.version, "note": r.note,
-        "catch_all": r.catch_all(), "spec": r.spec, "yaml": rulesets::spec_yaml(&r.spec),
+        "catch_all": r.catch_all(), "spec": r.spec, "yaml": rulesets::spec_yaml(rulesets::Kind::Grouping, &r.spec),
         "summary": spec.as_ref().map(|s| s.summary()).unwrap_or_else(|| "(does not read)".into()),
         "stats": stats,
         "shadowed_by": hidden_by,

@@ -137,9 +137,14 @@ pub(crate) const DIRECT_ONLY_TOOLS: &[&str] = &[
     "set_notify_connection",
 ];
 
-/// Whether `p` may call `tool` in its context (see [`DIRECT_ONLY_TOOLS`]).
+/// Tools that decide (run.approve, deploy.decide, flow.review): an agent acting for someone never
+/// decides, even when its principal could. A person decides, or an MCP token used directly (the AI
+/// approver decides on the server, not through these tools).
+pub(crate) const DECISION_TOOLS: &[&str] = &["approve_run", "reject_run", "decide_deploy_request", "review_actionflow"];
+
+/// Whether `p` may call `tool` in its context (see [`DIRECT_ONLY_TOOLS`] and [`DECISION_TOOLS`]).
 pub(crate) fn tool_allowed_in_context(p: &Principal, tool: &str) -> bool {
-    !(p.delegated() && DIRECT_ONLY_TOOLS.contains(&tool))
+    !(p.delegated() && (DIRECT_ONLY_TOOLS.contains(&tool) || DECISION_TOOLS.contains(&tool)))
 }
 
 /// How approvals are decided (the AI approver switch, its policy and its prompt) is configured only
@@ -655,6 +660,38 @@ mod tests {
         }
         // The admin's own direct token still has them.
         call(&s, &admin, "issue_token", json!({"name": "direct", "role": "viewer"})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_agent_acting_for_someone_never_decides() {
+        let (s, admin, _who) = setup();
+        let mut asked = admin.clone();
+        asked.ask = Some(9);
+        s.store.create_user("rev", "x", "ai-operator", 0).unwrap();
+        let reviewer_agent = Principal::for_test(&s, "rev", "ai-operator", true).for_incident(4);
+        assert!(reviewer_agent.has("flow.review"), "the run_as role can review flows");
+        for p in [asked, admin.clone().for_model(), reviewer_agent] {
+            let names: Vec<String> =
+                crate::mcp::tools_for(&s, &p).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+            for t in DECISION_TOOLS {
+                assert!(!names.iter().any(|n| n == t), "an agent must not be offered {t}");
+                let e = call(&s, &p, t, json!({})).await.unwrap_err();
+                assert_eq!(e.0, StatusCode::FORBIDDEN, "{t}: {}", e.1);
+            }
+        }
+        // A person or a direct token who may decide keeps the tools.
+        let names: Vec<String> =
+            crate::mcp::tools_for(&s, &admin).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert!(DECISION_TOOLS.iter().all(|t| names.iter().any(|n| n == t)));
+        // Every tool that needs a deciding permission is listed.
+        for m in crate::mcp::TOOL_META {
+            let decides = match m.rule {
+                crate::mcp::PermRule::Decide(_) => true,
+                crate::mcp::PermRule::Need(p) => ["run.approve", "deploy.decide", "flow.review"].contains(&p),
+                _ => false,
+            };
+            assert!(!decides || DECISION_TOOLS.contains(&m.name), "{} decides but is not in DECISION_TOOLS", m.name);
+        }
     }
 
     #[tokio::test]

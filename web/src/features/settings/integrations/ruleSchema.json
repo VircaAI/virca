@@ -1,0 +1,60 @@
+{
+  "$comment": "The keys of incident rule definitions, in the order Format and the server write them. \"s\" is a value, \"map\" a map of free keys, \"list\" a list, \"steps\" a list of steps. vserv reads this file too (rulesets.rs), and a test there checks every key list against the keys the server accepts.",
+  "responses": {
+    "when": {
+      "incident": "s",
+      "severity": { "at_least": "s" },
+      "count": { "at_least": "s" },
+      "by": "map",
+      "attrs": "map",
+      "hosts": "list",
+      "services": "list",
+      "action_groups": "list",
+      "sources": "list",
+      "labels": "map",
+      "time": { "from": "s", "to": "s", "days": "list" },
+      "recurred": "s"
+    },
+    "do": "steps",
+    "on": {
+      "resolved": "steps",
+      "unchanged": "steps",
+      "failed": "steps",
+      "refused": "steps",
+      "recurred": "steps"
+    },
+    "run_as": "s",
+    "notify": { "to": "list", "level": "s" }
+  },
+  "step": {
+    "book": { "name": "s", "host": "s", "params": "map", "run_as": "s" },
+    "flow": { "name": "s", "params": "map", "run_as": "s" },
+    "ai": { "guide": "s", "run_as": "s" },
+    "ask": { "text": "s", "to": "map", "as": "s" },
+    "notify": { "to": "list", "level": "s" },
+    "record": {},
+    "close": { "note": "s" },
+    "if": "s"
+  },
+  "grouping": {
+    "when": {
+      "source": "s",
+      "name": "s",
+      "host": "s",
+      "action_group": "s",
+      "group": "s",
+      "service": "s",
+      "status": "s",
+      "labels": "map"
+    },
+    "by": "list",
+    "time": { "gap": "s", "max": "s", "window": "s" },
+    "title": "s",
+    "attrs": "map",
+    "open": { "at_least": "s", "count": "s" }
+  },
+  "defaults": {
+    "run_as": "s",
+    "notify": { "to": "list", "level": "s" }
+  }
+}
