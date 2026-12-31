@@ -390,7 +390,9 @@ pub fn update(
     Ok(get(db, k, id)?.expect("exists"))
 }
 
-/// Turns a rule on or off; it keeps its place. The catch-all stays on.
+/// Turns a rule on or off; it keeps its place. The catch-all stays on. The version counts changes of
+/// the definition only: on/off is kept in the history as an enable/disable event, and `version` still
+/// guards it (a stale reader is refused).
 pub fn set_enabled(
     db: &Connection,
     k: Kind,
@@ -405,7 +407,7 @@ pub fn set_enabled(
         return Err(Refused::Bad(format!("{} is the catch-all: it stays on (edit it instead)", r.name)));
     }
     db.execute(
-        &format!("UPDATE {} SET enabled=?2, version=version+1, updated_by=?3, updated_ms=?4 WHERE id=?1", k.table()),
+        &format!("UPDATE {} SET enabled=?2, updated_by=?3, updated_ms=?4 WHERE id=?1", k.table()),
         params![id, on as i64, by, now],
     )?;
     history(db, k, id, if on { "enable" } else { "disable" }, by, now)?;
@@ -486,7 +488,7 @@ pub fn versions(db: &Connection, k: Kind, id: i64) -> rusqlite::Result<Vec<Value
         .query_map([id], |r| {
             let spec = serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or(Value::Null);
             Ok(json!({"version": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?,
-                "yaml": spec_yaml(&spec), "spec": spec,
+                "yaml": spec_yaml(k, &spec), "spec": spec,
                 "priority": r.get::<_, i64>(3)?, "enabled": r.get::<_, i64>(4)? != 0, "note": r.get::<_, String>(5)?,
                 "by": r.get::<_, String>(6)?, "ms": r.get::<_, i64>(7)?, "action": r.get::<_, String>(8)?}))
         })?
@@ -494,9 +496,153 @@ pub fn versions(db: &Connection, k: Kind, id: i64) -> rusqlite::Result<Vec<Value
     Ok(v)
 }
 
-/// A definition as the YAML people edit (the Web UI has no YAML library of its own).
-pub fn spec_yaml(spec: &Value) -> String {
-    serde_yaml::to_string(spec).unwrap_or_else(|_| spec.to_string())
+/// The rule keywords and their order, shared with the Web UI's Format (which reads the same file).
+const RULE_SCHEMA: &str = include_str!("../../../../web/src/features/settings/integrations/ruleSchema.json");
+
+fn rule_schema() -> &'static Value {
+    static S: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    S.get_or_init(|| serde_json::from_str(RULE_SCHEMA).expect("ruleSchema.json"))
+}
+
+/// Which definition a YAML text is: its schema at the top.
+#[derive(Debug, Clone, Copy)]
+pub enum SpecKind {
+    Grouping,
+    Response,
+    Defaults,
+}
+
+impl From<Kind> for SpecKind {
+    fn from(k: Kind) -> Self {
+        match k {
+            Kind::Grouping => SpecKind::Grouping,
+            Kind::Response => SpecKind::Response,
+        }
+    }
+}
+
+/// A definition as YAML (API, MCP, history) in the Web UI's one style: 2-space indent, lists at
+/// column 0 under their key, maps and lists one entry per line (empty ones `{}` / `[]`), keys in schema
+/// order (in a step: the kind's keys, then `if`, then `run_as`/`as`), other keys after as stored.
+/// web/…/ruleYaml.fixtures.json pins the same text on both sides.
+pub fn spec_yaml(kind: impl Into<SpecKind>, spec: &Value) -> String {
+    let top = match kind.into() {
+        SpecKind::Grouping => "grouping",
+        SpecKind::Response => "responses",
+        SpecKind::Defaults => "defaults",
+    };
+    let mut out = String::new();
+    match spec {
+        Value::Object(m) if !m.is_empty() => emit_map(m, Node::Keys(&rule_schema()[top], false), 0, &mut out),
+        Value::Object(_) => out.push_str("{}\n"),
+        other => out.push_str(&format!("{}\n", yaml_scalar(other, 0))),
+    }
+    out
+}
+
+/// What the schema says about a value.
+#[derive(Clone, Copy)]
+enum Node<'a> {
+    /// A map with these keys (`true`: a step's action, where `if` and run_as/as go last).
+    Keys(&'a Value, bool),
+    Steps,
+    Step,
+    Free,
+}
+
+impl<'a> Node<'a> {
+    fn of(v: Option<&'a Value>) -> Node<'a> {
+        match v {
+            Some(Value::String(s)) if s == "steps" => Node::Steps,
+            Some(o @ Value::Object(_)) => Node::Keys(o, false),
+            _ => Node::Free,
+        }
+    }
+
+    fn order(&self) -> Vec<&'a str> {
+        let keys =
+            |v: &'a Value| v.as_object().map(|m| m.keys().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default();
+        match *self {
+            Node::Keys(v, false) => keys(v),
+            Node::Keys(v, true) => {
+                let all = keys(v);
+                let last = |k: &&str| *k == "run_as" || *k == "as";
+                let mut o: Vec<&str> = all.iter().copied().filter(|k| !last(k)).collect();
+                o.push("if");
+                o.extend(all.iter().copied().filter(last));
+                o
+            }
+            Node::Step => keys(&rule_schema()["step"]),
+            _ => vec![],
+        }
+    }
+
+    fn child(&self, k: &str) -> Node<'a> {
+        match *self {
+            Node::Keys(v, _) => Node::of(v.get(k)),
+            Node::Step if k == "if" => Node::Free,
+            Node::Step => match rule_schema()["step"].get(k) {
+                Some(o @ Value::Object(_)) => Node::Keys(o, true),
+                _ => Node::Free,
+            },
+            _ => Node::Free,
+        }
+    }
+}
+
+fn emit_map(m: &serde_json::Map<String, Value>, node: Node, pad: usize, out: &mut String) {
+    let order = node.order();
+    let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(order.len());
+    let mut keys: Vec<(usize, usize, &String)> = m.keys().enumerate().map(|(i, k)| (rank(k), i, k)).collect();
+    keys.sort();
+    for (_, _, k) in keys {
+        let v = &m[k];
+        let key = yaml_scalar(&Value::String(k.clone()), pad);
+        let child = node.child(k);
+        match v {
+            Value::Object(c) if !c.is_empty() => {
+                out.push_str(&format!("{:pad$}{key}:\n", ""));
+                emit_map(c, child, pad + 2, out);
+            }
+            Value::Array(a) if !a.is_empty() => {
+                out.push_str(&format!("{:pad$}{key}:\n", ""));
+                emit_seq(a, child, pad, out);
+            }
+            _ => out.push_str(&format!("{:pad$}{key}: {}\n", "", yaml_scalar(v, pad))),
+        }
+    }
+}
+
+fn emit_seq(a: &[Value], node: Node, pad: usize, out: &mut String) {
+    let item = if matches!(node, Node::Steps) { Node::Step } else { Node::Free };
+    for v in a {
+        let mut s = String::new();
+        match v {
+            Value::Object(c) if !c.is_empty() => emit_map(c, item, pad + 2, &mut s),
+            Value::Array(x) if !x.is_empty() => emit_seq(x, Node::Free, pad + 2, &mut s),
+            _ => s = format!("{:w$}{}\n", "", yaml_scalar(v, pad), w = pad + 2),
+        }
+        // The first line's indent becomes "- ".
+        out.push_str(&format!("{:pad$}- ", ""));
+        out.push_str(&s[pad + 2..]);
+    }
+}
+
+/// One value as YAML (serde_yaml's quoting; a multi-line string as a block indented under `pad`).
+fn yaml_scalar(v: &Value, pad: usize) -> String {
+    match v {
+        Value::Object(_) => "{}".into(),
+        Value::Array(_) => "[]".into(),
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            let y = serde_yaml::to_string(s).unwrap_or_else(|_| format!("{s:?}\n"));
+            let mut lines = y.trim_end_matches('\n').lines();
+            let first = lines.next().unwrap_or("").to_string();
+            lines.fold(first, |acc, l| format!("{acc}\n{:pad$}{l}", ""))
+        }
+    }
 }
 
 /// The spec a rule had at `version`.
@@ -665,8 +811,9 @@ mod tests {
             update(&db, Kind::Response, a.id, 1, "disk", &json!({"when": {"incident": "x"}}), "", "kim", 3),
             Err(Refused::Conflict(m)) if m.contains("now version 2")
         ));
+        // On/off keeps the version (it is an event in the history, not a new definition).
         let off = set_enabled(&db, Kind::Response, a.id, 2, false, "kim", 4).unwrap();
-        assert!(!off.enabled && off.version == 3);
+        assert!(!off.enabled && off.version == 2);
         let h = versions(&db, Kind::Response, a.id).unwrap();
         assert_eq!(
             h.iter().map(|x| x["action"].as_str().unwrap()).collect::<Vec<_>>(),
@@ -675,7 +822,7 @@ mod tests {
         assert_eq!(spec_at(&db, Kind::Response, a.id, 1).unwrap().unwrap().1["when"]["incident"], "disk");
         // A rule cannot turn into a second catch-all.
         assert!(matches!(
-            update(&db, Kind::Response, a.id, 3, "disk", &json!({"when": {}}), "", "kim", 5),
+            update(&db, Kind::Response, a.id, 2, "disk", &json!({"when": {}}), "", "kim", 5),
             Err(Refused::Bad(_))
         ));
         count_hit(&db, Kind::Grouping, 7, true, 10 * DAY + 5);
@@ -684,10 +831,83 @@ mod tests {
         assert_eq!((s[&7].hits_7d, s[&7].incidents_7d, s[&7].last_hit_ms), (2, 1, 10 * DAY + 9));
         assert!(stats(&db, Kind::Grouping, 50 * DAY).is_empty(), "older than 30 days");
         // Deleted: gone from the list, its history kept.
-        let d = delete(&db, Kind::Response, a.id, 3, "kim", 6).unwrap();
+        let d = delete(&db, Kind::Response, a.id, 2, "kim", 6).unwrap();
         assert_eq!(d.name, "disk");
         assert!(get(&db, Kind::Response, a.id).unwrap().is_none());
         assert_eq!(versions(&db, Kind::Response, a.id).unwrap()[0]["action"], "delete");
+    }
+
+    #[test]
+    fn a_definition_is_written_as_the_web_format_writes_it() {
+        let raw = include_str!("../../../../web/src/features/settings/integrations/ruleYaml.fixtures.json");
+        let fixtures: Vec<Value> = serde_json::from_str(raw).unwrap();
+        assert!(fixtures.len() >= 5);
+        for f in &fixtures {
+            let kind = match f["kind"].as_str().unwrap() {
+                "grouping" => SpecKind::Grouping,
+                "responses" => SpecKind::Response,
+                _ => SpecKind::Defaults,
+            };
+            assert_eq!(spec_yaml(kind, &f["spec"]), f["yaml"].as_str().unwrap(), "{}", f["name"]);
+        }
+    }
+
+    /// The keys a struct accepts, from serde's unknown-field message.
+    fn accepted<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        let e =
+            serde_json::from_value::<T>(json!({"zz_not_a_key": 1})).err().map(|e| e.to_string()).unwrap_or_default();
+        let after = e.split_once("expected").map(|x| x.1).unwrap_or_else(|| panic!("no key list in {e}"));
+        let mut keys: Vec<String> = after.split('`').skip(1).step_by(2).map(String::from).collect();
+        keys.sort();
+        keys
+    }
+
+    fn schema_keys(path: &[&str]) -> Vec<String> {
+        let mut v = rule_schema();
+        for p in path {
+            v = &v[*p];
+        }
+        let mut keys: Vec<String> = v.as_object().unwrap_or_else(|| panic!("{path:?}")).keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn the_format_schema_has_the_keys_the_server_accepts() {
+        use virca_incident::{grouping as g, response as r};
+        let cases: Vec<(&[&str], Vec<String>)> = vec![
+            (&["responses"], accepted::<r::Spec>()),
+            (&["responses", "when"], accepted::<r::IncidentWhen>()),
+            (&["responses", "when", "severity"], accepted::<r::AtLeastSeverity>()),
+            (&["responses", "when", "count"], accepted::<r::AtLeastCount>()),
+            (&["responses", "when", "time"], accepted::<r::TimeRange>()),
+            (&["responses", "on"], accepted::<r::On>()),
+            (&["responses", "notify"], accepted::<r::NotifyAction>()),
+            (&["defaults"], accepted::<r::Defaults>()),
+            (&["defaults", "notify"], accepted::<r::NotifyAction>()),
+            (&["step"], accepted::<r::Step>()),
+            (&["step", "book"], accepted::<r::BookStep>()),
+            (&["step", "flow"], accepted::<r::FlowStep>()),
+            (&["step", "ai"], accepted::<r::AiStep>()),
+            (&["step", "ask"], accepted::<r::AskStep>()),
+            (&["step", "notify"], accepted::<r::NotifyAction>()),
+            (&["step", "close"], accepted::<r::CloseStep>()),
+            (&["grouping"], accepted::<g::Spec>()),
+            (&["grouping", "when"], accepted::<g::AlertWhen>()),
+            (&["grouping", "time"], accepted::<g::Time>()),
+            (&["grouping", "open"], accepted::<g::Open>()),
+        ];
+        for (path, server) in cases {
+            assert_eq!(schema_keys(path), server, "ruleSchema.json {path:?}");
+        }
+        let mut kinds: Vec<String> = r::STEP_KINDS.iter().map(|s| s.to_string()).collect();
+        kinds.push("if".into());
+        kinds.sort();
+        assert_eq!(schema_keys(&["step"]), kinds);
+        let outcomes: Vec<String> = r::OUTCOMES.iter().map(|o| o.as_str().to_string()).collect();
+        assert_eq!(rule_schema()["responses"]["on"].as_object().unwrap().keys().cloned().collect::<Vec<_>>(), outcomes);
+        // record takes no keys of its own.
+        assert_eq!(schema_keys(&["step", "record"]), Vec::<String>::new());
     }
 
     #[test]

@@ -1,0 +1,182 @@
+[
+  {
+    "name": "response, every part",
+    "kind": "responses",
+    "spec": {
+      "when": {
+        "incident": "disk-*",
+        "severity": {
+          "at_least": "critical"
+        },
+        "action_groups": [
+          "db",
+          "web"
+        ],
+        "recurred": true
+      },
+      "do": [
+        {
+          "book": {
+            "name": "clean_logs",
+            "host": "{{by.host}}",
+            "params": {
+              "days": "7"
+            },
+            "run_as": "ops_ai"
+          },
+          "if": "{{steps.1.status}} == done"
+        },
+        {
+          "ai": {
+            "guide": "Check: disk first; then logs"
+          }
+        },
+        {
+          "ask": {
+            "text": "{{incident.title}}: please look",
+            "to": {
+              "slack": "#dba"
+            },
+            "as": "kim"
+          }
+        },
+        {
+          "notify": {}
+        },
+        {
+          "record": {}
+        }
+      ],
+      "on": {
+        "resolved": [
+          {
+            "close": {
+              "note": "cleaned on {{by.host}}"
+            }
+          }
+        ],
+        "failed": [
+          {
+            "notify": {
+              "level": "critical",
+              "to": [
+                {
+                  "slack": "#ops"
+                },
+                {
+                  "email": "ops@example.com"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "run_as": "ops_ai"
+    },
+    "yaml": "when:\n  incident: disk-*\n  severity:\n    at_least: critical\n  action_groups:\n  - db\n  - web\n  recurred: true\ndo:\n- book:\n    name: clean_logs\n    host: '{{by.host}}'\n    params:\n      days: '7'\n    run_as: ops_ai\n  if: '{{steps.1.status}} == done'\n- ai:\n    guide: 'Check: disk first; then logs'\n- ask:\n    text: '{{incident.title}}: please look'\n    to:\n      slack: '#dba'\n    as: kim\n- notify: {}\n- record: {}\non:\n  resolved:\n  - close:\n      note: cleaned on {{by.host}}\n  failed:\n  - notify:\n      to:\n      - slack: '#ops'\n      - email: ops@example.com\n      level: critical\nrun_as: ops_ai\n"
+  },
+  {
+    "name": "multi-line guide and plain strings",
+    "kind": "responses",
+    "spec": {
+      "when": {
+        "incident": "other",
+        "count": {
+          "at_least": 3
+        },
+        "time": {
+          "from": "09:00",
+          "to": "18:00",
+          "days": [
+            "mon",
+            "fri"
+          ]
+        }
+      },
+      "do": [
+        {
+          "ai": {
+            "guide": "First line.\nSecond line: details."
+          }
+        },
+        {
+          "flow": {
+            "name": "triage",
+            "params": {
+              "mode": "quick"
+            }
+          }
+        }
+      ]
+    },
+    "yaml": "when:\n  incident: other\n  count:\n    at_least: 3\n  time:\n    from: 09:00\n    to: 18:00\n    days:\n    - mon\n    - fri\ndo:\n- ai:\n    guide: |-\n      First line.\n      Second line: details.\n- flow:\n    name: triage\n    params:\n      mode: quick\n"
+  },
+  {
+    "name": "unknown key kept last",
+    "kind": "responses",
+    "spec": {
+      "do": [
+        {
+          "notify": {
+            "level": "warning"
+          }
+        }
+      ],
+      "when": {},
+      "zz_extra": "x"
+    },
+    "yaml": "when: {}\ndo:\n- notify:\n    level: warning\nzz_extra: x\n"
+  },
+  {
+    "name": "grouping",
+    "kind": "grouping",
+    "spec": {
+      "when": {
+        "source": "mon",
+        "name": "HostDisk*|DiskUsage*",
+        "labels": {
+          "role": "db"
+        }
+      },
+      "by": [
+        "host",
+        "labels.role"
+      ],
+      "time": {
+        "gap": "10m",
+        "max": "4h"
+      },
+      "title": "disk on {{host}}",
+      "attrs": {
+        "tier": "db"
+      },
+      "open": {
+        "at_least": "warning",
+        "count": 2
+      }
+    },
+    "yaml": "when:\n  source: mon\n  name: HostDisk*|DiskUsage*\n  labels:\n    role: db\nby:\n- host\n- labels.role\ntime:\n  gap: 10m\n  max: 4h\ntitle: disk on {{host}}\nattrs:\n  tier: db\nopen:\n  at_least: warning\n  count: 2\n"
+  },
+  {
+    "name": "defaults empty",
+    "kind": "defaults",
+    "spec": {},
+    "yaml": "{}\n"
+  },
+  {
+    "name": "defaults",
+    "kind": "defaults",
+    "spec": {
+      "run_as": "ai_operman",
+      "notify": {
+        "to": [
+          {
+            "slack": "#ops"
+          }
+        ],
+        "level": "warning"
+      }
+    },
+    "yaml": "run_as: ai_operman\nnotify:\n  to:\n  - slack: '#ops'\n  level: warning\n"
+  }
+]

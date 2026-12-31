@@ -8,7 +8,12 @@
 //! - When the incident's highest severity rises, the choice is made again: a rule that has not run on
 //!   this incident yet runs too; each rule runs at most once per incident.
 //! - When an incident closed automatically comes back, the rules that ran on it run their
-//!   `on: recurred` steps (their `do` steps do not run again).
+//!   `on: recurred` steps (their `do` steps do not run again); then the choice is made again among
+//!   the rules that have not run on it yet, with `recurred` true: the first whose `when` holds runs
+//!   its `do` (so `when: {recurred: true}` takes the comebacks).
+//! - An incident its sender reopened after we closed it is held: nothing runs on it.
+//! - `record` only writes a step in the incident's response record; it does not stop
+//!   notifications (incident.opened always goes out by the notification rules).
 //!
 //! The steps themselves run in [`super::actions`]. Seeing the rules needs `incident.view`; changing
 //! them `incident.rules`. Every change is audited as `incident.response.<action>` with old -> new.
@@ -202,7 +207,8 @@ pub(super) fn on_severity_rise(_s: &State, st: &Store, iid: i64, now: i64) {
     }
 }
 
-/// An incident closed automatically came back: the rules that ran on it run `on: recurred`.
+/// An incident closed automatically came back: the rules that ran on it run `on: recurred`, then
+/// the first rule that has not run on it yet and whose `when` holds now (recurred) runs its `do`.
 pub(super) fn on_recurred(_s: &State, st: &Store, iid: i64, now: i64) {
     let db = st.db.lock().unwrap();
     if held(&db, iid) {
@@ -216,6 +222,7 @@ pub(super) fn on_recurred(_s: &State, st: &Store, iid: i64, now: i64) {
         })
         .unwrap_or_default();
     let mut any = false;
+    let ran: Vec<String> = runs.iter().map(|r| r.1.clone()).collect();
     for (rid, name, spec) in runs {
         let spec: Spec = serde_json::from_str(&spec).unwrap_or_default();
         if spec.on.recurred.is_empty() {
@@ -228,8 +235,15 @@ pub(super) fn on_recurred(_s: &State, st: &Store, iid: i64, now: i64) {
         log_at(&db, iid, "response", &format!("response {name}: on recurred"), now);
         any = true;
     }
+    if let Some(f) = facts_in(&db, iid) {
+        let (d, _) = defaults_in(&db);
+        let rules: Vec<RespRule> = enabled_rules(&db).into_iter().filter(|r| !ran.contains(&r.name)).collect();
+        if let Some(r) = rsp::first_match(&rules, &f, |r| &r.spec) {
+            any |= start_run(&db, iid, r, &d, false, "recurred", now);
+        }
+    }
     if !any {
-        log_at(&db, iid, "response", "recurred: no response has on: recurred", now);
+        log_at(&db, iid, "response", "recurred: no on: recurred and no other rule matched", now);
     }
     drop(db);
     actions::wake();
@@ -430,7 +444,202 @@ fn checked(
             .map_err(|e| err(StatusCode::BAD_REQUEST, format!("{name}: notify.to: {}", e.1)))?;
     }
     warnings.extend(run_as::check_rule(s, p, name, &spec, &d, before.map(|b| (b, &d)))?);
+    warnings.extend(run_as_warnings(s, name, &spec, &d));
+    warnings.extend(Known::read(s, store()?).unknown(&spec).into_iter().map(|w| format!("{name}: {w}")));
     Ok((spec, warnings))
+}
+
+/// What a rule's `when` may name: action groups, event sources (webhook and built-in, on or off)
+/// and known hosts.
+pub(super) struct Known {
+    groups: Vec<String>,
+    sources: Vec<String>,
+    hosts: Vec<String>,
+}
+
+impl Known {
+    /// Reads the VIRCA store first, then the incident store (never both locks at once).
+    pub(super) fn read(s: &State, st: &Store) -> Known {
+        let groups = s.store.groups().map(|g| g.into_iter().map(|g| g.name).collect()).unwrap_or_default();
+        let hosts = s.store.list().map(|h| h.into_iter().map(|h| h.hostname).collect()).unwrap_or_default();
+        let sources = Self::sources(&st.db.lock().unwrap());
+        Known { groups, sources, hosts }
+    }
+
+    fn sources(db: &Connection) -> Vec<String> {
+        let mut v: Vec<String> = db
+            .prepare("SELECT name FROM event_source WHERE revoked=0 OR channel<>'webhook'")
+            .and_then(|mut q| q.query_map([], |r| r.get(0)).map(|it| it.flatten().collect()))
+            .unwrap_or_default();
+        for b in [intake::book::SOURCE, intake::watcher::SOURCE] {
+            if !v.iter().any(|x| x == b) {
+                v.push(b.to_string());
+            }
+        }
+        v
+    }
+
+    /// Names in `when` nothing here has (a glob is warned about only when it matches nothing).
+    pub(super) fn unknown(&self, spec: &Spec) -> Vec<String> {
+        let w = &spec.when;
+        let none = |pat: &str, have: &[String]| !have.iter().any(|x| virca_incident::glob_match(pat, x));
+        let mut out = Vec::new();
+        for g in w.action_groups.iter().filter(|g| none(g, &self.groups)) {
+            out.push(format!("no action group named {g}"));
+        }
+        for x in w.sources.iter().filter(|x| none(x, &self.sources)) {
+            out.push(format!("no event source named {x}"));
+        }
+        for h in w.hosts.iter().filter(|h| none(h, &self.hosts)) {
+            out.push(format!("no known host matches {h}"));
+        }
+        out
+    }
+}
+
+/// Permissions an unattended Run-as token should not hold: deciding, or setting up and administering.
+const RISKY_RUN_AS: &[&str] = &[
+    "run.approve",
+    "deploy.decide",
+    "flow.review",
+    "users.manage",
+    "roles.manage",
+    "tokens.manage",
+    "approvers.manage",
+    "settings.manage",
+    "vpilot.manage",
+    "pilot.manage",
+];
+
+/// A warning when MCP token `run_as` (`mcp:<name>` or a bare name) holds what an unattended step
+/// should not: its steps act with all of the token's permissions.
+pub(super) fn risky_run_as(s: &State, run_as: &str) -> Option<String> {
+    let name = run_as.trim().trim_start_matches("mcp:");
+    if name.is_empty() {
+        return None;
+    }
+    let t = s.store.mcp_tokens().ok()?.into_iter().find(|t| t.name == name)?;
+    let perms = s.store.perms_of(&t.role);
+    let held: Vec<&str> = RISKY_RUN_AS.iter().copied().filter(|x| perms.has(x)).collect();
+    if held.is_empty() && !perms.is_admin() {
+        return None;
+    }
+    let what = if perms.is_admin() { "the admin role".to_string() } else { held.join(", ") };
+    Some(format!(
+        "run_as {name} ({}) holds {what}. Unattended steps act with this token's permissions; prefer a token whose role only runs (e.g. a custom role with run.execute, incident.view, incident.resolve).",
+        t.role
+    ))
+}
+
+/// [`risky_run_as`] for each token a rule's steps act as.
+fn run_as_warnings(s: &State, name: &str, spec: &Spec, d: &Defaults) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for a in run_as::Act::of_rule(spec, d).into_iter().filter(|a| a.kind != "ask" || a.run_as.starts_with("mcp:")) {
+        if !seen.contains(&a.run_as) {
+            if let Some(w) = risky_run_as(s, &a.run_as) {
+                out.push(format!("{name}: {w}"));
+            }
+            seen.push(a.run_as);
+        }
+    }
+    out
+}
+
+/// Where a step's Run as comes from: its own, the rule's, the defaults' (or none).
+fn run_as_from(a: &rsp::Action, rule: &Spec, d: &Defaults) -> &'static str {
+    if a.own_run_as().is_some() {
+        "step"
+    } else if rule.run_as.as_deref().is_some_and(|x| !x.trim().is_empty()) {
+        "rule"
+    } else if d.run_as.as_deref().is_some_and(|x| !x.trim().is_empty()) {
+        "defaults"
+    } else {
+        ""
+    }
+}
+
+/// What a rule's steps do as someone and where its notify steps send, read with the defaults: for
+/// the rule list (who it runs as, where it notifies) and its own warnings.
+fn rule_detail(spec: &Spec, d: &Defaults) -> (Vec<Value>, Vec<String>, Vec<String>) {
+    let actions: Vec<rsp::Action> = spec
+        .steps
+        .iter()
+        .chain(rsp::OUTCOMES.iter().flat_map(|o| spec.on.steps(*o).iter()))
+        .filter_map(|s| s.action().ok())
+        .collect();
+    let mut runs = Vec::new();
+    let mut notify = Vec::new();
+    let mut warn = Vec::new();
+    for a in &actions {
+        if let Some(act) = run_as::Act::of(a, spec, d) {
+            let from = run_as_from(a, spec, d);
+            let shown = act.run_as.trim_start_matches("mcp:").to_string();
+            if act.run_as.is_empty() && act.kind != "ask" {
+                warn.push(format!(
+                    "its {} step has no run_as and there is no default Run as: it fails when it runs",
+                    act.kind
+                ));
+            }
+            let row = json!({"kind": act.kind, "run_as": shown, "from": from});
+            if !runs.contains(&row) {
+                runs.push(row);
+            }
+        }
+        if let rsp::Action::Notify(n) = a {
+            let text = if !n.to.is_empty() || n.level.is_some() {
+                let to: Vec<String> = n.dests().into_iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                format!("{} (step)", if to.is_empty() { "by level".into() } else { to.join(", ") })
+            } else if let Some(rn) = spec.notify.as_ref().filter(|x| !x.to.is_empty() || x.level.is_some()) {
+                let to: Vec<String> = rn.dests().into_iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                format!("{} (rule)", if to.is_empty() { "by level".into() } else { to.join(", ") })
+            } else if let Some(dn) = d.notify.as_ref().filter(|x| !x.to.is_empty() || x.level.is_some()) {
+                let to: Vec<String> = dn.dests().into_iter().map(|(k, v)| format!("{k}:{v}")).collect();
+                format!("{} (defaults)", if to.is_empty() { "by level".into() } else { to.join(", ") })
+            } else {
+                "defaults: none set, uses notification rules".to_string()
+            };
+            if !notify.contains(&text) {
+                notify.push(text);
+            }
+        }
+    }
+    (runs, notify, warn)
+}
+
+/// The incidents opened in the last 7 days, with what a response rule reads of each.
+fn last_week(db: &Connection) -> Vec<(i64, Facts)> {
+    let since = now_ms() - 7 * 86_400_000;
+    let ids: Vec<i64> = db
+        .prepare("SELECT id FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id")
+        .and_then(|mut q| q.query_map([since], |r| r.get(0)).map(|it| it.flatten().collect()))
+        .unwrap_or_default();
+    ids.into_iter().filter_map(|id| facts_in(db, id).map(|f| (id, f))).collect()
+}
+
+/// For the rules in order (`(name, spec, enabled)`), over `facts`: how many each would be chosen for
+/// now (first enabled match), and for each rule the incidents it matches that an enabled rule above
+/// takes instead (by that rule).
+fn order_effects(
+    rules: &[(String, Spec, bool)],
+    facts: &[(i64, Facts)],
+) -> BTreeMap<String, (u64, BTreeMap<String, u64>)> {
+    let mut out: BTreeMap<String, (u64, BTreeMap<String, u64>)> =
+        rules.iter().map(|(n, _, _)| (n.clone(), (0, BTreeMap::new()))).collect();
+    for (_, f) in facts {
+        let chosen = rules.iter().position(|(_, s, on)| *on && s.when.matches(f));
+        if let Some(c) = chosen {
+            out.entry(rules[c].0.clone()).or_default().0 += 1;
+        }
+        for (i, (n, s, _)) in rules.iter().enumerate() {
+            if let Some(c) = chosen.filter(|c| *c < i) {
+                if s.when.matches(f) {
+                    *out.entry(n.clone()).or_default().1.entry(rules[c].0.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn item(r: &rulesets::Rule, st: Option<&rulesets::Stats>, d: &Defaults) -> Value {
@@ -441,24 +650,37 @@ fn item(r: &rulesets::Rule, st: Option<&rulesets::Stats>, d: &Defaults) -> Value
         spec.as_ref().map(|s| run_as::Act::of_rule(s, d).into_iter().map(|a| a.run_as).collect()).unwrap_or_default();
     json!({
         "id": r.id, "name": r.name, "priority": r.priority, "enabled": r.enabled, "version": r.version, "note": r.note,
-        "catch_all": r.catch_all(), "spec": r.spec, "yaml": rulesets::spec_yaml(&r.spec), "summary": summary, "stats": stats, "run_as": run_as,
+        "catch_all": r.catch_all(), "spec": r.spec, "yaml": rulesets::spec_yaml(rulesets::Kind::Response, &r.spec), "summary": summary, "stats": stats, "run_as": run_as,
         "created_by": r.created_by, "created_ms": r.created_ms, "updated_by": r.updated_by, "updated_ms": r.updated_ms,
     })
 }
 
 /// `GET /api/incidents/responses`: the rules in order with their counts, and the defaults.
-pub(super) fn list(p: &Principal) -> ApiResult<Value> {
+pub(super) fn list(s: &State, p: &Principal) -> ApiResult<Value> {
     p.need("incident.view")?;
     let st = store()?;
+    let known = Known::read(s, st);
     let db = st.db.lock().unwrap();
     let now = now_ms();
     let rules = rulesets::list(&db, K).map_err(db_err)?;
     let stats = rulesets::stats(&db, K, now);
     let (d, dv) = defaults_in(&db);
-    let items: Vec<Value> = rules.iter().map(|r| item(r, stats.get(&r.id), &d)).collect();
+    let mut items: Vec<Value> = rules.iter().map(|r| item(r, stats.get(&r.id), &d)).collect();
+    // How the order plays out on the last 7 days: chosen now, and taken by a rule above.
+    let week = last_week(&db);
+    let ordered: Vec<(String, Spec, bool)> = rules
+        .iter()
+        .filter_map(|r| serde_json::from_value::<Spec>(r.spec.clone()).ok().map(|s| (r.name.clone(), s, r.enabled)))
+        .collect();
+    let effects = order_effects(&ordered, &week);
     // Responses that name incidents no grouping rule makes.
-    let mut names: Vec<String> =
-        rulesets::list(&db, Kind::Grouping).unwrap_or_default().into_iter().map(|r| r.name).collect();
+    let grouping = rulesets::list(&db, Kind::Grouping).unwrap_or_default();
+    // The incident names to pick from, by list: "" the shared rules, else a webhook source's own.
+    let mut by_list: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for g in &grouping {
+        by_list.entry(g.owner.clone()).or_default().push(g.name.clone());
+    }
+    let mut names: Vec<String> = grouping.into_iter().map(|r| r.name).collect();
     // Sources name incidents too: a group_default incident is named after its source; in incidents
     // mode the sender gives the name, so no name can be ruled out.
     let mut sender_names = false;
@@ -480,6 +702,9 @@ pub(super) fn list(p: &Principal) -> ApiResult<Value> {
                 warnings.push(format!("{}: no grouping rule makes incidents named {pat}", r.name));
             }
         }
+        if let Ok(spec) = serde_json::from_value::<Spec>(r.spec.clone()) {
+            warnings.extend(known.unknown(&spec).into_iter().map(|w| format!("{}: {w}", r.name)));
+        }
         // Steps that act as someone need a run_as: their own, the rule's or the defaults'.
         if let Ok(spec) = serde_json::from_value::<Spec>(r.spec.clone()) {
             let missing: Vec<&str> = run_as::Act::of_rule(&spec, &d)
@@ -496,8 +721,28 @@ pub(super) fn list(p: &Principal) -> ApiResult<Value> {
             }
         }
     }
+    for (v, r) in items.iter_mut().zip(&rules) {
+        let own: Vec<String> =
+            warnings.iter().filter_map(|w| w.strip_prefix(&format!("{}: ", r.name)).map(str::to_string)).collect();
+        let mut row_warnings = own;
+        if let Ok(spec) = serde_json::from_value::<Spec>(r.spec.clone()) {
+            let (runs, notify, warn) = rule_detail(&spec, &d);
+            v["runs_as"] = json!(runs);
+            v["notify_to"] = json!(notify);
+            // The run_as warning is listed for an off rule too (muted on screen).
+            for w in warn {
+                if !row_warnings.contains(&w) {
+                    row_warnings.push(w);
+                }
+            }
+        }
+        let (chosen, above) = effects.get(&r.name).cloned().unwrap_or_default();
+        v["would_choose_7d"] = json!(chosen);
+        v["shadowed_by_7d"] = json!(above);
+        v["warnings"] = json!(row_warnings);
+    }
     Ok(
-        json!({"rules": items, "order_version": rulesets::order_version(&db, K), "defaults_yaml": rulesets::spec_yaml(&serde_json::to_value(&d).unwrap_or_default()), "defaults": d, "defaults_version": dv, "warnings": warnings}),
+        json!({"rules": items, "order_version": rulesets::order_version(&db, K), "defaults_yaml": rulesets::spec_yaml(rulesets::SpecKind::Defaults, &serde_json::to_value(&d).unwrap_or_default()), "defaults": d, "defaults_version": dv, "warnings": warnings, "opened_7d": week.len(), "incident_names": by_list}),
     )
 }
 
@@ -680,6 +925,9 @@ pub(super) fn put_defaults(s: &State, p: &Principal, b: &DefaultsBody) -> ApiRes
     // Every rule that leans on the defaults now acts as their run_as: check each such rule.
     let rules = enabled_rules(&st.db.lock().unwrap());
     let mut warnings = Vec::new();
+    if let Some(w) = d.run_as.as_deref().and_then(|x| risky_run_as(s, x)) {
+        warnings.push(format!("defaults: {w}"));
+    }
     for r in &rules {
         rsp::validate(&r.name, &r.spec, &d).map_err(|e| err(StatusCode::BAD_REQUEST, format!("{}: {e}", r.name)))?;
         warnings.extend(run_as::check_rule(s, p, &r.name, &r.spec, &d, Some((&r.spec, &old)))?);
@@ -711,7 +959,8 @@ pub(super) struct PreviewBody {
 }
 
 /// `POST /api/incidents/responses/preview`: which response rule the incidents of the last 7 days
-/// would choose (when they opened), with the stored rules and with the proposed ones. Nothing runs.
+/// would choose (when they opened), with the stored rules and with the proposed ones, and for those
+/// that came back, which rule would be chosen again then (among the others, recurred). Nothing runs.
 pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
     p.need("incident.view")?;
     let st = store()?;
@@ -722,6 +971,7 @@ pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
             .prepare("SELECT id FROM incident WHERE opened=1 AND created_ms >= ?1 ORDER BY id")
             .and_then(|mut q| q.query_map([since], |r| r.get(0)).map(|it| it.flatten().collect()))
             .map_err(db_err)?;
+        // As they were when they opened (not recurred yet); `back` keeps whether one came back.
         let facts: Vec<(i64, Facts)> = ids.into_iter().filter_map(|id| facts_in(&db, id).map(|f| (id, f))).collect();
         let stored: Vec<Proposed> = rulesets::list(&db, K)
             .unwrap_or_default()
@@ -759,13 +1009,26 @@ pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
             .collect()
     };
     let (old, new) = (read(&stored)?, read(&proposed)?);
+    let back: Vec<bool> = facts.iter().map(|(_, f)| f.recurred).collect();
+    let facts: Vec<(i64, Facts)> = facts.into_iter().map(|(id, f)| (id, Facts { recurred: false, ..f })).collect();
+    // A comeback: the first rule other than the one chosen at open whose `when` holds with recurred.
+    let comeback = |rules: &[(String, Spec)], f: &Facts, first: &Option<String>| {
+        let f = Facts { recurred: true, ..f.clone() };
+        rules.iter().find(|(n, s)| Some(n) != first.as_ref() && s.when.matches(&f)).map(|(n, _)| n.clone())
+    };
+    let mut again: BTreeMap<String, u64> = BTreeMap::new();
     let choose =
         |rules: &[(String, Spec)], f: &Facts| rules.iter().find(|(_, s)| s.when.matches(f)).map(|(n, _)| n.clone());
     let mut per: BTreeMap<String, (u64, Vec<i64>)> = new.iter().map(|(n, _)| (n.clone(), (0, vec![]))).collect();
     let mut moves: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut none = 0u64;
-    for (id, f) in &facts {
+    for (i, (id, f)) in facts.iter().enumerate() {
         let (a, b) = (choose(&old, f), choose(&new, f));
+        if back[i] {
+            if let Some(n) = comeback(&new, f, &b) {
+                *again.entry(n).or_default() += 1;
+            }
+        }
         match &b {
             Some(n) => {
                 let e = per.entry(n.clone()).or_default();
@@ -781,12 +1044,39 @@ pub(super) fn preview(p: &Principal, b: &PreviewBody) -> ApiResult<Value> {
             *moves.entry((name(&a), name(&b))).or_default() += 1;
         }
     }
+    // For the rule being edited: what rules above take from it, and what it takes from rules below.
+    let candidate = b.candidate.as_ref().map(|cand| {
+        let name = cand.name.trim().to_string();
+        let at = new.iter().position(|(n, _)| *n == name);
+        let mut above: BTreeMap<String, u64> = BTreeMap::new();
+        let mut below: BTreeMap<String, u64> = BTreeMap::new();
+        let mut matches = 0u64;
+        if let Some(at) = at {
+            for (_, f) in &facts {
+                if !new[at].1.when.matches(f) {
+                    continue;
+                }
+                matches += 1;
+                match new.iter().position(|(_, s)| s.when.matches(f)) {
+                    Some(c) if c < at => *above.entry(new[c].0.clone()).or_default() += 1,
+                    Some(c) if c == at => {
+                        if let Some((n, _)) = new[at + 1..].iter().find(|(_, s)| s.when.matches(f)) {
+                            *below.entry(n.clone()).or_default() += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let on_comeback = again.get(&name).copied().unwrap_or(0);
+        json!({"name": name, "would_match": matches, "to_rules_above": above, "from_rules_below": below, "on_comeback": on_comeback})
+    });
     Ok(json!({
-        "days": 7, "incidents": facts.len(),
-        "rules": new.iter().map(|(n, _)| { let (c, ex) = per.get(n).cloned().unwrap_or_default(); json!({"name": n, "incidents": c, "examples": ex}) }).collect::<Vec<_>>(),
+        "days": 7, "incidents": facts.len(), "came_back": back.iter().filter(|b| **b).count(), "candidate": candidate,
+        "rules": new.iter().map(|(n, _)| { let (c, ex) = per.get(n).cloned().unwrap_or_default(); json!({"name": n, "incidents": c, "examples": ex, "on_comeback": again.get(n).copied().unwrap_or(0)}) }).collect::<Vec<_>>(),
         "moves": moves.into_iter().map(|((from, to), n)| json!({"from": from, "to": to, "incidents": n})).collect::<Vec<_>>(),
         "no_rule": none,
-        "note": "Chosen as the incidents were when they opened; nothing runs.",
+        "note": "Would be chosen now, for the incidents as they were when they opened, and again for those that came back (among the other rules); nothing runs. The list's \"ran on\" counts what actually ran.",
     }))
 }
 
@@ -911,8 +1201,8 @@ pub(super) fn mcp_tools() -> Vec<Value> {
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
     vec![
         t("list_responses", "The response rules in the order they apply (first match on the incident's name and attributes wins, the catch-all when: {} last), with their steps, outcomes, who they act as, counts, order_version and the defaults (run_as, notify).", json!({}), &[]),
-        t("propose_response", "Check a response rule without saving it: errors and warnings, and which incidents of the last 7 days it would be chosen for. spec: YAML or {when: {incident, by, attrs, severity, count, action_groups, hosts, services, sources, labels, time, recurred}, do: [steps], on: {resolved, unchanged, failed, refused, recurred}, run_as?, notify?}; steps: book {name, host?, params?}, flow {name, params?}, ai {guide}, ask {text?, to?, as?}, notify {to?, level?}, record, close {note?} (only in on:), each with an optional if (one comparison). Values: {{incident.title}}, {{by.host}}, {{steps.1.report.used_pct}} ... Needs incident.view.", json!({"name": s, "spec": {}, "before": s}), &["name", "spec"]),
-        t("save_response", "Save a response rule (new: just above the catch-all or above before; existing: pass the version you read). Take a book step's host from {{by.host}} or name it, never from event content (alert.*, labels, summary): the sender would pick the target; saving warns when it does. book, flow and ai run as their run_as token (yours or admin-issued, within your own level), above its level refused (then on: refused); ask goes through its requester's level and approver chain. Needs incident.rules (notify to/level also notify.manage).", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "enabled": {"type": "boolean"}}), &["name", "spec"]),
+        t("propose_response", "Check a response rule without saving it: errors and warnings, and which incidents of the last 7 days it would be chosen for. spec: YAML or {when: {incident, by, attrs, severity, count, action_groups, hosts, services, sources, labels, time, recurred}, do: [steps], on: {resolved, unchanged, failed, refused, recurred}, run_as?, notify?}; steps: book {name, host?, params?}, flow {name, params?}, ai {guide}, ask {text?, to?, as?}, notify {to?, level?}, record (only writes a step in the response record; notifications still go out by the notification rules), close {note?} (only in on:), each with an optional if (one comparison). Values: {{incident.title}}, {{by.host}}, {{steps.1.report.used_pct}} ... The first matching rule runs when an incident opens; when its severity rises or it comes back after closing automatically (recurred true), the first rule that has not run on it yet and matches runs too (each rule once per incident), after the ran rules' on: recurred. Needs incident.view.", json!({"name": s, "spec": {}, "before": s}), &["name", "spec"]),
+        t("save_response", "Save a response rule (new: just above the catch-all or above before; existing: pass the version you read). Take a book step's host from {{by.host}} or name it, never from event content (alert.*, labels, summary): the sender would pick the target; saving warns when it does. book, flow and ai run as their run_as token (yours or admin-issued, within your own level), above its level refused (then on: refused); ask goes through its requester's level and approver chain. record only writes a step in the response record: it does not stop notifications (incident.opened always goes out by the notification rules). A comeback (recurred) runs the ran rules' on: recurred, then chooses again among the rules that have not run. Needs incident.rules (notify to/level also notify.manage).", json!({"name": s, "spec": {}, "note": s, "version": n, "before": s, "enabled": {"type": "boolean"}}), &["name", "spec"]),
         t("reorder_responses", "Set the whole order of the response rules at once (names: every rule, the catch-all last; version: order_version). Needs incident.rules.", json!({"names": {"type": "array", "items": s}, "version": n}), &["names", "version"]),
         t("put_response_defaults", "Set the response defaults {run_as?, notify?: {to?, level?}} used by rules that set none (version: defaults_version). Needs incident.rules.", json!({"spec": {}, "version": n}), &["spec", "version"]),
     ]
@@ -926,7 +1216,7 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
         rulesets::by_name(&db, K, n).map_err(db_err)
     };
     match name {
-        "list_responses" => list(p),
+        "list_responses" => list(s, p),
         "propose_response" => {
             p.need("incident.view")?;
             let spec = a.get("spec").cloned().unwrap_or(Value::Null);
@@ -934,7 +1224,11 @@ pub(super) fn mcp_call(s: &State, p: &Principal, name: &str, a: &Value) -> ApiRe
             let parsed: Result<Spec, String> = yaml_or_object(&spec, "response rule");
             let res = parsed.and_then(|sp| rsp::validate(&st("name"), &sp, &d).map(|w| (sp, w)));
             match res {
-                Ok((_, warnings)) => {
+                Ok((sp, mut warnings)) => {
+                    warnings.extend(run_as_warnings(s, &st("name"), &sp, &d));
+                    warnings.extend(
+                        Known::read(s, store()?).unknown(&sp).into_iter().map(|w| format!("{}: {w}", st("name"))),
+                    );
                     let before = Some(st("before")).filter(|x| !x.is_empty());
                     let pv = preview(
                         p,
@@ -1027,7 +1321,7 @@ pub(super) fn routes() -> Router<Arc<State>> {
     Router::new()
         .route(
             "/api/incidents/responses",
-            get(|a: Auth| async move { list(&(&a).into()).map(Json) })
+            get(|AxState(s): S, a: Auth| async move { list(&s, &(&a).into()).map(Json) })
                 .post(|AxState(s): S, a: Auth, Json(b): Json<RuleBody>| async move { create(&s, &(&a).into(), &b).map(Json) }),
         )
         .route(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { useId, type AriaAttributes, type AriaRole, type ReactNode } from "react";
+import { useId, useRef, useState, type AriaAttributes, type AriaRole, type PointerEvent, type ReactNode } from "react";
 import { Button, type ButtonProps } from "@astryxdesign/core/Button";
 import { TextInput, type TextInputProps } from "@astryxdesign/core/TextInput";
 import { Dialog, DialogHeader, type DialogProps } from "@astryxdesign/core/Dialog";
@@ -97,18 +97,47 @@ export function VircaDialog({
 }: VircaDialogProps) {
   const descriptionId = useId();
   const titleId = useId();
+  // Every popup can be resized by its corner handle: the size it is dragged to holds while it is open.
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const onHandleDown = (e: PointerEvent<HTMLSpanElement>) => {
+    const box = e.currentTarget.closest("[role=dialog]")?.getBoundingClientRect();
+    if (!box) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, w: box.width, h: box.height };
+  };
+  const onHandleMove = (e: PointerEvent<HTMLSpanElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    // The dialog is centred: it grows on both sides, so twice the pointer's move keeps the corner under it.
+    setSize({
+      w: Math.max(320, Math.min(window.innerWidth - 16, d.w + 2 * (e.clientX - d.x))),
+      h: Math.max(200, Math.min(window.innerHeight - 16, d.h + 2 * (e.clientY - d.y))),
+    });
+  };
+  const onHandleUp = () => {
+    drag.current = null;
+  };
   // An explicit dialog role and name, so assistive technology (and tests) find it by its title.
   return (
-    <Dialog isOpen={open} onOpenChange={onOpenChange} width={width} maxHeight={maxHeight}
+    <Dialog isOpen={open} onOpenChange={onOpenChange} width={size ? `${size.w}px` : width}
+      maxHeight={size ? `${size.h}px` : maxHeight}
       purpose={purpose} variant={variant} data-testid={testId} role="dialog" aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={description != null ? descriptionId : undefined}>
-      <Layout
-        header={<DialogHeader title={<span id={titleId}>{title}</span>} onOpenChange={onOpenChange}
-          subtitle={description != null && <span id={descriptionId}>{description}</span>} />}
-        footer={footer != null && <LayoutFooter>{footer}</LayoutFooter>}>
-        <LayoutContent>{children}</LayoutContent>
-      </Layout>
+      <div className={styles.resizable} style={size ? { height: `${size.h}px` } : undefined}>
+        <Layout
+          header={<DialogHeader title={<span id={titleId}>{title}</span>} onOpenChange={onOpenChange}
+            subtitle={description != null && <span id={descriptionId}>{description}</span>} />}
+          footer={footer != null && <LayoutFooter>{footer}</LayoutFooter>}>
+          <LayoutContent>{children}</LayoutContent>
+        </Layout>
+        <span className={styles.resizeHandle} role="separator" aria-orientation="horizontal"
+          aria-label="Resize the dialog" title="Drag to resize"
+          onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp}
+          onPointerCancel={onHandleUp} />
+      </div>
     </Dialog>
   );
 }

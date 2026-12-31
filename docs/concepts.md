@@ -44,7 +44,7 @@ A set of hosts that share an OS and a purpose, such as `prod-order-mysql-linux`.
 - **Built-in levels.** `operator`, `ai-operator` and `ai-setup`: `minor`. `supervisor` and `ai-supervisor`: `major`. `admin`: `critical`. A role's level can differ per group.
 - **Approver chain.** Each user and token has at most one **upper approver**. A request goes to the first one up the chain who may approve runs and whose level covers it, else to the default approvers. When none of the default approvers covers the severity, it goes to the active admins. One decision ends it. A delegate can stand in for an approver.
 - **Self-decision.** Deciding your own request needs `self.decide` and is recorded as such. Among built-in roles only `admin` holds it.
-- **Run as.** Schedules and incident `flow` or `ai` actions are not approved. They run in the name of their **Run as**, within its level, and are refused above it.
+- **Run as.** Schedules and incident `flow` or `ai` actions are not approved. They run in the name of their **Run as**, within its level, and are refused above it. An AI agent acting for someone (an Ask, an AI schedule, the incident agent) never decides: it gets no approval, flow review or deploy decision tools and no setup tools, whatever its role, so prefer a Run as whose role only runs.
 
 Details: [Approvals and permissions](https://virca.ai/docs/approvals/).
 

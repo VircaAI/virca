@@ -385,6 +385,148 @@ their own instead (propose_change kind role_limits).
 - An approval holds only for the exact content requested.
 - Function deploy requests use the same rule, with the deploy's action group."#;
 
+/// Incident rules: sources, grouping and response rules, steps, outcomes, Run as, template values
+/// and the editor, as light markdown (`##` sections, tables, ```yaml fences, `inline` code). The
+/// Web UI Help topic "Incident rules" renders this same text.
+const INCIDENT: &str = r##"Incident rules: how alerts become incidents, and what happens to each incident.
+
+## Pipeline
+
+An event source sends events. Built-in sources (`actionbook`: `info()`, `warn()` and `fatal()` from ActionBooks; `watcher`: AI schedule findings) are switched on or off; webhook sources each have a URL and a token. A source receives in one of two modes: `mode: alerts` (default) sends its alerts through the grouping rules, which put them into incidents; `mode: incidents` makes one VIRCA incident per sender incident (the sender's own id) and skips the grouping rules. `close: sender` (default) closes an incident when the sender resolves it; `close: manual` leaves closing to people and checks. `group_default` (`by`, `time`) is a webhook source's own grouping fallback. When an incident opens, the response rules choose what runs on it, and their steps run in order.
+
+## Grouping rules
+
+A grouping rule (Settings → Incident rules → Grouping) decides which alerts belong to one incident. The rule's name is the incident's name.
+
+| Key | Meaning |
+| --- | --- |
+| `when` | Alert fields, all must hold; leave out what does not matter (the keys below). |
+| `when.source` | Event source name. |
+| `when.name` | Alert name glob (`HostDisk*|DiskUsage*`; also `{match: "..."}`). |
+| `when.host` | Host glob. |
+| `when.action_group` | The VIRCA host's action group (empty for hosts VIRCA does not know). |
+| `when.group` | The sender's own group field. |
+| `when.service` | Service glob. |
+| `when.status` | `firing` or `resolved`. |
+| `when.labels` | `{key: glob}` on the alert's labels. |
+| `by` | Fields one incident is per: `name`, `host`, `service`, `group`, `action_group`, `source`, `labels.<key>` (empty: one incident for every match). |
+| `time` | `{gap, max}`: a session that ends after `gap` of quiet and lasts at most `max` (default `incident.session.*`); or `{window}`: fixed clock windows (`30s`, `10m`, `4h`, `1d`). |
+| `title` | Incident title with `{{...}}` values from the first alert: `source`, `name`, `host`, `service`, `group`, `action_group`, `severity`, `summary`, `labels.<k>`, `by.<k>`, `attrs.<k>`. |
+| `attrs` | Fixed attributes the response rules can match. |
+| `open` | `{at_least: severity, count: n}`: when the session opens an incident (default `incident.open_level` and `min_count`). |
+
+The shared list holds rules for the built-in sources and for grouping across sources; each webhook source can have its own list. For a webhook source's alerts the order is: that source's own rules, then its `group_default`, then the shared rules, then the catch-all `other` (`when: {}`), which is always last. Built-in sources use the shared rules, then `other`. The first rule whose `when` holds takes the alert.
+
+## Response rules
+
+A response rule (Settings → Incident rules → Responses) looks only at the incident, never at single alerts. Its top-level keys are `when`, `do`, `on`, `run_as` and `notify`.
+
+| Key | Meaning |
+| --- | --- |
+| `when` | Incident conditions, all must hold (a list means any of them). |
+| `when.incident` | The incident name (grouping rule name), glob. |
+| `when.severity` | `{at_least: info, warning, major or critical}`: the incident's highest severity. |
+| `when.count` | `{at_least: n}`: alerts in the incident. |
+| `when.by` | `{key: glob}` on the incident's grouping key (`by.host`, `by.service`, ...). |
+| `when.attrs` | `{key: glob}` on the incident's attributes. |
+| `when.hosts` | Globs; any host in the incident matches. |
+| `when.services` | Globs; any service in the incident matches. |
+| `when.action_groups` | Globs; any VIRCA action group of the incident's hosts. |
+| `when.sources` | Globs; any event source of the incident's alerts. |
+| `when.labels` | `{key: glob}` on labels every alert of the incident has. |
+| `when.time` | `{from: "09:00", to: "18:00", days: [mon, fri]}`: when the incident opened. |
+| `when.recurred` | `true`: the incident came back after closing automatically. |
+| `do` | The steps, in order. |
+| `on` | Follow-up steps by outcome (`resolved`, `unchanged`, `failed`, `refused`, `recurred`). |
+| `run_as` | The MCP token the rule's `book`, `flow` and `ai` steps act as (default: the defaults'). |
+| `notify` | `{to, level}` for `notify` steps that set neither (default: the defaults'). |
+
+The defaults (Responses → Defaults) give every rule a `run_as` and `notify` unless it sets its own.
+
+## Choosing a rule
+
+When an incident opens, the first enabled response rule (in order) whose `when` holds runs. The choice is made again when the incident's highest severity rises, and when it comes back after closing automatically: first the rules that ran on it run their `on: recurred` steps, then the first rule that has not run on it yet and matches now (with `recurred: true`) runs its `do`. Each rule runs at most once per incident. An incident its sender reopened after VIRCA closed it is held: no step runs on it any more, and people act by hand. The catch-all response `default` (`when: {}`) is last.
+
+## Steps
+
+Each step is exactly one of these, with an optional `if` beside it.
+
+| Step | Keys | What it does |
+| --- | --- | --- |
+| `book` | `name`, `host`, `params`, `run_as` | Runs an ActionBook on one host (default: the incident's first host). |
+| `flow` | `name`, `params`, `run_as` | Runs a reviewed ActionFlow; it gets `incident`, `incident_id`, `host` and `hosts`. |
+| `ai` | `guide`, `run_as` | Hands the incident to the incident AI agent with this guide. |
+| `ask` | `text`, `to`, `as` | An Ask from the Run-as token (or `as`: a person or token), through that requester's level and approvers; `to: {slack: "#ops"}` adds where the answer goes. |
+| `notify` | `level`, `to` | Notification `incident.handled` at `info`, `warning` or `critical`, to extra destinations (`slack`, `slack_dm`, `email`, `webhook`, `mcp`); `notify` steps in `do` also go with `incident.opened`. |
+| `record` | none (`{}`) | Writes a step in the incident's response record, nothing else. It does not stop notifications: `incident.opened` always goes out by the notification rules. |
+| `close` | `note` | Closes the incident (only under `on:`). |
+| `if` | one comparison | On the step: `==`, `!=`, `>`, `<` (numbers) or `contains`, e.g. `if: "{{steps.1.report.used_pct}} > 90"`; false skips the step. |
+
+A `run_as` on a `book`, `flow` or `ai` step (`as` on an `ask`) overrides the rule's and the defaults'.
+
+## Outcomes
+
+What `on:` follows, and exactly when each happens:
+
+| Outcome | When |
+| --- | --- |
+| `resolved` | A `book` or `flow` returned `resolved: true`, the AI said recovered, or an ask's run recovered it. |
+| `unchanged` | The steps ended fine without saying they resolved anything. |
+| `failed` | A step failed, timed out or was canceled. |
+| `refused` | A step could not start: above the Run-as level, a missing permission or an inactive token. |
+| `recurred` | The incident came back after it was closed automatically. |
+
+A step that fails or is refused skips the rest of `do`; the outcome picks the follow-up under `on:` (one level: follow-ups do not chain).
+
+## Run as
+
+Unattended steps act as an MCP token: its role decides what they may do, and its level on the target hosts caps what they start. Above the level a step is refused (then `on: refused`), never sent for approval. An agent acting for someone (incident AI, Ask, AI threads, schedules) never gets decision tools (approve, reject, deploy decisions, flow reviews) or setup tools, whatever the token's role. Prefer a token whose role only runs (for example `run.execute`, `incident.view`, `incident.resolve`); a Run as that can decide or administer is warned about.
+
+## Template values
+
+`{{...}}` values may be used in step values, an `ai` guide and an `ask` text: `incident.id`, `incident.name`, `incident.title`, `incident.severity`, `incident.state`, `count`, `by.<key>`, `attrs.<key>`, `host` (the first host), `hosts`, `services`, `action_groups`, `alert.<field>` (the most severe alert: `name`, `service`, `source`, `host`, `action_group`, `summary`, `labels.<key>`), and `steps.<n>.status`, `outcome`, `summary`, `report.<key>` or `result` (this round's `do` steps, from 1).
+
+Sender-controlled values (whoever can post to the source chooses them): SENDER_CONTROLLED_LIST. Take a `book` step's `host` from `{{by.host}}` (the grouping key) or name it, never from these: the sender would pick the target among the hosts the Run-as token may run that book on. Saving warns when a `host` or `params` value uses one. A value never builds a command: it becomes a typed input (a `@param`, an Ask's text).
+
+## Editor
+
+- Format (Shift+Alt+F) knows these keywords. It puts text back in shape (a nested key written on one line, a step key at the wrong place, `when` keys or outcomes at the top), writes one style (keys in this order, lists at column 0 under their key), keeps comments and lists what it fixed; a line it cannot read changes nothing.
+- Add step builds a step and puts it at the end of `do`.
+- Preview shows which rule each of the last 7 days' incidents would choose, which would be chosen again on a comeback, and what rules above take.
+- Each row shows its warnings (missing or risky Run as, names in `when` that do not exist), who it runs as, where it notifies, "ran on N" and "would be chosen for N of M".
+- Turning a rule on or off keeps its version; History shows every version, and Revert brings one back.
+
+## Example
+
+```yaml
+when:
+  incident: disk-full
+do:
+- book:
+    name: disk_check
+    host: '{{by.host}}'
+on:
+  resolved:
+  - close:
+      note: disk back to normal on {{by.host}}
+  unchanged:
+  - ai:
+      guide: The disk is still full after the check. Find what grows; do not delete anything.
+  refused:
+  - ask:
+      text: '{{incident.title}}: the check was refused, please look'
+      to:
+        slack: '#ops'
+run_as: ops_ai
+```
+
+- `when.incident`: incidents made by the grouping rule `disk-full`.
+- `do`: run the book `disk_check` on the incident's host (`by.host` is the grouping key, set by VIRCA).
+- `on.resolved`: the book said `resolved: true`, so close the incident with a note.
+- `on.unchanged`: the book ended fine but did not fix it, so hand it to the AI agent with a careful guide.
+- `on.refused`: `disk_check` is above `ops_ai`'s level (or the token is off), so ask a person in `#ops`.
+- `run_as`: the book and the AI act as the MCP token `ops_ai`."##;
+
 const ROLES: &str = "Two settings decide what happens to a request. \
 (1) Roles: what someone may do. A role is a set of permissions plus one level, a default with optional overrides per \
 action group (the strictest target group applies): a holder's own runs at or below it start without approval, above \
@@ -432,6 +574,21 @@ fn builtins(mode: actionbook::Mode) -> Vec<Value> {
         .collect()
 }
 
+/// The incident topic with the sender-controlled template values filled in from virca-incident.
+fn incident_text() -> String {
+    let list: Vec<String> = virca_incident::response::SENDER_CONTROLLED
+        .iter()
+        .map(|p| {
+            if ["incident.title", "host", "hosts", "services"].contains(p) {
+                format!("`{p}`")
+            } else {
+                format!("`{p}.*`")
+            }
+        })
+        .collect();
+    INCIDENT.replace("SENDER_CONTROLLED_LIST", &list.join(", "))
+}
+
 /// The reference for `topic`: function | actionbook | actionflow | page | builtins (ActionBook built-ins;
 /// add `?mode=flow` style by asking for actionflow). Built-ins come with arguments and descriptions.
 pub fn get(topic: &str) -> Value {
@@ -446,6 +603,7 @@ pub fn get(topic: &str) -> Value {
         "setup" => json!({"topic": "setup", "text": SETUP}),
         "approval" => json!({"topic": "approval", "text": APPROVAL}),
         "vgent" => json!({"topic": "vgent", "text": VGENT}),
+        "incident" => json!({"topic": "incident", "format": "markdown", "text": incident_text()}),
         "page" => json!({
             "topic": "page",
             "text": PAGE,
@@ -466,7 +624,7 @@ pub fn get(topic: &str) -> Value {
             json!({"topic": "builtins", "text": "Built-in functions of ActionBooks. ActionFlows have most of them plus book_* (see topic actionflow).", "builtins": builtins(actionbook::Mode::Book)})
         }
         _ => {
-            json!({"topics": ["setup", "roles", "approval", "vgent", "function", "actionbook", "actionflow", "page", "builtins"], "hint": "call get_reference with one topic"})
+            json!({"topics": ["setup", "roles", "approval", "vgent", "incident", "function", "actionbook", "actionflow", "page", "builtins"], "hint": "call get_reference with one topic"})
         }
     }
 }
@@ -506,6 +664,127 @@ mod tests {
                 assert!(documented.contains(&n), "built-in {n} has no description");
             }
         }
+    }
+
+    /// The keys a struct accepts, from serde's unknown-field message.
+    fn accepted<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        let e =
+            serde_json::from_value::<T>(json!({"zz_not_a_key": 1})).err().map(|e| e.to_string()).unwrap_or_default();
+        let after = e.split_once("expected").map(|x| x.1).unwrap_or_else(|| panic!("no key list in {e}"));
+        after.split('`').skip(1).step_by(2).map(String::from).collect()
+    }
+
+    /// The lines under markdown heading `## {from}` up to the next `## `.
+    fn section(text: &str, from: &str) -> String {
+        let start = text.find(&format!("\n## {from}\n")).unwrap_or_else(|| panic!("no section {from}"));
+        let rest = &text[start + 1..];
+        let end = rest[3..].find("\n## ").map(|i| i + 3).unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    /// The table row whose first cell is `` `key` ``.
+    fn row<'a>(sec: &'a str, key: &str) -> Option<&'a str> {
+        sec.lines().find(|l| l.starts_with(&format!("| `{key}` |")))
+    }
+
+    #[test]
+    fn the_incident_topic_names_every_keyword_the_server_accepts() {
+        use virca_incident::{grouping as g, response as r};
+        let v = get("incident");
+        assert_eq!(v["format"], json!("markdown"));
+        let text = v["text"].as_str().unwrap().to_string();
+        assert!(!text.contains("SENDER_CONTROLLED_LIST"));
+        for h in [
+            "Pipeline",
+            "Grouping rules",
+            "Response rules",
+            "Choosing a rule",
+            "Steps",
+            "Outcomes",
+            "Run as",
+            "Template values",
+            "Editor",
+            "Example",
+        ] {
+            section(&text, h);
+        }
+        // Response and grouping keys: a row each (when keys as `when.<key>`).
+        let resp = section(&text, "Response rules");
+        for k in accepted::<r::Spec>() {
+            assert!(row(&resp, &k).is_some(), "response key {k}");
+        }
+        for k in accepted::<r::IncidentWhen>() {
+            assert!(row(&resp, &format!("when.{k}")).is_some(), "response when key {k}");
+        }
+        let grp = section(&text, "Grouping rules");
+        for k in accepted::<g::Spec>() {
+            assert!(row(&grp, &k).is_some(), "grouping key {k}");
+        }
+        for k in accepted::<g::AlertWhen>() {
+            assert!(row(&grp, &format!("when.{k}")).is_some(), "grouping when key {k}");
+        }
+        // Steps: a row each, naming every key the server takes.
+        let steps = section(&text, "Steps");
+        for k in r::STEP_KINDS.iter().copied().chain(["if"]) {
+            assert!(row(&steps, k).is_some(), "step {k} is not described");
+        }
+        for (kind, keys) in [
+            ("book", accepted::<r::BookStep>()),
+            ("flow", accepted::<r::FlowStep>()),
+            ("ai", accepted::<r::AiStep>()),
+            ("ask", accepted::<r::AskStep>()),
+            ("notify", accepted::<r::NotifyAction>()),
+            ("close", accepted::<r::CloseStep>()),
+        ] {
+            let line = row(&steps, kind).unwrap();
+            for k in keys {
+                assert!(line.contains(&format!("`{k}`")), "step {kind}: key {k} is not named: {line}");
+            }
+        }
+        let outcomes = section(&text, "Outcomes");
+        for o in r::OUTCOMES {
+            assert!(row(&outcomes, o.as_str()).is_some(), "outcome {}", o.as_str());
+        }
+        // ... and every key of the Format schema (ruleSchema.json), the same lists the editor uses.
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../web/src/features/settings/integrations/ruleSchema.json"))
+                .unwrap();
+        let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        for k in keys(&schema["step"]) {
+            assert!(row(&steps, &k).is_some(), "schema step key {k}");
+        }
+        for k in keys(&schema["responses"]["on"]) {
+            assert!(row(&outcomes, &k).is_some(), "schema outcome {k}");
+        }
+        for k in keys(&schema["responses"]) {
+            assert!(row(&resp, &k).is_some(), "schema response key {k}");
+        }
+        for k in keys(&schema["responses"]["when"]) {
+            assert!(row(&resp, &format!("when.{k}")).is_some(), "schema response when key {k}");
+        }
+        for k in keys(&schema["grouping"]) {
+            assert!(row(&grp, &k).is_some(), "schema grouping key {k}");
+        }
+        for k in keys(&schema["grouping"]["when"]) {
+            assert!(row(&grp, &format!("when.{k}")).is_some(), "schema grouping when key {k}");
+        }
+        let tv = section(&text, "Template values");
+        for p in r::SENDER_CONTROLLED {
+            assert!(tv.contains(p), "sender-controlled {p}");
+        }
+        for root in r::TEMPLATE_ROOTS {
+            assert!(tv.contains(root), "template root {root}");
+        }
+        // The example inside its yaml fence is a valid response rule.
+        let ex = section(&text, "Example");
+        let ex = ex.split("```yaml\n").nth(1).unwrap().split("\n```").next().unwrap();
+        let spec: r::Spec = serde_yaml::from_str(ex).unwrap();
+        r::validate("disk-clean", &spec, &r::Defaults::default()).unwrap();
+        assert_eq!(spec.on.steps(r::Outcome::Refused).len(), 1);
+        // The topic list and the MCP tool's enum name it.
+        assert!(get("")["topics"].as_array().unwrap().contains(&json!("incident")));
+        let tool = crate::mcp::all_tools().into_iter().find(|t| t["name"] == "get_reference").unwrap();
+        assert!(tool.to_string().contains("\"incident\""));
     }
 
     #[test]

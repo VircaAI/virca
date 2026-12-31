@@ -2,18 +2,10 @@
 
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
-import {
-  bracketMatching,
-  defaultHighlightStyle,
-  foldGutter,
-  foldKeymap,
-  HighlightStyle,
-  indentOnInput,
-  syntaxHighlighting,
-} from "@codemirror/language";
+import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { color, oneDarkHighlightStyle, oneDarkTheme } from "@codemirror/theme-one-dark";
+import { oneDarkTheme } from "@codemirror/theme-one-dark";
 import {
   drawSelection,
   EditorView,
@@ -26,6 +18,7 @@ import {
 import { useEffect, useRef } from "react";
 import { cn } from "../../lib/format";
 import { actionbookLanguage } from "./actionbookLang";
+import { darkHighlight, darkMuted, lightHighlight } from "./highlightStyles";
 import { pageLanguage } from "./pageLang";
 import type { CodeEditorProps, EditorDiagnostic, EditorLanguage, EditorSyntaxHints } from "./LazyCodeEditor";
 
@@ -50,15 +43,6 @@ function buildLanguageExt(language: EditorLanguage, hints?: EditorSyntaxHints): 
   });
 }
 
-// Keep One Dark's token precedence and font styles. These three colors need
-// extra contrast on the editor's active line as well as on its base surface.
-const darkMuted = "#a1aaba";
-const darkHighlight = HighlightStyle.define(oneDarkHighlightStyle.specs.map((spec) => {
-  if (spec.color === color.stone) return { ...spec, color: darkMuted };
-  if (spec.color === color.coral) return { ...spec, color: "#f68b95" };
-  if (spec.color === color.violet) return { ...spec, color: "#d48be8" };
-  return spec;
-}));
 const darkGutters = EditorView.theme({
   ".cm-gutters .cm-gutterElement": { color: darkMuted },
 });
@@ -111,7 +95,7 @@ function buildThemeExt(theme: "light" | "dark", minHeight: string): Extension {
       backgroundColor: "rgba(29, 78, 216, 0.08)",
     },
   });
-  return [lightSurface, syntaxHighlighting(defaultHighlightStyle, { fallback: true }), baseChrome];
+  return [lightSurface, syntaxHighlighting(lightHighlight, { fallback: true }), baseChrome];
 }
 
 function toCodeMirrorDiagnostics(doc: EditorState["doc"], diagnostics: readonly EditorDiagnostic[]): Diagnostic[] {

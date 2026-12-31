@@ -164,9 +164,6 @@ function ScheduleForm({ existing, me }: { existing?: ScheduleRecord; me: MeRespo
     if (!group && groups.length > 0) setGroup(groups[0].name);
   }, [group, groups]);
 
-  useEffect(() => {
-    if (kind === "ask" && !runAs && runAsTokens.length > 0) setRunAs(runAsTokens[0].name);
-  }, [kind, runAs, runAsTokens]);
 
   const requestBody = useMemo(
     () => kind === "ask"

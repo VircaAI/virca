@@ -155,10 +155,15 @@ describe("role level", () => {
 
   it("summarizes a Run-as token by its level; nothing is approved", () => {
     expect(capabilities("ai-operator", roles)).toMatchObject({
-      text: "ai-operator · level minor · authoring ✗ · approvals ✗ · incident close ✓",
+      text: "ai-operator · level minor · authoring ✗ · approvals ✗ · reviews ✗ · incident close ✓",
       canRun: true,
       needsApproval: false,
+      risky: [],
     });
+    // Reviewing flows is its own mark, and a warning for an unattended Run as.
+    const withReview = { ...roles, roles: [...roles.roles, { name: "reviewer", description: "", permissions: ["view", "run.execute", "flow.review"], run_max: "minor", builtin: false, holders: [] }] };
+    expect(capabilities("reviewer", withReview)).toMatchObject({ risky: ["flow.review"] });
+    expect(capabilities("reviewer", withReview).text).toContain("approvals ✗ · reviews ✓");
     expect(capabilities("viewer", roles)).toMatchObject({ canRun: false, needsApproval: false });
     expect(capabilities("viewer", roles).text).toContain("runs ✗");
   });

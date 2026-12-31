@@ -476,3 +476,48 @@ main[data-page-archetype="docs"] { padding: 0; }
   .report-doc h1, .report-doc h2, .report-doc h3 { break-after: avoid; }
   .report-table tr, .report-value, .report-callout { break-inside: avoid; }
 }
+
+/* Help reference written as markdown (HelpMarkdown): inline code, code blocks with copy, {{...}} values. */
+.help-inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+  padding: 0 0.3em;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+/* Lists read at the same size as the paragraphs and tables around them. */
+.help-markdown :is(ul, ol) { font-size: 0.875rem; }
+/* The block keeps the code column's width so the copy button stays on the code. */
+.help-code { max-inline-size: min(100%, var(--measure-command)); }
+.help-code > pre { max-inline-size: 100%; }
+.help-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0.8;
+}
+.help-code-copy:hover,
+.help-code-copy:focus-visible { opacity: 1; color: var(--text-primary); }
+.help-code[data-theme="dark"] .help-code-copy { background: #21252b; color: #abb2bf; border-color: #3e4451; }
+.help-code .help-tpl {
+  border-radius: 3px;
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.help-code[data-theme="dark"] .help-tpl {
+  box-shadow: inset 0 -2px 0 #61afef;
+  background: rgba(97, 175, 239, 0.16);
+}

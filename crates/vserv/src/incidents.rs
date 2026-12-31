@@ -3809,6 +3809,159 @@ mod tests {
         assert_eq!(action_rows().len(), before, "preview does nothing");
     }
 
+    /// The list and the preview say the same about the order: what each rule would be chosen for
+    /// now, what a rule above takes from it, and what an edited rule takes from rules below.
+    #[test]
+    fn the_order_shows_what_a_rule_above_takes_in_the_list_and_the_preview() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let rules = "- name: wide\n  when: {severity: {at_least: warning}}\n  do: [record: {}]\n- name: crit\n  when: {severity: {at_least: critical}}\n  do: [record: {}]\n- name: quiet\n  when: {}\n  do: [record: {}]\n";
+        let (admin, t0) = fresh(&s, rules);
+        incident_at(&s, t0, "Critical");
+        incident_at(&s, t0 + APART, "Warning");
+        let l = responses::list(&s, &admin).unwrap();
+        let row = |n: &str| l["rules"].as_array().unwrap().iter().find(|r| r["name"] == n).cloned().unwrap();
+        assert_eq!(l["opened_7d"], json!(2), "{l}");
+        assert_eq!(row("wide")["would_choose_7d"], json!(2));
+        assert_eq!(row("crit")["would_choose_7d"], json!(0));
+        assert_eq!(row("crit")["shadowed_by_7d"], json!({"wide": 1}), "crit loses its critical incident to wide");
+        assert_eq!(row("quiet")["shadowed_by_7d"], json!({"wide": 2}));
+        // Preview of crit: one would go to a rule above; of wide: what it takes from below.
+        let prop = |name: &str, spec: &str| grouping::Proposed { name: name.into(), spec: json!(spec), enabled: true };
+        let v = responses::preview(
+            &admin,
+            &responses::PreviewBody {
+                candidate: Some(prop("crit", "when: {severity: {at_least: critical}}\ndo: [record: {}]\n")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v["candidate"]["to_rules_above"], json!({"wide": 1}), "{v}");
+        assert_eq!(v["candidate"]["would_match"], json!(1));
+        let v = responses::preview(
+            &admin,
+            &responses::PreviewBody {
+                candidate: Some(prop("wide", "when: {severity: {at_least: warning}}\ndo: [record: {}]\n")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v["candidate"]["from_rules_below"], json!({"crit": 1, "quiet": 1}), "{v}");
+        // Each count says what it is: the list's ran-on comes from runs, the preview's from now.
+        assert!(v["note"].as_str().unwrap().contains("ran on"));
+    }
+
+    /// On/off is an event, not a new version: the version moves only with the definition, and a
+    /// stale version is still refused.
+    #[test]
+    fn turning_a_rule_on_or_off_keeps_its_version() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "- name: side\n  when: {severity: {at_least: critical}}\n  do: [record: {}]\n- name: quiet\n  when: {}\n  do: [record: {}]\n");
+        let side = || {
+            responses::list(&s, &admin).unwrap()["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == "side")
+                .cloned()
+                .unwrap()
+        };
+        let (id, v) = (side()["id"].as_i64().unwrap(), side()["version"].as_i64().unwrap());
+        responses::set_enabled(&s, &admin, id, v, false).unwrap();
+        assert_eq!((side()["version"].as_i64(), side()["enabled"].as_bool()), (Some(v), Some(false)));
+        responses::set_enabled(&s, &admin, id, v, true).unwrap();
+        assert_eq!(side()["version"].as_i64(), Some(v));
+        let h = responses::history(&admin, id).unwrap();
+        let actions: Vec<&str> =
+            h["versions"].as_array().unwrap().iter().filter_map(|x| x["action"].as_str()).collect();
+        assert!(actions.contains(&"disable") && actions.contains(&"enable"), "{actions:?}");
+        // An edit moves the version; the old one is then refused, for edits and on/off alike.
+        let body = grouping::RuleBody {
+            name: "side".into(),
+            spec: json!("when: {severity: {at_least: warning}}\ndo: [record: {}]\n"),
+            version: v,
+            ..Default::default()
+        };
+        responses::update(&s, &admin, id, &body).unwrap();
+        assert_eq!(side()["version"].as_i64(), Some(v + 1));
+        assert_eq!(responses::set_enabled(&s, &admin, id, v, false).unwrap_err().0, StatusCode::CONFLICT);
+        // Grouping rules share the same store: the same rule.
+        let g = grouping::list(&admin, "").unwrap()["rules"][0].clone();
+        let (gid, gv) = (g["id"].as_i64().unwrap(), g["version"].as_i64().unwrap());
+        if !g["catch_all"].as_bool().unwrap_or(false) {
+            grouping::set_enabled(&s, &admin, gid, gv, false).unwrap();
+            assert_eq!(grouping::list(&admin, "").unwrap()["rules"][0]["version"].as_i64(), Some(gv));
+        }
+    }
+
+    /// A Run as that can decide or administer gets a warning on the rule and on the defaults.
+    #[test]
+    fn a_run_as_that_can_decide_or_administer_is_warned_about() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "- name: quiet\n  when: {}\n  do: [record: {}]\n");
+        // boss_ai has admin's permissions (the test role boss-ai).
+        let v = mcp_call(&s, &admin, "propose_response", &json!({"name": "look", "spec": "when: {severity: {at_least: critical}}\nrun_as: boss_ai\ndo:\n  - ai: {guide: \"Look.\"}\n"})).unwrap();
+        assert!(v["warnings"].to_string().contains("Unattended steps act with this token's permissions"), "{v}");
+        let r = responses::put_defaults(
+            &s,
+            &admin,
+            &responses::DefaultsBody {
+                spec: json!({"run_as": "boss_ai"}),
+                version: responses::list(&s, &admin).unwrap()["defaults_version"].as_i64().unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(r["warnings"].to_string().contains("defaults: run_as boss_ai"), "{r}");
+        // A token whose role only runs: no warning.
+        s.store.db.lock().unwrap().execute("INSERT OR IGNORE INTO role_def (name, description, permissions, run_max, builtin) VALUES ('runner', 't', '[\"view\",\"run.execute\",\"incident.view\",\"incident.resolve\"]', 'minor', 0)", []).unwrap();
+        let _ = s.store.add_mcp_token("runner_ai", "h_runner", "runner", "boss", 0);
+        assert!(responses::risky_run_as(&s, "mcp:runner_ai").is_none());
+        assert!(responses::risky_run_as(&s, "boss_ai").is_some());
+    }
+
+    /// when names an action group, source or host that does not exist: a warning (globs only when
+    /// nothing matches), on save, on propose and on the rule's row.
+    #[test]
+    fn a_when_that_names_unknown_groups_sources_or_hosts_is_warned_about() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, _) = fresh(&s, "- name: quiet\n  when: {}\n  do: [record: {}]\n");
+        let g = crate::groups::ActionGroup {
+            name: "dbs".into(),
+            os: "linux".into(),
+            description: String::new(),
+            tags: vec![],
+            created_by: "boss".into(),
+            created_ms: 0,
+            updated_ms: 0,
+        };
+        let _ = s.store.put_group(&g, true);
+        let spec = "when:\n  action_groups: [web, db*]\n  sources: [nowhere, wt, watcher, act*]\n  hosts: [ghost-*]\ndo: [record: {}]\n";
+        let v = mcp_call(&s, &admin, "propose_response", &json!({"name": "names", "spec": spec})).unwrap();
+        let w = v["warnings"].to_string();
+        for want in [
+            "names: no action group named web",
+            "names: no event source named nowhere",
+            "names: no known host matches ghost-*",
+        ] {
+            assert!(w.contains(want), "{want}: {w}");
+        }
+        for not in ["db*", "named wt", "named watcher", "act*"] {
+            assert!(!w.contains(not), "{not}: {w}");
+        }
+        let saved = save_response(&s, &admin, "names", spec).unwrap();
+        assert!(saved["warnings"].to_string().contains("no action group named web"), "{saved}");
+        let l = responses::list(&s, &admin).unwrap();
+        let row = l["rules"].as_array().unwrap().iter().find(|r| r["name"] == "names").unwrap().clone();
+        assert_eq!(
+            row["warnings"],
+            json!(["no action group named web", "no event source named nowhere", "no known host matches ghost-*"]),
+            "{row}"
+        );
+    }
+
     #[test]
     fn views_filter_and_page() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -4125,7 +4278,7 @@ mod tests {
         // The acting principal's role decides the rest: boss is an admin, so authoring tools are offered too.
         assert!(tools0.contains(&"create_function"), "the role's tools, no hidden policy");
         assert!(!tools0.contains(&"get_ask"), "Ask tools need an Ask run");
-        assert!(tools0.contains(&"approve_run"), "the admin role's decisions too: the same rules as people");
+        assert!(!tools0.contains(&"approve_run"), "an agent acting for someone never decides, even for an admin");
 
         let msgs2 = reqs[2]["messages"].as_array().unwrap();
         assert!(msgs2.len() >= 6, "expected continued group_key history in Incident #2, got {} msgs", msgs2.len());
@@ -4342,6 +4495,76 @@ mod tests {
         let v = incidents_now(&s, &admin);
         assert_eq!(v.len(), 2);
         assert_ne!(v[1]["id"].as_i64(), Some(a));
+    }
+
+    #[test]
+    fn a_comeback_runs_on_recurred_then_chooses_again_among_the_rules_that_have_not_run() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let s = setup();
+        let (admin, t0) = fresh(
+            &s,
+            "- name: back\n  when: {recurred: true}\n  do: [notify: {level: critical}]\n- name: watch\n  when: {}\n  do: [record: {}]\n  on: {recurred: [notify: {level: warning}]}\n",
+        );
+        native_source(&s, &admin);
+        let st = STORE.get().unwrap();
+        let steps = |id: i64| -> Vec<(String, String, String)> {
+            incident_one(&s, &admin, id).unwrap()["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    (
+                        x["response"].as_str().unwrap_or("").to_string(),
+                        x["phase"].as_str().unwrap().to_string(),
+                        x["kind"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        };
+        let comeback = |id: i64, at: i64| {
+            lifecycle::resolve(&s, st, id, "source:nat", "every alert resolved", true).unwrap();
+            st.db.lock().unwrap().execute("UPDATE incident SET resolved_ms=?2 WHERE id=?1", params![id, at]).unwrap();
+            send(&s, at + 10 * MIN, json!([alert("CPU", "web1", "critical")]));
+            actions::pass(&s, now_ms()).unwrap();
+        };
+        send(&s, t0, json!([alert("CPU", "web1", "critical")]));
+        actions::pass(&s, now_ms()).unwrap();
+        let a = incidents_now(&s, &admin)[0]["id"].as_i64().unwrap();
+        // Opened: back does not match (not recurred), watch runs.
+        assert_eq!(steps(a), [("watch".into(), "do".into(), "record".into())]);
+        // First comeback: watch's on: recurred, then back (not run yet, recurred now) runs its do.
+        comeback(a, t0 + MIN);
+        let one = steps(a);
+        assert!(one.contains(&("watch".into(), "on:recurred".into(), "notify".into())), "{one:?}");
+        assert!(one.contains(&("back".into(), "do".into(), "notify".into())), "{one:?}");
+        assert_eq!(incident_one(&s, &admin, a).unwrap()["responses"], json!(["watch", "back"]));
+        // Preview: at open (not recurred) back matches nothing; on the comeback it is chosen again.
+        let v = responses::preview(
+            &admin,
+            &responses::PreviewBody {
+                candidate: Some(grouping::Proposed {
+                    name: "back".into(),
+                    spec: json!("when: {recurred: true}\ndo: [notify: {level: critical}]\n"),
+                    enabled: true,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((v["came_back"].as_u64(), v["candidate"]["would_match"].as_u64()), (Some(1), Some(0)), "{v}");
+        assert_eq!(v["candidate"]["on_comeback"], json!(1), "{v}");
+        // Second comeback: each rule runs at most once, so back's do does not run again.
+        comeback(a, t0 + 20 * MIN);
+        let two = steps(a);
+        assert_eq!(two.iter().filter(|x| x.0 == "back" && x.1 == "do").count(), 1, "{two:?}");
+        // Held (its sender reopened it after we closed it): nothing runs.
+        let before = steps(a).len();
+        st.db.lock().unwrap().execute("UPDATE incident SET held=1 WHERE id=?1", [a]).unwrap();
+        comeback(a, t0 + 40 * MIN);
+        assert_eq!(steps(a).len(), before, "a held incident runs nothing");
+        assert!(incident_one(&s, &admin, a).unwrap()["timeline"]
+            .to_string()
+            .contains("recurred: automatic response held"));
     }
 
     #[test]
@@ -4800,7 +5023,7 @@ mod tests {
                 .0,
             StatusCode::CONFLICT
         );
-        let l = responses::list(&admin).unwrap();
+        let l = responses::list(&s, &admin).unwrap();
         assert!(l["warnings"].to_string().contains("no grouping rule makes incidents named x"), "{}", l["warnings"]);
     }
 

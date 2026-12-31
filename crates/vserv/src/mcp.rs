@@ -423,8 +423,8 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "get_reference",
-            "How to write a function file (YAML fields, arg types, parsers), an ActionBook, an ActionFlow or an ActionPage report template (syntax, output functions, query sources and options), with a valid example, plus every built-in function with its arguments and description, and what each role (and an MCP token) may do, the setup guide, and how VGENT on each host runs books (concurrency limit, restarts, log caps, vgent.conf settings). Read it before writing. topic: setup | roles | approval | vgent | function | actionbook | actionflow | page | builtins.",
-            json!({"topic": {"type": "string", "enum": ["setup", "roles", "approval", "vgent", "function", "actionbook", "actionflow", "page", "builtins"]}}),
+            "How to write a function file (YAML fields, arg types, parsers), an ActionBook, an ActionFlow or an ActionPage report template (syntax, output functions, query sources and options), with a valid example, plus every built-in function with its arguments and description, and what each role (and an MCP token) may do, the setup guide, how VGENT on each host runs books (concurrency limit, restarts, log caps, vgent.conf settings), and incident rules (sources, grouping and response rules, steps, outcomes, template values). Read it before writing. topic: setup | roles | approval | vgent | incident | function | actionbook | actionflow | page | builtins.",
+            json!({"topic": {"type": "string", "enum": ["setup", "roles", "approval", "vgent", "incident", "function", "actionbook", "actionflow", "page", "builtins"]}}),
             &["topic"],
         ),
         tool(
@@ -1086,7 +1086,7 @@ pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
     if !crate::guard::tool_allowed_in_context(p, name) {
         return Err(err(
             StatusCode::FORBIDDEN,
-            format!("tool_not_allowed: {name}: setup tools are for a direct caller, not an agent acting for someone"),
+            format!("tool_not_allowed: {name}: setup and decision tools are for a direct caller, not an agent acting for someone"),
         ));
     }
     if !m.rule.matches(p) {
@@ -1990,9 +1990,10 @@ mod tests {
         for t in ["get_incident", "note_incident", "complete_incident"] {
             assert!(!ask_names.contains(t), "ask runner must not see {t}");
         }
-        // ... and no setup tools (operator holds accept_host), as an agent acting for kim.
-        assert!(!ask_names.contains("accept_host"));
-        assert_eq!(ask_names.len(), normal_names.len() + 5 - 1);
+        // ... and no setup or decision tools (operator holds accept_host and review_actionflow), as an
+        // agent acting for kim.
+        assert!(!ask_names.contains("accept_host") && !ask_names.contains("review_actionflow"));
+        assert_eq!(ask_names.len(), normal_names.len() + 5 - 2);
 
         let inc_p = Principal::for_test(&s, "kim", "operator", true).for_incident(99);
         let inc_names = tool_names(&tools_for(&s, &inc_p));
@@ -2003,7 +2004,8 @@ mod tests {
             assert!(!inc_names.contains(t), "incident principal must not see {t}");
         }
         assert!(!inc_names.contains("accept_host"), "no setup tools for the incident agent");
-        assert_eq!(inc_names.len(), normal_names.len() + 3 - 1);
+        assert!(!inc_names.contains("review_actionflow"), "no decision tools for the incident agent");
+        assert_eq!(inc_names.len(), normal_names.len() + 3 - 2);
     }
 
     #[test]
@@ -2062,14 +2064,17 @@ mod tests {
             }
         }
 
-        // An incident run is its principal's role plus the incident tools, less the setup tools
-        // (an agent acting for someone never gets them, even for an admin).
+        // An incident run is its principal's role plus the incident tools, less the setup and decision
+        // tools (an agent acting for someone never gets them, even for an admin).
         let s = State::for_test();
         let admin = Principal::for_test(&s, "admin", "admin", true);
         let inc_names = tool_names(&tools_for(&s, &admin.clone().for_incident(77)));
         let admin_names = tool_names(&tools_for(&s, &admin));
-        assert_eq!(inc_names.len(), admin_names.len() + 3 - crate::guard::DIRECT_ONLY_TOOLS.len());
-        for t in crate::guard::DIRECT_ONLY_TOOLS {
+        assert_eq!(
+            inc_names.len(),
+            admin_names.len() + 3 - crate::guard::DIRECT_ONLY_TOOLS.len() - crate::guard::DECISION_TOOLS.len()
+        );
+        for t in crate::guard::DIRECT_ONLY_TOOLS.iter().chain(crate::guard::DECISION_TOOLS) {
             assert!(admin_names.contains(*t) && !inc_names.contains(*t), "{t}");
         }
         for t in ["get_incident", "note_incident", "complete_incident", "create_function", "execute"] {

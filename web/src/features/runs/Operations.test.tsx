@@ -407,7 +407,10 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     fireEvent.change(await screen.findByLabelText("Runs"), { target: { value: "ask" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "mem_watch" } });
     fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Watch memory" } });
-    await waitFor(() => expect(screen.getByLabelText("Run as (MCP token)")).toHaveValue("kim_ai"));
+    // No token is picked for the person: the select shows "Choose a token" until one is chosen.
+    await waitFor(() => expect(screen.getByRole("option", { name: /^kim_ai/ })).toBeInTheDocument());
+    expect(screen.getByLabelText("Run as (MCP token)")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Run as (MCP token)"), { target: { value: "kim_ai" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(calls.some(([u, m]) => u === "/api/schedules" && m === "POST")).toBe(true));
     const body = JSON.parse(calls.find(([u, m]) => u === "/api/schedules" && m === "POST")![2]);

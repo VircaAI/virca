@@ -17,6 +17,7 @@ import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate } from "../../../router/hashRouter";
 import { RunAsField, useRunAsTokens } from "../../schedules/RunAsFields";
+import { addStep as addStepTo, fixedNote, formatRule, specToYaml, type Diag, type FormatResult } from "./ruleYaml";
 
 /** Grouping rules make incidents from alerts; response rules decide what happens to an incident. */
 export type RuleKind = "grouping" | "responses";
@@ -39,11 +40,23 @@ export interface RuleItem {
   catch_all: boolean;
   yaml: string;
   summary: string;
+  /** The stored definition (JSON); the editor writes it as YAML in one style (`specToYaml`). */
+  spec?: unknown;
   stats: RuleStats;
   shadowed_by?: string | null;
   unused_30d?: boolean;
   used_by_responses?: string[];
   run_as?: string[];
+  /** Responses: who each acting step runs as and where the Run as comes from. */
+  runs_as?: { kind: string; run_as: string; from: "step" | "rule" | "defaults" | "" }[];
+  /** Responses: where its notify steps send (read with the defaults). */
+  notify_to?: string[];
+  /** Responses: the incidents of the last 7 days it would be chosen for now. */
+  would_choose_7d?: number;
+  /** Responses: incidents of the last 7 days it matches that a rule above takes, by that rule. */
+  shadowed_by_7d?: Record<string, number>;
+  /** This rule's own warnings. */
+  warnings?: string[];
   updated_by: string;
   updated_ms: number;
 }
@@ -56,6 +69,12 @@ export interface RuleList {
   defaults_version?: number;
   /** Grouping, shared list: how many rules each webhook source owns. */
   source_rules?: Record<string, number>;
+  /** Responses: incidents opened in the last 7 days. */
+  opened_7d?: number;
+  /** Responses: the grouping rule names to pick an incident from, by list ("" = shared, else a webhook source). */
+  incident_names?: Record<string, string[]>;
+  /** Responses: the stored defaults. */
+  defaults?: DefaultsSpec;
 }
 
 interface RuleVersion {
@@ -94,10 +113,14 @@ interface GroupingPreview {
 interface ResponsePreview {
   days: number;
   incidents: number;
-  rules: { name: string; incidents: number; examples: number[] }[];
+  /** Of those, the ones that came back after closing automatically (chosen again then). */
+  came_back?: number;
+  rules: { name: string; incidents: number; examples: number[]; on_comeback?: number }[];
   moves: { from: string; to: string; incidents: number }[];
   no_rule: number;
   note: string;
+  /** The rule being edited: what rules above take from it, and what it takes from rules below. */
+  candidate?: { name: string; would_match: number; to_rules_above: Record<string, number>; from_rules_below: Record<string, number>; on_comeback?: number } | null;
 }
 
 type Preview = { kind: "grouping"; v: GroupingPreview } | { kind: "responses"; v: ResponsePreview };
@@ -133,12 +156,18 @@ by: [host]
 # labels, time, recurred.
 when:
   incident: other
-  severity: {at_least: critical}
+  severity:
+    at_least: critical
 do:
-  - notify: {}
+- notify: {}
 # on:
-#   failed: [notify: {level: critical}]
-#   refused: [ask: {text: "{{incident.title}} needs a person"}]
+#   failed:
+#   - notify:
+#       level: critical
+#   refused:
+#   - ask:
+#       text: "{{incident.title}} needs a person"
+# run_as: (empty = defaults: DEFAULTS_RUN_AS)
 `,
 };
 
@@ -146,70 +175,79 @@ const SYNTAX: Record<RuleKind, string> = {
   grouping: `# Sources in incidents mode (tools that send incidents with state changes) skip these rules: one incident per sender incident.
 # A source's group_default comes after these rules and before the catch-all.
 when:                          # alert fields; leave out what does not matter
+  source: prod_monitoring
   name: "HostDisk*|DiskUsage*"
   action_group: web            # the VIRCA host's action group (empty for hosts VIRCA does not know)
-  source: prod_monitoring
-  labels: {role: db}
-by: [action_group]             # name, host, service, group, action_group, source, labels.<key>
-time: {gap: 10m, max: 4h}      # session: quiet for gap ends it, max caps it (default incident.session.*)
-# time: {window: 1h}           # or fixed clock windows
+  labels:
+    role: db
+by:                            # name, host, service, group, action_group, source, labels.<key>
+- action_group
+time:                          # session: quiet for gap ends it, max caps it (default incident.session.*)
+  gap: 10m
+  max: 4h
+# time:
+#   window: 1h                 # or fixed clock windows
 title: "web tier: {{name}}"
-attrs: {tier: web}             # fixed attributes response rules can match
-open: {at_least: warning, count: 1}   # when the session opens an incident (default incident.open_level / min_count)`,
+attrs:                         # fixed attributes response rules can match
+  tier: web
+open:                          # when the session opens an incident (default incident.open_level / min_count)
+  at_least: warning
+  count: 1`,
   responses: `when:                          # incident attributes only; first matching rule wins
   incident: "disk-*"           # grouping rule name
-  severity: {at_least: critical}
-  attrs: {tier: web}
-  recurred: true
-run_as: ops_ai                 # unattended steps act as this token (or the defaults)
+  severity:
+    at_least: critical
+  attrs:
+    tier: web
+  recurred: true               # chosen again when a closed incident comes back
 do:
-  - book: {name: clean_logs, host: "{{by.host}}"}   # host: the grouping key or a fixed host, not alert.* (the sender would pick it)
-  - flow: {name: disk_triage, params: {mode: quick}}
-  - ai: {guide: "Find what fills the disk; clean rotated logs only."}
-  - ask: {text: "{{incident.title}}: please look", to: {slack: "#ops"}}
-  - notify: {level: warning}
-  - record: {}
-    if: "{{steps.1.status}} == done"
-on:                            # by outcome: resolved | unchanged | failed | refused | recurred
-  resolved: [close: {note: "cleaned on {{by.host}}"}]
-  failed: [notify: {level: critical}]`,
+- book:
+    name: clean_logs
+    host: "{{by.host}}"        # the grouping key or a fixed host, not alert.* (the sender would pick it)
+- flow:
+    name: disk_triage
+    params:
+      mode: quick
+- ai:
+    guide: "Find what fills the disk; clean rotated logs only."
+- ask:
+    text: "{{incident.title}}: please look"
+    to:
+      slack: "#ops"
+- notify:
+    level: warning
+- record: {}                   # writes a step in the incident's response record, nothing else:
+  if: "{{steps.1.status}} == done"     # incident.opened still goes out by the notification rules
+on:                            # follow-up by outcome (one level; a failed or refused step skips the rest of do)
+  resolved:                    # a book/flow returned resolved: true, the AI said recovered, or an ask's run recovered it
+  - close:
+      note: "cleaned on {{by.host}}"
+  unchanged:                   # ended fine without saying it resolved anything
+  - ai:
+      guide: "Still high after cleanup. Find what grows; delete nothing."
+  failed:                      # failed, timed out or canceled
+  - notify:
+      level: critical
+  refused:                     # could not start: above the Run-as level, missing permission, inactive token
+  - ask:
+      text: "{{incident.title}}: cleanup was refused"
+  recurred:                    # came back after it was closed automatically
+  - notify:
+      level: warning
+run_as: ops_ai                 # unattended steps act as this token (or the defaults)`,
 };
 
-/** The YAML of one step, ready to go under a response rule's `do:`. */
-export function stepYaml(kind: string, subject: string, runAs: string): string {
-  const q = (s: string) => JSON.stringify(s.trim());
-  const parts: string[] = [];
-  if (kind === "ai") parts.push(`guide: ${q(subject || "What to look at and what it may do.")}`);
-  else if (kind === "ask") parts.push(`text: ${q(subject || "{{incident.title}}: please look")}`);
-  else if (kind === "book" || kind === "flow") parts.push(`name: ${subject.trim() || `my_${kind}`}`);
-  if (runAs.trim() && ["book", "flow", "ai"].includes(kind)) parts.push(`run_as: ${runAs.trim()}`);
-  if (runAs.trim() && kind === "ask") parts.push(`as: ${runAs.trim()}`);
-  return `  - ${kind}: {${parts.join(", ")}}`;
-}
-
-/**
- * Adds one step line at the end of the rule's top-level `do:` list, or starts the list when there is
- * none (before `on:` when that follows).
- */
-export function appendStep(yaml: string, line: string): string {
-  const lines = yaml.replace(/\s*$/, "").split("\n");
-  const at = lines.findIndex((l) => /^do:\s*$/.test(l));
-  if (at < 0) {
-    const on = lines.findIndex((l) => /^on:/.test(l));
-    const block = ["do:", line];
-    if (on < 0) lines.push(...block);
-    else lines.splice(on, 0, ...block);
-    return `${lines.join("\n")}\n`;
-  }
-  let end = at + 1;
-  for (let i = at + 1; i < lines.length; i++) {
-    const l = lines[i];
-    if (l.trim() === "" || l.trimStart().startsWith("#")) continue;
-    if (!/^\s/.test(l)) break;
-    end = i + 1;
-  }
-  lines.splice(end, 0, line);
-  return `${lines.join("\n")}\n`;
+/** One step of a response rule, as Add step puts it at the end of `do:`. */
+export function stepSpec(kind: string, subject: string, runAs: string, host = ""): Record<string, unknown> {
+  const v: Record<string, string> = {};
+  const s = subject.trim();
+  if (kind === "ai") v.guide = s || "What to look at and what it may do.";
+  else if (kind === "ask") v.text = s || "{{incident.title}}: please look";
+  else if (kind === "book" || kind === "flow") v.name = s || `my_${kind}`;
+  if (kind === "book" && host.trim()) v.host = host.trim();
+  if (runAs.trim() && ["book", "flow", "ai"].includes(kind)) v.run_as = runAs.trim();
+  if (runAs.trim() && kind === "ask") v.as = runAs.trim();
+  return { [kind]: v };
 }
 
 function message(e: unknown, fallback: string): string {
@@ -226,6 +264,89 @@ function base(kind: RuleKind): string {
  * One list of rules. Grouping: `source` absent = the shared rules (built-in sources and grouping
  * across sources), else that webhook source's own rules, which come first for its alerts.
  */
+/** The template of a new rule; a response rule names the Run as its steps take from the defaults. */
+function newRule(kind: RuleKind, defaultsRunAs?: string): string {
+  return NEW_RULE[kind].replace("DEFAULTS_RUN_AS", defaultsRunAs?.trim() ? defaultsRunAs.replace(/^mcp:/, "") : "none");
+}
+
+/** A rule's YAML in the editor's one style: from its stored definition when it has one. */
+function ruleYaml(kind: RuleKind, r: RuleItem): string {
+  return r.spec !== undefined ? specToYaml(r.spec, kind) : r.yaml;
+}
+
+/**
+ * Format (Shift+Alt+F) for a rule YAML editor. Shows what it fixed and its warnings (unknown keys),
+ * or, when a line still cannot be read, the errors with nothing changed. The messages stay while the
+ * text is the one they are about.
+ */
+function useFormat(yaml: string, setYaml: (v: string) => void, kind: "responses" | "grouping" | "defaults") {
+  const [res, setRes] = useState<{ text: string; f: FormatResult } | null>(null);
+  const show = (f: FormatResult, before: string) => {
+    const text = f.ok ? f.text : before;
+    if (f.ok && f.text !== before) setYaml(f.text);
+    setRes({ text, f });
+  };
+  const run = () => show(formatRule(yaml, kind), yaml);
+  const onKeyDown = (e: { shiftKey: boolean; altKey: boolean; code: string; preventDefault: () => void }) => {
+    if (e.shiftKey && e.altKey && e.code === "KeyF") {
+      e.preventDefault();
+      run();
+    }
+  };
+  const f = res && res.text === yaml ? res.f : null;
+  const errors: Diag[] = f && !f.ok ? f.errors : [];
+  const warnings: Diag[] = f && f.ok ? f.warnings : [];
+  const note = f && f.ok ? fixedNote(f.fixed) : "";
+  const diagnostics = [
+    ...errors.map((d) => ({ line: Math.max(1, d.line), col: 1, severity: "error" as const, message: d.message })),
+    ...warnings.map((d) => ({ line: Math.max(1, d.line), col: 1, severity: "warning" as const, message: d.message })),
+  ];
+  return { run, show, onKeyDown, errors, warnings, note, diagnostics };
+}
+
+/** What Format did: the fixes, the warnings, or the lines it could not read (nothing changed). */
+function FormatMessages({ fmt }: { fmt: ReturnType<typeof useFormat> }) {
+  return (
+    <>
+      {fmt.errors.length > 0 && (
+        <div className="m-0 space-y-0.5 text-xs text-[var(--danger)]" role="alert" data-testid="format-error">
+          {fmt.errors.slice(0, 5).map((d, i) => <p key={i} className="m-0">Line {d.line}: {d.message} (nothing was changed)</p>)}
+        </div>
+      )}
+      {fmt.note && <p className="m-0 text-xs text-[var(--text-muted)]" role="status" data-testid="format-fixed">{fmt.note}</p>}
+      {fmt.warnings.length > 0 && (
+        <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-[var(--warn-ink)]" aria-label="Format warnings" data-testid="format-warnings">
+          {fmt.warnings.map((d, i) => <li key={i}>Line {d.line}: {d.message}</li>)}
+        </ul>
+      )}
+    </>
+  );
+}
+
+/** Sets `when.incident` in a rule's YAML: replaces it, or adds it under `when:` (or a new `when:`). */
+export function setWhenIncident(yaml: string, name: string): string {
+  if (/^\s+incident:.*$/m.test(yaml)) return yaml.replace(/^(\s+)incident:.*$/m, `$1incident: ${name}`);
+  if (/^when:\s*$/m.test(yaml)) return yaml.replace(/^when:\s*$/m, `when:\n  incident: ${name}`);
+  return `when:\n  incident: ${name}\n${yaml}`;
+}
+
+/** Splits the list's warnings: each rule's own (by its "name: " prefix), and the rest. */
+export function warningsByRule(rules: RuleItem[], all: string[]): { mine: Map<number, string[]>; rest: string[] } {
+  const mine = new Map<number, string[]>();
+  const rest: string[] = [];
+  for (const w of all) {
+    const r = rules.find((x) => w.startsWith(`${x.name}: `));
+    if (!r) {
+      rest.push(w);
+      continue;
+    }
+    if (r.warnings) continue; // the rule carries its own list
+    mine.set(r.id, [...(mine.get(r.id) ?? []), w.slice(r.name.length + 2)]);
+  }
+  for (const r of rules) if (r.warnings && r.warnings.length > 0) mine.set(r.id, r.warnings);
+  return { mine, rest };
+}
+
 export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; source?: string }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -338,8 +459,8 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
   return (
     <div className="space-y-3">
       <Card>
-        <CardHeader>
-          <div>
+        <CardHeader className="items-start">
+          <div className="min-w-0 flex-1">
             <CardTitle>{kind === "grouping" ? (owner ? `Grouping rules of ${owner}` : "Shared grouping rules") : "Response rules"}</CardTitle>
             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
               {kind === "grouping"
@@ -366,9 +487,9 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
               </p>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5" data-testid="rule-actions">
             {canEdit && (
-              <Button size="sm" onClick={() => setEditing({ name: "", yaml: NEW_RULE[kind] })}>
+              <Button size="sm" onClick={() => setEditing({ name: "", yaml: newRule(kind, data.defaults?.run_as) })}>
                 <Plus className="h-3.5 w-3.5" /> Add rule
               </Button>
             )}
@@ -383,10 +504,30 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
           </div>
         </CardHeader>
         <CardBody className="space-y-2">
-          {data.warnings.length > 0 && (
-            <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-[var(--warn-ink)]" aria-label="Warnings">
-              {data.warnings.map((w) => <li key={w}>{w}</li>)}
-            </ul>
+          {(() => {
+            const { mine, rest } = warningsByRule(data.rules, data.warnings);
+            const onRules = [...mine.entries()].filter(([id]) => byId.get(id)?.enabled).reduce((n, [, w]) => n + w.length, 0);
+            return (
+              <>
+                {onRules > 0 && (
+                  <p className="m-0 text-xs text-[var(--warn-ink)]" data-testid="warning-count">
+                    {onRules} warning{onRules === 1 ? "" : "s"}, shown on {onRules === 1 ? "its rule" : "their rules"} below.
+                  </p>
+                )}
+                {rest.length > 0 && (
+                  <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-[var(--warn-ink)]" aria-label="Warnings">
+                    {rest.map((w) => <li key={w}>{w}</li>)}
+                  </ul>
+                )}
+              </>
+            );
+          })()}
+          {kind === "responses" && (
+            <p className="m-0 text-[11px] text-[var(--text-muted)]" data-testid="count-legend">
+              On each rule: &ldquo;ran on&rdquo; counts the incidents it actually ran for in the last 7 days; &ldquo;would be
+              chosen for&rdquo; is what the current order would choose now among the {data.opened_7d ?? 0} incidents opened in
+              those days (Preview counts the same way).
+            </p>
           )}
           {rules.length === 0 && (
             <p className="m-0 text-xs text-[var(--text-muted)]">
@@ -399,7 +540,8 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
               <li
                 key={r.id}
                 data-testid={`rule-${r.name}`}
-                className="rounded-lg border border-[var(--line-default)] bg-[var(--bg-surface)] p-2"
+                data-off={r.enabled ? undefined : "true"}
+                className={`rounded-lg border border-[var(--line-default)] bg-[var(--bg-surface)] p-2 ${r.enabled ? "" : "opacity-60"}`}
                 draggable={movable(i)}
                 onDragStart={() => { dragFrom.current = i; }}
                 onDragOver={(e) => e.preventDefault()}
@@ -410,7 +552,7 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
                   {movable(i) && <span className="mt-1 cursor-grab select-none text-[var(--text-muted)]" title="Drag to reorder" aria-hidden>⋮⋮</span>}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className={`font-mono text-sm font-semibold ${r.enabled ? "" : "text-[var(--text-muted)] line-through"}`}>{r.name}</span>
+                      <span className="font-mono text-sm font-semibold">{r.name}</span>
                       <Badge tone="neutral">v{r.version}</Badge>
                       {r.catch_all && <Badge tone="info">catch-all</Badge>}
                       {!r.enabled && <Badge tone="neutral">off</Badge>}
@@ -421,12 +563,33 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
                     <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                       {kind === "grouping"
                         ? `7 days: ${r.stats.hits_7d} alerts, ${r.stats.incidents_7d} incidents`
-                        : `7 days: ${r.stats.hits_7d} incidents`}
+                        : `7 days: ran on ${r.stats.hits_7d} · would be chosen for ${r.would_choose_7d ?? 0} of ${data.opened_7d ?? 0} opened`}
                       {r.stats.last_hit_ms > 0 && ` · last ${ago(r.stats.last_hit_ms)}`}
                       {(r.used_by_responses ?? []).length > 0 && ` · used by responses: ${r.used_by_responses?.join(", ")}`}
-                      {(r.run_as ?? []).length > 0 && ` · runs as ${Array.from(new Set(r.run_as)).join(", ")}`}
+                      {kind === "grouping" && (r.run_as ?? []).length > 0 && ` · runs as ${Array.from(new Set(r.run_as)).join(", ")}`}
                       {r.note && ` · ${r.note}`}
                     </div>
+                    {kind === "responses" && (
+                      <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]" data-testid={`rule-detail-${r.name}`}>
+                        {(r.runs_as ?? []).filter((x) => x.run_as).map((x) => `${x.kind} runs as ${x.run_as} (${x.from})`).join(" · ")}
+                        {(r.runs_as ?? []).some((x) => x.run_as) && (r.notify_to ?? []).length > 0 && " · "}
+                        {(r.notify_to ?? []).map((x) => `notify → ${x}`).join(" · ")}
+                      </div>
+                    )}
+                    {Object.entries(r.shadowed_by_7d ?? {}).filter(([, n]) => n > 0).map(([by, n]) => (
+                      <div key={by} className="mt-0.5 text-[11px] text-[var(--warn-ink)]">
+                        shadowed by {by} in the last 7 days: {n}
+                      </div>
+                    ))}
+                    {(() => {
+                      const own = warningsByRule(data.rules, data.warnings).mine.get(r.id) ?? [];
+                      if (own.length === 0) return null;
+                      return (
+                        <ul className={`m-0 mt-1 list-none space-y-0.5 p-0 text-[11px] ${r.enabled ? "text-[var(--warn-ink)]" : "text-[var(--text-muted)]"}`} aria-label={`Warnings of ${r.name}`}>
+                          {own.map((w) => <li key={w}>{w}{r.enabled ? "" : " (rule is off)"}</li>)}
+                        </ul>
+                      );
+                    })()}
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {canEdit && !r.catch_all && (
@@ -436,11 +599,11 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
                       </>
                     )}
                     {canEdit && <Switch checked={r.enabled} label={`${r.name} enabled`} onChange={() => void toggle(r)} />}
-                    <Button size="sm" variant="ghost" aria-label={`Edit ${r.name}`} onClick={() => setEditing({ rule: r, name: r.name, yaml: r.yaml })}>
+                    <Button size="sm" variant="ghost" aria-label={`Edit ${r.name}`} onClick={() => setEditing({ rule: r, name: r.name, yaml: ruleYaml(kind, r) })}>
                       {canEdit ? <Pencil className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     </Button>
                     {canEdit && !r.catch_all && (
-                      <Button size="sm" variant="ghost" aria-label={`Duplicate ${r.name}`} onClick={() => setEditing({ name: `${r.name}-copy`, yaml: r.yaml, before: r.id })}><Copy className="h-3.5 w-3.5" /></Button>
+                      <Button size="sm" variant="ghost" aria-label={`Duplicate ${r.name}`} onClick={() => setEditing({ name: `${r.name}-copy`, yaml: ruleYaml(kind, r), before: r.id })}><Copy className="h-3.5 w-3.5" /></Button>
                     )}
                     <Button size="sm" variant="ghost" aria-label={`History of ${r.name}`} onClick={() => setHistoryOf(r)}><History className="h-3.5 w-3.5" /></Button>
                     {canEdit && !r.catch_all && (
@@ -464,6 +627,10 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
           <details className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/40 p-2.5">
             <summary className="cursor-pointer text-xs font-medium text-[var(--text-secondary)]">Rule syntax</summary>
             <pre className="mb-0 mt-2 whitespace-pre-wrap font-mono text-[11px] text-[var(--text-muted)]">{SYNTAX[kind]}</pre>
+            <p className="m-0 mt-2 text-[11px] text-[var(--text-muted)]">
+              Full reference:{" "}
+              <a href="#help/incident" className="text-[var(--accent)]">Help → Incident rules</a>
+            </p>
           </details>
         </CardBody>
       </Card>
@@ -472,6 +639,7 @@ export function RuleSet({ kind, me, source }: { kind: RuleKind; me: MeResponse; 
         <RuleEditor
           kind={kind}
           source={owner}
+          incidentNames={data.incident_names}
           me={me}
           canEdit={canEdit}
           start={editing}
@@ -520,14 +688,14 @@ function PreviewView({ p }: { p: Preview }) {
       <div className="text-xs font-semibold text-[var(--text-primary)]">
         {p.kind === "grouping"
           ? `Last ${p.v.days} days: ${p.v.alerts} alerts replayed`
-          : `Last ${p.v.days} days: ${p.v.incidents} incidents as they opened`}
+          : `Last ${p.v.days} days: which rule would be chosen for each of the ${p.v.incidents} incidents opened (as they were when they opened)${p.v.came_back ? `, and again for the ${p.v.came_back} that came back` : ""}`}
       </div>
       <div className="overflow-x-auto" role="region" aria-label="Preview by rule" tabIndex={0}>
         <table className="virca-table">
           <thead>
             <tr>
               <th>Rule</th>
-              {p.kind === "grouping" ? <><th>Alerts</th><th>Incidents</th><th>Now</th></> : <><th>Incidents</th><th>Examples</th></>}
+              {p.kind === "grouping" ? <><th>Alerts</th><th>Incidents</th><th>Now</th></> : <><th>Would be chosen for</th>{(p.v.came_back ?? 0) > 0 && <th>On comeback</th>}<th>Examples</th></>}
             </tr>
           </thead>
           <tbody>
@@ -544,6 +712,7 @@ function PreviewView({ p }: { p: Preview }) {
                   <tr key={r.name}>
                     <td className="font-mono">{r.name}</td>
                     <td>{r.incidents}</td>
+                    {(p.v.came_back ?? 0) > 0 && <td>{r.on_comeback ?? 0}</td>}
                     <td className="space-x-1.5">
                       {r.examples.length === 0 ? "—" : r.examples.map((id) => (
                         <button key={id} type="button" className="cursor-pointer border-0 bg-transparent p-0 font-mono text-xs text-[var(--accent)] hover:underline" onClick={() => navigate(`incidents/${id}`)}>#{id}</button>
@@ -574,48 +743,94 @@ function PreviewView({ p }: { p: Preview }) {
           {p.v.left_out?.alerts} alerts from incidents-mode sources ({p.v.left_out?.sources.join(", ")}) are left out: they skip the grouping rules.
         </p>
       )}
+      {p.kind === "responses" && p.v.candidate && (
+        <div className="space-y-0.5 text-xs text-[var(--text-secondary)]" data-testid="preview-order">
+          <p className="m-0">
+            {p.v.candidate.name} matches {p.v.candidate.would_match} of the {p.v.incidents} incidents opened in 7 days.
+          </p>
+          {(p.v.came_back ?? 0) > 0 && (
+            <p className="m-0" data-testid="preview-comeback">
+              Chosen again on a comeback: {p.v.candidate.on_comeback ?? 0} of the {p.v.came_back} that came back.
+            </p>
+          )}
+          {Object.keys(p.v.candidate.to_rules_above).length > 0 && (
+            <p className="m-0 text-[var(--warn-ink)]">
+              {Object.values(p.v.candidate.to_rules_above).reduce((a, b) => a + b, 0)} would go to a rule above instead:{" "}
+              {Object.entries(p.v.candidate.to_rules_above).map(([n, c]) => `${n} (${c})`).join(", ")}.
+            </p>
+          )}
+          {Object.keys(p.v.candidate.from_rules_below).length > 0 && (
+            <p className="m-0">
+              {Object.values(p.v.candidate.from_rules_below).reduce((a, b) => a + b, 0)} taken from rules below:{" "}
+              {Object.entries(p.v.candidate.from_rules_below).map(([n, c]) => `${n} (${c})`).join(", ")}.
+            </p>
+          )}
+        </div>
+      )}
       {p.kind === "responses" && <p className="m-0 text-[11px] text-[var(--text-muted)]">{p.v.note}</p>}
     </div>
   );
 }
 
 /** Builds one step of a response rule; book, flow and ai act as a Run-as token, an ask as its requester. */
-function StepBuilder({ me, onAdd }: { me: MeResponse; onAdd: (line: string) => void }) {
+function StepBuilder({ me, onAdd }: { me: MeResponse; onAdd: (step: Record<string, unknown>) => void }) {
   const { tokens, canManageTokens } = useRunAsTokens(me);
   const [kind, setKind] = useState("notify");
   const [subject, setSubject] = useState("");
+  const [host, setHost] = useState("{{by.host}}");
   const [runAs, setRunAs] = useState("");
   const needsSubject = ["book", "flow", "ai", "ask"].includes(kind);
   const actsAs = ["book", "flow", "ai"].includes(kind);
   return (
-    <div className="grid gap-2 rounded-lg border border-[var(--line-subtle)] p-2 md:grid-cols-4">
-      <div>
-        <Label htmlFor="step-kind">Step</Label>
-        <Select id="step-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
-          <option value="notify">notify</option>
-          <option value="record">record</option>
-          <option value="book">book (one host)</option>
-          <option value="flow">flow</option>
-          <option value="ai">ai agent</option>
-          <option value="ask">ask a person or VPILOT</option>
-        </Select>
-      </div>
-      {needsSubject && (
+    <div className="space-y-2 rounded-lg border border-[var(--line-subtle)] p-2" data-testid="step-builder">
+      <div className="grid gap-2 md:grid-cols-3">
         <div>
-          <Label htmlFor="step-subject">{kind === "ai" ? "Guide" : kind === "ask" ? "Text" : "Name"}</Label>
-          <Input id="step-subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+          <Label htmlFor="step-kind">Step</Label>
+          <Select id="step-kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+            <option value="notify">notify</option>
+            <option value="record">record</option>
+            <option value="book">book (one host)</option>
+            <option value="flow">flow</option>
+            <option value="ai">ai agent</option>
+            <option value="ask">ask a person or VPILOT</option>
+          </Select>
         </div>
+        {needsSubject && (
+          <div>
+            <Label htmlFor="step-subject">{kind === "ai" ? "Guide" : kind === "ask" ? "Text" : "Name"}</Label>
+            <Input id="step-subject" value={subject} onChange={(e) => setSubject(e.target.value)} />
+          </div>
+        )}
+        {kind === "book" && (
+          <div>
+            <Label htmlFor="step-host">Host</Label>
+            <Input id="step-host" value={host} onChange={(e) => setHost(e.target.value)} placeholder="{{by.host}}" />
+          </div>
+        )}
+      </div>
+      {kind === "book" && (
+        <p className="m-0 text-[11px] text-[var(--text-muted)]">
+          The host the book runs on: {"{{by.host}}"} (the incident&apos;s grouping key) or a fixed name, never a value from the
+          event (the sender would pick the target). Empty: the incident&apos;s first host.
+        </p>
       )}
-      {actsAs && <RunAsField id="step-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="response step" />}
-      <div className="flex items-end">
-        <Button size="sm" variant="secondary" onClick={() => onAdd(stepYaml(kind, subject, actsAs ? runAs : ""))}>Add step</Button>
+      {actsAs && (
+        <RunAsField id="step-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens}
+          what="response step" noneLabel="Rule/defaults Run as" />
+      )}
+      <div className="flex justify-end">
+        <Button size="sm" variant="secondary" onClick={() => onAdd(stepSpec(kind, subject, actsAs ? runAs : "", kind === "book" ? host : ""))}>
+          Add step
+        </Button>
       </div>
     </div>
   );
 }
 
-function RuleEditor({ kind, source, me, canEdit, start, onClose, onSaved }: {
+function RuleEditor({ kind, source, incidentNames, me, canEdit, start, onClose, onSaved }: {
   kind: RuleKind;
+  /** Responses: grouping rule names to pick when.incident from, by list ("" = shared). */
+  incidentNames?: Record<string, string[]>;
   /** Grouping: the webhook source whose list a new rule goes in ("" = shared). */
   source: string;
   me: MeResponse;
@@ -626,6 +841,9 @@ function RuleEditor({ kind, source, me, canEdit, start, onClose, onSaved }: {
 }) {
   const [name, setName] = useState(start.name);
   const [yaml, setYaml] = useState(start.yaml);
+  const fmt = useFormat(yaml, setYaml, kind);
+  /** A step goes to the end of do: through the same writer as Format (nothing changes if the text cannot be read). */
+  const addStep = (step: Record<string, unknown>) => fmt.show(addStepTo(yaml, step), yaml);
   const [note, setNote] = useState("");
   const [alsoResponses, setAlsoResponses] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -675,6 +893,7 @@ function RuleEditor({ kind, source, me, canEdit, start, onClose, onSaved }: {
       maxWidth="max-w-3xl"
       footer={
         <>
+          {canEdit && <Button variant="ghost" disabled={busy} title="Format (Shift+Alt+F)" onClick={fmt.run}>Format</Button>}
           <Button variant="secondary" disabled={busy} onClick={() => void runPreview()}><Play className="h-3.5 w-3.5" /> Preview</Button>
           {canEdit && <Button variant="primary" disabled={busy || !name.trim()} onClick={() => void save()}>{busy ? "Saving..." : "Save"}</Button>}
         </>
@@ -683,16 +902,32 @@ function RuleEditor({ kind, source, me, canEdit, start, onClose, onSaved }: {
       <div className="space-y-3">
         <div>
           <Label htmlFor="rule-name">Name{kind === "grouping" && " (the incident's name)"}</Label>
-          <Input id="rule-name" value={name} disabled={!canEdit || rule?.catch_all} onChange={(e) => setName(e.target.value)} placeholder="disk-full" />
+          <Input id="rule-name" value={name} disabled={!canEdit || rule?.catch_all} onChange={(e) => setName(e.target.value)} placeholder={kind === "grouping" ? "disk-full" : "disk-clean"} />
         </div>
+        {kind === "responses" && canEdit && !rule?.catch_all && Object.keys(incidentNames ?? {}).length > 0 && (
+          <div>
+            <Label htmlFor="rule-incident">Incident (when.incident)</Label>
+            <Select id="rule-incident" value="" onChange={(e) => { if (e.target.value) setYaml(setWhenIncident(yaml, e.target.value)); }}>
+              <option value="">Pick a grouping rule name…</option>
+              {Object.entries(incidentNames ?? {}).map(([list, names]) => (
+                <optgroup key={list || "shared"} label={list ? `${list} (source's own rules)` : "Shared grouping rules"}>
+                  {names.map((n) => <option key={`${list}/${n}`} value={n}>{n}</option>)}
+                </optgroup>
+              ))}
+            </Select>
+          </div>
+        )}
         {renamed && users.length > 0 && (
           <label className="flex items-start gap-2 text-xs text-[var(--warn-ink)]">
             <input type="checkbox" checked={alsoResponses} onChange={(e) => setAlsoResponses(e.target.checked)} />
             Response rules use the name {rule?.name}: {users.join(", ")}. Change them to {name.trim()} too.
           </label>
         )}
-        {kind === "responses" && canEdit && <StepBuilder me={me} onAdd={(line) => setYaml(appendStep(yaml, line))} />}
-        <LazyCodeEditor value={yaml} onChange={(v) => setYaml(v)} language="yaml" readOnly={!canEdit} minHeight="260px" ariaLabel="Rule YAML" />
+        {kind === "responses" && canEdit && <StepBuilder me={me} onAdd={addStep} />}
+        <div onKeyDownCapture={fmt.onKeyDown}>
+          <LazyCodeEditor value={yaml} onChange={(v) => setYaml(v)} language="yaml" readOnly={!canEdit} minHeight="260px" ariaLabel="Rule YAML" diagnostics={fmt.diagnostics} />
+        </div>
+        <FormatMessages fmt={fmt} />
         {canEdit && <Input aria-label="Change note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why (optional)" />}
         <FieldError message={error} />
         {preview && <PreviewView p={preview} />}
@@ -856,12 +1091,13 @@ export function ResponseDefaults({ me }: { me: MeResponse }) {
   const { tokens, canManageTokens } = useRunAsTokens(me);
   const listQ = useQuery({ queryKey: ["incidents", "responses"], queryFn: () => api.get<RuleList & { defaults?: DefaultsSpec }>(base("responses")) });
   const stored: DefaultsSpec = listQ.data?.defaults ?? {};
-  const storedYaml = listQ.data?.defaults_yaml ?? "";
+  const storedYaml = listQ.data?.defaults ? specToYaml(listQ.data.defaults, "defaults") : (listQ.data?.defaults_yaml ?? "");
   const [runAs, setRunAs] = useState("");
   const [level, setLevel] = useState("");
   const [to, setTo] = useState("");
   const [asYaml, setAsYaml] = useState(false);
   const [yaml, setYaml] = useState("");
+  const dfmt = useFormat(yaml, setYaml, "defaults");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const key = JSON.stringify(stored);
@@ -920,13 +1156,22 @@ export function ResponseDefaults({ me }: { me: MeResponse }) {
           </ul>
         )}
         {asYaml ? (
-          <LazyCodeEditor value={yaml} onChange={setYaml} language="yaml" readOnly={!canEdit} minHeight="80px" ariaLabel="Response defaults YAML" />
+          <div className="space-y-1" onKeyDownCapture={dfmt.onKeyDown}>
+            <LazyCodeEditor value={yaml} onChange={setYaml} language="yaml" readOnly={!canEdit} minHeight="80px" ariaLabel="Response defaults YAML" diagnostics={dfmt.diagnostics} />
+            <FormatMessages fmt={dfmt} />
+            {canEdit && <Button size="sm" variant="ghost" title="Format (Shift+Alt+F)" onClick={dfmt.run}>Format</Button>}
+          </div>
         ) : (
           <div className="grid gap-2 md:grid-cols-3">
-            <RunAsField id="defaults-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="response step" />
+            <RunAsField id="defaults-run-as" value={runAs} onChange={setRunAs} tokens={tokens} canManageTokens={canManageTokens} what="response step"
+              noneLabel="None: book, flow, ai and ask steps need run_as on the rule" />
             <div>
               <Label htmlFor="defaults-notify-to">Notify to</Label>
               <Input id="defaults-notify-to" disabled={!canEdit} placeholder="slack:#ops, email:oncall@example.com" value={to} onChange={(e) => setTo(e.target.value)} />
+              <p className="m-0 mt-1 text-xs text-[var(--text-muted)]" data-testid="notify-to-empty">
+                Empty: a notify step with no target of its own sends no message of its own; the incident still goes out by
+                the notification rules (Settings → Notifications).
+              </p>
             </div>
             <div>
               <Label htmlFor="defaults-notify-level">Notify level</Label>
