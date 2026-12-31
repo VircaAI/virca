@@ -93,6 +93,12 @@ function unquote(s: string): string {
  * Parse `@param` directives from leading `/** ... * /` doc comments of an ActionBook or ActionFlow.
  * Matches backend syntax in `crates/actionbook/src/header.rs`.
  */
+/** The running runs a `flow_busy` refusal names ("... running: run 1767... by kim since ..."). */
+export function busyRuns(error: string | null): string[] {
+  if (!error || !error.startsWith("flow_busy")) return [];
+  return Array.from(error.matchAll(/\brun (\d+) by /g), (m) => m[1]!);
+}
+
 export function parseParamSpecs(source: string): ParsedParamSpec[] {
   const specs: ParsedParamSpec[] = [];
   let rest = skipLeadingWsAndLineComments(source || "");
@@ -545,6 +551,16 @@ export function RunScriptDialog({ open, onOpenChange, kind, name, source }: RunS
         </div>
 
         <FieldError message={error} />
+        {busyRuns(error).length > 0 && (
+          <p className="m-0 text-xs" data-testid="busy-runs">
+            {busyRuns(error).map((id, i) => (
+              <span key={id}>
+                {i > 0 && " · "}
+                <a href={`#runs/flow/${id}`} className="text-[var(--accent)]">View running run {id}</a>
+              </span>
+            ))}
+          </p>
+        )}
       </form>
     </Dialog>
   );

@@ -472,7 +472,7 @@ fn advance(s: &State, st: &Store, mut run: Run, now: i64) {
         let row = step_row(&st.db.lock().unwrap(), &run, idx);
         match row {
             Some((_, status, _)) if matches!(status.as_str(), "queued" | "running") => return,
-            Some((_, status, outcome)) if matches!(status.as_str(), "failed" | "refused") => {
+            Some((_, status, outcome)) if matches!(status.as_str(), "failed" | "refused" | "busy") => {
                 let o = Outcome::parse(&outcome).unwrap_or(if status == "refused" {
                     Outcome::Refused
                 } else {
@@ -754,6 +754,23 @@ fn refuse(s: &State, st: &Store, aid: i64, inc: &Incident, refused: bool, why: &
     end_step(s, st, aid, inc, status, o, &json!({"summary": why}), why, now);
 }
 
+/// A flow step whose flow already runs `@concurrency` times: marked busy, linked to the running
+/// run, and handled as refused (the rest of `do` is skipped, `on: refused` follows).
+fn flow_busy(s: &State, st: &Store, aid: i64, inc: &Incident, flow: &str, why: &str, now: i64) {
+    let running: Vec<String> = why
+        .split("run ")
+        .skip(1)
+        .filter_map(|x| x.split_whitespace().next())
+        .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        .map(String::from)
+        .collect();
+    if let Some(first) = running.first() {
+        let _ = st.db.lock().unwrap().execute("UPDATE incident_action SET ref=?2 WHERE id=?1", params![aid, first]);
+    }
+    let text = format!("flow {flow} is busy: {}", why.trim_start_matches("flow_busy:").trim());
+    end_step(s, st, aid, inc, "busy", Outcome::Refused, &json!({"summary": text, "running": running}), &text, now);
+}
+
 /// Whether an error from starting a run means refused (above the level, missing permission, an
 /// inactive token) rather than failed.
 fn is_refusal(e: &ApiError) -> bool {
@@ -847,6 +864,7 @@ fn start_queued(s: &Arc<State>, st: &Store, now: i64) -> anyhow::Result<u64> {
                 started += 1;
             }
             Ok(v) => refuse(s, st, aid, &inc, false, &format!("flow {} did not start: {v}", f.name), now),
+            Err(e) if e.1.starts_with("flow_busy:") => flow_busy(s, st, aid, &inc, &f.name, &e.1, now),
             Err(e) => refuse(s, st, aid, &inc, is_refusal(&e), &format!("flow {} did not start: {}", f.name, e.1), now),
         }
     }

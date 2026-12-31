@@ -626,7 +626,9 @@ pub fn list_books(s: &State, p: &Principal, kind: &str) -> ApiResult<Value> {
         if kind == "flow" {
             v["reviewed"] = json!(s.store.flow_review(&b.name, &b.sha256)?.is_some());
             v["review_state"] = crate::flow_reviews::state_of(s, &b);
-            v["durable"] = json!(s.store.book(kind, &b.name, None)?.is_some_and(|f| crate::flow::is_durable(&f)));
+            let cur = s.store.book(kind, &b.name, None)?;
+            v["durable"] = json!(cur.as_ref().is_some_and(crate::flow::is_durable));
+            v["concurrency"] = json!(cur.as_ref().map(crate::flow::concurrency_of));
         }
         items.push(v);
     }
@@ -647,6 +649,7 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
         s.store.flow_runs_for_flow(name, 10)?.into_iter().map(|r| json!(r)).collect()
     };
     let durable = kind == "flow" && crate::flow::is_durable(&b);
+    let concurrency = if kind == "flow" { json!(crate::flow::concurrency_of(&b)) } else { Value::Null };
     let used_by_responses = match kind {
         "flow" => crate::incidents::rules_using_flow(name),
         "book" => crate::incidents::rules_using_book(name),
@@ -657,7 +660,7 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
                "review_state": if kind == "flow" { crate::flow_reviews::state_of(s, &b) } else { Value::Null },
                "review_history": if kind == "flow" { json!(crate::flow_reviews::history(s, name)) } else { Value::Null },
                "analysis": analysis, "runs": runs,
-               "durable": durable }),
+               "durable": durable, "concurrency": concurrency }),
     )
 }
 

@@ -246,8 +246,17 @@ ACTION "Uptime on hosts" {
   recorded results (no book starts twice, the AI is not asked again) and goes on live where it stopped.
   The flow must decide only from params and these results. Variables are snapshotted at each STEP end
   and before each book_wait/book_run (names with password, secret, token, key, credential are masked).
+- Cancel (the run page, or cancel_flow_run): a waiting sleep, book_wait or book_run wakes within about
+  a second, nothing after it runs, the books the flow started are cancelled, and the run ends canceled.
+  A cancelled @durable run is never resumed after a restart.
 - At most flow.max.concurrent flow runs (vserv.conf, default 128, at most 512) run at once; a run over it
   is refused at once with max_flows_exceeded. Resumed @durable runs always resume.
+- @concurrency = N (flows only, default 5, 1 up to flow.max.concurrent): at most N runs of this flow at
+  once, whatever their params; use 1 for a heavy flow (a search over every server). A start over it is
+  refused at once with flow_busy, naming the running runs ("running: run <id> by <requester> since
+  <time>"); nothing is queued. It is checked when the run really starts (an approved run too), and
+  running @durable runs count; resumed ones always resume. An incident response's flow step that meets
+  it is marked busy and handled as refused.
 - STEP "x" (lock = "name", wait = 60 | nowait = true, timeout = 120) { ... }: same options and messages
   as ActionBook STEPs. The lock name is shared by every flow run on this vserv. timeout stops book_wait,
   book_run and sleep inside the STEP at the deadline (books already started keep running on their hosts)
@@ -475,7 +484,7 @@ What `on:` follows, and exactly when each happens:
 | `resolved` | A `book` or `flow` returned `resolved: true`, the AI said recovered, or an ask's run recovered it. |
 | `unchanged` | The steps ended fine without saying they resolved anything. |
 | `failed` | A step failed, timed out or was canceled. |
-| `refused` | A step could not start: above the Run-as level, a missing permission or an inactive token. |
+| `refused` | A step could not start: above the Run-as level, a missing permission or an inactive token. A `flow` step whose flow already runs `@concurrency` times is marked `busy`, links the running run, and counts as refused. |
 | `recurred` | The incident came back after it was closed automatically. |
 
 A step that fails or is refused skips the rest of `do`; the outcome picks the follow-up under `on:` (one level: follow-ups do not chain).

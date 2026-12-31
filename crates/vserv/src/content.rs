@@ -206,6 +206,11 @@ pub fn check_script(s: &State, kind: &str, name: &str, content: &str) -> anyhow:
         }
         severity = max.as_str().into();
         books = Some(refs);
+        // @concurrency may not exceed what VSERV runs at once.
+        let max_flows = crate::flow::running().1;
+        if let Some(n) = script.header().concurrency.filter(|n| *n as usize > max_flows) {
+            errors.push(format!("@concurrency = {n}: at most flow.max.concurrent ({max_flows})"));
+        }
     } else {
         let deployed = deployed_names(s)?;
         for imp in script.imports() {

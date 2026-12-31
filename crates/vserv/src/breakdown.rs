@@ -522,7 +522,13 @@ pub fn fan_out(src: &dyn Source, content: &str, params: &Value, tree: &Value) ->
         "est_calls": if all_known { json!(est_calls) } else { Value::Null },
         "flags": flags,
         "calls": calls,
-        "text": format!("{hosts_txt} · {} · {calls_txt}", if parallel { "parallel" } else { "sequential" }),
+        // Runs of this flow at once (@concurrency, default 5): a second start over it is refused.
+        "concurrency": script.header().concurrency_or_default(),
+        "text": format!(
+            "{hosts_txt} · {} · {calls_txt} · {} at a time",
+            if parallel { "parallel" } else { "sequential" },
+            script.header().concurrency_or_default()
+        ),
     })
 }
 
@@ -676,7 +682,7 @@ service_restart:
             "{f}"
         );
         assert_eq!(f["flags"], json!([]));
-        assert_eq!(f["text"], "up to 1 host(s) · sequential · ~4 call(s)");
+        assert_eq!(f["text"], "up to 1 host(s) · sequential · ~4 call(s) · 5 at a time");
         // A host param with a group default, each host in turn, waiting each time: 12 hosts, sequential.
         let grp = "/**\n * @param = hosts: hosts = group:web, \"Hosts\"\n */\nACTION \"f\" {\n  STEP \"a\" { for h in params.hosts { let r = book_start(h, \"look\", {}); book_wait(r); } ok(\"\"); }\n}\n";
         let f = fan(grp, json!({}));
@@ -695,7 +701,7 @@ service_restart:
         let nodef = "ACTION \"f\" {\n  STEP \"a\" { book_run(param(\"target\"), \"look\", {}); ok(\"\"); }\n}\n";
         let f = fan(nodef, json!({}));
         assert_eq!((f["max_hosts"].clone(), f["flags"].clone()), (Value::Null, json!(["unbounded_hosts"])), "{f}");
-        assert_eq!(f["text"], "host count unknown · sequential · calls unknown");
+        assert_eq!(f["text"], "host count unknown · sequential · calls unknown · 5 at a time");
         // A while loop has no bound.
         let wh = "ACTION \"f\" {\n  let n = 0;\n  STEP \"a\" { for n < 5 { book_run(\"web-1\", \"look\", {}); n = n + 1; } ok(\"\"); }\n}\n";
         let f = fan(wh, json!({}));

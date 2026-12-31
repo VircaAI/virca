@@ -8,7 +8,7 @@ import type { CodeEditorProps } from "../../components/editor/LazyCodeEditor";
 import { parseServerDiagnostics } from "../../components/editor/LazyCodeEditor";
 import { ToastProvider } from "../../components/ui/Toast";
 import { parseHash } from "../../router/hashRouter";
-import { parseParamSpecs, RunScriptDialog } from "./RunScriptDialog";
+import { busyRuns, parseParamSpecs, RunScriptDialog } from "./RunScriptDialog";
 import { BooksPage, FlowsPage } from "./ScriptsPage";
 
 // Keep real parseServerDiagnostics, replace the lazy CodeMirror DOM wrapper with a controlled textarea in jsdom.
@@ -449,6 +449,29 @@ ACTION "Hello" { STEP "greet" { ok(); } }`;
         expect(window.location.hash).toBe("#runs/flow/fw-77");
       });
       expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("a flow at its @concurrency is refused with links to the running runs", async () => {
+      const msg =
+        "flow_busy: flow scan allows 1 run at a time (@concurrency = 1); running: run 1767170000000001 by kim since 2026-12-31 09:30 UTC";
+      fetchMock.mockImplementation(async (input, init) => {
+        if (String(input) === "/api/hosts") return jsonRes([]);
+        if (String(input) === "/api/flows/scan/run" && init?.method === "POST") {
+          return new Response(JSON.stringify({ error: msg }), { status: 400, headers: { "content-type": "application/json" } });
+        }
+        return jsonRes({});
+      });
+      renderWithProviders(<RunScriptDialog open onOpenChange={() => {}} kind="flow" name="scan" source='/**\n * @concurrency = 1\n */\nACTION "S" { ok(); }' />);
+      fireEvent.click(await screen.findByRole("button", { name: "Run" }));
+      const link = await screen.findByRole("link", { name: "View running run 1767170000000001" });
+      expect(link).toHaveAttribute("href", "#runs/flow/1767170000000001");
+      expect(screen.getByText(/allows 1 run at a time/)).toBeInTheDocument();
+    });
+
+    it("reads the running runs of a flow_busy refusal only", () => {
+      expect(busyRuns("flow_busy: flow a allows 2 runs at once (@concurrency = 2); running: run 11 by kim since x, run 12 by mcp:ai since y")).toEqual(["11", "12"]);
+      expect(busyRuns("max_flows_exceeded: run 11 by kim")).toEqual([]);
+      expect(busyRuns(null)).toEqual([]);
     });
 
     it("intersects independent filters, retains hidden selections and sends full host IDs before conditions", async () => {

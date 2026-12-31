@@ -230,6 +230,21 @@ impl<'a> Interp<'a> {
         true
     }
 
+    /// After a host call: when the run was cancelled (or ran out of time) meanwhile, the run stops
+    /// here, as it would before the next statement, so nothing after the call runs and the run ends
+    /// cancelled rather than ok.
+    fn stopped_during_call(&mut self) -> bool {
+        if self.should_continue() {
+            return false;
+        }
+        self.mark_cancel();
+        if !self.in_step {
+            self.action_ok = false;
+            self.action_message = self.stop_message().into();
+        }
+        true
+    }
+
     fn stop_message(&self) -> &'static str {
         match self.stop {
             Some(Stop::Timeout) => "execution timed out",
@@ -806,6 +821,10 @@ impl<'a> Interp<'a> {
     // -----------------------------------------------------------------------------------------
 
     fn call(&mut self, pos: Pos, name: &str, arg_exprs: &[Expr]) -> Value {
+        // Once the run is stopped (cancelled or past its deadline) nothing more is called.
+        if self.stop.is_some() {
+            return Value::Null;
+        }
         let mut args = Vec::with_capacity(arg_exprs.len());
         for x in arg_exprs {
             let val = self.eval(x);
@@ -857,6 +876,10 @@ impl<'a> Interp<'a> {
             }
             if natives::flow_native(name).is_some() || matches!(name, "sleep" | "now" | "now_sec") {
                 let r = self.host.call_host_fn(name, args.clone());
+                // A host wait (sleep, book_wait, ...) woken by a cancel ends the run there.
+                if self.stopped_during_call() {
+                    return Value::Null;
+                }
                 // A host wait cut short by the STEP deadline fails the STEP with step_timeout.
                 if self.step_expired() {
                     return Value::Null;
@@ -890,6 +913,9 @@ impl<'a> Interp<'a> {
 
         // Host-provided functions (Go hostFuncs): a failure is a warning and null.
         if let Some(r) = self.host.call_host_fn(name, args.clone()) {
+            if self.stopped_during_call() {
+                return Value::Null;
+            }
             return match r {
                 Ok(v) => v,
                 Err(e) => {

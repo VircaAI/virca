@@ -42,7 +42,7 @@ mod value;
 use std::time::Duration;
 
 pub use catalog::{ArgDef, CatalogError, FieldDef, FunctionCatalog, FunctionDef, Severity};
-pub use header::{children as handoff_children, Header, ParamSpec};
+pub use header::{children as handoff_children, Header, ParamSpec, DEFAULT_FLOW_CONCURRENCY};
 pub use value::{Array, Struct, Value};
 
 /// Diagnostic level.

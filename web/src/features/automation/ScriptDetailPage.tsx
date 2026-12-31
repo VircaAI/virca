@@ -28,7 +28,7 @@ import { useToast } from "../../components/ui/Toast";
 import { ago } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { ValidationBanner, type ValidationCheck } from "./FunctionDetailPage";
-import { DurableBadge } from "./DurableBadge";
+import { ConcurrencyBadge, DurableBadge } from "./DurableBadge";
 import { ReviewStateCell, type ReviewState } from "./ReviewState";
 import { RunScriptDialog } from "./RunScriptDialog";
 
@@ -51,6 +51,8 @@ export interface ScriptRecord {
   /** Flows: the current version's review state. */
   review_state?: ReviewState | null;
   durable?: boolean;
+  /** Flows: runs at once (@concurrency, default 5). */
+  concurrency?: number | null;
 }
 
 interface FlowReviewRecord {
@@ -73,6 +75,8 @@ interface RecentRunRecord {
 
 interface ScriptDetailResponse {
   durable?: boolean;
+  /** Flows: runs at once (@concurrency, default 5). */
+  concurrency?: number | null;
   item: ScriptRecord;
   versions: ScriptRecord[];
   review?: FlowReviewRecord | null;
@@ -748,6 +752,7 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
               </span>
               <SeverityPill severity={item!.severity} />
               {detailQuery.data?.durable && <DurableBadge />}
+              {kind === "flow" && typeof detailQuery.data?.concurrency === "number" && <ConcurrencyBadge n={detailQuery.data.concurrency} />}
               {!item!.valid && <Badge tone="danger">invalid</Badge>}
               {kind === "flow" && <ReviewStateCell r={detailQuery.data?.review_state ?? (review ? { state: "reviewed", by: review.review_by, ms: review.review_ms } : null)} />}
             </div>

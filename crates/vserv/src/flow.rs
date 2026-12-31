@@ -913,6 +913,8 @@ fn start_linked(
         )
     })?;
     let durable = script.header().durable;
+    // At most @concurrency runs of this flow at once (checked with the insert, below).
+    let limit = script.header().concurrency_or_default().clamp(1, pool().1 as u64) as usize;
     let fw_exid = crate::ids::new_run_id();
     let params_json = serde_json::to_value(&params).unwrap_or_default();
     let _ = std::fs::create_dir_all(crate::ids::flow_runs_dir(&state.data_dir));
@@ -926,10 +928,18 @@ fn start_linked(
         (Journal::off(), Snapshots::off())
     };
     let link = approval_id.map(|approval_id| crate::repo::TargetLink { approval_id, host_id: "" });
-    state
+    let added = state
         .store
-        .add_flow_run_linked(&fw_exid, &flow, &params_json, requester, durable, pins.as_ref(), now_ms(), link)
+        .add_flow_run_limited(&fw_exid, &flow, &params_json, requester, durable, pins.as_ref(), now_ms(), link, limit)
         .map_err(|e| ("internal".into(), e.to_string()))?;
+    if let Err(running) = added {
+        // The journal files made for a durable run are not needed.
+        if durable {
+            let _ = std::fs::remove_file(crate::ids::flow_run_journal(&state.data_dir, &fw_exid));
+            let _ = std::fs::remove_file(crate::ids::flow_run_vars(&state.data_dir, &fw_exid));
+        }
+        return Err(("flow_busy".into(), busy_message(&flow.name, limit, &running)));
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     state.flow_cancel.lock().unwrap().insert(fw_exid.clone(), cancel.clone());
     let log = crate::runlog::sink(state.clone(), crate::runlog::RunKind::Flow, &fw_exid);
@@ -957,6 +967,30 @@ fn start_linked(
     let timeout = run_timeout(&script);
     spawn_flow(slot, move || run_to_end(state, host, script, typed, timeout, flow.name));
     Ok(fw_exid)
+}
+
+/// Runs of `flow` at once (`@concurrency`, default 5).
+pub fn concurrency_of(flow: &Book) -> u64 {
+    actionbook::parse(&flow.content)
+        .map(|sc| sc.header().concurrency_or_default())
+        .unwrap_or(actionbook::DEFAULT_FLOW_CONCURRENCY)
+}
+
+/// "flow scan allows 1 run at a time (@concurrency = 1); running: run 1767... by kim since
+/// 2026-12-31 09:30 UTC". The run ids stay in the text as `run <id>` so screens can link them.
+pub fn busy_message(name: &str, limit: usize, running: &[crate::repo::RunningFlowRun]) -> String {
+    use chrono::TimeZone;
+    let at = |ms: i64| {
+        chrono::Utc
+            .timestamp_millis_opt(ms)
+            .single()
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default()
+    };
+    let runs: Vec<String> =
+        running.iter().map(|r| format!("run {} by {} since {}", r.fw_exid, r.requester, at(r.created_ms))).collect();
+    let allows = if limit == 1 { "1 run at a time".to_string() } else { format!("{limit} runs at once") };
+    format!("flow {name} allows {allows} (@concurrency = {limit}); running: {}", runs.join(", "))
 }
 
 /// The flow's whole-run limit (`@timeout`, default 1 hour, at most 30 days).
@@ -1001,6 +1035,7 @@ fn run_to_end(
     // Waiters read the run's record: without it they have nothing new to see.
     if record_end(&state, &rid, status, &err, &reports) {
         crate::ask::wake_waiters();
+        let _ = std::fs::remove_file(crate::ids::flow_run_cancel_mark(&state.data_dir, &rid));
     }
     state.flow_cancel.lock().unwrap().remove(&rid);
     crate::chat::run_finished(&state, &rid, status, &err);
@@ -1030,17 +1065,24 @@ fn record_end(state: &State, fw_exid: &str, status: &str, err: &str, reports: &s
 
 /// Ends a run that cannot be resumed.
 fn fail_resume(state: &State, fw_exid: &str, err: &str) {
-    tracing::warn!(target: "flow", %fw_exid, "durable flow run not resumed: {err}");
-    if record_end(state, fw_exid, "failed", err, &serde_json::Value::Null) {
+    end_unresumed(state, fw_exid, "failed", err)
+}
+
+/// Ends a durable run that is not resumed: failed (it cannot be), or canceled (a cancel was asked
+/// before the restart).
+fn end_unresumed(state: &State, fw_exid: &str, status: &str, err: &str) {
+    tracing::warn!(target: "flow", %fw_exid, status, "durable flow run not resumed: {err}");
+    if record_end(state, fw_exid, status, err, &serde_json::Value::Null) {
         crate::ask::wake_waiters();
+        let _ = std::fs::remove_file(crate::ids::flow_run_cancel_mark(&state.data_dir, fw_exid));
     }
-    crate::chat::run_finished(state, fw_exid, "failed", err);
-    crate::notify::run_ended(state, fw_exid, "failed", err);
+    crate::chat::run_finished(state, fw_exid, status, err);
+    crate::notify::run_ended(state, fw_exid, status, err);
     crate::runlog::append(
         state,
         crate::runlog::RunKind::Flow,
         fw_exid,
-        &serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": "failed", "step": "", "text": err}),
+        &serde_json::json!({"time_ms": now_ms(), "kind": "outcome", "level": status, "step": "", "text": err}),
     );
 }
 
@@ -1072,6 +1114,11 @@ fn resume_with(
     fr: crate::repo::FlowRun,
     ext: Arc<dyn FlowExt>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    // Cancelled before vserv stopped: it stays canceled.
+    if crate::ids::flow_run_cancel_mark(&state.data_dir, &fr.fw_exid).exists() {
+        end_unresumed(&state, &fr.fw_exid, "canceled", "execution cancelled (before vserv restarted)");
+        return None;
+    }
     let (script, typed, journal, snapshots, pins) = match prepare_resume(&state, &fr) {
         Ok(x) => x,
         Err(e) => {
@@ -1136,6 +1183,11 @@ pub fn snapshots(state: &State, fw_exid: &str, pick: Option<usize>) -> serde_jso
 pub async fn cancel(state: &State, fw_exid: &str, by: &str) -> anyhow::Result<bool> {
     let Some(flag) = state.flow_cancel.lock().unwrap().get(fw_exid).cloned() else { return Ok(false) };
     flag.store(true, Ordering::Relaxed);
+    // A durable run could be resumed after a restart before its end is written: the mark keeps
+    // it canceled.
+    if state.store.flow_run(fw_exid)?.is_some_and(|r| r.durable) {
+        std::fs::write(crate::ids::flow_run_cancel_mark(&state.data_dir, fw_exid), by)?;
+    }
     for e in state.store.executions(Some(fw_exid), 1000)? {
         if matches!(e.status.as_str(), "sent" | "running") {
             exec::cancel(state, &e.br_exid, by).await?;
@@ -1773,6 +1825,259 @@ mod durable_tests {
         assert_eq!(r1.status, "completed", "{r1:?}");
         assert!(r1.resumed_ms > 0);
         assert_eq!(r1.result[0]["data"], 12345, "now() came from the journal");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    fn add_flow(s: &State, name: &str, content: &str) -> Book {
+        let sha = format!("sha-{name}-{}", content.len());
+        let nb = crate::repo::NewBook {
+            kind: "flow",
+            name,
+            content,
+            sha256: &sha,
+            title: name,
+            description: "",
+            severity: "normal",
+            valid: true,
+            last_error: "",
+            by: "t",
+        };
+        s.store.add_book(&nb, now_ms()).unwrap();
+        s.store.add_flow_review(name, &sha, "boss", "", now_ms()).unwrap();
+        s.store.book("flow", name, None).unwrap().unwrap()
+    }
+
+    fn state() -> (Arc<State>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vserv-flowconc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::ids::flow_runs_dir(&dir)).unwrap();
+        let mut st = State::for_test();
+        st.data_dir = dir.clone();
+        (Arc::new(st), dir)
+    }
+
+    /// A second start of a flow at its @concurrency is refused at once with flow_busy, naming the
+    /// running run; once that run ends the flow starts again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_over_the_flow_s_concurrency_is_refused_with_the_running_run() {
+        let (s, dir) = state();
+        let flow = add_flow(&s, "scan", "/**\n * @concurrency = 1\n */\nACTION \"scan\" { sleep(30000); }");
+        let first = start(s.clone(), flow.clone(), BTreeMap::new(), "kim", None).unwrap();
+        let (code, msg) = start(s.clone(), flow.clone(), BTreeMap::new(), "lee", None).unwrap_err();
+        assert_eq!(code, "flow_busy");
+        assert!(msg.starts_with("flow scan allows 1 run at a time (@concurrency = 1); running: run "), "{msg}");
+        assert!(msg.contains(&format!("run {first} by kim since ")), "{msg}");
+        // Nothing was recorded for the refused start.
+        assert_eq!(s.store.flow_runs_for_flow("scan", 10).unwrap().len(), 1);
+        // The run ends: the next start goes.
+        s.flow_cancel.lock().unwrap().get(&first).unwrap().store(true, Ordering::SeqCst);
+        for _ in 0..200 {
+            if s.store.flow_run(&first).unwrap().unwrap().status != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let second = start(s.clone(), flow, BTreeMap::new(), "lee", None).unwrap();
+        s.flow_cancel.lock().unwrap().get(&second).unwrap().store(true, Ordering::SeqCst);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The count and the insert are one step: two starts at the same moment never both pass.
+    #[test]
+    fn two_starts_at_once_never_both_pass() {
+        let s = State::for_test();
+        for i in 0..20 {
+            let flow = add_flow(&s, &format!("f{i}"), "/**\n * @concurrency = 1\n */\nACTION \"f\" { report(1); }");
+            let barrier = std::sync::Barrier::new(2);
+            let added: Vec<bool> = std::thread::scope(|sc| {
+                let hs: Vec<_> = ["a", "b"]
+                    .iter()
+                    .map(|who| {
+                        let (s, flow, barrier) = (&s, &flow, &barrier);
+                        sc.spawn(move || {
+                            barrier.wait();
+                            let id = format!("{}-{who}", flow.name);
+                            s.store
+                                .add_flow_run_limited(
+                                    &id,
+                                    flow,
+                                    &serde_json::json!({}),
+                                    who,
+                                    false,
+                                    None,
+                                    now_ms(),
+                                    None,
+                                    1,
+                                )
+                                .unwrap()
+                                .is_ok()
+                        })
+                    })
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert_eq!(added.iter().filter(|a| **a).count(), 1, "round {i}: {added:?}");
+        }
+    }
+
+    /// Durable runs that were running when vserv stopped always resume, even over @concurrency, and
+    /// count against it while they run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resumed_durable_runs_always_resume_and_count() {
+        let (s, dir) = state();
+        let body = "/**\n * @durable = true\n * @concurrency = 1\n */\nACTION \"d\" { t = now(); report(t); }";
+        let flow = add_flow(&s, "d", body);
+        for id in ["r1", "r2"] {
+            s.store.add_flow_run(id, &flow, &serde_json::json!({}), "kim", true, None, now_ms()).unwrap();
+            Journal::create(&crate::ids::flow_run_journal(&s.data_dir, id), &flow.sha256, id).unwrap();
+        }
+        // Two running already: a new start is refused before they resume.
+        let (code, msg) = start(s.clone(), flow.clone(), BTreeMap::new(), "lee", None).unwrap_err();
+        assert_eq!(code, "flow_busy");
+        assert!(msg.contains("run r1 by kim") && msg.contains("run r2 by kim"), "{msg}");
+        assert_eq!(resume_open(&s), 2, "both resume although the flow allows 1");
+        for id in ["r1", "r2"] {
+            let mut r = s.store.flow_run(id).unwrap().unwrap();
+            for _ in 0..200 {
+                if r.status != "running" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                r = s.store.flow_run(id).unwrap().unwrap();
+            }
+            assert_eq!(r.status, "completed", "{r:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// @concurrency above what VSERV runs at once makes the flow invalid.
+    #[test]
+    fn concurrency_above_flow_max_concurrent_is_an_error() {
+        let s = State::for_test();
+        let max = running().1;
+        let src = |n: usize| format!("/**\n * @concurrency = {n}\n */\nACTION \"f\" {{ report(1); }}");
+        let ok = crate::content::check_script(&s, "flow", "f", &src(max)).unwrap();
+        assert!(ok.valid, "{:?}", ok.errors);
+        let over = crate::content::check_script(&s, "flow", "f", &src(max + 1)).unwrap();
+        assert!(!over.valid);
+        assert!(
+            over.errors
+                .iter()
+                .any(|e| e.contains(&format!("@concurrency = {}: at most flow.max.concurrent ({max})", max + 1))),
+            "{:?}",
+            over.errors
+        );
+    }
+
+    #[test]
+    fn the_busy_message_names_each_running_run() {
+        let runs = [
+            crate::repo::RunningFlowRun { fw_exid: "11".into(), requester: "kim".into(), created_ms: 0 },
+            crate::repo::RunningFlowRun { fw_exid: "12".into(), requester: "mcp:ai".into(), created_ms: 60_000 },
+        ];
+        assert_eq!(
+            busy_message("scan", 2, &runs),
+            "flow scan allows 2 runs at once (@concurrency = 2); running: run 11 by kim since 1970-01-01 00:00 UTC, run 12 by mcp:ai since 1970-01-01 00:01 UTC"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    fn add_flow(s: &State, name: &str, content: &str) -> Book {
+        let sha = format!("sha-{name}-{}", content.len());
+        let nb = crate::repo::NewBook {
+            kind: "flow",
+            name,
+            content,
+            sha256: &sha,
+            title: name,
+            description: "",
+            severity: "normal",
+            valid: true,
+            last_error: "",
+            by: "t",
+        };
+        s.store.add_book(&nb, now_ms()).unwrap();
+        s.store.add_flow_review(name, &sha, "boss", "", now_ms()).unwrap();
+        s.store.book("flow", name, None).unwrap().unwrap()
+    }
+
+    fn state() -> (Arc<State>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("vserv-flowcancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(crate::ids::flow_runs_dir(&dir)).unwrap();
+        let mut st = State::for_test();
+        st.data_dir = dir.clone();
+        (Arc::new(st), dir)
+    }
+
+    async fn ended(s: &State, id: &str) -> crate::repo::FlowRun {
+        for _ in 0..200 {
+            let r = s.store.flow_run(id).unwrap().unwrap();
+            if r.status != "running" {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("run {id} did not end");
+    }
+
+    /// A run cancelled during sleep ends canceled within about a second, and nothing after the sleep
+    /// runs (the sleep waits in short slices, never one long sleep).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_flow_cancelled_during_sleep_ends_canceled() {
+        for durable in [false, true] {
+            let (s, dir) = state();
+            let head = if durable { "/**\n * @durable = true\n */\n" } else { "" };
+            let flow = add_flow(
+                &s,
+                "nap",
+                &format!("{head}ACTION \"nap\" {{ report(\"before\"); sleep(120000); report(\"after\"); }}"),
+            );
+            let id = start(s.clone(), flow, BTreeMap::new(), "kim", None).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let t = std::time::Instant::now();
+            assert!(cancel(&s, &id, "kim").await.unwrap());
+            let r = ended(&s, &id).await;
+            assert!(t.elapsed() < Duration::from_millis(1200), "durable={durable}: {:?}", t.elapsed());
+            assert_eq!(r.status, "canceled", "durable={durable}: {r:?}");
+            assert_eq!(
+                r.result,
+                serde_json::json!([{"step": "", "data": "before"}]),
+                "durable={durable}: nothing after the sleep"
+            );
+            // The end is recorded, so the mark is gone and the run is not open for a resume.
+            assert!(!crate::ids::flow_run_cancel_mark(&s.data_dir, &id).exists());
+            assert_eq!(resume_open(&s), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// vserv stopped after a durable run was cancelled but before its end was written: it is not
+    /// resumed, it ends canceled.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_durable_run_stays_canceled_across_a_restart() {
+        let (s, dir) = state();
+        let body = "/**\n * @durable = true\n */\nACTION \"d\" { sleep(120000); report(\"after\"); }";
+        let flow = add_flow(&s, "d", body);
+        s.store.add_flow_run("r1", &flow, &serde_json::json!({}), "kim", true, None, now_ms()).unwrap();
+        Journal::create(&crate::ids::flow_run_journal(&s.data_dir, "r1"), &flow.sha256, "r1").unwrap();
+        std::fs::write(crate::ids::flow_run_cancel_mark(&s.data_dir, "r1"), "kim").unwrap();
+        assert_eq!(s.store.abandon_open_flow_runs(now_ms()).unwrap(), 0);
+        assert_eq!(resume_open(&s), 0, "a cancelled durable run is not resumed");
+        let r = s.store.flow_run("r1").unwrap().unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.error.as_str()),
+            ("canceled", "execution cancelled (before vserv restarted)"),
+            "{r:?}"
+        );
+        assert!(!crate::ids::flow_run_cancel_mark(&s.data_dir, "r1").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

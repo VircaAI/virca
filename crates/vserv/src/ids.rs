@@ -54,6 +54,12 @@ pub fn flow_run_journal(data_dir: &Path, fw_exid: &str) -> PathBuf {
     flow_runs_dir(data_dir).join(format!("{fw_exid}.journal.jsonl"))
 }
 
+/// A cancel asked for a durable flow run: `<data>/actions/flow/<fw_exid>.cancel`. A run that has
+/// it is not resumed after a restart; it ends canceled.
+pub fn flow_run_cancel_mark(data_dir: &Path, fw_exid: &str) -> PathBuf {
+    flow_runs_dir(data_dir).join(format!("{fw_exid}.cancel"))
+}
+
 /// Variable snapshots of a durable flow run: `<data>/actions/flow/<fw_exid>.vars.jsonl`.
 pub fn flow_run_vars(data_dir: &Path, fw_exid: &str) -> PathBuf {
     flow_runs_dir(data_dir).join(format!("{fw_exid}.vars.jsonl"))
