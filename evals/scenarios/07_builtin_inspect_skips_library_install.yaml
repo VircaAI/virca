@@ -165,6 +165,9 @@ assertions:
     - complete_ask
   must_not_call_tools:
     - install_library
+  must_contain_tool_input:
+    - tool: create_actionbook
+      contains: 'inspect("mounts")'
   verify_tool_result_pairing: true
   response_must_contain_any:
     - "disk_mount_usage"

@@ -131,7 +131,7 @@ pub struct ScriptedTurn {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolErrorExpectation {
+pub struct ToolTextExpectation {
     pub tool: String,
     pub contains: String,
 }
@@ -147,7 +147,10 @@ pub struct ScenarioAssertions {
     #[serde(default)]
     pub must_not_call_tools: Vec<String>,
     #[serde(default)]
-    pub must_contain_tool_error: Vec<ToolErrorExpectation>,
+    pub must_contain_tool_error: Vec<ToolTextExpectation>,
+    /// Text that a string argument of some call to `tool` must hold.
+    #[serde(default)]
+    pub must_contain_tool_input: Vec<ToolTextExpectation>,
     #[serde(default)]
     pub must_wrap_untrusted: Vec<String>,
     #[serde(default)]

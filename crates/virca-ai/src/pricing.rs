@@ -44,67 +44,100 @@ pub fn url_origin(u: &str) -> Option<String> {
     Some(format!("{}://{}:{}", url.scheme(), url.host_str()?, url.port_or_known_default()?))
 }
 
-/// Model tags, list price in USD per 1M `(input, output)` tokens, and the cache-read price as a
-/// fraction of the input price. The first matching row wins.
-const LIST_PRICES: &[(&[&str], (f64, f64), f64)] = &[
+/// One list-price entry: USD per 1M input and output tokens, and the cache-read price as a fraction
+/// of the input price.
+struct PriceRow {
+    tags: &'static [&'static str],
+    input_per_1m: f64,
+    output_per_1m: f64,
+    cache_read_multiplier: f64,
+}
+
+const fn row(
+    tags: &'static [&'static str],
+    input_per_1m: f64,
+    output_per_1m: f64,
+    cache_read_multiplier: f64,
+) -> PriceRow {
+    PriceRow { tags, input_per_1m, output_per_1m, cache_read_multiplier }
+}
+
+/// The first matching row wins. Tags use hyphens because `list_price` normalizes `.` to `-`.
+const LIST_PRICES: &[PriceRow] = &[
     // Haiku 5 is the standard tier (prompts up to 100k tokens); longer prompts are not modeled.
-    (&["haiku-5"], (0.10, 0.50), 0.10),
-    (&["haiku-4-5", "haiku-4.5"], (1.00, 5.00), 0.10),
-    (&["haiku"], (0.80, 4.00), 0.10),
-    (&["sonnet-5-6", "sonnet-5-5", "sonnet-5.6", "sonnet-5.5"], (2.00, 10.00), 0.05),
-    (&["sonnet-5"], (2.00, 10.00), 0.10),
-    (&["sonnet"], (3.00, 15.00), 0.10),
-    (&["opus-5-6", "opus-5-5", "opus-5.6", "opus-5.5"], (4.00, 20.00), 0.05),
-    (
-        &["opus-5", "opus-4-8", "opus-4-7", "opus-4-6", "opus-4-5", "opus-4.8", "opus-4.7", "opus-4.6", "opus-4.5"],
-        (5.00, 25.00),
-        0.10,
-    ),
-    (&["fable-5-2", "fable-5.2"], (8.00, 40.00), 0.025),
-    (&["fable-5-1", "fable-5.1"], (10.00, 50.00), 0.025),
-    (&["fable-5"], (10.00, 50.00), 0.10),
-    (&["opus", "fable"], (15.00, 75.00), 0.10),
-    (&["gpt-4o-mini"], (0.15, 0.60), 0.10),
-    (&["gpt-4o"], (2.50, 10.00), 0.10),
-    (&["gpt-4.1-nano"], (0.10, 0.40), 0.10),
-    (&["gpt-4.1-mini"], (0.40, 1.60), 0.10),
-    (&["gpt-4.1"], (2.00, 8.00), 0.10),
-    (&["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-3-astra", "gpt-6-2-astra"], (8.00, 40.00), 0.05),
-    (&["gpt-6-astra", "gpt-6.0-astra"], (10.00, 50.00), 0.10),
-    (&["gpt-6.2-sol"], (2.00, 10.00), 0.05),
-    (&["gpt-6-sol"], (2.00, 10.00), 0.10),
-    (&["gpt-6-luna"], (0.10, 0.50), 0.10),
-    (&["gpt-5.4-pro", "gpt-5.5-pro"], (30.00, 180.00), 0.10),
-    (&["gpt-5.4-nano"], (0.20, 1.25), 0.10),
-    (&["gpt-5.4-mini"], (0.75, 4.50), 0.10),
-    (&["gpt-5.4"], (2.50, 15.00), 0.10),
-    (&["gpt-5-nano"], (0.05, 0.40), 0.10),
-    (&["gpt-5-mini"], (0.25, 2.00), 0.10),
-    (&["gpt-5"], (1.25, 10.00), 0.10),
-    (&["o4-mini", "o3-mini", "o1-mini"], (1.10, 4.40), 0.10),
-    (&["o3", "o1"], (2.00, 8.00), 0.10),
-    (&["gemini-4-neon"], (3.00, 15.00), 0.05),
-    (&["gemini-4-hydrogen"], (1.50, 7.50), 0.05),
-    (&["gemini-4-carbon"], (4.00, 20.00), 0.05),
-    (&["gemini-3.8-flash"], (1.50, 7.50), 0.10),
-    (&["gemini-3.1-pro"], (2.00, 12.00), 0.10),
-    (&["gemini-2.5-flash-lite"], (0.10, 0.40), 0.10),
-    (&["gemini-2.5-flash"], (0.30, 2.50), 0.10),
-    (&["gemini-2.5-pro"], (1.25, 10.00), 0.10),
-    (&["gemini-2.0-flash-lite"], (0.075, 0.30), 0.10),
-    (&["gemini-2.0-flash"], (0.10, 0.40), 0.10),
-    (&["gemini-1.5-pro"], (1.25, 5.00), 0.10),
-    (&["gemini-1.5-flash"], (0.075, 0.30), 0.10),
+    row(&["haiku-5"], 0.10, 0.50, 0.10),
+    row(&["haiku-4-5"], 1.00, 5.00, 0.10),
+    row(&["haiku"], 0.80, 4.00, 0.10),
+    row(&["sonnet-5-6", "sonnet-5-5"], 2.00, 10.00, 0.05),
+    row(&["sonnet-5"], 2.00, 10.00, 0.10),
+    row(&["sonnet"], 3.00, 15.00, 0.10),
+    row(&["opus-5-6", "opus-5-5"], 4.00, 20.00, 0.05),
+    row(&["opus-5", "opus-4-8", "opus-4-7", "opus-4-6", "opus-4-5"], 5.00, 25.00, 0.10),
+    row(&["fable-5-2"], 8.00, 40.00, 0.025),
+    row(&["fable-5-1"], 10.00, 50.00, 0.025),
+    row(&["fable-5"], 10.00, 50.00, 0.10),
+    row(&["opus", "fable"], 15.00, 75.00, 0.10),
+    row(&["gpt-4o-mini"], 0.15, 0.60, 0.10),
+    row(&["gpt-4o"], 2.50, 10.00, 0.10),
+    row(&["gpt-4-1-nano"], 0.10, 0.40, 0.10),
+    row(&["gpt-4-1-mini"], 0.40, 1.60, 0.10),
+    row(&["gpt-4-1"], 2.00, 8.00, 0.10),
+    row(&["gpt-6-3-astra", "gpt-6-2-astra"], 8.00, 40.00, 0.05),
+    row(&["gpt-6-astra", "gpt-6-0-astra"], 10.00, 50.00, 0.10),
+    row(&["gpt-6-2-sol"], 2.00, 10.00, 0.05),
+    row(&["gpt-6-sol"], 2.00, 10.00, 0.10),
+    row(&["gpt-6-luna"], 0.10, 0.50, 0.10),
+    row(&["gpt-5-4-pro", "gpt-5-5-pro"], 30.00, 180.00, 0.10),
+    row(&["gpt-5-5"], 5.00, 30.00, 0.10),
+    row(&["gpt-5-4-nano"], 0.20, 1.25, 0.10),
+    row(&["gpt-5-4-mini"], 0.75, 4.50, 0.10),
+    row(&["gpt-5-4"], 2.50, 15.00, 0.10),
+    row(&["gpt-5-nano"], 0.05, 0.40, 0.10),
+    row(&["gpt-5-mini"], 0.25, 2.00, 0.10),
+    row(&["gpt-5"], 1.25, 10.00, 0.10),
+    row(&["o4-mini", "o3-mini", "o1-mini"], 1.10, 4.40, 0.10),
+    row(&["o3", "o1"], 2.00, 8.00, 0.10),
+    row(&["gemini-4-neon"], 3.00, 15.00, 0.05),
+    row(&["gemini-4-hydrogen"], 1.50, 7.50, 0.05),
+    row(&["gemini-4-carbon"], 4.00, 20.00, 0.05),
+    row(&["gemini-3-8-flash"], 1.50, 7.50, 0.10),
+    row(&["gemini-3-1-pro"], 2.00, 12.00, 0.10),
+    row(&["gemini-2-5-flash-lite"], 0.10, 0.40, 0.10),
+    row(&["gemini-2-5-flash"], 0.30, 2.50, 0.10),
+    row(&["gemini-2-5-pro"], 1.25, 10.00, 0.10),
+    row(&["gemini-2-0-flash-lite"], 0.075, 0.30, 0.10),
+    row(&["gemini-2-0-flash"], 0.10, 0.40, 0.10),
+    row(&["gemini-1-5-pro"], 1.25, 5.00, 0.10),
+    row(&["gemini-1-5-flash"], 0.075, 0.30, 0.10),
 ];
 
-/// The `(price, cache-read fraction)` row for `model`. A tag does not match when more digits
-/// follow it, so `fable-5-2` is not found in `fable-5-20261201`.
-fn list_price(model: &str) -> Option<((f64, f64), f64)> {
-    let m = model.to_ascii_lowercase();
-    let has = |tag: &&str| {
-        m.match_indices(*tag).any(|(at, _)| !m[at + tag.len()..].starts_with(|c: char| c.is_ascii_digit()))
+/// The row for `model`. Dots are normalized to hyphens so dotted and hyphenated spellings match
+/// the same row. The last path segment is looked up first, so a router namespace such as `foo1/`
+/// cannot win over the model named after it. A tag matches only between non-alphanumeric
+/// characters: `o1` is not found in `foo1`, nor `fable-5-2` in `fable-5-20261201`.
+fn list_price(model: &str) -> Option<&'static PriceRow> {
+    let m = model.to_ascii_lowercase().replace('.', "-");
+    let lookup = |name: &str| {
+        let has = |tag: &&str| {
+            name.match_indices(*tag).any(|(at, _)| {
+                !name[..at].ends_with(|c: char| c.is_ascii_alphanumeric())
+                    && !name[at + tag.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
+            })
+        };
+        LIST_PRICES.iter().find(|row| row.tags.iter().any(has))
     };
-    LIST_PRICES.iter().find(|(tags, ..)| tags.iter().any(has)).map(|&(_, price, cache_read)| (price, cache_read))
+    let last_segment = m.rsplit('/').next().unwrap_or_default();
+    lookup(last_segment).or_else(|| lookup(&m))
+}
+
+/// The model to price an answered call as: the one the response names when it is on the list
+/// (a gateway alias resolves to it), else the one that was requested.
+pub fn billing_model<'a>(requested: &'a str, answered: &'a str) -> &'a str {
+    if list_price(answered).is_some() {
+        answered
+    } else {
+        requested
+    }
 }
 
 /// Built-in list price in USD per 1M `(input, output)` tokens.
@@ -115,13 +148,13 @@ pub fn builtin_prices_per_1m(provider: Provider, model: &str) -> (f64, f64) {
             Provider::OpenAi => (2.50, 10.00),
             Provider::Gemini => (0.30, 2.50),
         },
-        |(price, _)| price,
+        |row| (row.input_per_1m, row.output_per_1m),
     )
 }
 
 /// Price of a cache-read token as a fraction of the model's input price.
 pub fn cache_read_multiplier(model: &str) -> f64 {
-    list_price(model).map_or(0.10, |(_, cache_read)| cache_read)
+    list_price(model).map_or(0.10, |row| row.cache_read_multiplier)
 }
 
 /// Computes integer cost in micro-USD (1 USD = 1_000_000 micros).
@@ -240,28 +273,65 @@ mod tests {
             (OpenAi, "gpt-6-2-astra", (8.00, 40.00), 0.05),
             (OpenAi, "gpt-6-astra", (10.00, 50.00), 0.10),
             (OpenAi, "gpt-6.2-sol", (2.00, 10.00), 0.05),
+            (OpenAi, "gpt-6-2-sol", (2.00, 10.00), 0.05),
             (OpenAi, "gpt-6-sol", (2.00, 10.00), 0.10),
             (OpenAi, "gpt-6-luna", (0.10, 0.50), 0.10),
             (OpenAi, "gpt-5.5-pro", (30.00, 180.00), 0.10),
+            (OpenAi, "gpt-5-5-pro", (30.00, 180.00), 0.10),
+            (OpenAi, "gpt-5.5", (5.00, 30.00), 0.10),
+            (OpenAi, "gpt-5-5", (5.00, 30.00), 0.10),
             (OpenAi, "gpt-5.4-pro", (30.00, 180.00), 0.10),
+            (OpenAi, "gpt-5-4-pro", (30.00, 180.00), 0.10),
             (OpenAi, "gpt-5.4", (2.50, 15.00), 0.10),
+            (OpenAi, "gpt-5-4", (2.50, 15.00), 0.10),
             (OpenAi, "gpt-5.4-mini", (0.75, 4.50), 0.10),
+            (OpenAi, "gpt-5-4-mini", (0.75, 4.50), 0.10),
             (OpenAi, "gpt-5.4-nano-2026-03-17", (0.20, 1.25), 0.10),
             (OpenAi, "gpt-5-mini", (0.25, 2.00), 0.10),
             (OpenAi, "gpt-5-nano", (0.05, 0.40), 0.10),
             (OpenAi, "gpt-5", (1.25, 10.00), 0.10),
+            (OpenAi, "gpt-5.9", (1.25, 10.00), 0.10),
+            (OpenAi, "gpt-4.10", (2.50, 10.00), 0.10),
             (Gemini, "gemini-4-neon", (3.00, 15.00), 0.05),
             (Gemini, "gemini-4-hydrogen", (1.50, 7.50), 0.05),
             (Gemini, "gemini-4-carbon", (4.00, 20.00), 0.05),
             (Gemini, "gemini-4-unknown", (0.30, 2.50), 0.10),
             (Gemini, "gemini-3.8-flash", (1.50, 7.50), 0.10),
+            (Gemini, "gemini-3-8-flash", (1.50, 7.50), 0.10),
             (Gemini, "gemini-3.1-pro", (2.00, 12.00), 0.10),
+            (Gemini, "gemini-3-1-pro", (2.00, 12.00), 0.10),
             (Gemini, "gemini-2.5-flash", (0.30, 2.50), 0.10),
+            (Gemini, "gemini-2-5-flash", (0.30, 2.50), 0.10),
             (OpenAi, "some-local-model", (2.50, 10.00), 0.10),
         ] {
             assert_eq!(builtin_prices_per_1m(prov, model), price, "{model}");
             assert_eq!(cache_read_multiplier(model), cache_read, "{model}");
         }
+    }
+
+    #[test]
+    fn a_model_is_found_behind_a_namespace_and_between_boundaries() {
+        for (model, price, cache_read) in [
+            ("foo1/gemini-4-neon", (3.00, 15.00), 0.05),
+            ("models/gemini-4-neon", (3.00, 15.00), 0.05),
+            ("openai/gpt-5.4", (2.50, 15.00), 0.10),
+            ("anthropic/claude-opus-5.6", (4.00, 20.00), 0.05),
+            ("us.anthropic.claude-opus-5-5-v1:0", (4.00, 20.00), 0.05),
+            ("claude-fable-5-20261201", (10.00, 50.00), 0.10),
+            // 5.40 is not 5.4: it falls through to the plain gpt-5 row.
+            ("openai/gpt-5.40", (1.25, 10.00), 0.10),
+            ("foo1/custom", (2.50, 10.00), 0.10),
+        ] {
+            assert_eq!(builtin_prices_per_1m(Provider::OpenAi, model), price, "{model}");
+            assert_eq!(cache_read_multiplier(model), cache_read, "{model}");
+        }
+    }
+
+    #[test]
+    fn an_answer_is_priced_as_the_listed_model_that_gave_it() {
+        assert_eq!(billing_model("production", "claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(billing_model("claude-opus-5-5", "m"), "claude-opus-5-5");
+        assert_eq!(billing_model("claude-opus-5-5", ""), "claude-opus-5-5");
     }
 
     #[test]

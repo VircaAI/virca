@@ -315,6 +315,7 @@ launchctl kickstart -k gui/$(id -u)/ai.virca.vserv                              
 launchctl bootout gui/$(id -u)/ai.virca.vserv                                    # stop and unload
 ```
 
+- For VPILOT, which the VSERV launchd file does not start, add `ai.virca.vpilot` with `bin/vpilot`, `VPILOT_HOME=/Users/you/virca/vserv` (the VSERV directory) and `logs/vpilot.out`, and load both files.
 - For VGENT use `ai.virca.vgent`, `bin/vgent` and `VGENT_HOME`. Start it once with `bin/virca.sh start --vserv ADDR` first (or add `<string>-s</string><string>ADDR</string>` to `ProgramArguments`) so the address is in `vgent.conf`.
 - launchd gives programs only `/usr/bin:/bin:/usr/sbin:/sbin`. Put every directory your functions need in `PATH` (Homebrew, `/Applications/Docker.app/Contents/Resources/bin`).
 - With `KeepAlive`, `kill` does not stop the program; use `launchctl bootout`. `bin/virca.sh status` does not see a program launchd started (no PID file); use `launchctl print gui/$(id -u)/ai.virca.vserv`.

@@ -292,6 +292,7 @@ do_start() {
   echo "$ROLE ($PROG) started, PID $pid, as $(id -un)"
   echo "  Home      $HOME_DIR  (program, data, logs)"
   echo "  Config    $CONF_FILE"
+  boot_hint="see doc/INSTALL.md to register launchd or systemd"
   if [ "$PROG" = vserv ]; then
     echo "  Web UI    http://$(conf_get http.host 127.0.0.1):$(conf_get http.port 7801)"
     echo "  Admin     the first one needs the setup code (the last one is current): $(setup_code_hint)"
@@ -305,13 +306,11 @@ do_start() {
     else
       echo "  Secret    pilot.secret in $CONF_FILE; register this VPILOT in VSERV under Settings -> VPILOT instances"
     fi
-    boot_hint="see doc/INSTALL.md to register launchd or systemd"
   else
     addr="$VSERV_ADDR"
     [ -n "$addr" ] || addr="$(conf_get server.address 127.0.0.1:7800)"
     echo "  Server    $addr  (appears in the Web UI: Hosts)"
     echo "  Rights    functions run as $(id -un)"
-    boot_hint="see doc/INSTALL.md to register launchd or systemd"
   fi
   echo "  Control   bin/virca.sh status | stop | restart"
   echo "  At boot   not started (run.mode=nohup); $boot_hint"

@@ -12,7 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use virca_ai::{
-    builtin_prices_per_1m, compose_system_prompt, compute_cost_micros, is_untrusted_tool, send_provider,
+    billing_model, builtin_prices_per_1m, compose_system_prompt, compute_cost_micros, is_untrusted_tool, send_provider,
     serialize_checkpoint_messages, wrap_untrusted_data, AgentRuntime, BoxFuture, CanonicalMsg, ChatResponse, LlmClient,
     LlmError, PauseReason, PromptCatalog, Provider, ProviderRequest, RunEvent, RunHooks, RunOutcome, RunTransition,
     RuntimeConfig, RuntimeState, ToolCall, ToolDef, ToolExecOutcome, ToolExecutor, TurnSnapshot, TurnTrace, UiBlock,
@@ -245,15 +245,24 @@ impl LlmClient for LiveLlmClient {
         let model = self.model.clone();
         let timeout = self.timeout;
         Box::pin(async move {
-            let mut resp = tokio::task::spawn_blocking(move || {
+            let requested = model.clone();
+            let mut res = tokio::task::spawn_blocking(move || {
                 send_provider(provider, &base_url, &api_key, &model, &req, timeout)
             })
             .await
-            .map_err(|e| LlmError::Transport(format!("live LLM worker join error: {e}")))??;
+            .map_err(|e| LlmError::Transport(format!("live LLM worker join error: {e}")))?;
 
-            let (price_in, price_out) = builtin_prices_per_1m(resp.provider, &resp.model);
-            resp.usage.cost_micros = compute_cost_micros(resp.provider, &resp.model, &resp.usage, price_in, price_out);
-            Ok(resp)
+            // A call that failed after the provider answered was billed too.
+            let billed = match &mut res {
+                Ok(resp) => Some((resp.model.as_str(), &mut resp.usage)),
+                Err(e) => e.partial_billing_mut(),
+            };
+            if let Some((answered, usage)) = billed {
+                let priced_as = billing_model(&requested, answered);
+                let (price_in, price_out) = builtin_prices_per_1m(provider, priced_as);
+                usage.cost_micros = compute_cost_micros(provider, priced_as, usage, price_in, price_out);
+            }
+            res
         })
     }
 }

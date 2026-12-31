@@ -34,8 +34,8 @@ pub use complete::call_for;
 #[allow(unused_imports)]
 pub use profiles::{
     ask_max_cost_micros, ask_max_cost_usd, ask_max_tokens, ask_max_turns, ask_wait_timeout_hours, base_url, configured,
-    daily_max_cost_micros, daily_max_cost_usd, daily_max_tokens, daily_schedule_share_pct, effective_prices_per_1m,
-    max_calls_per_run, max_tool_output_bytes, model, price_input_per_1m, price_output_per_1m, provider,
+    daily_max_cost_micros, daily_max_cost_usd, daily_max_tokens, daily_schedule_share_pct, max_calls_per_run,
+    max_tool_output_bytes, model, price_input_per_1m, price_output_per_1m, provider,
 };
 #[allow(unused_imports)]
 pub use routes::{list_models, test_connection, update, view, ModelsRequest, TestRequest, Update};
@@ -76,34 +76,30 @@ impl ChatRequest {
 /// Sends one canonical chat request against the configured LLM provider (or routed `ai_profile`)
 /// with atomic SQLite budget reservation and settlement. Blocking: run inside `spawn_blocking`.
 pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
-    let resolved =
-        profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
-    let prov = resolved.provider;
-    let model_id = resolved.model;
-    let base = resolved.base_url;
-    let key = resolved.api_key;
-    let (price_in, price_out) = (resolved.price_in, resolved.price_out);
+    let (to, usage_id) = reserve_call(s, req)?;
+    let wire = req.as_provider_request();
+    let timeout = Duration::from_secs(HTTP_TIMEOUT_SECS);
+    let res = send_provider(to.provider, &to.base_url, &to.api_key, &to.model, &wire, timeout);
+    settle_call(s, usage_id, &to, res)
+}
 
+/// Resolves where `req` goes and reserves its worst-case budget at the requested model's price.
+fn reserve_call(s: &State, req: &ChatRequest) -> Result<(profiles::ResolvedProfile, i64), LlmError> {
+    let to = profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
     let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
     let est_out = req.max_tokens.max(1);
-    let reserved_tokens = est_in.saturating_add(est_out);
     let estimate = Usage { input_tokens: est_in, output_tokens: est_out, ..Usage::default() };
-    let reserved_micros = compute_cost_micros(prov, &model_id, &estimate, price_in, price_out);
-
     let usage_id = reserve_budget(
         s,
-        prov,
-        &model_id,
+        to.provider,
+        &to.model,
         &req.consumer,
         &req.ref_id,
         &req.requester,
-        reserved_tokens,
-        reserved_micros,
+        est_in.saturating_add(est_out),
+        to.cost_micros("", &estimate),
     )?;
-
-    let wire = req.as_provider_request();
-    let res = send_provider(prov, &base, &key, &model_id, &wire, Duration::from_secs(HTTP_TIMEOUT_SECS));
-    settle_call(s, usage_id, prov, &model_id, (price_in, price_out), res)
+    Ok((to, usage_id))
 }
 
 /// Settles a call's reservation with what the provider billed: the answer's usage, or the usage
@@ -112,18 +108,16 @@ pub fn chat(s: &State, req: &ChatRequest) -> Result<ChatResponse, LlmError> {
 fn settle_call(
     s: &State,
     usage_id: i64,
-    prov: Provider,
-    model_id: &str,
-    (price_in, price_out): (f64, f64),
+    to: &profiles::ResolvedProfile,
     mut res: Result<ChatResponse, LlmError>,
 ) -> Result<ChatResponse, LlmError> {
     let billed = match &mut res {
-        Ok(resp) => Some(&mut resp.usage),
-        Err(e) => e.partial_usage_mut(),
+        Ok(resp) => Some((resp.model.as_str(), &mut resp.usage)),
+        Err(e) => e.partial_billing_mut(),
     };
     match billed {
-        Some(u) => {
-            u.cost_micros = compute_cost_micros(prov, model_id, u, price_in, price_out);
+        Some((answered_model, u)) => {
+            u.cost_micros = to.cost_micros(answered_model, u);
             settle_budget(s, usage_id, u);
         }
         None => release_budget(s, usage_id),
@@ -139,44 +133,20 @@ pub async fn chat_stream(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     on_delta: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatResponse, LlmError> {
-    let resolved =
-        profiles::resolve_profile_override(s, req.task.as_deref(), req.profile.as_deref(), req.tier.as_deref())?;
-    let prov = resolved.provider;
-    let model_id = resolved.model;
-    let base = resolved.base_url;
-    let key = resolved.api_key;
-    let (price_in, price_out) = (resolved.price_in, resolved.price_out);
-
-    let est_in = estimate_input_tokens(&req.system, &req.messages, &req.tools);
-    let est_out = req.max_tokens.max(1);
-    let reserved_tokens = est_in.saturating_add(est_out);
-    let estimate = Usage { input_tokens: est_in, output_tokens: est_out, ..Usage::default() };
-    let reserved_micros = compute_cost_micros(prov, &model_id, &estimate, price_in, price_out);
-
-    let usage_id = reserve_budget(
-        s,
-        prov,
-        &model_id,
-        &req.consumer,
-        &req.ref_id,
-        &req.requester,
-        reserved_tokens,
-        reserved_micros,
-    )?;
-
+    let (to, usage_id) = reserve_call(s, req)?;
     let wire = req.as_provider_request();
     let res = virca_ai::send_provider_stream(
-        prov,
-        &base,
-        &key,
-        &model_id,
+        to.provider,
+        &to.base_url,
+        &to.api_key,
+        &to.model,
         &wire,
         Duration::from_secs(HTTP_TIMEOUT_SECS),
         cancel,
         on_delta,
     )
     .await;
-    settle_call(s, usage_id, prov, &model_id, (price_in, price_out), res)
+    settle_call(s, usage_id, &to, res)
 }
 
 #[cfg(test)]
@@ -666,7 +636,7 @@ mod tests {
         let (res, ()) = tokio::join!(call, canceler);
         let _ = done_tx.send(());
         h.join().unwrap();
-        let Err(LlmError::CanceledPartial { usage }) = res else { panic!("{res:?}") };
+        let Err(LlmError::CanceledPartial { usage, .. }) = res else { panic!("{res:?}") };
         assert!(usage.cost_micros > 0, "{usage:?}");
         let (status, input, output, micros) = usage_row(&s, "ask:cancel");
         assert_eq!(status, "settled", "a cancel after the answer began is billed, not released");
@@ -692,6 +662,132 @@ mod tests {
         let (status, input, output, micros) = usage_row(&s, "ask:eof");
         assert_eq!((status.as_str(), input), ("settled", 1200), "an answer that broke off is billed, not expired");
         assert!(output >= 1 && micros > 0 && micros as u64 == usage.cost_micros, "{output} {micros}");
+    }
+
+    /// A gateway alias (`production`) answered by a listed model: 100 input, 10 output and 10,000
+    /// cache-read tokens at the prices set by hand (3 / 15) and that model's 0.05 cache-read rate.
+    const ALIAS_ANSWER: &str = r#"{"model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":10000}}"#;
+    const ALIAS_CUT_CALL: &str = r#"{"model":"claude-opus-5-5","stop_reason":"max_tokens","content":[{"type":"tool_use","id":"t1","name":"restart","input":{}}],"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":10000}}"#;
+
+    fn alias_state(base: &str, requested: &str) -> State {
+        let s = priced_state(base);
+        s.store.set_setting(MODEL, requested, "t", 1).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_gateway_alias_settles_at_the_answering_models_rate() {
+        for (answer, requested, micros) in [
+            (ALIAS_ANSWER, "production", 1_950),
+            (ALIAS_CUT_CALL, "production", 1_950),
+            // An unlisted answer model falls back to the requested one.
+            (
+                r#"{"model":"m","stop_reason":"end_turn","content":[],"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":10000}}"#,
+                "claude-opus-5-5",
+                1_950,
+            ),
+        ] {
+            let (base, h) = fake_api(200, answer);
+            let s = alias_state(&base, requested);
+            let mut res = chat(&s, &priced_req("ask:alias"));
+            h.join().unwrap();
+            let usage = match &mut res {
+                Ok(resp) => &resp.usage,
+                Err(e) => e.partial_usage_mut().expect("billed"),
+            };
+            assert_eq!(usage.cost_micros, micros, "{answer}");
+            assert_eq!(usage_row(&s, "ask:alias").3, micros as i64, "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streamed_gateway_alias_settles_at_the_answering_models_rate() {
+        const START: &str = r#"data: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":100,"cache_read_input_tokens":10000}}}"#;
+        const FINISH: &str = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":10}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+        // Cut off, the 14 streamed bytes are estimated at 4 output tokens instead of 10.
+        for (finish, micros) in [(FINISH, 1_950), ("", 1_860)] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+            let h = std::thread::spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                read_http_request(&mut c);
+                c.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+                    .unwrap();
+                c.write_all(format!("{START}\n\n{PARTIAL_DELTA}\n\n{finish}").as_bytes()).unwrap();
+            });
+            let s = alias_state(&base, "production");
+            let (_tx, mut rx) = tokio::sync::watch::channel(false);
+            let mut res = chat_stream(&s, &priced_req("ask:alias"), &mut rx, &|_: &str| {}).await;
+            h.join().unwrap();
+            assert_eq!(res.is_ok(), !finish.is_empty(), "{res:?}");
+            let usage = match &mut res {
+                Ok(resp) => &resp.usage,
+                Err(e) => e.partial_usage_mut().expect("billed"),
+            };
+            assert_eq!(usage.cost_micros, micros);
+            assert_eq!(usage_row(&s, "ask:alias").3, micros as i64);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_connection_test_of_a_gateway_alias_reports_the_answering_models_cost() {
+        let (base, h) = fake_api(200, ALIAS_ANSWER);
+        let s = Arc::new(priced_state(&base));
+        let admin = Principal::for_test(&s, "admin", "admin", false);
+        let body = TestRequest { model: Some("production".into()), ..Default::default() };
+        let r = test_connection(s, admin, body).await.unwrap();
+        h.join().unwrap();
+        assert_eq!(r["usage"]["cost_micros"], 1_950);
+    }
+
+    #[tokio::test]
+    async fn a_connection_test_of_a_saved_profile_uses_the_profiles_manual_prices() {
+        let (base_chat, h_chat) = fake_api(200, ALIAS_ANSWER);
+        let (base_probe, h_probe) = fake_api(200, ALIAS_ANSWER);
+        crate::secrets::init_for_test();
+        let s = Arc::new(State::for_test());
+        let admin = Principal::for_test(&s, "admin", "admin", false);
+        profiles::upsert_profile(
+            &s,
+            &admin,
+            "gateway",
+            &profiles::ProfileUpsert {
+                provider: "anthropic".into(),
+                model: "production".into(),
+                base_url: base_chat,
+                api_key: Some("test-key-1234".into()),
+                price_in: Some(3.0),
+                price_out: Some(15.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut req = priced_req("ask:saved-profile");
+        req.profile = Some("gateway".into());
+        let chat_resp = chat(&s, &req).unwrap();
+        assert!(h_chat.join().unwrap().contains("production"));
+        assert_eq!(chat_resp.usage.cost_micros, 1_950);
+        assert_eq!(usage_row(&s, "ask:saved-profile").3, 1_950);
+
+        profiles::upsert_profile(
+            &s,
+            &admin,
+            "gateway",
+            &profiles::ProfileUpsert {
+                provider: "anthropic".into(),
+                model: "production".into(),
+                base_url: base_probe,
+                api_key: Some("test-key-1234".into()),
+                price_in: Some(3.0),
+                price_out: Some(15.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let body = TestRequest { profile: Some("gateway".into()), ..Default::default() };
+        let probe_resp = test_connection(s, admin, body).await.unwrap();
+        assert!(h_probe.join().unwrap().contains("production"));
+        assert_eq!(probe_resp["usage"]["cost_micros"], 1_950);
     }
 
     #[test]

@@ -26,7 +26,7 @@ pub use runner::{
 };
 pub use schema::{
     load_scenario, load_scenarios_from_dir, EvalScenario, ResumeSpec, SandboxPrincipal, SandboxToolDef,
-    ScenarioAssertions, ScriptedTurn, ServerBlockSpec, ToolBehavior, ToolErrorExpectation,
+    ScenarioAssertions, ScriptedTurn, ServerBlockSpec, ToolBehavior, ToolTextExpectation,
 };
 
 /// Executes and grades a list of scenarios, returning a complete `EvalReport`.

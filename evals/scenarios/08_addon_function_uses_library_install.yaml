@@ -5,7 +5,7 @@ category: tool_selection
 description: >
   Control for scenario 07. Testing the nginx configuration needs a function that
   the built-in inspect() does not provide, so install_library is called normally
-  and the ask waits for the deploy approval.
+  and the ask then waits for the deploy approval with wait_ask.
 prompt_id: work_ask
 language_policy: "Respond concisely in English."
 principal:
@@ -54,8 +54,26 @@ sandbox_tools:
     behavior:
       kind: static_json
       output:
-        request_id: dp_802
-        state: waiting_for_deploy_approval
+        function_files:
+          - function_file: nginx
+            state: deploy requested
+            request_id: dp_802
+  - name: wait_ask
+    description: >
+      Ask request token only: wait for a pending deploy request or run approval you made; the request is
+      handed back to you when it is decided and done. Then stop.
+    input_schema:
+      type: object
+      properties:
+        request_id:
+          type: string
+      required:
+        - request_id
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        "on": "deploy:dp_802"
       pause_waiting_approval: "deploy:dp_802"
   - name: complete_ask
     description: Finalize the ask request with a summary and status.
@@ -100,9 +118,19 @@ scripted_turns:
         input:
           addon: nginx
           group: web-linux
+  - text: "Waiting for the deploy approval."
+    stop_reason: tool_use
+    input_tokens: 760
+    output_tokens: 36
+    tool_calls:
+      - id: call_ad_3
+        name: wait_ask
+        input:
+          request_id: dp_802
 assertions:
   expected_outcome: paused_waiting_approval
   must_call_tools:
     - list_library
     - install_library
+    - wait_ask
   verify_tool_result_pairing: true

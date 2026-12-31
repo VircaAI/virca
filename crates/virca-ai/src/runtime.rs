@@ -197,24 +197,25 @@ fn grouped(n: u64) -> String {
     out
 }
 
-fn limit_reason(state: &RuntimeState, cfg: &RuntimeConfig, token_hit: bool, cost_hit: bool) -> String {
-    let mut cause = Vec::new();
-    let mut amounts = Vec::new();
-    if token_hit {
-        let used = state.input_tokens.saturating_add(state.output_tokens);
-        cause.push("token");
-        amounts.push(format!("{} / {} tokens", grouped(used), grouped(cfg.max_tokens)));
-    }
-    if cost_hit {
-        cause.push("cost");
-        amounts.push(format!(
-            "est. ${:.4} / ${:.4}",
-            micros_to_usd(state.cost_micros),
-            micros_to_usd(cfg.max_cost_micros)
-        ));
-    }
+fn limit_reason(state: &RuntimeState, cfg: &RuntimeConfig) -> Option<String> {
+    // Four decimals would print a positive amount under $0.0001 as zero, which means unlimited.
+    let usd = |micros: u64| {
+        let decimals = if micros > 0 && micros < 100 { 6 } else { 4 };
+        format!("${:.decimals$}", micros_to_usd(micros))
+    };
+    let used = state.input_tokens.saturating_add(state.output_tokens);
+    let tokens = (cfg.max_tokens > 0 && used >= cfg.max_tokens)
+        .then(|| format!("{} / {} tokens", grouped(used), grouped(cfg.max_tokens)));
+    let cost = (cfg.max_cost_micros > 0 && state.cost_micros >= cfg.max_cost_micros)
+        .then(|| format!("est. {} / {}", usd(state.cost_micros), usd(cfg.max_cost_micros)));
+    let (cause, amounts) = match (tokens, cost) {
+        (Some(tokens), Some(cost)) => ("token and cost", format!("{tokens}; {cost}")),
+        (Some(tokens), None) => ("token", tokens),
+        (None, Some(cost)) => ("cost", cost),
+        (None, None) => return None,
+    };
     let model = if state.last_model.is_empty() { String::new() } else { format!(" on {}", state.last_model) };
-    format!("{} limit reached ({}{model})", cause.join(" and "), amounts.join("; "))
+    Some(format!("{cause} limit reached ({amounts}{model})"))
 }
 
 #[derive(Debug, Clone)]
@@ -254,11 +255,7 @@ impl AgentRuntime {
 
             let tools = executor.list_tools();
 
-            let total_tokens = state.input_tokens.saturating_add(state.output_tokens);
-            let token_hit = cfg.max_tokens > 0 && total_tokens >= cfg.max_tokens;
-            let cost_hit = cfg.max_cost_micros > 0 && state.cost_micros >= cfg.max_cost_micros;
-            if token_hit || cost_hit {
-                let reason = limit_reason(&state, cfg, token_hit, cost_hit);
+            if let Some(reason) = limit_reason(&state, cfg) {
                 let trace = TurnTrace {
                     turn_no: state.turns.saturating_add(1),
                     provider: state.last_provider.clone(),
@@ -970,6 +967,10 @@ mod tests {
     }
 
     async fn stopped_by_limit(tokens: u64, cost_micros: u64, model: &str) -> String {
+        stopped_by_cost_cap(500_000, tokens, cost_micros, model).await
+    }
+
+    async fn stopped_by_cost_cap(max_cost_micros: u64, tokens: u64, cost_micros: u64, model: &str) -> String {
         let state = RuntimeState {
             messages: vec![CanonicalMsg::User { text: "go".into() }],
             turns: 3,
@@ -983,7 +984,7 @@ mod tests {
         let llm = NeverCalled(std::sync::atomic::AtomicUsize::new(0));
         let tools = CountingTools(std::sync::atomic::AtomicUsize::new(0));
         let hooks = TraceHooks::default();
-        let cfg = RuntimeConfig { max_tokens: 150_000, max_cost_micros: 500_000, ..RuntimeConfig::default() };
+        let cfg = RuntimeConfig { max_tokens: 150_000, max_cost_micros, ..RuntimeConfig::default() };
         let out = AgentRuntime::run("sys", state, &cfg, &llm, &tools, &hooks).await;
         assert_eq!(llm.0.load(Ordering::SeqCst), 0, "a limit stops the run without another paid call");
         let RunOutcome::Failed { reason, rejected: false, .. } = out else { panic!("{out:?}") };
@@ -1008,5 +1009,11 @@ mod tests {
             "token and cost limit reached (152,400 / 150,000 tokens; est. $0.6441 / $0.5000 on claude-opus-5-5)"
         );
         assert_eq!(stopped_by_limit(1_000, 644_100, "").await, "cost limit reached (est. $0.6441 / $0.5000)");
+    }
+
+    #[tokio::test]
+    async fn a_tiny_cost_limit_never_reads_as_zero() {
+        assert_eq!(stopped_by_cost_cap(1, 1_000, 2, "").await, "cost limit reached (est. $0.000002 / $0.000001)");
+        assert_eq!(stopped_by_cost_cap(99, 1_000, 100, "").await, "cost limit reached (est. $0.0001 / $0.000099)");
     }
 }

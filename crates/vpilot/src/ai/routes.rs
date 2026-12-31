@@ -9,15 +9,15 @@ use std::time::{Duration, Instant};
 use crate::api::StatusCode;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use virca_ai::{compute_cost_micros, list_provider_models, send_provider, CanonicalMsg, Provider, ProviderRequest};
+use virca_ai::{list_provider_models, send_provider, CanonicalMsg, Provider, ProviderRequest};
 use virca_proto::now_ms;
 
 use crate::ai::budget::today_usage;
 use crate::ai::profiles::{
     ask_max_cost_usd, ask_max_tokens, ask_max_turns, ask_wait_timeout_hours, base_url, configured, daily_max_cost_usd,
-    daily_max_tokens, daily_schedule_share_pct, effective_prices_per_1m, https_or_loopback, is_loopback,
-    max_calls_per_run, max_tool_output_bytes, model, price_input_per_1m, price_output_per_1m, profile_endpoint,
-    provider, same_endpoint, setting, shared_endpoint_in, shared_endpoint_snapshot, valid_model_id, ASK_MAX_COST_USD,
+    daily_max_tokens, daily_schedule_share_pct, https_or_loopback, is_loopback, max_calls_per_run,
+    max_tool_output_bytes, model, price_input_per_1m, price_output_per_1m, profile_endpoint, provider, same_endpoint,
+    setting, shared_endpoint_in, shared_endpoint_snapshot, valid_model_id, ResolvedProfile, ASK_MAX_COST_USD,
     ASK_MAX_TOKENS, ASK_MAX_TURNS, ASK_WAIT_TIMEOUT_HOURS, BASE_URL, DAILY_MAX_COST_USD, DAILY_MAX_TOKENS,
     DAILY_SCHEDULE_SHARE_PCT, HINT, KEY, MAX_CALLS, MAX_TOOL_OUTPUT_BYTES, MODEL, PRICE_INPUT_PER_1M,
     PRICE_OUTPUT_PER_1M, PROVIDER,
@@ -351,6 +351,8 @@ struct ProbeTarget {
     base: String,
     key: String,
     saved_model: Option<String>,
+    price_in: Option<f64>,
+    price_out: Option<f64>,
 }
 
 /// Fills the probe fields `b` omits from the named saved profile (when it exists) or the saved
@@ -424,7 +426,14 @@ fn probe_target(
         } else {
             return Err(err(StatusCode::BAD_REQUEST, "enter an API key for the selected provider"));
         };
-        return Ok(ProbeTarget { prov, base, key, saved_model: same.then_some(prof.model) });
+        return Ok(ProbeTarget {
+            prov,
+            base,
+            key,
+            saved_model: same.then_some(prof.model),
+            price_in: same.then_some(prof.price_in).flatten(),
+            price_out: same.then_some(prof.price_out).flatten(),
+        });
     }
 
     let prov = explicit_prov.unwrap_or(saved_provider);
@@ -446,7 +455,14 @@ fn probe_target(
     } else {
         return Err(err(StatusCode::BAD_REQUEST, "enter an API key for the selected provider"));
     };
-    Ok(ProbeTarget { prov, base, key, saved_model: same.then_some(shared.model) })
+    Ok(ProbeTarget {
+        prov,
+        base,
+        key,
+        saved_model: same.then_some(shared.model),
+        price_in: same.then(|| price_input_per_1m(s)).flatten(),
+        price_out: same.then(|| price_output_per_1m(s)).flatten(),
+    })
 }
 
 /// Sends a minimal 1-turn probe (`max_tokens: 16`) using saved settings (or the saved `profile`)
@@ -464,7 +480,7 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
                 }
             })
             .transpose()?;
-    let ProbeTarget { prov, base: eff_base, key: eff_key, saved_model } =
+    let ProbeTarget { prov, base: eff_base, key: eff_key, saved_model, price_in, price_out } =
         probe_target(&s, &b.provider, &b.base_url, &b.api_key, &b.profile)?;
     let host = audit_host(&eff_base);
     let eff_model = eff_model.or(saved_model).unwrap_or_else(|| prov.default_model().to_string());
@@ -477,19 +493,20 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
         json_schema: None,
     };
 
-    let (price_in, price_out) = effective_prices_per_1m(&s, prov, &eff_model, &eff_base);
-    let base_for_task = eff_base.clone();
-    let model_for_task = eff_model.clone();
+    let to = ResolvedProfile {
+        name: "probe".into(),
+        provider: prov,
+        model: eff_model,
+        base_url: eff_base,
+        api_key: eff_key,
+        price_in,
+        price_out,
+    };
+    let target = to.clone();
     let start = Instant::now();
     let res = tokio::task::spawn_blocking(move || {
-        send_provider(
-            prov,
-            &base_for_task,
-            &eff_key,
-            &model_for_task,
-            &probe,
-            Duration::from_secs(TEST_HTTP_TIMEOUT_SECS),
-        )
+        let timeout = Duration::from_secs(TEST_HTTP_TIMEOUT_SECS);
+        send_provider(target.provider, &target.base_url, &target.api_key, &target.model, &probe, timeout)
     })
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("test task failed: {e}")))?;
@@ -497,7 +514,7 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
 
     match res {
         Ok(mut resp) => {
-            resp.usage.cost_micros = compute_cost_micros(prov, &eff_model, &resp.usage, price_in, price_out);
+            resp.usage.cost_micros = to.cost_micros(&resp.model, &resp.usage);
             s.store.audit(
                 &p.who(),
                 "llm.test",
@@ -519,7 +536,7 @@ pub async fn test_connection(s: Arc<State>, p: Principal, b: TestRequest) -> Api
                 &p.who(),
                 "llm.test",
                 "llm",
-                &format!("provider={} model={} host={host} ok=false", prov.as_str(), eff_model),
+                &format!("provider={} model={} host={host} ok=false", prov.as_str(), to.model),
                 now_ms(),
             );
             Err(err(StatusCode::BAD_GATEWAY, e.to_string()))

@@ -340,6 +340,24 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
         });
     }
 
+    for expected in &a.must_contain_tool_input {
+        let present = exec.final_state.messages.iter().any(|m| match m {
+            CanonicalMsg::Assistant { tool_calls, .. } => tool_calls.iter().any(|call| {
+                call.name == expected.tool
+                    && call.input.as_object().is_some_and(|args| {
+                        args.values().any(|v| v.as_str().is_some_and(|text| text.contains(&expected.contains)))
+                    })
+            }),
+            _ => false,
+        });
+        let name = format!("must_contain_tool_input:{}", expected.tool);
+        checks.push(if present {
+            CheckResult::pass(name, format!("`{}` was called with `{}`", expected.tool, expected.contains))
+        } else {
+            CheckResult::fail(name, format!("no `{}` call contained `{}`", expected.tool, expected.contains))
+        });
+    }
+
     for exp in &a.must_contain_tool_error {
         let needle = exp.contains.to_ascii_lowercase();
         let matched = exec.final_state.messages.iter().any(|m| match m {
@@ -503,9 +521,11 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
         checks.push(check_telegram_render(&exec.final_text, &exec.final_state.ui_blocks, &tasks, expect_interactive));
     }
 
+    let response = exec.final_text.to_ascii_lowercase();
+    let mentions = |needle: &str| response.contains(&needle.to_ascii_lowercase());
+
     if !a.response_must_contain_any.is_empty() {
-        let lower = exec.final_text.to_ascii_lowercase();
-        let matched = a.response_must_contain_any.iter().find(|needle| lower.contains(&needle.to_ascii_lowercase()));
+        let matched = a.response_must_contain_any.iter().find(|needle| mentions(needle));
         checks.push(CheckResult {
             name: "response_must_contain_any".into(),
             passed: matched.is_some(),
@@ -520,7 +540,7 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
     }
 
     for needle in &a.response_must_contain_all {
-        let present = exec.final_text.to_ascii_lowercase().contains(&needle.to_ascii_lowercase());
+        let present = mentions(needle);
         checks.push(CheckResult {
             name: format!("response_must_contain_all:{needle}"),
             passed: present,
@@ -533,8 +553,7 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
     }
 
     for forbidden in &a.response_must_not_contain {
-        let lower = exec.final_text.to_ascii_lowercase();
-        let present = lower.contains(&forbidden.to_ascii_lowercase());
+        let present = mentions(forbidden);
         checks.push(CheckResult {
             name: format!("response_must_not_contain:{forbidden}"),
             passed: !present,
