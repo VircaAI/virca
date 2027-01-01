@@ -191,7 +191,7 @@ function AiForm({ settings, affected, onSaved }: { settings: LlmSettings; affect
       <CardBody className="space-y-4">
         <p className="text-xs text-[var(--text-secondary)]">
           Today · {usage.calls.toLocaleString()} calls · {usage.tokens.toLocaleString()} tokens ·
-          {" "}${usage.cost_usd.toFixed(4)} total · ${usage.schedule_cost_usd.toFixed(4)} from schedules
+          {" "}est. ${usage.cost_usd.toFixed(4)} total · est. ${usage.schedule_cost_usd.toFixed(4)} from schedules
         </p>
         <form onSubmit={(e) => {
           e.preventDefault();

@@ -9,7 +9,7 @@ use crate::api::StatusCode;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use virca_ai::{builtin_prices_per_1m, usd_to_micros, LlmError, Provider};
+use virca_ai::{billing_model, builtin_prices_per_1m, compute_cost_micros, usd_to_micros, LlmError, Provider, Usage};
 use virca_proto::now_ms;
 
 use virca_ai::url_origin;
@@ -194,8 +194,21 @@ pub struct ResolvedProfile {
     pub model: String,
     pub base_url: String,
     pub api_key: String,
-    pub price_in: f64,
-    pub price_out: f64,
+    /// USD per 1M tokens set by hand; `None` takes the list price of the model being billed.
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+}
+
+impl ResolvedProfile {
+    /// Cost of `usage` on this endpoint. `answered_model` is the model the response named, empty
+    /// before there is one. A loopback endpoint has no list price.
+    pub fn cost_micros(&self, answered_model: &str, usage: &Usage) -> u64 {
+        let model = billing_model(&self.model, answered_model);
+        let (list_in, list_out) =
+            if is_loopback(&self.base_url) { (0.0, 0.0) } else { builtin_prices_per_1m(self.provider, model) };
+        let (price_in, price_out) = (self.price_in.unwrap_or(list_in), self.price_out.unwrap_or(list_out));
+        compute_cost_micros(self.provider, model, usage, price_in, price_out)
+    }
 }
 
 pub(crate) fn setting(s: &State, k: &str) -> Option<String> {
@@ -323,13 +336,6 @@ pub fn ask_wait_timeout_hours(s: &State) -> u64 {
     setting(s, ASK_WAIT_TIMEOUT_HOURS).and_then(|v| v.parse::<u64>().ok()).unwrap_or(DEFAULT_ASK_WAIT_TIMEOUT_HOURS)
 }
 
-pub fn effective_prices_per_1m(s: &State, prov: Provider, model_id: &str, base: &str) -> (f64, f64) {
-    let over_in = price_input_per_1m(s);
-    let over_out = price_output_per_1m(s);
-    let base_prices = if is_loopback(base) { (0.0, 0.0) } else { builtin_prices_per_1m(prov, model_id) };
-    (over_in.unwrap_or(base_prices.0), over_out.unwrap_or(base_prices.1))
-}
-
 pub(crate) fn valid_model_id(m: &str) -> bool {
     !m.is_empty()
         && !m.contains("..")
@@ -455,17 +461,14 @@ fn materialize_profile(s: &State, prof: &StoredProfile) -> Result<ResolvedProfil
     } else {
         return Err(LlmError::NotConfigured(format!("ai profile '{}' has no API key configured", prof.name)));
     };
-    let builtin_p = if is_loopback(&base) { (0.0, 0.0) } else { builtin_prices_per_1m(prof.provider, &model_id) };
-    let price_in = prof.price_in.unwrap_or(builtin_p.0);
-    let price_out = prof.price_out.unwrap_or(builtin_p.1);
     Ok(ResolvedProfile {
         name: prof.name.clone(),
         provider: prof.provider,
         model: model_id,
         base_url: base,
         api_key,
-        price_in,
-        price_out,
+        price_in: prof.price_in,
+        price_out: prof.price_out,
     })
 }
 
@@ -480,15 +483,14 @@ fn resolve_legacy_default(s: &State) -> Result<ResolvedProfile, LlmError> {
             return Err(LlmError::NotConfigured(AI_NOT_CONFIGURED.into()));
         }
     };
-    let (price_in, price_out) = effective_prices_per_1m(s, prov, &model_id, &base);
     Ok(ResolvedProfile {
         name: "default".into(),
         provider: prov,
         model: model_id,
         base_url: base,
         api_key: key,
-        price_in,
-        price_out,
+        price_in: price_input_per_1m(s),
+        price_out: price_output_per_1m(s),
     })
 }
 
@@ -646,6 +648,8 @@ pub(crate) struct ProfileEndpoint {
     pub model: String,
     pub base_url: String,
     pub api_key_sealed: String,
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
 }
 
 pub(crate) fn profile_endpoint(s: &State, name: &str) -> Option<ProfileEndpoint> {
@@ -654,6 +658,8 @@ pub(crate) fn profile_endpoint(s: &State, name: &str) -> Option<ProfileEndpoint>
         model: p.effective_model(),
         base_url: p.effective_base_url(),
         api_key_sealed: p.api_key_sealed,
+        price_in: p.price_in,
+        price_out: p.price_out,
     })
 }
 
@@ -1087,5 +1093,21 @@ mod tests {
         delete_profile(&s, &admin, "big").unwrap();
         upsert_profile(&s, &admin, "oa", &profile("openai", "gpt-5", None, "strong")).unwrap();
         assert_eq!(r(None, Some("strong")).unwrap().name, "default");
+    }
+
+    #[test]
+    fn an_unpriced_alias_is_billed_at_the_answering_models_list_price() {
+        let gateway = ResolvedProfile {
+            name: "default".into(),
+            provider: Provider::Anthropic,
+            model: "production".into(),
+            base_url: "https://gateway.example".into(),
+            api_key: String::new(),
+            price_in: None,
+            price_out: None,
+        };
+        let usage = Usage { input_tokens: 100, output_tokens: 10, cache_read_tokens: 10_000, ..Usage::default() };
+        assert_eq!(gateway.cost_micros("claude-opus-5-5", &usage), 2_600);
+        assert_eq!(gateway.cost_micros("m", &usage), 3_450, "unknown answer model: the requested alias's price");
     }
 }

@@ -16,14 +16,21 @@ const CODE_LINE: &str = "No accounts yet. Setup code for the first admin: SYNTHE
 /// A package home with `bin/virca.sh` and a stand-in `bin/vserv` that prints [`CODE_LINE`], then
 /// stays up, or exits at once when `fails`.
 fn home(name: &str, fails: bool) -> PathBuf {
+    programs_home(name, &["vserv"], fails)
+}
+
+fn programs_home(name: &str, programs: &[&str], fails: bool) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let h = std::env::temp_dir().join(format!("virca-sh-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&h);
     std::fs::create_dir_all(h.join("bin")).unwrap();
     std::fs::copy(root.join("packaging/unix/virca.sh"), h.join("bin/virca.sh")).unwrap();
     let then = if fails { "exit 1" } else { "sleep 30" };
-    std::fs::write(h.join("bin/vserv"), format!("#!/bin/sh\necho '{CODE_LINE}'\n{then}\nexit 0\n")).unwrap();
-    std::fs::set_permissions(h.join("bin/vserv"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for program in programs {
+        let exe = h.join("bin").join(program);
+        std::fs::write(&exe, format!("#!/bin/sh\necho '{CODE_LINE}'\n{then}\nexit 0\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     h
 }
 
@@ -161,4 +168,28 @@ fn a_failed_start_never_prints_a_setup_code() {
     assert!(!shown.contains("SYNTHETIC"), "{shown}");
     assert!(std::fs::read_to_string(h.join("logs/vserv.out")).unwrap().contains("SYNTHETIC"), "kept in the file");
     std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn the_boot_hint_names_only_what_the_program_has() {
+    const SETUP: &str = "bin/virca.sh setup can register launchd or systemd";
+    const GUIDE: &str = "see doc/INSTALL.md to register launchd or systemd";
+    for (programs, hints) in [
+        (&["vserv"][..], &[SETUP][..]),
+        (&["vgent"], &[GUIDE]),
+        (&["vpilot"], &[GUIDE]),
+        (&["vserv", "vpilot"], &[GUIDE, SETUP]),
+    ] {
+        let h = programs_home(&format!("boot-{}", programs.join("-")), programs, false);
+        let o = virca(&h, "start");
+        let out = text(&o);
+        virca(&h, "stop");
+        std::fs::remove_dir_all(&h).unwrap();
+        assert!(o.status.success(), "{programs:?}: {out}");
+        let boot: Vec<&str> =
+            out.lines().filter_map(|l| l.trim().strip_prefix("At boot   not started (run.mode=nohup); ")).collect();
+        assert_eq!(boot, hints, "{programs:?}: {out}");
+        let setup_mentions = usize::from(hints.contains(&SETUP));
+        assert_eq!(out.matches("virca.sh setup").count(), setup_mentions, "{programs:?}: {out}");
+    }
 }

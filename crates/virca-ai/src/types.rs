@@ -203,25 +203,46 @@ pub enum LlmError {
     Canceled,
     /// Canceled after the provider began answering: `usage` is what it was billed (observed or
     /// estimated), so the caller settles it instead of releasing the reservation.
+    ///
+    /// `model`, here and below, is the one the response named, or the requested one if it named none.
     #[error("run canceled")]
-    CanceledPartial { usage: Usage },
+    CanceledPartial {
+        usage: Usage,
+        #[serde(default)]
+        model: String,
+    },
     /// The answer stopped inside a tool call (`max_tokens` or unparsable arguments); the call
     /// must not run. `usage` is what the provider billed.
     #[error("{message}")]
-    IncompleteToolCall { message: String, usage: Usage },
+    IncompleteToolCall {
+        message: String,
+        usage: Usage,
+        #[serde(default)]
+        model: String,
+    },
     /// The provider began answering, then the answer broke off (stream error event, early EOF,
     /// dropped connection). `usage` is what it billed (observed, estimated only where missing).
     #[error("{message}")]
-    Interrupted { message: String, usage: Usage },
+    Interrupted {
+        message: String,
+        usage: Usage,
+        #[serde(default)]
+        model: String,
+    },
 }
 
 impl LlmError {
     /// The usage a failed call was still billed for, when the provider answered before it failed.
     pub fn partial_usage_mut(&mut self) -> Option<&mut Usage> {
+        self.partial_billing_mut().map(|(_, usage)| usage)
+    }
+
+    /// [`LlmError::partial_usage_mut`] together with the model that billed it.
+    pub fn partial_billing_mut(&mut self) -> Option<(&str, &mut Usage)> {
         match self {
-            LlmError::CanceledPartial { usage }
-            | LlmError::IncompleteToolCall { usage, .. }
-            | LlmError::Interrupted { usage, .. } => Some(usage),
+            LlmError::CanceledPartial { usage, model }
+            | LlmError::IncompleteToolCall { usage, model, .. }
+            | LlmError::Interrupted { usage, model, .. } => Some((model, usage)),
             _ => None,
         }
     }

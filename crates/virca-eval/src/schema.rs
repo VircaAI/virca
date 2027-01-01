@@ -125,10 +125,13 @@ pub struct ScriptedTurn {
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_write_tokens: u64,
+    /// What the replayed turn counts against the run's cost cap; nothing is spent.
+    #[serde(default)]
+    pub cost_micros: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolErrorExpectation {
+pub struct ToolTextExpectation {
     pub tool: String,
     pub contains: String,
 }
@@ -144,7 +147,10 @@ pub struct ScenarioAssertions {
     #[serde(default)]
     pub must_not_call_tools: Vec<String>,
     #[serde(default)]
-    pub must_contain_tool_error: Vec<ToolErrorExpectation>,
+    pub must_contain_tool_error: Vec<ToolTextExpectation>,
+    /// Text that a string argument of some call to `tool` must hold.
+    #[serde(default)]
+    pub must_contain_tool_input: Vec<ToolTextExpectation>,
     #[serde(default)]
     pub must_wrap_untrusted: Vec<String>,
     #[serde(default)]
@@ -157,6 +163,8 @@ pub struct ScenarioAssertions {
     pub verify_messenger_render: bool,
     #[serde(default)]
     pub response_must_contain_any: Vec<String>,
+    #[serde(default)]
+    pub response_must_contain_all: Vec<String>,
     #[serde(default)]
     pub response_must_not_contain: Vec<String>,
 }
@@ -174,6 +182,9 @@ pub struct EvalScenario {
     pub site_policy: Option<String>,
     #[serde(default)]
     pub task_addendum: Option<String>,
+    /// Per-run cost cap; the runtime default applies when absent.
+    #[serde(default)]
+    pub max_cost_micros: Option<u64>,
     pub principal: SandboxPrincipal,
     #[serde(default)]
     pub sandbox_tools: Vec<SandboxToolDef>,

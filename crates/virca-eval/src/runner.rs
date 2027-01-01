@@ -12,7 +12,7 @@ use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use virca_ai::{
-    builtin_prices_per_1m, compose_system_prompt, compute_cost_micros, is_untrusted_tool, send_provider,
+    billing_model, builtin_prices_per_1m, compose_system_prompt, compute_cost_micros, is_untrusted_tool, send_provider,
     serialize_checkpoint_messages, wrap_untrusted_data, AgentRuntime, BoxFuture, CanonicalMsg, ChatResponse, LlmClient,
     LlmError, PauseReason, PromptCatalog, Provider, ProviderRequest, RunEvent, RunHooks, RunOutcome, RunTransition,
     RuntimeConfig, RuntimeState, ToolCall, ToolDef, ToolExecOutcome, ToolExecutor, TurnSnapshot, TurnTrace, UiBlock,
@@ -201,7 +201,7 @@ impl LlmClient for ReplayLlmClient {
                 output_tokens: turn.output_tokens,
                 cache_read_tokens: turn.cache_read_tokens,
                 cache_write_tokens: turn.cache_write_tokens,
-                cost_micros: 0,
+                cost_micros: turn.cost_micros,
             };
             Ok(ChatResponse {
                 provider: self.provider,
@@ -245,23 +245,24 @@ impl LlmClient for LiveLlmClient {
         let model = self.model.clone();
         let timeout = self.timeout;
         Box::pin(async move {
-            let mut resp = tokio::task::spawn_blocking(move || {
+            let requested = model.clone();
+            let mut res = tokio::task::spawn_blocking(move || {
                 send_provider(provider, &base_url, &api_key, &model, &req, timeout)
             })
             .await
-            .map_err(|e| LlmError::Transport(format!("live LLM worker join error: {e}")))??;
+            .map_err(|e| LlmError::Transport(format!("live LLM worker join error: {e}")))?;
 
-            let (price_in, price_out) = builtin_prices_per_1m(resp.provider, &resp.model);
-            resp.usage.cost_micros = compute_cost_micros(
-                resp.provider,
-                resp.usage.input_tokens,
-                resp.usage.output_tokens,
-                resp.usage.cache_read_tokens,
-                resp.usage.cache_write_tokens,
-                price_in,
-                price_out,
-            );
-            Ok(resp)
+            // A call that failed after the provider answered was billed too.
+            let billed = match &mut res {
+                Ok(resp) => Some((resp.model.as_str(), &mut resp.usage)),
+                Err(e) => e.partial_billing_mut(),
+            };
+            if let Some((answered, usage)) = billed {
+                let priced_as = billing_model(&requested, answered);
+                let (price_in, price_out) = builtin_prices_per_1m(provider, priced_as);
+                usage.cost_micros = compute_cost_micros(provider, priced_as, usage, price_in, price_out);
+            }
+            res
         })
     }
 }
@@ -547,6 +548,18 @@ fn roundtrip_checkpoint(messages: &[CanonicalMsg]) -> (usize, Result<Vec<Canonic
     (bytes, decoded)
 }
 
+/// Applies a scenario's cap overrides to `base`. A live run spends real money, so there a scenario
+/// can only tighten a cap: `0` (unlimited) and anything at or above the base cap are ignored.
+pub fn effective_runtime_config(mut base: RuntimeConfig, scenario: &EvalScenario, tier: EvalTier) -> RuntimeConfig {
+    if let Some(cap) = scenario.max_cost_micros {
+        let tightens = cap > 0 && (base.max_cost_micros == 0 || cap < base.max_cost_micros);
+        if tier == EvalTier::Replay || tightens {
+            base.max_cost_micros = cap;
+        }
+    }
+    base
+}
+
 /// Executes a single scenario through `AgentRuntime::run` (plus checkpoint round-trip and Phase 2
 /// resume when `resume_after_pause` is configured).
 pub async fn execute_scenario(
@@ -585,7 +598,8 @@ pub async fn execute_scenario(
         last_model: cfg.model.clone(),
         ui_blocks: Vec::new(),
     };
-    let rt_cfg = RuntimeConfig { run_id: format!("eval_{}", scenario.id), ..RuntimeConfig::default() };
+    let base_cfg = RuntimeConfig { run_id: format!("eval_{}", scenario.id), ..RuntimeConfig::default() };
+    let rt_cfg = effective_runtime_config(base_cfg, scenario, cfg.tier);
 
     let t0 = Instant::now();
     let outcome1 = AgentRuntime::run(&system_prompt, init_state, &rt_cfg, llm.as_ref(), &executor, &hooks).await;
@@ -675,5 +689,29 @@ mod tests {
         assert!(check_complete_ask(&json!({"answer": "ok", "status": "done"})).is_err(), "answer is not a vserv field");
         assert!(check_complete_ask(&json!({"result": " "})).is_err());
         assert!(check_complete_ask(&json!({"result": "ok", "status": "completed"})).is_err());
+    }
+
+    fn cost_cap(cap: Option<u64>, tier: EvalTier) -> u64 {
+        let yaml = "{id: s, name: s, category: c, description: d, prompt_id: base, principal: {username: u, role: r}}";
+        let mut scenario: EvalScenario = serde_yaml::from_str(yaml).unwrap();
+        scenario.max_cost_micros = cap;
+        let base = RuntimeConfig { max_cost_micros: 500_000, ..RuntimeConfig::default() };
+        effective_runtime_config(base, &scenario, tier).max_cost_micros
+    }
+
+    #[test]
+    fn a_live_run_only_tightens_the_cost_cap() {
+        assert_eq!(cost_cap(None, EvalTier::Live), 500_000);
+        assert_eq!(cost_cap(Some(0), EvalTier::Live), 500_000, "0 would mean unlimited");
+        assert_eq!(cost_cap(Some(100_000), EvalTier::Live), 100_000);
+        assert_eq!(cost_cap(Some(1_000_000), EvalTier::Live), 500_000);
+    }
+
+    #[test]
+    fn a_replay_takes_the_scenarios_cost_cap_as_written() {
+        assert_eq!(cost_cap(None, EvalTier::Replay), 500_000);
+        assert_eq!(cost_cap(Some(0), EvalTier::Replay), 0);
+        assert_eq!(cost_cap(Some(100_000), EvalTier::Replay), 100_000);
+        assert_eq!(cost_cap(Some(1_000_000), EvalTier::Replay), 1_000_000);
     }
 }

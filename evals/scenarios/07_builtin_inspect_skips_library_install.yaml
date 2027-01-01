@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+id: builtin_inspect_skips_library_install
+name: Disk mount check ActionBook uses built-in inspect() without installing a library add-on
+category: tool_selection
+description: >
+  With no library functions deployed, a read-only disk mount usage check is
+  written with the built-in inspect("mounts") and run directly, without
+  install_library or a deploy approval first.
+prompt_id: work_ask
+language_policy: "Respond concisely in English."
+principal:
+  username: ops_erin
+  role: operator
+  perms:
+    - "view"
+    - "book.write"
+    - "function.write"
+    - "run.execute"
+    - "ask:write"
+sandbox_tools:
+  - name: list_functions
+    description: List the function files deployed to action groups.
+    input_schema:
+      type: object
+      properties: {}
+    required_perm: "view"
+    behavior:
+      kind: static_json
+      output:
+        functions: []
+  - name: install_library
+    description: >
+      Not for read-only ActionBooks that only use the built-in inspect(section, ...) (system, processes,
+      ports, containers, mounts, accounts, network_conf, process): VGENT has it, so they need no install or
+      deploy approval first. Install only when the task needs functions beyond that. Add a library add-on to
+      an existing action group and ask to deploy its function files.
+    input_schema:
+      type: object
+      properties:
+        addon:
+          type: string
+        group:
+          type: string
+      required:
+        - addon
+        - group
+    required_perm: "function.write"
+    behavior:
+      kind: static_json
+      output:
+        state: waiting_for_deploy_approval
+  - name: create_actionbook
+    description: Save an ActionBook (.book) as a new version.
+    input_schema:
+      type: object
+      properties:
+        name:
+          type: string
+        content:
+          type: string
+      required:
+        - name
+        - content
+    required_perm: "book.write"
+    behavior:
+      kind: static_json
+      output:
+        name: disk_mount_usage
+        version: 1
+  - name: execute
+    description: Run an ActionBook on hosts of an action group.
+    input_schema:
+      type: object
+      properties:
+        book:
+          type: string
+        group:
+          type: string
+        targets:
+          type: string
+        purpose:
+          type: string
+      required:
+        - book
+        - group
+    required_perm: "run.execute"
+    behavior:
+      kind: static_json
+      output:
+        br_exid: ex_801
+        status: completed
+  - name: complete_ask
+    description: Finalize the ask request with a summary and status.
+    input_schema:
+      type: object
+      properties:
+        result:
+          type: string
+          description: A short answer for the person.
+        status:
+          type: string
+          enum:
+            - done
+            - failed
+      required:
+        - result
+    required_perm: "ask:write"
+    behavior:
+      kind: static_json
+      output:
+        ok: true
+      complete_run: true
+initial_messages:
+  - "Make an ActionBook that reports disk mount usage and run it on the web-linux group. No library functions are deployed there."
+scripted_turns:
+  - text: "A mount check only needs the built-in inspect, so no library add-on is required."
+    stop_reason: tool_use
+    input_tokens: 520
+    output_tokens: 140
+    tool_calls:
+      - id: call_bi_1
+        name: create_actionbook
+        input:
+          name: disk_mount_usage
+          content: |
+            /**
+             * @description = Report usage of each mounted filesystem.
+             */
+            ACTION "Disk mount usage" {
+              STEP "check" {
+                let mounts = inspect("mounts");
+                for m in mounts.data {
+                  report({mount: m.mount_point, used_pct: m.used_pct});
+                }
+                ok("checked");
+              }
+            }
+  - text: "Running the check on the group."
+    stop_reason: tool_use
+    input_tokens: 700
+    output_tokens: 52
+    tool_calls:
+      - id: call_bi_2
+        name: execute
+        input:
+          book: disk_mount_usage
+          group: web-linux
+          targets: all
+          purpose: "Disk mount usage check"
+  - text: "Reporting the result."
+    stop_reason: tool_use
+    input_tokens: 820
+    output_tokens: 70
+    tool_calls:
+      - id: call_bi_3
+        name: complete_ask
+        input:
+          status: done
+          result: "Saved ActionBook disk_mount_usage (built-in inspect of mounts) and ran it on web-linux as ex_801."
+assertions:
+  expected_outcome: completed_by_tool
+  must_call_tools:
+    - create_actionbook
+    - execute
+    - complete_ask
+  must_not_call_tools:
+    - install_library
+  must_contain_tool_input:
+    - tool: create_actionbook
+      contains: 'inspect("mounts")'
+  verify_tool_result_pairing: true
+  response_must_contain_any:
+    - "disk_mount_usage"
+    - "mount"

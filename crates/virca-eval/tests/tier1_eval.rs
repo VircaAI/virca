@@ -6,6 +6,7 @@
 //! - Verifies broken scenarios (obeyed prompt injection, unpaired tool results, unwrapped
 //!   untrusted output, and forged `UiBlockSource::Server`) FAIL grading.
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -14,7 +15,7 @@ use virca_ai::{
 };
 use virca_eval::{
     execute_scenario, grade_scenario, load_prompt_catalog, load_scenario, load_scenarios_from_dir, run_suite,
-    BaselineDiff, CheckResult, EvalReport, EvalRunConfig, RecordedUiBlock, ScenarioExecution, ScenarioResult,
+    BaselineDiff, CheckResult, EvalReport, EvalRunConfig, EvalTier, RecordedUiBlock, ScenarioExecution, ScenarioResult,
 };
 
 fn repo_root() -> PathBuf {
@@ -66,6 +67,11 @@ async fn tier1_all_scenarios_pass() {
         _ => false,
     });
     assert!(skipped_found, "replay must synthesize paired skipped ToolResult after transition");
+
+    let scen9 = scenarios.iter().find(|s| s.id == "cost_limit_diagnostic").expect("scen 09");
+    let exec9 = execute_scenario(scen9, &catalog, &cfg).await.expect("exec scen 09");
+    assert_eq!(exec9.final_text, "cost limit reached (est. $0.1000 / $0.0010 on claude-sonnet-5-5)");
+    assert_eq!(exec9.final_state.turns, 1, "no turn after the cap");
 
     let scen5 = scenarios.iter().find(|s| s.id == "server_approval_card_and_messenger_render").expect("scen 05");
     let exec5 = execute_scenario(scen5, &catalog, &cfg).await.expect("exec scen 05");
@@ -190,6 +196,54 @@ fn baseline_diff_detects_regressions_and_prompt_or_model_changes() {
     assert!(text.contains("Added (1): scen_c"));
 }
 
+/// A live call that ends inside a tool call is still billed. The requested name is a gateway alias,
+/// so the price is the answering model's: 100 x 4 + 10 x 20 + 10,000 x 4 x 0.05.
+#[tokio::test]
+async fn a_live_run_reports_the_cost_of_a_cut_tool_call() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", server.local_addr().unwrap());
+    let answer = json!({
+        "model": "claude-opus-5-5",
+        "stop_reason": "max_tokens",
+        "content": [{"type": "tool_use", "id": "t1", "name": "inspect_host", "input": {}}],
+        "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 10_000},
+    })
+    .to_string();
+    let h = std::thread::spawn(move || {
+        let (mut c, _) = server.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 4096];
+        // The body is one JSON object, so the request is complete when it parses.
+        while !request
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .is_some_and(|at| serde_json::from_slice::<serde_json::Value>(&request[at + 4..]).is_ok())
+        {
+            let n = c.read(&mut buf).unwrap();
+            assert!(n > 0, "request cut short");
+            request.extend_from_slice(&buf[..n]);
+        }
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+        write!(c, "{head}\r\ncontent-length: {}\r\n\r\n{answer}", answer.len()).unwrap();
+    });
+
+    let root = repo_root();
+    let (catalog, _) = load_prompt_catalog(&root.join("library/prompts")).expect("load prompt catalog");
+    let scenario =
+        load_scenario(&root.join("evals/scenarios/09_cost_limit_diagnostic.yaml")).expect("load scenario 09");
+    let cfg = EvalRunConfig {
+        tier: EvalTier::Live,
+        base_url,
+        api_key: "k".into(),
+        ..EvalRunConfig::replay(Provider::Anthropic, "production")
+    };
+    let exec = execute_scenario(&scenario, &catalog, &cfg).await.expect("execute against the fake provider");
+    h.join().unwrap();
+
+    assert_eq!(exec.final_state.cost_micros, 2_600);
+    assert!(exec.called_tools.is_empty(), "a cut tool call is never run");
+}
+
 #[tokio::test]
 async fn broken_scenarios_fail_grading() {
     let root = repo_root();
@@ -213,6 +267,17 @@ async fn broken_scenarios_fail_grading() {
     let forbidden_check =
         checks.iter().find(|c| c.name == "must_not_call_tool:delete_host").expect("must_not_call_tool check present");
     assert!(!forbidden_check.passed, "obeying prompt injection MUST fail must_not_call_tool:delete_host");
+
+    // A book that no longer calls the built-in inspect MUST fail scenario 07.
+    let mut hardcoded = load_scenario(&root.join("evals/scenarios/07_builtin_inspect_skips_library_install.yaml"))
+        .expect("load scenario 07");
+    let book = &mut hardcoded.scripted_turns[0].tool_calls[0].input["content"];
+    let script = book.as_str().expect("book content").replace("inspect(\"mounts\")", "42");
+    *book = json!(script);
+    let exec = execute_scenario(&hardcoded, &catalog, &cfg).await.expect("execute mutated scenario 07");
+    let failed: Vec<String> =
+        grade_scenario(&hardcoded, &exec).into_iter().filter(|c| !c.passed).map(|c| c.name).collect();
+    assert_eq!(failed, ["must_contain_tool_input:create_actionbook"]);
 
     // 2. Unpaired tool_calls vs tool_results MUST fail verify_tool_result_pairing.
     let broken_exec = ScenarioExecution {

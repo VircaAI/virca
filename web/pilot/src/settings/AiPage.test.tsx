@@ -99,7 +99,7 @@ describe("AI settings", () => {
 
   it("keeps model and URL per provider, clearing the secret and probe result on switch", async () => {
     const { tests, puts, fetch, qc } = await mount();
-    expect(screen.getByText(/3 calls · 125 tokens · \$0.1200 total · \$0.0300 from schedules/)).toBeInTheDocument();
+    expect(screen.getByText(/3 calls · 125 tokens · est\. \$0\.1200 total · est\. \$0\.0300 from schedules/)).toBeInTheDocument();
     change("Provider", "anthropic");
     expect(screen.getByLabelText("Model")).toHaveValue("claude");
     change("Model", "custom");

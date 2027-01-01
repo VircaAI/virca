@@ -109,7 +109,7 @@ export function AskWaitingIndicator({
   const isDeploy = w.kind === "deploy";
   const targetLink = isDeploy
     ? w.id
-      ? `requests/${encodeURIComponent(w.id)}`
+      ? `requests/deploy/${encodeURIComponent(w.id)}`
       : "requests"
     : w.id
       ? `approvals/${encodeURIComponent(w.id)}`
@@ -259,7 +259,7 @@ export function AskDetailPage({ me, askId }: { me: MeResponse; askId: string }) 
                 LLM{(usage.provider || usage.model) && ` · ${[usage.provider, usage.model].filter(Boolean).join(" / ")}`} ·{" "}
                 {usage.turns} {usage.turns === 1 ? "turn" : "turns"}
                 {!usage.turns && usage.calls > 0 && ` · ${usage.calls} ${usage.calls === 1 ? "call" : "calls"}`} ·{" "}
-                {(usage.input_tokens + usage.output_tokens).toLocaleString()} tokens · ${usage.cost_usd.toFixed(4)}
+                {(usage.input_tokens + usage.output_tokens).toLocaleString()} tokens · est. ${usage.cost_usd.toFixed(4)}
               </p>
             )}
             <DailyBudget budget={detailQ.data?.budget} remaining canConfigure={canOpenPilot(me.permissions)} />

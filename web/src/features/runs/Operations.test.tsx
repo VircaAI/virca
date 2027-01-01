@@ -11,7 +11,8 @@ import { parseHash } from "../../router/hashRouter";
 import { Answer } from "../ask/Answer";
 import { AskPage } from "../ask/AskPage";
 import { SchedulesPage } from "../schedules/SchedulesPage";
-import { AskDetailPage, type AskDetailResponse } from "../ask/AskDetailPage";
+import { AskDetailPage, AskWaitingIndicator, type AskDetailResponse, type AskItem } from "../ask/AskDetailPage";
+import { resolveDecisionDeepLink } from "../decisions/DecisionsInboxPage";
 import { IncidentsPage, type IncidentStatusResponse } from "../incidents/IncidentsPage";
 import { ActionLogsPage } from "../action-logs/ActionLogsPage";
 import { CRON_PRESETS, ScheduleEditorPage } from "../schedules/ScheduleEditorPage";
@@ -459,7 +460,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     renderWithProviders(<AskDetailPage me={ADMIN_ME} askId="9" />);
     fireEvent.click(await screen.findByRole("button", { name: "Reopen" }));
-    expect(screen.getByText(/2 calls · 12 tokens · \$0.0000/)).toBeInTheDocument();
+    expect(screen.getByText(/2 calls · 12 tokens · est\. \$0\.0000/)).toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/ask/9/reopen", expect.objectContaining({ method: "POST" }));
     expect(await screen.findByText("Reopened #9")).toBeInTheDocument();
   });
@@ -539,7 +540,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
 
     // Waiting-on indicator names deciders, item, host, step, and reason
     const waitingBanner = await screen.findByTestId("ask-waiting-indicator");
-    expect(screen.getByText(/openai \/ local · 2 turns · 124 tokens · \$0.0123/)).toBeInTheDocument();
+    expect(screen.getByText(/openai \/ local · 2 turns · 124 tokens · est\. \$0\.0123/)).toBeInTheDocument();
     expect(waitingBanner.textContent).toContain("waiting for kim or lead");
     expect(waitingBanner.textContent).toContain("ActionBook restart_nginx v2");
     expect(waitingBanner.textContent).toContain("on web-01");
@@ -1008,7 +1009,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse({ items: [], runner }));
     renderWithProviders(<AskPage me={VIEWER_NO_INCIDENTS} route={parseHash("#ask")} />);
     await screen.findByText(/Daily token budget exhausted/);
-    expect(screen.getByText(/resets 00:00/)).toHaveTextContent("200 / 200 tokens · $0.25 / $1.00 · resets 00:00 +09:00");
+    expect(screen.getByText(/resets 00:00/)).toHaveTextContent("200 / 200 tokens · est. $0.25 / $1.00 · resets 00:00 +09:00");
     expect(screen.queryByRole("button", { name: /Webhook - Ask|Incidents/ })).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
     const input = screen.getByRole("textbox");
@@ -1031,6 +1032,20 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     expect(input).toHaveValue("retry");
   });
 
+  it.each([
+    ["deploy", "Requests", "dp/7", "#requests/deploy/dp%2F7"],
+    ["approval", "Approvals", "apr-99", "#approvals/apr-99"],
+  ] as const)("opens the %s a waiting ask is blocked on", (kind, label, id, hash) => {
+    const item = {
+      id: 5, status: "waiting", waiting_on: `${kind}:${id}`,
+      waiting: { kind, id, what: "the change" },
+    } as AskItem;
+    render(<AskWaitingIndicator item={item} />);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(window.location.hash).toBe(hash);
+    expect(resolveDecisionDeepLink(parseHash(window.location.hash))).toEqual({ kind, id });
+  });
+
   it("preserves answer step numbers across a sub-bullet and a blank line", () => {
     render(<Answer text={"Steps:\n1. Check disk\n   - /var is 91%\n2. Clean logs\n\n3. Restart"} />);
     expect(screen.getByText("Check disk").closest("ol")).not.toHaveAttribute("start");
@@ -1047,7 +1062,7 @@ describe("PR6 Operations (Runs, Logs, Schedules, Ask, Incidents)", () => {
     }));
     const { container } = renderWithProviders(<AskDetailPage me={ADMIN_ME} askId="1" />);
     expect(await screen.findByText(/1 turn · 3 tokens/)).toBeInTheDocument();
-    expect(screen.getByText(/Remaining today/)).toHaveTextContent("0 tokens · $0.75");
+    expect(screen.getByText(/Remaining today/)).toHaveTextContent("0 tokens · est. $0.75");
     expect(screen.getByRole("heading", { name: "Report" })).toBeInTheDocument();
     expect(screen.getByText("Ready").tagName).toBe("STRONG");
     expect(container.querySelectorAll("li")).toHaveLength(2);

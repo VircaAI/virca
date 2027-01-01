@@ -787,7 +787,7 @@ fn parse_json_response(prov: Provider, model_id: &str, resp: &Value) -> Result<C
     let r = parse_json_answer(prov, model_id, resp)?;
     if !r.tool_calls.is_empty() && r.stop_reason == StopReason::MaxTokens {
         let message = "the answer hit max_tokens inside a tool call; the tool call was not run".to_string();
-        return Err(LlmError::IncompleteToolCall { message, usage: r.usage });
+        return Err(LlmError::IncompleteToolCall { message, usage: r.usage, model: r.model });
     }
     Ok(r)
 }
@@ -866,7 +866,7 @@ fn parse_json_answer(prov: Provider, model_id: &str, resp: &Value) -> Result<Cha
                                 let message = format!(
                                     "tool call `{name}` arrived with incomplete arguments ({e}); it was not run"
                                 );
-                                return Err(LlmError::IncompleteToolCall { message, usage });
+                                return Err(LlmError::IncompleteToolCall { message, usage, model: resp_model });
                             }
                         },
                         Value::Object(_) => item["function"]["arguments"].clone(),
@@ -1035,21 +1035,24 @@ pub async fn send_provider_stream(
         }
         usage
     };
-    let canceled =
-        |observed: &Usage, streamed_bytes: usize| LlmError::CanceledPartial { usage: spent(observed, streamed_bytes) };
+    let canceled = |observed: &Usage, streamed_bytes: usize, model: &str| LlmError::CanceledPartial {
+        usage: spent(observed, streamed_bytes),
+        model: model.to_string(),
+    };
     // Nothing observed and nothing streamed: nothing to bill, the reservation is released.
-    let broke = |err: LlmError, observed: &Usage, streamed_bytes: usize| {
+    let broke = |err: LlmError, observed: &Usage, streamed_bytes: usize, model: &str| {
         if *observed == Usage::default() && streamed_bytes == 0 {
             err
         } else {
-            LlmError::Interrupted { message: err.to_string(), usage: spent(observed, streamed_bytes) }
+            let usage = spent(observed, streamed_bytes);
+            LlmError::Interrupted { message: err.to_string(), usage, model: model.to_string() }
         }
     };
 
     if !is_sse {
         let val: Value = tokio::select! {
             r = resp.json::<Value>() => r.map_err(|e| LlmError::Protocol(format!("LLM response unreadable: {e}")))?,
-            _ = cancel.changed() => return Err(canceled(&Usage::default(), 0)),
+            _ = cancel.changed() => return Err(canceled(&Usage::default(), 0, model_id)),
         };
         let parsed = parse_json_response(prov, model_id, &val)?;
         if !parsed.text.is_empty() {
@@ -1088,7 +1091,7 @@ pub async fn send_provider_stream(
             item = stream.next() => item,
             _ = cancel.changed() => {
                 if *cancel.borrow() {
-                    return Err(canceled(&usage, streamed(&text, &tc_acc, &gemini_tools)));
+                    return Err(canceled(&usage, streamed(&text, &tc_acc, &gemini_tools), &resp_model));
                 }
                 continue;
             }
@@ -1097,12 +1100,17 @@ pub async fn send_provider_stream(
         let events = match next {
             Some(Ok(chunk)) => sse.push(&chunk),
             Some(Err(e)) => {
-                return Err(broke(LlmError::Transport(e.to_string()), &usage, streamed(&text, &tc_acc, &gemini_tools)))
+                return Err(broke(
+                    LlmError::Transport(e.to_string()),
+                    &usage,
+                    streamed(&text, &tc_acc, &gemini_tools),
+                    &resp_model,
+                ))
             }
             None => sse.finish(),
         };
-        let events =
-            events.map_err(|m| broke(LlmError::Protocol(m), &usage, streamed(&text, &tc_acc, &gemini_tools)))?;
+        let events = events
+            .map_err(|m| broke(LlmError::Protocol(m), &usage, streamed(&text, &tc_acc, &gemini_tools), &resp_model))?;
 
         for (event, data) in events {
             let data = data.trim();
@@ -1120,15 +1128,16 @@ pub async fn send_provider_stream(
                         provider_error(&Value::String(data.to_string())),
                         &usage,
                         streamed(&text, &tc_acc, &gemini_tools),
+                        &resp_model,
                     ));
                 }
                 Err(e) => {
                     let err = LlmError::Protocol(format!("provider stream sent malformed JSON: {e}"));
-                    return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools)));
+                    return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools), &resp_model));
                 }
             };
             if event == "error" || v["type"].as_str() == Some("error") || v.get("error").is_some_and(|e| !e.is_null()) {
-                return Err(broke(provider_error(&v), &usage, streamed(&text, &tc_acc, &gemini_tools)));
+                return Err(broke(provider_error(&v), &usage, streamed(&text, &tc_acc, &gemini_tools), &resp_model));
             }
 
             match prov {
@@ -1319,11 +1328,11 @@ pub async fn send_provider_stream(
 
     if !finished {
         let err = LlmError::Transport("stream closed before completion".into());
-        return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools)));
+        return Err(broke(err, &usage, streamed(&text, &tc_acc, &gemini_tools), &resp_model));
     }
     if prov == Provider::OpenAi && !saw_finish_reason && text.is_empty() && tc_acc.is_empty() {
         let err = LlmError::Protocol("the provider stream ended ([DONE]) without an answer".into());
-        return Err(broke(err, &usage, 0));
+        return Err(broke(err, &usage, 0, &resp_model));
     }
 
     let tool_calls = if prov == Provider::Gemini {
@@ -1339,7 +1348,7 @@ pub async fn send_provider_stream(
                     Err(e) => {
                         let message =
                             format!("tool call `{name}` arrived with incomplete arguments ({e}); it was not run");
-                        return Err(LlmError::IncompleteToolCall { message, usage });
+                        return Err(LlmError::IncompleteToolCall { message, usage, model: resp_model });
                     }
                 }
             };
@@ -1349,7 +1358,7 @@ pub async fn send_provider_stream(
     };
     if !tool_calls.is_empty() && stop_reason == StopReason::MaxTokens {
         let message = "the answer hit max_tokens inside a tool call; the tool call was not run".to_string();
-        return Err(LlmError::IncompleteToolCall { message, usage });
+        return Err(LlmError::IncompleteToolCall { message, usage, model: resp_model });
     }
     if !tool_calls.is_empty() && stop_reason == StopReason::EndTurn {
         stop_reason = StopReason::ToolUse;
@@ -1549,7 +1558,7 @@ mod tests {
 
     #[test]
     fn non_ascii_error_bodies_truncate_on_char_boundaries() {
-        let body = "오".repeat(200);
+        let body = "€".repeat(200);
         let msg = parse_error_body(&body);
         assert!(msg.ends_with('…') && msg.len() <= 304, "{}", msg.len());
     }
@@ -1628,7 +1637,7 @@ mod tests {
     #[tokio::test]
     async fn stream_decodes_utf8_split_across_chunks() {
         let mut parts = Vec::new();
-        let line = r#"data: {"choices":[{"delta":{"content":"한글"}}]}"#.as_bytes().to_vec();
+        let line = r#"data: {"choices":[{"delta":{"content":"€✓"}}]}"#.as_bytes().to_vec();
         let split = line.iter().position(|&b| b >= 0x80).unwrap() + 1; // inside the first character
         parts.push(line[..split].to_vec());
         parts.push([&line[split..], b"\n\n"].concat());
@@ -1636,7 +1645,7 @@ mod tests {
         let (base, h) = serve_sse(parts);
         let r = stream(Provider::OpenAi, &base).await.unwrap();
         h.join().unwrap();
-        assert_eq!(r.text, "한글");
+        assert_eq!(r.text, "€✓");
     }
 
     #[tokio::test]
@@ -1650,7 +1659,7 @@ mod tests {
         h.join().unwrap();
         // The provider answered before it failed: the error carries what it billed.
         match &err {
-            LlmError::Interrupted { message, usage } => {
+            LlmError::Interrupted { message, usage, .. } => {
                 assert!(message.contains("LLM HTTP 502") && message.contains("Overloaded"), "{message}");
                 assert_eq!((usage.input_tokens, usage.output_tokens), (3, 1));
             }
@@ -1671,7 +1680,7 @@ mod tests {
         let err = stream(Provider::Anthropic, &base).await.unwrap_err();
         h.join().unwrap();
         match &err {
-            LlmError::Interrupted { message, usage } => {
+            LlmError::Interrupted { message, usage, .. } => {
                 assert!(message.contains("before completion"), "{message}");
                 assert_eq!((usage.input_tokens, usage.output_tokens), (1200, 3), "11 streamed bytes");
             }
@@ -1855,7 +1864,7 @@ mod tests {
     async fn cancel_mid_stream_reports_the_usage_spent() {
         let delta = r#"data: {"choices":[{"delta":{"content":"0123456789abcdef"}}]}"#.to_string();
         match cancel_after_first_delta(Provider::OpenAi, vec![delta]).await {
-            Err(LlmError::CanceledPartial { usage }) => {
+            Err(LlmError::CanceledPartial { usage, .. }) => {
                 assert!(usage.input_tokens > 0, "input estimated when the provider sent no usage yet");
                 assert_eq!(usage.output_tokens, 4, "16 streamed bytes");
             }
@@ -1871,7 +1880,7 @@ mod tests {
             r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"0123456789abcdef0123456789abcdef"}}"#,
         ];
         match cancel_after_first_delta(Provider::Anthropic, lines.iter().map(|l| l.to_string()).collect()).await {
-            Err(LlmError::CanceledPartial { usage }) => {
+            Err(LlmError::CanceledPartial { usage, .. }) => {
                 assert_eq!((usage.input_tokens, usage.output_tokens), (1200, 2))
             }
             other => panic!("{other:?}"),

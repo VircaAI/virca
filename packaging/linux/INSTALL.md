@@ -308,6 +308,7 @@ sudo systemctl disable --now virca-vserv     # stop and remove from boot
 journalctl -u virca-vserv                    # console output, including the setup code for the first admin
 ```
 
+- For VPILOT, which the vserv unit does not start, add `virca-vpilot.service` with `bin/vpilot` and `VPILOT_HOME=/opt/virca/vserv` (the VSERV directory), and enable both units.
 - For VGENT use `virca-vgent.service`, `bin/vgent` and `VGENT_HOME`. Start it once with `bin/virca.sh start --vserv ADDR` first (or add `-s ADDR` to `ExecStart`) so the address is in `vgent.conf`.
 - `User` must own the directory (`sudo chown -R virca: /opt/virca/vserv`). For VGENT it is the account functions run as.
 - Put every directory your functions need in `PATH`.
