@@ -2,8 +2,8 @@
 
 //! The `actionbook` channel: `info()`, `warn()` and `fatal()` in an ActionBook running on a host
 //! become events of the built-in source `actionbook` (native adapter; the first call of each level
-//! per run, sent by vgent apart from the log), so incident rules can act on
-//! them like on any other alert. The book keeps running; this only reports.
+//! per run, sent by vgent apart from the log), so they cluster and reach the
+//! incident agent like any other alert. The book keeps running; this only reports.
 
 use serde_json::{json, Value};
 

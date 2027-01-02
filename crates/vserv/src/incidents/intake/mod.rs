@@ -11,7 +11,7 @@
 //! info/warn/fatal lines of books running on hosts into events. A new channel (polling an API, a message
 //! queue, syslog, mail, an agent push) adds a module here that authenticates and builds Events,
 //! keeps its own config in `event_channel_<name>`, and answers [`create_channel`] /
-//! [`describe_channel`] for the source API. Adapters, grouping, rules and actions do not change.
+//! [`describe_channel`] for the source API. Adapters, clusters and the incident agent do not change.
 
 pub mod book;
 pub mod watcher;

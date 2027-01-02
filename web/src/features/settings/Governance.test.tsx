@@ -682,24 +682,23 @@ describe("Governance & Settings (PR7)", () => {
   it("HelpPage #help/incident renders the markdown reference: sections, a table, highlighted yaml and inline code", async () => {
     const urls: string[] = [];
     const text = [
-      "Incident rules: how alerts become incidents.",
+      "Incidents and the incident agent: how alerts become incidents.",
       "",
-      "## Steps",
+      "## Stages",
       "",
-      "Each step is one of these; `record` writes only.",
+      "Each group has one stage; `shadow` records only.",
       "",
-      "| Step | Keys |",
+      "| Stage | What the agent does |",
       "| --- | --- |",
-      "| `book` | `name`, `host` |",
+      "| `propose` | `plan`, `ask` |",
       "",
       "## Example",
       "",
       "```yaml",
-      "when:",
-      "  incident: disk-full",
-      "do:",
-      "- book:",
-      "    host: '{{by.host}}'",
+      "incident:",
+      "  title: '{{by.host}} disk'",
+      "  open:",
+      "    at_least: critical",
       "```",
     ].join("\n");
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -709,16 +708,16 @@ describe("Governance & Settings (PR7)", () => {
       return jsonResponse({});
     });
     const { container } = renderWithProviders(<HelpPage me={ADMIN_ME} route={parseHash("#help/incident")} />);
-    expect(await screen.findByRole("heading", { name: "Steps" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Stages" })).toBeInTheDocument();
     expect(urls.some((u) => u.endsWith("/api/reference/incident"))).toBe(true);
     // Sections are the page's own headings, listed in On this page; prose is not a <pre>.
     const toc = await screen.findByRole("navigation", { name: "On this page" });
-    expect(within(toc).getByRole("button", { name: "Steps" })).toBeInTheDocument();
+    expect(within(toc).getByRole("button", { name: "Stages" })).toBeInTheDocument();
     expect(within(toc).getByRole("button", { name: "Example" })).toBeInTheDocument();
     expect(screen.getByText(/how alerts become incidents/).tagName).toBe("P");
     // A table, inline code, and a yaml block highlighted with token classes and marked values.
     expect(container.querySelector("table.virca-table")).toBeInTheDocument();
-    expect(container.querySelector("code.help-inline-code")?.textContent).toBe("record");
+    expect(container.querySelector("code.help-inline-code")?.textContent).toBe("shadow");
     const block = container.querySelector('.help-code[data-lang="yaml"] pre')!;
     expect(block.className).toContain("whitespace-pre");
     expect(block.className).toContain("overflow-x-auto");

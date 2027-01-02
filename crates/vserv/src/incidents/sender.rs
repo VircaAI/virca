@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Incidents mode: a source whose sender sends its own incidents with states (a tool posting
-//! incident-webhook JSON, or one with an adapter of its own). Grouping rules are skipped: the
+//! incident-webhook JSON, or one with an adapter of its own). Nothing is clustered: the
 //! sender's incident id (the adapter's `incident.key`) is one VIRCA incident, named by the adapter (`incident.name`, else the
 //! source name) with the adapter's attrs. Later messages with the same id update its title,
 //! severity, summary and state; a new id makes a new incident.
 //!
 //! - `open`: the incident opens (as soon as the sender says so: the open level is the sender's).
-//! - `ack`: shown only ("acknowledged at the sender", who and when, a timeline line); responses go on.
+//! - `ack`: shown only ("acknowledged at the sender", who and when, a timeline line); the agent goes on.
 //! - `resolved`: closes it with `close: sender`; with `close: manual` it is recorded only. A resolve
 //!   for an incident already closed is recorded only.
 //! - A message for an incident we closed (a person, the AI or a response) while the sender still has
-//!   it open reopens it ("reopened by sender") with its automatic response held for the rest of its
+//!   it open reopens it ("reopened by sender") with its automatic handling held for the rest of its
 //!   life: no book, flow, ai or ask step runs and no response is chosen again, even when the severity
 //!   rises. People can still act by hand. One the sender closed and reopens is a recurrence.
 
@@ -138,14 +138,14 @@ pub(super) fn place(s: &State, st: &Store, close: Close, a: &Alert, ms: i64, now
             iid,
             "reopened",
             &format!(
-                "reopened by sender: {} still has its incident {key} open (it was closed by {resolved_by}); automatic response held",
+                "reopened by sender: {} still has its incident {key} open (it was closed by {resolved_by}); automatic handling held",
                 a.source
             ),
             now,
         );
         return Ok(Placed {
             incident: iid,
-            note: "reopened by sender; automatic response held".into(),
+            note: "reopened by sender; automatic handling held".into(),
             reopened_held: true,
             ..Default::default()
         });
@@ -181,20 +181,14 @@ pub(super) fn place(s: &State, st: &Store, close: Close, a: &Alert, ms: i64, now
     }
     let rose = a.severity > was;
     if rose && held == 1 {
-        log_at(
-            &db,
-            iid,
-            "response",
-            &format!("severity rose to {}: automatic response held", a.severity.as_str()),
-            now,
-        );
+        log_at(&db, iid, "agent", &format!("severity rose to {}: automatic handling held", a.severity.as_str()), now);
     }
     Ok(Placed { incident: iid, rose: rose && held == 0, ..Default::default() })
 }
 
 fn ack_line(a: &Alert) -> String {
     let by = if a.sender.actor.is_empty() { String::new() } else { format!(" by {}", a.sender.actor) };
-    format!("acknowledged at {}{by} (shown only; responses go on)", a.source)
+    format!("acknowledged at {}{by} (shown only; handling goes on)", a.source)
 }
 
 /// The message's title, severity, summary and state replace the incident's.

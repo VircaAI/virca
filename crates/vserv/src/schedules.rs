@@ -276,7 +276,7 @@ pub(crate) fn role_run_max(s: &State, run_as: &str, groups: &[String]) -> Option
 
 /// No escalation: `p` may set Run as to `run_as` only when `p`'s own level covers what `run_as`
 /// runs, on the work's targets, or everywhere (each group and outside any group) for work without
-/// fixed targets such as an AI schedule or an incident AI action.
+/// fixed targets such as an AI schedule or an incident agent run.
 pub(crate) fn check_level_covers(
     s: &State,
     p: &Principal,

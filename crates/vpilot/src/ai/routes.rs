@@ -56,7 +56,7 @@ pub fn view(s: &State, p: &Principal) -> ApiResult<Value> {
         "base_url": base_url(s),
         "max_calls_per_run": max_calls_per_run(s),
         "ask_configured": route_ready("ask_ticket"),
-        "incident_configured": route_ready("incident_remediate"),
+        "incident_configured": route_ready("incident_respond"),
         "daily_max_tokens": daily_max_tokens(s),
         "daily_max_cost_usd": daily_max_cost_usd(s),
         "daily_schedule_share_pct": daily_schedule_share_pct(s),

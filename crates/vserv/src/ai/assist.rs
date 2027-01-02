@@ -203,7 +203,7 @@ mod tests {
         assert!(u.contains("- ai-operator: level minor (runs without approval and decides up to it)"), "{u}");
         // site_policy is added to every run kind's prompt.
         let all = build_request(&s, &body("site_policy", "review", "", "Be brief.")).unwrap();
-        for id in ["work_ask", "schedule_work", "work_incident", "work_interactive"] {
+        for id in ["work_ask", "schedule_work", "work_interactive"] {
             assert!(all.contains(&format!("<builtin_prompt id=\"{id}\">")), "{id}");
         }
         assert_eq!(overlays(&s), before, "building a request writes nothing");

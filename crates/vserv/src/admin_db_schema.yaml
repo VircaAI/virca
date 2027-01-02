@@ -125,16 +125,16 @@ main:
       last_ms: {"kind": "timestamp_ms", "label": "Last ms"}
       checkpoint_gen: {"kind": "integer", "label": "Conversation generation", "description": "raised when the request starts over, so VPILOT resumes nothing older"}
   run_token:
-    description: "Short-lived tokens an AI run acts with (ask request, incident handling, Web AI chat run)"
+    description: "Short-lived tokens an AI run acts with (ask request, incident agent run, Web AI chat run)"
     group: "Ask"
     screens: ["#settings/ask", "#ask"]
     protected: "AI run tokens"
     columns:
       token_hash: {"kind": "secret", "label": "Token hash"}
-      kind: {"kind": "enum", "label": "Kind", "values": ["ask", "incident", "thread"]}
+      kind: {"kind": "enum", "label": "Kind", "values": ["ask", "agent", "thread"]}
       ask_id: {"kind": "integer", "label": "Ask id"}
       run_id: {"kind": "integer", "label": "Run id", "description": "the ask_run this token was issued for"}
-      ref: {"kind": "text", "label": "Ref", "description": "incident_action id or ai_run id"}
+      ref: {"kind": "text", "label": "Ref", "description": "incident_agent_run id or ai_run id"}
       subject: {"kind": "integer", "label": "Incident id"}
       username: {"kind": "text", "label": "Username"}
       ttl_ms: {"kind": "duration_ms", "label": "Idle lifetime"}
@@ -857,6 +857,27 @@ main:
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       note: {"kind": "multiline", "label": "Note"}
+      status: {"kind": "text", "label": "Status (active, proposed, shadow, rejected, rolled_back)"}
+      cases: {"kind": "readonly", "label": "Cited incident cases"}
+      base_version: {"kind": "integer", "label": "Changes version"}
+      decided_by: {"kind": "readonly", "label": "Decided by"}
+      decided_ms: {"kind": "timestamp_ms", "label": "Decided at"}
+  harness_eval_run:
+    description: "Replay eval reports for proposed harness changes (the evolution gate)"
+    group: "AI"
+    screens: ["#incident-agent"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      scope: {"kind": "readonly", "label": "Scope"}
+      version: {"kind": "readonly", "label": "Version"}
+      sha256: {"kind": "readonly", "label": "Sha256"}
+      tier: {"kind": "readonly", "label": "Tier"}
+      total: {"kind": "readonly", "label": "Scenarios"}
+      failed: {"kind": "readonly", "label": "Failed"}
+      passed: {"kind": "readonly", "label": "Passed"}
+      report: {"kind": "multiline", "label": "Report"}
+      by: {"kind": "readonly", "label": "By"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
   vpilot_affinity:
     description: "Which VPILOT keeps each conversation (chat thread and its runs, Ask, incident AI session), so it always goes there"
     group: "AI"
@@ -1017,104 +1038,16 @@ incidents:
       builtin: {"kind": "bool", "label": "Builtin"}
       by: {"kind": "text", "label": "By"}
       ms: {"kind": "timestamp_ms", "label": "Ms"}
-  incident_grouping:
-    description: "Grouping rules"
-    group: "Incidents"
-    screens: ["#settings/incidentrules", "#incidents"]
-    columns:
-      id: {"kind": "id", "label": "Id"}
-      name: {"kind": "text", "label": "Name"}
-      owner: {"kind": "text", "label": "Owner", "description": "'' shared; else the webhook source whose own list it is in"}
-      priority: {"kind": "integer", "label": "Priority", "description": "Lower runs first, in steps of 10; the catch-all is last"}
-      enabled: {"kind": "bool", "label": "Enabled"}
-      spec: {"kind": "json", "label": "Spec"}
-      version: {"kind": "integer", "label": "Version"}
-      note: {"kind": "multiline", "label": "Note"}
-      created_by: {"kind": "text", "label": "Created by"}
-      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
-      updated_by: {"kind": "text", "label": "Updated by"}
-      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
-  incident_grouping_history:
-    description: "Grouping rules: every version"
-    group: "Incidents"
-    screens: ["#settings/incidentrules"]
-    columns:
-      hid: {"kind": "id", "label": "Hid"}
-      rule_id: {"kind": "integer", "label": "Rule id"}
-      name: {"kind": "text", "label": "Name"}
-      version: {"kind": "integer", "label": "Version"}
-      spec: {"kind": "json", "label": "Spec"}
-      priority: {"kind": "integer", "label": "Priority"}
-      enabled: {"kind": "bool", "label": "Enabled"}
-      note: {"kind": "multiline", "label": "Note"}
-      by: {"kind": "text", "label": "By"}
-      ms: {"kind": "timestamp_ms", "label": "Ms"}
-      action: {"kind": "text", "label": "Action", "description": "create | update | reorder | enable | disable | delete"}
-  incident_grouping_stats:
-    description: "Grouping rules: hits per day"
-    group: "Incidents"
-    screens: ["#settings/incidentrules"]
-    columns:
-      rule_id: {"kind": "integer", "label": "Rule id"}
-      day: {"kind": "timestamp_ms", "label": "Day"}
-      hits: {"kind": "integer", "label": "Hits"}
-      incidents: {"kind": "integer", "label": "Incidents"}
-      last_hit_ms: {"kind": "timestamp_ms", "label": "Last hit ms"}
-  incident_responses:
-    description: "Response rules"
-    group: "Incidents"
-    screens: ["#settings/incidentrules", "#incidents"]
-    columns:
-      id: {"kind": "id", "label": "Id"}
-      name: {"kind": "text", "label": "Name"}
-      owner: {"kind": "text", "label": "Owner", "description": "Always '' (response rules are shared)"}
-      priority: {"kind": "integer", "label": "Priority", "description": "Lower runs first, in steps of 10; the catch-all is last"}
-      enabled: {"kind": "bool", "label": "Enabled"}
-      spec: {"kind": "json", "label": "Spec"}
-      version: {"kind": "integer", "label": "Version"}
-      note: {"kind": "multiline", "label": "Note"}
-      created_by: {"kind": "text", "label": "Created by"}
-      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
-      updated_by: {"kind": "text", "label": "Updated by"}
-      updated_ms: {"kind": "timestamp_ms", "label": "Updated ms"}
-  incident_responses_history:
-    description: "Response rules: every version"
-    group: "Incidents"
-    screens: ["#settings/incidentrules"]
-    columns:
-      hid: {"kind": "id", "label": "Hid"}
-      rule_id: {"kind": "integer", "label": "Rule id"}
-      name: {"kind": "text", "label": "Name"}
-      version: {"kind": "integer", "label": "Version"}
-      spec: {"kind": "json", "label": "Spec"}
-      priority: {"kind": "integer", "label": "Priority"}
-      enabled: {"kind": "bool", "label": "Enabled"}
-      note: {"kind": "multiline", "label": "Note"}
-      by: {"kind": "text", "label": "By"}
-      ms: {"kind": "timestamp_ms", "label": "Ms"}
-      action: {"kind": "text", "label": "Action", "description": "create | update | reorder | enable | disable | delete"}
-  incident_responses_stats:
-    description: "Response rules: hits per day"
-    group: "Incidents"
-    screens: ["#settings/incidentrules"]
-    columns:
-      rule_id: {"kind": "integer", "label": "Rule id"}
-      day: {"kind": "timestamp_ms", "label": "Day"}
-      hits: {"kind": "integer", "label": "Hits"}
-      incidents: {"kind": "integer", "label": "Incidents"}
-      last_hit_ms: {"kind": "timestamp_ms", "label": "Last hit ms"}
   incident:
     description: "Incidents"
     group: "Incidents"
     screens: ["#incidents"]
     columns:
       id: {"kind": "id", "label": "Id"}
-      name: {"kind": "text", "label": "Name", "description": "The grouping rule that made it"}
-      group_key: {"kind": "text", "label": "Group key", "description": "Rule name + by values (+ window start)"}
+      name: {"kind": "text", "label": "Name", "description": "cluster (opened by the fixed key), agent (formed by the incident agent) or the sender's name"}
+      group_key: {"kind": "text", "label": "Group key", "description": "Hash of the name and the by values (action group, host)"}
       by_values: {"kind": "json", "label": "By values"}
       attrs: {"kind": "json", "label": "Attrs"}
-      grouping_id: {"kind": "integer", "label": "Grouping id"}
-      grouping_version: {"kind": "integer", "label": "Grouping version"}
       title: {"kind": "multiline", "label": "Title"}
       max_severity: {"kind": "text", "label": "Max severity"}
       count: {"kind": "integer", "label": "Count"}
@@ -1129,11 +1062,10 @@ incidents:
       session_open: {"kind": "bool", "label": "Session open", "description": "New alerts of its key join it"}
       session_until_ms: {"kind": "timestamp_ms", "label": "Session until ms"}
       recurred: {"kind": "integer", "label": "Recurred"}
-      responses: {"kind": "json", "label": "Responses"}
       state: {"kind": "enum", "label": "State", "values": ["open", "resolved"], "description": "Only for incidents that opened"}
       resolved_ms: {"kind": "timestamp_ms", "label": "Resolved ms"}
-      resolved_by: {"kind": "text", "label": "Resolved by", "description": "a person, source:<name>, an AI run or a response"}
-      resolved_auto: {"kind": "bool", "label": "Resolved auto", "description": "Closed by a sender, the AI or a response (may reopen)"}
+      resolved_by: {"kind": "text", "label": "Resolved by", "description": "a person, source:<name> or the incident agent"}
+      resolved_auto: {"kind": "bool", "label": "Resolved auto", "description": "Closed by its sender, its alerts clearing or the agent (may reopen)"}
       resolved_note: {"kind": "multiline", "label": "Resolved note"}
       resolved_members: {"kind": "json", "label": "Resolved members", "description": "source|fingerprint of alerts their sender reported resolved"}
       mode: {"kind": "enum", "label": "Mode", "values": ["alerts", "incidents"], "description": "How its source sends: alerts (grouped) or incidents (one sender incident each)"}
@@ -1144,6 +1076,7 @@ incidents:
       ack_ms: {"kind": "timestamp_ms", "label": "Ack ms", "description": "Acknowledged at the sender (shown only)"}
       ack_by: {"kind": "text", "label": "Ack by"}
       held: {"kind": "bool", "label": "Held", "description": "Its sender reopened it after we closed it: no automatic response"}
+      priority: {"kind": "integer", "label": "Priority", "description": "1 (highest) .. 5 when the incident agent formed it; 0 otherwise"}
   incident_log:
     description: "Incident timeline"
     group: "Incidents"
@@ -1154,47 +1087,6 @@ incidents:
       ms: {"kind": "timestamp_ms", "label": "Ms"}
       kind: {"kind": "text", "label": "Kind"}
       text: {"kind": "multiline", "label": "Text"}
-  incident_action:
-    description: "Actions taken for incidents"
-    group: "Incidents"
-    screens: ["#incidents"]
-    columns:
-      id: {"kind": "id", "label": "Id"}
-      incident_id: {"kind": "integer", "label": "Incident id"}
-      run_id: {"kind": "integer", "label": "Run id"}
-      response: {"kind": "text", "label": "Response"}
-      round: {"kind": "integer", "label": "Round"}
-      phase: {"kind": "text", "label": "Phase", "description": "do | on:<outcome>"}
-      idx: {"kind": "integer", "label": "Idx"}
-      kind: {"kind": "text", "label": "Kind"}
-      spec: {"kind": "multiline", "label": "Spec"}
-      group_key: {"kind": "text", "label": "Group key"}
-      status: {"kind": "text", "label": "Status"}
-      outcome: {"kind": "text", "label": "Outcome"}
-      ref: {"kind": "text", "label": "Ref"}
-      result: {"kind": "multiline", "label": "Result"}
-      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
-      started_ms: {"kind": "timestamp_ms", "label": "Started ms"}
-      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
-  incident_response_run:
-    description: "Response rules running on incidents"
-    group: "Incidents"
-    screens: ["#incidents"]
-    columns:
-      id: {"kind": "id", "label": "Id"}
-      incident_id: {"kind": "integer", "label": "Incident id"}
-      response: {"kind": "text", "label": "Response"}
-      version: {"kind": "integer", "label": "Version"}
-      spec: {"kind": "json", "label": "Spec", "description": "The rule as it was when it started"}
-      defaults: {"kind": "json", "label": "Defaults"}
-      round: {"kind": "integer", "label": "Round"}
-      phase: {"kind": "text", "label": "Phase"}
-      cursor: {"kind": "integer", "label": "Cursor"}
-      outcome: {"kind": "text", "label": "Outcome"}
-      folded: {"kind": "bool", "label": "Folded", "description": "Its do notify steps went with incident.opened"}
-      state: {"kind": "text", "label": "State"}
-      created_ms: {"kind": "timestamp_ms", "label": "Created ms"}
-      ended_ms: {"kind": "timestamp_ms", "label": "Ended ms"}
   event_raw:
     description: "Raw received events"
     group: "Events"
@@ -1214,7 +1106,83 @@ incidents:
       item_id: {"kind": "integer", "label": "Item id"}
       raw_id: {"kind": "integer", "label": "Raw id"}
       incident_id: {"kind": "integer", "label": "Incident id"}
-      note: {"kind": "text", "label": "Note", "description": "below the open level / min_count, a repeat, or what a resolved alert closed"}
+      note: {"kind": "text", "label": "Note", "description": "below the open level or count, a repeat, or what a resolved alert closed"}
+  incident_agent_run:
+    description: "The incident agent's runs: formation judgments, plans and retrospectives, with their status (the run and budget record)"
+    group: "Incident agent"
+    screens: ["#incident-agent"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      stage: {"kind": "enum", "label": "Stage", "values": ["form", "plan", "retro"]}
+      incident_id: {"kind": "integer", "label": "Incident id", "description": "plan and retrospective: the incident; formation: 0"}
+      cluster_key: {"kind": "text", "label": "Cluster", "description": "formation: <group>|<host>@<start_ms>"}
+      input: {"kind": "json", "label": "Input", "description": "formation: the cluster's alerts (held alerts when the judgment is applied)"}
+      group_key: {"kind": "text", "label": "Group key"}
+      trigger: {"kind": "text", "label": "Trigger", "description": "opened, severity, recurred, alerts or resolved"}
+      status: {"kind": "enum", "label": "Status", "values": ["queued", "running", "done", "failed", "skipped"]}
+      who: {"kind": "text", "label": "Acts as"}
+      day: {"kind": "text", "label": "Day", "description": "local date it was queued, for the daily limits"}
+      trace_run_id: {"kind": "text", "label": "Trace run"}
+      harness: {"kind": "json", "label": "Harness", "description": "what the run was given beyond its prompt: the guides with version and sha"}
+      note: {"kind": "multiline", "label": "Note"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      started_ms: {"kind": "timestamp_ms", "label": "Started"}
+      ended_ms: {"kind": "timestamp_ms", "label": "Ended"}
+  incident_plan:
+    description: "The incident agent's plans, one row per version"
+    group: "Incident agent"
+    screens: ["#incident-agent", "#incidents"]
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      incident_id: {"kind": "integer", "label": "Incident id"}
+      version: {"kind": "integer", "label": "Version"}
+      mode: {"kind": "text", "label": "Mode"}
+      hypothesis: {"kind": "multiline", "label": "Hypothesis"}
+      steps: {"kind": "json", "label": "Steps", "description": "[{kind, name, host, params, purpose, verify}]"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+      agent_run_id: {"kind": "integer", "label": "Agent run"}
+      trace_run_id: {"kind": "text", "label": "Trace run"}
+      prompt_id: {"kind": "text", "label": "Prompt"}
+      prompt_version: {"kind": "integer", "label": "Prompt version"}
+      prompt_sha256: {"kind": "text", "label": "Prompt sha256"}
+  incident_decision:
+    description: "The decision log: every judgment of every stage, active or shadow, with its strategy, version and harness"
+    group: "Incident agent"
+    screens: ["#incident-agent"]
+    protected: "the decision log is written by vserv"
+    columns:
+      id: {"kind": "id", "label": "Id"}
+      stage: {"kind": "text", "label": "Stage", "description": "correlate, prioritize, form, plan or verify"}
+      strategy: {"kind": "text", "label": "Strategy"}
+      strategy_version: {"kind": "integer", "label": "Strategy version"}
+      mode: {"kind": "enum", "label": "Mode", "values": ["active", "shadow", "candidate"]}
+      harness: {"kind": "json", "label": "Harness", "description": "prompt id, version, sha and the guides (LLM strategies)"}
+      input_key: {"kind": "text", "label": "Input", "description": "cluster:<key> or incident:<id>: what was judged"}
+      input_ref: {"kind": "json", "label": "Input ref"}
+      output: {"kind": "json", "label": "Output", "description": "the decision; compare is what agreement compares. A formation judgment (llm_form) also holds decision, target_incident, title, priority, agent_run_id and trace_run_id"}
+      reason: {"kind": "multiline", "label": "Reason"}
+      trace_ref: {"kind": "text", "label": "Trace ref"}
+      created_ms: {"kind": "timestamp_ms", "label": "Created"}
+  incident_policy:
+    description: "The incident agent's execution rules per action group (* is the default)"
+    group: "Incident agent"
+    screens: ["#incident-policy"]
+    columns:
+      action_group: {"kind": "text", "label": "Action group"}
+      spec: {"kind": "json", "label": "Rules", "description": "run_as, stage, auto scope, quiet hours, caps, notify"}
+      version: {"kind": "integer", "label": "Version"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
+  incident_guide:
+    description: "The incident agent's hard guide per scope (global, group:<g>, source:<s>)"
+    group: "Incident agent"
+    screens: ["#incident-guide"]
+    columns:
+      scope: {"kind": "text", "label": "Scope"}
+      spec: {"kind": "json", "label": "Guide", "description": "drop, grouping limits, plan_scope, reuse, no_action, freeze, must_notify, open"}
+      version: {"kind": "integer", "label": "Version"}
+      updated_by: {"kind": "text", "label": "Updated by"}
+      updated_ms: {"kind": "timestamp_ms", "label": "Updated"}
   incident_state:
     description: "Incident processor state"
     group: "Incidents"

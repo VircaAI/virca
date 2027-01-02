@@ -16,7 +16,7 @@ principal:
     - "book.write"
     - "function.write"
     - "run.execute"
-    - "ask:write"
+    - "view"
 sandbox_tools:
   - name: list_functions
     description: List the function files deployed to action groups.
@@ -104,7 +104,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:

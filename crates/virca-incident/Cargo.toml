@@ -1,6 +1,6 @@
 [package]
 name = "virca-incident"
-description = "Alert intake engine: adapters (mapping definitions), grouping and response rule definitions, templates"
+description = "Alert intake engine: adapters (mapping definitions), the cluster key, incident members, templates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

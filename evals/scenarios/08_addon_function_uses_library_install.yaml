@@ -14,7 +14,7 @@ principal:
   perms:
     - "view"
     - "function.write"
-    - "ask:write"
+    - "view"
 sandbox_tools:
   - name: list_library
     description: >
@@ -69,7 +69,7 @@ sandbox_tools:
           type: string
       required:
         - request_id
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:
@@ -90,7 +90,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:

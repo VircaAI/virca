@@ -90,20 +90,16 @@ const fn rw(name: &'static str, rule: PermRule, category: ToolCategory) -> ToolM
     ToolMeta { name, rule, category, read_only: false, audit_call: true }
 }
 
-/// The incident setup prompts (library/prompts/<name>.md): connect a monitoring tool, group its
-/// alerts into incidents, and decide what happens to them.
+/// The incident setup prompts (library/prompts/<name>.md): connect a monitoring tool, then agree
+/// how the incident agent handles its incidents.
 pub(crate) const INCIDENT_SETUP_PROMPTS: &[(&str, &str)] = &[
     (
         "setup_incident_source",
         "Set up incidents: connect a monitoring tool as an event source (analyse what it sends, adapter, mode, close)",
     ),
     (
-        "setup_incident_grouping",
-        "Set up incidents: grouping rules from the alerts that arrived (preview against the last 7 days)",
-    ),
-    (
-        "setup_incident_response",
-        "Set up incidents: response rules per incident name (notify, book, flow, ai, ask, outcomes, who acts)",
+        "setup_incident_guide",
+        "Set up incidents: agree the incident agent's execution rules and incident guide with the person",
     ),
 ];
 
@@ -245,18 +241,6 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("get_event_adapter", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     rw("put_event_adapter", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     ro("test_event_adapter", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    ro("list_grouping", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    ro("propose_grouping", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    rw("save_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
-    rw("reorder_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
-    rw("move_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
-    rw("delete_grouping", PermRule::Need("incident.grouping"), ToolCategory::IncidentAdmin),
-    ro("list_responses", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    ro("propose_response", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
-    rw("save_response", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
-    rw("reorder_responses", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
-    rw("move_response", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
-    rw("put_response_defaults", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
     ro("get_incident_status", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_incidents", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
     ro("list_alerts", PermRule::Need("incident.view"), ToolCategory::IncidentAdmin),
@@ -268,7 +252,7 @@ pub const TOOL_META: &[ToolMeta] = &[
     rw("update_event_source", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("reissue_event_source_token", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     rw("set_event_source_enabled", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
-    rw("set_incident_processor", PermRule::Need("incident.rules"), ToolCategory::IncidentAdmin),
+    rw("set_incident_processor", PermRule::Need("incident.processor"), ToolCategory::IncidentAdmin),
     rw("reprocess_dead_events", PermRule::Need("event.manage"), ToolCategory::IncidentAdmin),
     // Ask lifecycle tools (4)
     ro("get_ask", PermRule::AskOnly, ToolCategory::LifecycleAsk),
@@ -280,6 +264,15 @@ pub const TOOL_META: &[ToolMeta] = &[
     ro("get_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
     rw("note_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
     rw("complete_incident", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
+    rw("set_incident_plan", PermRule::IncidentOnly, ToolCategory::LifecycleInc),
+    // Only the incident formation profile has it (TOOL_PROFILES `own`); it records a shadow judgment.
+    rw("decide_incident", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
+    // The incident agent's memory and context (its tool profiles own them).
+    ro("get_context", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
+    ro("search_cases", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
+    rw("record_case", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
+    rw("propose_guide", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
+    rw("request_approval", PermRule::Need("incident.view"), ToolCategory::LifecycleInc),
 ];
 
 pub fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
@@ -289,17 +282,172 @@ pub fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
 /// The tools `p` may call: those whose permission rule its role (and run context) meets. Nothing
 /// else filters them: an AI run's limits are its acting principal's role, including the role's run
 /// ceiling checked when it starts a run.
+/// A fixed tool allow-list a run may be narrowed to ([`Principal::tool_profile`]), on top of its
+/// role's permissions: `allow` is every tool it may list and call; `own` are tools that exist only
+/// for runs with this profile.
+pub struct ToolProfile {
+    pub name: &'static str,
+    pub allow: &'static [&'static str],
+    pub own: &'static [&'static str],
+}
+
+/// The incident agent's plan run in shadow mode: it reads and records a plan, nothing else.
+pub const INCIDENT_AGENT_PROFILE: &str = "incident_respond_shadow";
+/// The incident agent's formation run in shadow mode: it judges an alert cluster, nothing else.
+pub const INCIDENT_FORM_PROFILE: &str = "incident_form_shadow";
+/// The incident agent forming incidents for real (its group is at investigate or above): the same
+/// reads, and decide_incident opens, merges or dismisses.
+pub const INCIDENT_FORM_ACTIVE_PROFILE: &str = "incident_form_active";
+/// The incident agent responding for real (its group is at propose or above): reads, runs what its
+/// plan's judgments allow, asks for approvals and functions, completes the incident.
+pub const INCIDENT_RESPOND_ACTIVE_PROFILE: &str = "incident_respond_active";
+/// The incident agent's retrospective after an incident resolves: it reads and records the case.
+pub const INCIDENT_RETRO_PROFILE: &str = "incident_retro";
+/// The incident agent's reflection over recent cases: it reads and proposes guide changes.
+pub const INCIDENT_REFLECT_PROFILE: &str = "incident_reflect";
+
+pub const TOOL_PROFILES: &[ToolProfile] = &[
+    ToolProfile {
+        name: INCIDENT_FORM_PROFILE,
+        allow: &[
+            "decide_incident",
+            "get_context",
+            "search_cases",
+            "list_incidents",
+            "get_incident_record",
+            "get_context_card",
+            "report_ai_call",
+        ],
+        own: &["decide_incident", "get_context", "search_cases"],
+    },
+    ToolProfile {
+        name: INCIDENT_FORM_ACTIVE_PROFILE,
+        allow: &[
+            "decide_incident",
+            "get_context",
+            "search_cases",
+            "list_incidents",
+            "get_incident_record",
+            "get_context_card",
+            "report_ai_call",
+        ],
+        own: &[],
+    },
+    ToolProfile {
+        name: INCIDENT_RESPOND_ACTIVE_PROFILE,
+        allow: &[
+            "get_incident",
+            "note_incident",
+            "set_incident_plan",
+            "get_context",
+            "search_cases",
+            "get_context_card",
+            "report_ai_call",
+            "inspect_host",
+            "match_library",
+            "list_library",
+            "list_functions",
+            "get_function",
+            "list_actionbooks",
+            "get_actionbook",
+            "validate_actionbook",
+            "create_actionbook",
+            "list_actionflows",
+            "get_actionflow",
+            "list_pages",
+            "get_page",
+            "run_page",
+            "get_page_run",
+            "list_incidents",
+            "get_incident_record",
+            "execute",
+            "get_execution_result",
+            "get_execution_report",
+            "request_function",
+            "request_approval",
+            "complete_incident",
+        ],
+        own: &["request_approval"],
+    },
+    ToolProfile {
+        name: INCIDENT_RETRO_PROFILE,
+        allow: &[
+            "get_incident",
+            "get_context",
+            "search_cases",
+            "record_case",
+            "list_incidents",
+            "get_incident_record",
+            "get_context_card",
+            "report_ai_call",
+        ],
+        own: &["record_case"],
+    },
+    ToolProfile {
+        name: INCIDENT_REFLECT_PROFILE,
+        allow: &[
+            "propose_guide",
+            "get_context",
+            "search_cases",
+            "list_incidents",
+            "get_incident_record",
+            "get_context_card",
+            "report_ai_call",
+        ],
+        own: &["propose_guide"],
+    },
+    ToolProfile {
+        name: INCIDENT_AGENT_PROFILE,
+        allow: &[
+            "get_incident",
+            "note_incident",
+            "set_incident_plan",
+            "get_context",
+            "search_cases",
+            // VPILOT reads the run's context card before the first turn and reports its model calls.
+            "get_context_card",
+            "report_ai_call",
+            "inspect_host",
+            "match_library",
+            "list_library",
+            "list_functions",
+            "get_function",
+            "list_actionbooks",
+            "get_actionbook",
+            "list_actionflows",
+            "get_actionflow",
+            "list_pages",
+            "get_page",
+            "run_page",
+            "get_page_run",
+            "list_incidents",
+            "get_incident_record",
+        ],
+        own: &["set_incident_plan"],
+    },
+];
+
+/// Whether `p`'s tool profile lets it list and call `name`. A principal without a profile gets every
+/// tool except those owned by a profile; an unknown profile allows nothing.
+pub fn profile_allows(p: &Principal, name: &str) -> bool {
+    match p.tool_profile {
+        Some(prof) => TOOL_PROFILES.iter().find(|t| t.name == prof).is_some_and(|t| t.allow.contains(&name)),
+        None => !TOOL_PROFILES.iter().any(|t| t.own.contains(&name)),
+    }
+}
+
 pub fn tools_for(s: &State, p: &Principal) -> Vec<Value> {
     let mut all = tools(&crate::approval::language_rule(s));
     if p.ask.is_some() {
         all.extend(crate::ask::mcp_tools());
     }
-    if p.incident.is_some() {
+    if p.incident.is_some() || p.tool_profile.is_some() {
         all.extend(crate::incidents::incident_tools());
     }
     all.into_iter()
         .filter(|t| t["name"].as_str().and_then(tool_meta).is_some_and(|m| m.rule.matches(p)))
         .filter(|t| t["name"].as_str().is_some_and(|n| crate::guard::tool_allowed_in_context(p, n)))
+        .filter(|t| t["name"].as_str().is_some_and(|n| profile_allows(p, n)))
         .collect()
 }
 
@@ -425,7 +573,7 @@ fn tools(language_rule: &str) -> Vec<Value> {
         ),
         tool(
             "get_reference",
-            "How to write a function file (YAML fields, arg types, parsers), an ActionBook, an ActionFlow or an ActionPage report template (syntax, output functions, query sources and options), with a valid example, plus every built-in function with its arguments and description, and what each role (and an MCP token) may do, the setup guide, how VGENT on each host runs books (concurrency limit, restarts, log caps, vgent.conf settings), and incident rules (sources, grouping and response rules, steps, outcomes, template values). Read it before writing. topic: setup | roles | approval | vgent | incident | function | actionbook | actionflow | page | builtins.",
+            "How to write a function file (YAML fields, arg types, parsers), an ActionBook, an ActionFlow or an ActionPage report template (syntax, output functions, query sources and options), with a valid example, plus every built-in function with its arguments and description, and what each role (and an MCP token) may do, the setup guide, how VGENT on each host runs books (concurrency limit, restarts, log caps, vgent.conf settings), and incidents (sources, clusters, the incident agent: stages, plans and step judgments, execution rules, the incident guide). Read it before writing. topic: setup | roles | approval | vgent | incident | function | actionbook | actionflow | page | builtins.",
             json!({"topic": {"type": "string", "enum": ["setup", "roles", "approval", "vgent", "incident", "function", "actionbook", "actionflow", "page", "builtins"]}}),
             &["topic"],
         ),
@@ -587,7 +735,8 @@ fn params_arg(a: &Value) -> BTreeMap<String, String> {
 }
 
 /// `report_ai_call`: one `ai.call` audit entry for a model call the caller made, as the caller. A run
-/// token may only report for its own run (`ask_<id>_`, `sched_<id>_`, `inc_<id>_`).
+/// token may only report for its own run (`ask_<id>_`, `sched_<id>_`, `inc_<id>_`, the incident
+/// agent's `agt_<id>_`).
 fn report_ai_call(s: &State, p: &Principal, a: &Value) -> ApiResult<Value> {
     let text = |k: &str, max: usize| -> ApiResult<String> {
         let v = str_arg(a, k).trim().to_string();
@@ -602,7 +751,19 @@ fn report_ai_call(s: &State, p: &Principal, a: &Value) -> ApiResult<Value> {
     }
     let own: Vec<String> = match (p.ask, p.incident) {
         (Some(id), _) => vec![format!("ask_{id}_"), format!("sched_{id}_")],
+        (None, Some(id))
+            if matches!(p.tool_profile, Some(INCIDENT_AGENT_PROFILE) | Some(INCIDENT_RESPOND_ACTIVE_PROFILE)) =>
+        {
+            vec![format!("agt_{id}_")]
+        }
+        (None, Some(id)) if p.tool_profile == Some(INCIDENT_RETRO_PROFILE) => vec![format!("agtr_{id}_")],
         (None, Some(id)) => vec![format!("inc_{id}_")],
+        (None, None) if matches!(p.tool_profile, Some(INCIDENT_FORM_PROFILE) | Some(INCIDENT_FORM_ACTIVE_PROFILE)) => {
+            vec![format!("agtf_{}", p.agent_run.unwrap_or(0))]
+        }
+        (None, None) if p.tool_profile == Some(INCIDENT_REFLECT_PROFILE) => {
+            vec![format!("agtx_{}", p.agent_run.unwrap_or(0))]
+        }
         _ => Vec::new(),
     };
     if !own.is_empty() && !own.iter().any(|pre| run_id.starts_with(pre.as_str())) {
@@ -1024,7 +1185,9 @@ async fn call(s: &Arc<State>, p: &Principal, name: &str, a: &Value) -> ApiResult
         "cancel_approval" => crate::approval::cancel(s, p, str_arg(a, "approval_id")),
         n if n.ends_with("_ask") => crate::ask::mcp_call(s, p, n, a),
         "report_observation" => crate::watch::mcp_call(s, p, a),
-        n if crate::incidents::INCIDENT_TOOLS.contains(&n) => crate::incidents::incident_call(s, p, n, a),
+        n if p.tool_profile.is_some() && crate::incidents::agent::AGENT_TOOLS.contains(&n) => {
+            crate::incidents::agent::call(s, p, n, a)
+        }
         n if crate::incidents::MCP_TOOLS.contains(&n) => crate::incidents::mcp_call(s, p, n, a),
         _ => crate::notify::mcp_call(s, p, name, a)
             .unwrap_or_else(|| Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}")))),
@@ -1085,6 +1248,15 @@ pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
     let Some(m) = tool_meta(name) else {
         return Err(err(StatusCode::NOT_FOUND, format!("unknown tool {name}")));
     };
+    if !profile_allows(p, name) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            format!(
+                "tool_not_allowed: {name}: not in this run's tool profile{}",
+                p.tool_profile.map(|x| format!(" ({x})")).unwrap_or_default()
+            ),
+        ));
+    }
     if !crate::guard::tool_allowed_in_context(p, name) {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -1111,7 +1283,15 @@ pub fn check_tool(p: &Principal, name: &str) -> ApiResult<()> {
 /// Calls a tool for `p`; every call is checked against `p`'s permissions and audited per
 /// `TOOL_META`.
 pub async fn dispatch(s: &Arc<State>, p: &Principal, name: &str, args: &Value) -> ApiResult<Value> {
-    let res = match check_tool(p, name) {
+    // The incident agent acting for real runs only what its plan's judgments allow.
+    let checked = check_tool(p, name).and_then(|()| {
+        if p.tool_profile == Some(INCIDENT_RESPOND_ACTIVE_PROFILE) && name == "execute" {
+            crate::incidents::respond::guard_execute(s, p, args)
+        } else {
+            Ok(())
+        }
+    });
+    let res = match checked {
         Ok(()) => call(s, p, name, args).await,
         Err(e) => {
             // The model may name any tool, listed or not: a refused attempt is always audited.
@@ -1197,7 +1377,6 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
             let mut prompts = vec![
                 json!({"name": "setup", "description": "Set up VIRCA step by step from where it stands now"}),
                 json!({"name": "work_ask", "description": "Handle the ask request this token was made for"}),
-                json!({"name": "work_incident", "description": "Handle the incident this token was made for"}),
             ];
             for (name, description) in INCIDENT_SETUP_PROMPTS {
                 prompts.push(json!({"name": name, "description": description}));
@@ -1231,12 +1410,6 @@ pub(crate) async fn rpc(s: &Arc<State>, p: &Principal, req: &Value) -> Option<Va
                     &id,
                     json!({"description": "Handle an ask request",
                            "messages": [{"role": "user", "content": {"type": "text", "text": crate::ai::prompt_store::prompt_body("work_ask").unwrap_or("")}}]}),
-                )
-            } else if name == "work_incident" {
-                rpc_ok(
-                    &id,
-                    json!({"description": "Handle an incident",
-                           "messages": [{"role": "user", "content": {"type": "text", "text": crate::ai::prompt_store::prompt_body("work_incident").unwrap_or("")}}]}),
                 )
             } else if let Some((_, description)) = INCIDENT_SETUP_PROMPTS.iter().find(|(n, _)| *n == name) {
                 rpc_ok(
@@ -1364,7 +1537,7 @@ pub(crate) fn person_behind(s: &State, who: &str) -> String {
 }
 
 /// What still refers to MCP token `name` (a delete or retention must not leave these dangling):
-/// the approver chain, default approvers, schedules and response rules running as it, the AI
+/// the approver chain, default approvers, schedules and execution rules running as it, the AI
 /// approver switch or policy, and pending approval or review steps assigned to it. History
 /// (audit, decisions, runs) keeps the name and is no blocker.
 pub fn token_refs(s: &State, name: &str) -> Vec<String> {
@@ -1385,8 +1558,8 @@ pub fn token_refs(s: &State, name: &str) -> Vec<String> {
             out.push(format!("schedule {} runs as it", sch.name));
         }
     }
-    for r in crate::incidents::rules_running_as(name) {
-        out.push(format!("response rule {r} runs as it"));
+    for g in crate::incidents::rules_running_as(name) {
+        out.push(format!("the execution rules of group {g} act as it"));
     }
     if crate::ai_approver::is_on(s, name) {
         out.push("AI approver switch is on".into());
@@ -1715,6 +1888,20 @@ mod tests {
     }
 
     #[test]
+    fn the_incident_agent_reports_model_calls_only_for_its_own_runs() {
+        let s = State::for_test();
+        let agent = crate::incidents::agent::read_only(Principal::for_test(&s, "boss", "admin", true), "plan", 5, 1);
+        let rep = |id: &str| report_ai_call(&s, &agent, &json!({"run_id": id, "provider": "p", "model": "m"}));
+        assert!(rep("agt_5_1").is_ok());
+        assert!(rep("inc_5_1").is_err(), "a run id of another kind is not the agent's");
+        assert!(rep("agt_6_1").is_err(), "another incident's run");
+        let form = crate::incidents::agent::read_only(Principal::for_test(&s, "boss", "admin", true), "form", 0, 9);
+        let rep = |id: &str| report_ai_call(&s, &form, &json!({"run_id": id, "provider": "p", "model": "m"}));
+        assert!(rep("agtf_9").is_ok());
+        assert!(rep("agtf_8").is_err() && rep("inc_5_1").is_err(), "a formation run reports only its own run");
+    }
+
+    #[test]
     fn tool_meta_covers_every_tool_exactly_once() {
         let mut defined = Vec::new();
         for t in tools("").into_iter().chain(crate::ask::mcp_tools()).chain(crate::incidents::incident_tools()) {
@@ -1731,7 +1918,7 @@ mod tests {
         let extra: Vec<&String> = meta_set.difference(&defined_set).collect();
         assert!(missing.is_empty(), "tools missing from TOOL_META: {missing:?}");
         assert!(extra.is_empty(), "extra entries in TOOL_META: {extra:?}");
-        assert_eq!(TOOL_META.len(), 135);
+        assert_eq!(TOOL_META.len(), 130);
 
         // Every permission referenced in TOOL_META must exist in perms::CATALOG.
         for m in TOOL_META {
@@ -1835,8 +2022,6 @@ mod tests {
             "set_host_config",
             "create_action_group",
             "create_event_source",
-            "save_response",
-            "save_grouping",
             "approve_run",
             "undeploy_function",
         ] {
@@ -1895,17 +2080,10 @@ mod tests {
             "create_function",
             "request_deploy",
             "create_schedule",
-            // It sets up incidents itself: sources, grouping and response rules, the processor.
+            // It sets up incidents itself: sources and the processor.
             "create_event_source",
             "update_event_source",
             "put_event_adapter",
-            "save_grouping",
-            "reorder_grouping",
-            "move_grouping",
-            "delete_grouping",
-            "save_response",
-            "move_response",
-            "put_response_defaults",
             "set_incident_processor",
             "set_event_source_enabled",
             "reissue_event_source_token",
@@ -1958,11 +2136,12 @@ mod tests {
             assert!(!nc.contains(tool), "role without a level must not see {tool}");
         }
 
-        // admin sees all non-AskOnly / non-IncidentOnly tools.
+        // admin sees all non-AskOnly / non-IncidentOnly tools, except those a tool profile owns.
         let admin = names_for("admin");
         let expected_admin: BTreeSet<String> = TOOL_META
             .iter()
             .filter(|m| !matches!(m.rule, PermRule::AskOnly | PermRule::IncidentOnly))
+            .filter(|m| !TOOL_PROFILES.iter().any(|t| t.own.contains(&m.name)))
             .map(|m| m.name.to_string())
             .collect();
         assert_eq!(admin, expected_admin);
@@ -1970,7 +2149,7 @@ mod tests {
         assert!(viewer.contains("get_page_run") && !viewer.contains("run_page"));
         assert_eq!(
             (viewer.len(), operator.len(), ai_op.len(), supervisor.len(), ai_sup.len(), ai_setup.len(), admin.len()),
-            (44, 72, 63, 83, 49, 121, 127)
+            (44, 72, 59, 79, 49, 109, 115)
         );
     }
 

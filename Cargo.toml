@@ -36,6 +36,7 @@ argon2 = "0.5"
 rand = "0.8"
 sha2 = "0.10"
 hex = "0.4"
+zstd = "0.13"
 chacha20poly1305 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
@@ -58,6 +59,7 @@ virca-log = { path = "crates/virca-log" }
 virca-proto = { path = "crates/virca-proto" }
 virca-incident = { path = "crates/virca-incident" }
 virca-ai = { path = "crates/virca-ai" }
+virca-eval = { path = "crates/virca-eval" }
 vpilot = { path = "crates/vpilot" }
 
 [profile.release]

@@ -123,8 +123,8 @@ pub fn token_blockers(s: &State, name: &str) -> anyhow::Result<Vec<Value>> {
             ));
         }
     }
-    for r in crate::incidents::rules_running_as(name) {
-        out.push(item("rule", &r, format!("response rule {r} runs as it"), "#settings/incidentrules"));
+    for g in crate::incidents::rules_running_as(name) {
+        out.push(item("rule", &g, format!("the execution rules of group {g} act as it"), "#incident-policy"));
     }
     uplines_of(s, &me, &mut out)?;
     if crate::ai_approver::is_on(s, name) {
@@ -153,8 +153,8 @@ pub struct Transfer {
     /// New upper approver for every account whose upper approver this one is.
     #[serde(default)]
     pub upper_approver: String,
-    /// New Run as (a user or `mcp:<token>`; an AI schedule or response rule needs a token) for the
-    /// listed schedules and rules, checked like any Run-as change (no escalation).
+    /// New Run as (a user or `mcp:<token>`; an AI schedule or the execution rules need a token) for
+    /// the listed schedules and execution rules, checked like any Run-as change (no escalation).
     #[serde(default)]
     pub run_as: String,
     /// Schedules to stop instead of moving.
@@ -273,7 +273,7 @@ pub fn transfer_token(s: &State, p: &Principal, id: i64, b: &Transfer) -> ApiRes
     move_schedules(s, p, &me, b, &mut done)?;
     if !b.run_as.is_empty() && !crate::incidents::rules_running_as(&t.name).is_empty() {
         crate::incidents::move_run_as(s, p, &t.name, &b.run_as)?;
-        done.push(json!({"rules_run_as": b.run_as}));
+        done.push(json!({"execution_rules_run_as": b.run_as}));
     }
     if b.ai_approver_off && crate::ai_approver::is_on(s, &t.name) {
         crate::ai_approver::set_token(s, p, &t.name, &crate::ai_approver::TokenBody { enabled: false })?;

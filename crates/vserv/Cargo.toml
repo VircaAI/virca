@@ -34,6 +34,7 @@ argon2.workspace = true
 rand.workspace = true
 sha2.workspace = true
 hex.workspace = true
+zstd.workspace = true
 chacha20poly1305.workspace = true
 ureq.workspace = true
 rpassword.workspace = true

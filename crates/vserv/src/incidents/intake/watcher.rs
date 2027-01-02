@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The `watcher` channel: warning and critical findings of AI schedules (watchers) become events of
-//! the built-in source `watcher` (native adapter), so they group with other alerts of the same host
-//! into incidents and incident rules act on them. Only changes are sent: a new or worse finding
+//! the built-in source `watcher` (native adapter), so they cluster with other alerts of the same host
+//! and reach the incident agent. Only changes are sent: a new or worse finding
 //! fires; one that was warning or worse and no longer is (gone, or down to a notice) is sent as
 //! resolved. An admin may revoke the source to stop them.
 //!

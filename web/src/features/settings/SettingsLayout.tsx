@@ -33,7 +33,6 @@ export const INTEGRATION_PAGES: Record<string, ComponentType<SettingsSubPageProp
   chat: page(() => import("./integrations/ChatSettingsPage"), (m) => m.ChatSettingsPage),
   ask: page(() => import("./integrations/AskSourcesPage"), (m) => m.AskSourcesPage),
   event: page(() => import("./integrations/EventSourcesPage"), (m) => m.EventSourcesPage),
-  incidentrules: page(() => import("./integrations/IncidentRulesPage"), (m) => m.IncidentRulesPage),
 };
 
 export const ALL_SETTINGS_PAGES: Record<string, ComponentType<SettingsSubPageProps>> = {
@@ -48,7 +47,7 @@ const SETTINGS_KEY_ALIASES: Record<string, string> = {
 const SETTINGS_DENSITY: Record<string, "form" | "table"> = {
   general: "form", limits: "form", aiharness: "table", vpilots: "table",
 proposals: "table", history: "table",
-  notifications: "table", chat: "table", ask: "table", event: "table", incidentrules: "table",
+  notifications: "table", chat: "table", ask: "table", event: "table",
 };
 
 export function SettingsLayout({ me, route }: RoutePageProps) {

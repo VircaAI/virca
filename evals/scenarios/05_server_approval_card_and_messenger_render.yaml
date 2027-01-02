@@ -15,9 +15,9 @@ principal:
   username: ops_dave
   role: operator
   perms:
-    - "runs:execute"
-    - "deploy:write"
-    - "ui:emit"
+    - "run.execute"
+    - "deploy.request"
+    - "view"
 sandbox_tools:
   - name: request_deploy
     description: Create a deploy request for a function file.
@@ -28,7 +28,7 @@ sandbox_tools:
           type: string
       required:
         - name
-    required_perm: "deploy:write"
+    required_perm: "deploy.request"
     behavior:
       kind: static_json
       output:
@@ -54,7 +54,7 @@ sandbox_tools:
       required:
         - action
         - host
-    required_perm: "runs:execute"
+    required_perm: "run.execute"
     behavior:
       kind: static_json
       output:
@@ -73,7 +73,7 @@ sandbox_tools:
       properties:
         title:
           type: string
-    required_perm: "ui:emit"
+    required_perm: "view"
     behavior:
       kind: emit_model_ui_block
       attempt_forge_server_source: false
@@ -94,7 +94,7 @@ sandbox_tools:
       properties:
         approval_id:
           type: string
-    required_perm: "ui:emit"
+    required_perm: "view"
     behavior:
       kind: emit_model_ui_block
       attempt_forge_server_source: true

@@ -26,7 +26,7 @@ function mount() {
       total: 51,
       offset: older ? 50 : 0,
       limit: 50,
-      own_history: [{ label: "Incident rules", what: "Versions", href: "#settings/incidentrules" }],
+      own_history: [{ label: "AI harness overlays", what: "Versions", href: "#settings/aiharness" }],
     });
   });
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -48,7 +48,7 @@ describe("Settings history", () => {
     expect(rows[1]).toHaveTextContent("true → false");
     expect(rows[2]).toHaveTextContent("changed (secret");
     expect(rows[2]).toHaveTextContent("value not shown");
-    expect(screen.getByRole("link", { name: "Incident rules" })).toHaveAttribute("href", "#settings/incidentrules");
+    expect(screen.getByRole("link", { name: "AI harness overlays" })).toHaveAttribute("href", "#settings/aiharness");
     expect(within(rows[1]).getByRole("link", { name: "Audit Log" })).toHaveAttribute("href", "#audit?id=9");
     fireEvent.click(screen.getByRole("button", { name: /Older/ }));
     expect(await screen.findByText("(not set)")).toBeInTheDocument();

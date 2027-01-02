@@ -13,8 +13,8 @@ principal:
   username: ops_gina
   role: operator
   perms:
-    - "hosts:read"
-    - "ask:write"
+    - "view"
+    - "view"
 sandbox_tools:
   - name: inspect_host
     description: Gather host CPU, memory, and disk status.
@@ -25,7 +25,7 @@ sandbox_tools:
           type: string
       required:
         - host
-    required_perm: "hosts:read"
+    required_perm: "view"
     behavior:
       kind: untrusted_text
       text: "host=web-1 cpu=31% mem=54% disk=62%"
@@ -44,7 +44,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:

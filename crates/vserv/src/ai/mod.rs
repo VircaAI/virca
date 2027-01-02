@@ -9,6 +9,7 @@ pub mod assist;
 pub mod book_ai;
 pub mod budget;
 pub mod context;
+pub mod evolution;
 pub mod harness;
 pub mod profiles;
 pub mod prompt_store;

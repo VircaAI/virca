@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 virca-ai.workspace = true
+virca-eval.workspace = true
 virca-conf.workspace = true
 virca-log.workspace = true
 virca-proto.workspace = true

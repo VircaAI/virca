@@ -79,9 +79,9 @@ pub const SOURCES: &[Source] = &[
         name: "incidents",
         filters: &["name", "severity", "opened", "state", "group_key"],
         required: &[],
-        fields: &["id", "name", "title", "severity", "count", "opened", "state", "by", "attrs", "recurred", "responses", "group_key", "created", "actions"],
+        fields: &["id", "name", "title", "severity", "count", "opened", "state", "by", "attrs", "recurred", "group_key", "created", "actions"],
         time: "created",
-        description: "Incidents, newest first. name = the grouping rule that made it; by = {field: value} it was grouped by; attrs = the rule's fixed attributes (group_by: [\"attrs.team\"] works). opened = notified (false = record only); state = open | resolved; recurred = it came back after closing automatically. responses = the response rules that ran; actions = [{response, kind, status, ref, outcome}] their steps (ref is a run id). Needs incident.view; without it the rows are left out and the call is marked filtered.",
+        description: "Incidents, newest first. name = cluster (opened by the fixed key), agent (formed by the incident agent) or the sender's name; by = {field: value} it was clustered by (action_group, host); attrs = its fixed attributes (group_by: [\"attrs.team\"] works). opened = notified (false = record only); state = open | resolved; recurred = it came back after closing automatically. actions = [{run, by}] the ActionBook and ActionFlow runs linked to it. Needs incident.view; without it the rows are left out and the call is marked filtered.",
     },
     Source {
         name: "approvals",

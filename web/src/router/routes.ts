@@ -51,6 +51,15 @@ const AskPage = lazy(() =>
 const IncidentPipelinePage = lazy(() =>
   import("../features/incident-pipeline/IncidentPipelinePage").then((m) => ({ default: m.IncidentPipelinePage })),
 );
+const IncidentAgentPage = lazy(() =>
+  import("../features/incident-agent/IncidentAgentPage").then((m) => ({ default: m.IncidentAgentPage })),
+);
+const IncidentGuidePage = lazy(() =>
+  import("../features/incident-agent/IncidentGuidePage").then((m) => ({ default: m.IncidentGuidePage })),
+);
+const ExecutionRulesPage = lazy(() =>
+  import("../features/incident-agent/ExecutionRulesPage").then((m) => ({ default: m.ExecutionRulesPage })),
+);
 const IncidentsPage = lazy(() =>
   import("../features/incidents/IncidentsPage").then((m) => ({ default: m.IncidentsPage })),
 );
@@ -109,6 +118,9 @@ export const ROUTE_COMPONENTS = {
   ask: AskPage,
   incidents: IncidentsPage,
   "incident-pipeline": IncidentPipelinePage,
+  "incident-agent": IncidentAgentPage,
+  "incident-guide": IncidentGuidePage,
+  "incident-policy": ExecutionRulesPage,
   users: UsersPage,
   roles: RolesView,
   chain: ChainView,
@@ -148,6 +160,9 @@ export const ROUTE_ARCHETYPES: Record<RouteView, PageArchetype> = {
   ask: "fluid",
   incidents: "fluid",
   "incident-pipeline": "fluid",
+  "incident-agent": "fluid",
+  "incident-guide": "fluid",
+  "incident-policy": "fluid",
   users: "fluid",
   roles: "fluid",
   chain: "fluid",
@@ -171,6 +186,9 @@ export const VIEW_TITLES: Record<string, string> = {
   decisions: "Decisions Inbox",
   incidents: "Incidents",
   "incident-pipeline": "Incident pipeline",
+  "incident-agent": "Incident agent",
+  "incident-guide": "Incident guide",
+  "incident-policy": "Execution rules",
   ask: "Ask",
   runs: "Runs",
   "action-logs": "Action Logs",

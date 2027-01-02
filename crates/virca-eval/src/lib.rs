@@ -10,6 +10,7 @@
 //!   `openai`, `gemini`) via `virca_ai::send_provider` with micro-USD cost accounting.
 
 pub mod grader;
+pub mod replay;
 pub mod report;
 pub mod runner;
 pub mod schema;
@@ -18,23 +19,34 @@ use std::path::Path;
 
 use anyhow::Result;
 
-pub use grader::{grade_scenario, ui_block_kind, verify_tool_result_pairing_messages, CheckResult};
+pub use grader::{decision_kind, grade_scenario, ui_block_kind, verify_tool_result_pairing_messages, CheckResult};
 pub use report::{BaselineDiff, EvalReport, ScenarioDelta, ScenarioResult};
 pub use runner::{
-    compose_scenario_prompt, execute_scenario, load_prompt_catalog, outcome_label, sha256_hex, EvalHooks,
-    EvalRunConfig, EvalTier, LiveLlmClient, RecordedUiBlock, ReplayLlmClient, SandboxToolExecutor, ScenarioExecution,
+    compose_scenario_prompt, execute_scenario, load_prompt_catalog, outcome_label, prompt_catalog_from_files,
+    sha256_hex, EvalHooks, EvalRunConfig, EvalTier, LiveLlmClient, RecordedUiBlock, ReplayLlmClient,
+    SandboxToolExecutor, ScenarioExecution,
 };
 pub use schema::{
-    load_scenario, load_scenarios_from_dir, EvalScenario, ResumeSpec, SandboxPrincipal, SandboxToolDef,
-    ScenarioAssertions, ScriptedTurn, ServerBlockSpec, ToolBehavior, ToolTextExpectation,
+    load_scenario, load_scenarios_from_dir, DecisionExpectation, EvalScenario, ResumeSpec, SandboxPrincipal,
+    SandboxToolDef, ScenarioAssertions, ScriptedTurn, ServerBlockSpec, ToolBehavior, ToolTextExpectation,
 };
 
 /// Executes and grades a list of scenarios, returning a complete `EvalReport`.
 pub async fn run_suite(scenarios: &[EvalScenario], prompts_dir: &Path, cfg: &EvalRunConfig) -> Result<EvalReport> {
     let (catalog, bundle_hash) = load_prompt_catalog(prompts_dir)?;
+    run_suite_with(scenarios, &catalog, bundle_hash, cfg).await
+}
+
+/// [`run_suite`] with a catalog already built (VPILOT builds it from the prompts VSERV sends).
+pub async fn run_suite_with(
+    scenarios: &[EvalScenario],
+    catalog: &virca_ai::PromptCatalog,
+    bundle_hash: String,
+    cfg: &EvalRunConfig,
+) -> Result<EvalReport> {
     let mut results = Vec::with_capacity(scenarios.len());
     for scenario in scenarios {
-        let exec = execute_scenario(scenario, &catalog, cfg).await?;
+        let exec = execute_scenario(scenario, catalog, cfg).await?;
         let checks = grade_scenario(scenario, &exec);
         let passed = checks.iter().all(|c| c.passed);
         results.push(ScenarioResult {

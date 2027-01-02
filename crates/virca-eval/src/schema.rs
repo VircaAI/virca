@@ -136,6 +136,15 @@ pub struct ToolTextExpectation {
     pub contains: String,
 }
 
+/// The kind of decision an incident agent run must end with (replays).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionExpectation {
+    /// The completion tool: `decide_incident` or `set_incident_plan`.
+    pub tool: String,
+    /// `decide_incident`: open | merge | dismiss; `set_incident_plan`: act | no_action.
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScenarioAssertions {
     #[serde(default)]
@@ -167,6 +176,13 @@ pub struct ScenarioAssertions {
     pub response_must_contain_all: Vec<String>,
     #[serde(default)]
     pub response_must_not_contain: Vec<String>,
+    /// Incident agent replays: the kind of decision the last call to its completion tool makes.
+    #[serde(default)]
+    pub expected_decision: Option<DecisionExpectation>,
+    /// Incident agent replays: the step kinds the last `set_incident_plan` may use (its plan scope);
+    /// empty: any.
+    #[serde(default)]
+    pub allowed_step_kinds: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

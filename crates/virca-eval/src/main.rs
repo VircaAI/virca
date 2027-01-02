@@ -18,6 +18,8 @@ struct Cli {
     command: Commands,
 }
 
+// Parsed once per process: the size difference between the variants does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Execute YAML evaluation scenarios and grade all assertions.
@@ -59,6 +61,13 @@ struct RunArgs {
     env_file: Option<PathBuf>,
     #[arg(long)]
     filter: Option<String>,
+    /// Replay mode: incident replay bundles (a `.json.zst` file or a directory of them) instead of
+    /// the YAML scenarios; each agent run in a bundle becomes one scenario.
+    #[arg(long)]
+    bundle: Option<PathBuf>,
+    /// Replay mode: a candidate task overlay to add to the prompt (the harness under test).
+    #[arg(long)]
+    task_addendum_file: Option<PathBuf>,
     #[arg(long)]
     save_baseline: Option<PathBuf>,
     #[arg(long)]
@@ -157,10 +166,30 @@ async fn handle_run(args: RunArgs) -> Result<bool> {
         }
     };
 
-    let scenarios = load_scenarios_from_dir(&args.scenarios, args.filter.as_deref())?;
-    if scenarios.is_empty() {
-        return Err(anyhow!("no matching scenarios found in {}", args.scenarios.display()));
-    }
+    let scenarios = match &args.bundle {
+        Some(path) => {
+            let addendum = match &args.task_addendum_file {
+                Some(f) => Some(std::fs::read_to_string(f).map_err(|e| anyhow!("read {}: {e}", f.display()))?),
+                None => None,
+            };
+            let mut all = Vec::new();
+            for b in virca_eval::replay::load_bundles(path)? {
+                all.extend(virca_eval::replay::scenarios_from_bundle(&b, addendum.as_deref())?);
+            }
+            all.retain(|s| args.filter.as_deref().is_none_or(|f| s.id.contains(f)));
+            if all.is_empty() {
+                return Err(anyhow!("no replayable agent runs in {}", path.display()));
+            }
+            all
+        }
+        None => {
+            let scenarios = load_scenarios_from_dir(&args.scenarios, args.filter.as_deref())?;
+            if scenarios.is_empty() {
+                return Err(anyhow!("no matching scenarios found in {}", args.scenarios.display()));
+            }
+            scenarios
+        }
+    };
 
     let cfg = EvalRunConfig { tier, provider, model, base_url, api_key, timeout_secs: 90 };
     let report = run_suite(&scenarios, &args.prompts, &cfg).await?;

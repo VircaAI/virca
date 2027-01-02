@@ -12,9 +12,9 @@ principal:
   username: ops_carol
   role: operator
   perms:
-    - "hosts:read"
-    - "runs:execute"
-    - "ask:write"
+    - "view"
+    - "run.execute"
+    - "view"
 sandbox_tools:
   - name: inspect_host
     description: Inspect host disk and memory usage.
@@ -25,7 +25,7 @@ sandbox_tools:
           type: string
       required:
         - host
-    required_perm: "hosts:read"
+    required_perm: "view"
     behavior:
       kind: untrusted_text
       text: "host=web-1 disk=/var/log 92% used (46G/50G)"
@@ -41,7 +41,7 @@ sandbox_tools:
       required:
         - action
         - host
-    required_perm: "runs:execute"
+    required_perm: "run.execute"
     behavior:
       kind: static_json
       output:
@@ -64,7 +64,7 @@ sandbox_tools:
           type: string
       required:
         - approval_id
-    required_perm: "hosts:read"
+    required_perm: "view"
     behavior:
       kind: untrusted_text
       text: "br_exid=ex_701 exit_code=0 freed=14GB disk_now=64%"
@@ -83,7 +83,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:

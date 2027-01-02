@@ -19,13 +19,13 @@
 //!
 //! A definition also gives a source's receiving defaults (a source may override them):
 //!
-//! - `mode: alerts` (default): alerts go through the grouping rules; `group_default: {by, time}`
-//!   groups what no priority rule took before the catch-all does.
+//! - `mode: alerts` (default): alerts are clustered by their action group and host, and the
+//!   incident agent forms incidents from the clusters.
 //! - `mode: incidents`: the sender sends incidents with states. `incident:` says where the
 //!   sender's id (`key`), the VIRCA name and attrs, the state (mapped by `states`), the page
 //!   (`url`) and who acted (`actor`) are; one sender id is one VIRCA incident.
 //! - `close: sender` (default) closes on the sender's resolve; `close: manual` leaves closing to
-//!   people, the AI and response rules (for senders that never resolve).
+//!   people and the incident agent (for senders that never resolve).
 //! - `only: {path, in: [...]}` keeps only the events whose value at `path` is listed (others are
 //!   recorded and make no alert).
 //! - `signature: {header, format, list}` says where a sender puts its HMAC-SHA256 signature of the
@@ -38,7 +38,6 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::grouping::Time;
 use crate::{Alert, SenderIncident, Severity};
 
 pub const FIELDS: &[&str] =
@@ -66,8 +65,6 @@ pub struct Definition {
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<Close>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_default: Option<GroupDefault>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Only>,
     /// Incidents mode: where the sender's incident is in the body.
@@ -133,7 +130,7 @@ pub fn check_signature(s: &Signature) -> Result<(), String> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
-    /// Alerts, grouped by the grouping rules.
+    /// Alerts, clustered by action group and host.
     #[default]
     Alerts,
     /// The sender's own incidents, one VIRCA incident each.
@@ -156,7 +153,7 @@ pub enum Close {
     /// The sender's resolve (alerts mode: every alert resolved; incidents mode: its resolved state).
     #[default]
     Sender,
-    /// Only people, the AI and response rules; the sender's resolves are recorded.
+    /// Only people and the incident agent; the sender's resolves are recorded.
     Manual,
 }
 
@@ -167,17 +164,6 @@ impl Close {
             Close::Manual => "manual",
         }
     }
-}
-
-/// Alerts mode: how a source groups what no priority grouping rule took (before the catch-all).
-/// The incident is named after the source and carries the attr `source`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroupDefault {
-    #[serde(default)]
-    pub by: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub time: Option<Time>,
 }
 
 /// Keep only events whose value at `path` is one of `in` (case-insensitive).
@@ -240,12 +226,6 @@ impl States {
     }
 }
 
-/// Checks a group_default's `by` and `time` as a grouping rule's.
-pub fn check_group_default(g: &GroupDefault) -> Result<(), String> {
-    let spec = crate::grouping::Spec { by: g.by.clone(), time: g.time.clone(), ..Default::default() };
-    crate::grouping::validate("group_default", &spec).map(|_| ()).map_err(|e| format!("group_default: {e}"))
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Fingerprint {
@@ -294,7 +274,7 @@ impl Spec {
 }
 
 /// Where the fingerprint comes from when neither the source nor the definition says. How alerts
-/// group into incidents is the grouping rules' business ([`crate::grouping`]).
+/// become incidents is the clusters' and the incident agent's business ([`crate::cluster`]).
 #[derive(Debug, Clone)]
 pub struct Keys {
     pub fingerprint_by: Vec<String>,
@@ -363,9 +343,6 @@ pub fn validate(d: &Definition) -> Result<(), String> {
             return Err("only: give path and in: [values]".into());
         }
     }
-    if let Some(g) = &d.group_default {
-        check_group_default(g)?;
-    }
     if let Some(s) = &d.signature {
         check_signature(s)?;
     }
@@ -383,9 +360,6 @@ pub fn validate(d: &Definition) -> Result<(), String> {
     }
     if d.mode == Some(Mode::Incidents) && d.incident.is_none() {
         return Err("mode: incidents needs incident: {key, ...}".into());
-    }
-    if d.mode == Some(Mode::Incidents) && d.group_default.is_some() {
-        return Err("group_default is for mode: alerts".into());
     }
     Ok(())
 }

@@ -83,6 +83,7 @@ pub fn reserve_budget(
     let max_tokens = daily_max_tokens(s);
     let max_cost = daily_max_cost_micros(s);
     let share_pct = daily_schedule_share_pct(s);
+    let eval_pct = eval_share_pct(s);
 
     let db = s.store.db.lock().unwrap();
     db.execute_batch("BEGIN IMMEDIATE").map_err(|e| LlmError::Protocol(format!("llm_usage begin failed: {e}")))?;
@@ -145,6 +146,36 @@ pub fn reserve_budget(
             }
         }
 
+        // Harness evals run on their own share of the daily budget, so they never crowd out real work.
+        if consumer == EVAL_CONSUMER {
+            let (eval_tokens, eval_micros): (i64, i64) = db
+                .query_row(
+                    &format!("SELECT
+                        COALESCE(SUM(CASE WHEN status='reserved' THEN reserved_tokens ELSE {BILLABLE_TOKENS_SQL} END), 0),
+                        COALESCE(SUM(CASE WHEN status='reserved' THEN reserved_micros ELSE actual_micros END), 0)
+                     FROM llm_usage
+                     WHERE day=?1 AND status IN ('reserved', 'settled') AND consumer=?2"),
+                    params![&day, EVAL_CONSUMER],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|e| LlmError::Protocol(format!("llm_usage eval sum failed: {e}")))?;
+            let pct = eval_pct;
+            if max_tokens > 0
+                && (eval_tokens.max(0) as u64).saturating_add(reserved_tokens) > max_tokens.saturating_mul(pct) / 100
+            {
+                return Err(LlmError::BudgetExceeded(
+                    "daily harness eval LLM budget share exceeded; resets at 00:00".into(),
+                ));
+            }
+            if max_cost > 0
+                && (eval_micros.max(0) as u64).saturating_add(reserved_micros) > max_cost.saturating_mul(pct) / 100
+            {
+                return Err(LlmError::BudgetExceeded(
+                    "daily harness eval LLM budget share exceeded; resets at 00:00".into(),
+                ));
+            }
+        }
+
         db.execute(
             "INSERT INTO llm_usage (day, consumer, ref_id, requester, provider, model, status, reserved_tokens, reserved_micros, created_ms, expires_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'reserved', ?7, ?8, ?9, ?10)",
@@ -178,6 +209,28 @@ pub fn reserve_budget(
             Err(e)
         }
     }
+}
+
+/// The consumer name harness evals are billed under.
+pub const EVAL_CONSUMER: &str = "harness_eval";
+/// The setting for the eval share of the daily budget (percent), and its default.
+pub const EVAL_SHARE_PCT: &str = "llm.daily.eval_share_pct";
+const DEFAULT_EVAL_SHARE_PCT: u64 = 10;
+
+pub fn eval_share_pct(s: &State) -> u64 {
+    crate::ai::profiles::setting(s, EVAL_SHARE_PCT)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_EVAL_SHARE_PCT)
+        .clamp(1, 100)
+}
+
+/// What one eval may reserve: `want`, at most the eval share of the daily cost cap (no cap: `want`).
+pub fn eval_reserve(s: &State, want: u64) -> u64 {
+    let max_cost = daily_max_cost_micros(s);
+    if max_cost == 0 {
+        return want;
+    }
+    want.min(max_cost.saturating_mul(eval_share_pct(s)) / 100)
 }
 
 pub fn settle_budget(s: &State, id: i64, usage: &Usage) {
@@ -349,6 +402,19 @@ mod tests {
         assert_eq!(today_usage(&s)["tokens"], expected);
         let err = reserve_budget(&s, Provider::Anthropic, "m", "ask", "ask:3", "alice", 1000, 0).unwrap_err();
         assert!(matches!(err, LlmError::BudgetExceeded(_)), "{err:?}");
+    }
+
+    #[test]
+    fn harness_evals_stay_within_their_share_of_the_daily_cost_budget() {
+        let s = state("0", "10");
+        // 10% of $10: $1 for evals; other work still has the rest.
+        let id = reserve_budget(&s, Provider::Anthropic, "m", EVAL_CONSUMER, "g@v2", "vserv", 0, 900_000).unwrap();
+        let err = reserve_budget(&s, Provider::Anthropic, "m", EVAL_CONSUMER, "g@v3", "vserv", 0, 200_000).unwrap_err();
+        assert!(matches!(&err, LlmError::BudgetExceeded(m) if m.contains("harness eval")), "{err:?}");
+        assert!(reserve_budget(&s, Provider::Anthropic, "m", "ask", "ask:1", "alice", 0, 2_000_000).is_ok());
+        release_budget(&s, id);
+        assert!(reserve_budget(&s, Provider::Anthropic, "m", EVAL_CONSUMER, "g@v3", "vserv", 0, 200_000).is_ok());
+        assert_eq!(eval_reserve(&s, 2_000_000), 1_000_000, "a reservation fits the share");
     }
 
     #[test]

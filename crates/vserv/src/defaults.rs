@@ -50,14 +50,15 @@ vgent.auto.register=true
 
 # AI (Ask requests, AI schedules, the incident AI agent) runs inside VSERV against an AI model API.
 # Profiles, routes and budgets are set in the Web UI: VPILOT console -> AI settings. Without a profile, new Ask
-# requests are refused and incident AI actions fail with "ai not configured". An admin can turn all
+# requests are refused and incident agent runs fail with "ai not configured". An admin can turn all
 # AI off there too ("ai disabled").
 
 # Incidents from monitoring systems. Event: a body a monitoring tool posts to
 # POST /api/hook/event/<source> (Settings -> Webhook - Event); an adapter turns it into alerts.
-# Incident: the alerts the first matching grouping rule took with the same by values in one session.
-# Response rules decide the steps (book, flow, ai, ask, notify, record, close). Both are records
-# edited in Settings -> Incident rules.
+# Alerts cluster by their action group and host in a session; the incident agent forms incidents
+# from the clusters and plans their handling (Admin -> Incident agent, Incident guide, Execution rules).
+# Where it does not, a cluster opens as an incident by itself at the incident guide's `open` (default
+# warning, one alert; Admin -> Incident guide).
 # event.*: taking events in.
 event.rate.per_sec=100
 event.rate.burst=1000
@@ -66,26 +67,23 @@ event.body.max_kb=1024
 event.commit.ms=20
 event.retry.max=3
 event.raw.keep.days=7
-# incident.*: the incident processor and how alerts group into incidents.
+# incident.*: the incident processor, clusters and sessions.
 incident.tick.sec=60
 incident.tick.max=50000
-# A session (grouping rule without a window) takes alerts of its key until quiet for gap.min or older than max.hours;
-# an incident closed automatically (sender, AI, response) reopens when its key comes back within reopen.min.
-incident.session.gap.min=10
+# A cluster's session takes alerts of its key until quiet for 10 minutes or older than max.hours;
+# an incident closed automatically (its sender, its alerts clearing, the agent) reopens when its key comes back within reopen.min.
 incident.session.max.hours=24
 incident.reopen.min=60
 incident.fingerprint.by=source,name,host
-incident.open_level=warning
-incident.min_count=1
 incident.keep.days=90
-# action.*: what response rules start. flow: reviewed ActionFlows at the same time.
-action.flow.max=4
-# ai: the built-in AI agent (model of the incident_remediate route in VPILOT console -> AI settings; without one the
-# action fails with the reason). max: agents at the same time; timeout: seconds before it fails.
-# Each incident name and key continues its conversation (kept in the incident DB) for action.ai.session.hours.
-action.ai.max=2
-action.ai.timeout=900
-action.ai.session.hours=24
+# incident.agent.*: the incident agent's runs (models of the incident_triage and incident_respond routes in
+# VPILOT console -> AI settings; without one a run fails with the reason). max_running: runs at the same time;
+# timeout_sec: seconds before a run is flagged late; a plan continues its group's conversation for session_hours.
+# Whether the agent is on, its daily limits and who it acts as are set on the web (Admin -> Incident agent,
+# Execution rules).
+incident.agent.max_running=2
+incident.agent.timeout_sec=900
+incident.agent.session_hours=24
 
 # How VSERV runs, set by bin/virca.sh setup: nohup (background process, default), launchd (macOS),
 # systemd-user / systemd (Linux), task (Windows). bin/virca.sh start / stop / status follow it.

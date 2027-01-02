@@ -121,7 +121,7 @@ export function DeactivateDialog({
     }
     if (d.moved) return `${String(d.moved)} → upper approver ${String(d.to)}`;
     if (d.passed_on) return `pending ${String(d.passed_on)} passed on`;
-    if (d.rules_run_as) return `incident rules now run as ${String(d.rules_run_as)}`;
+    if (d.execution_rules_run_as) return `the execution rules now act as ${String(d.execution_rules_run_as)}`;
     if (d.ai_approver) return "AI approver switched off";
     if (d.delegations_ended) return `${String(d.delegations_ended)} delegation(s) ended`;
     return JSON.stringify(d);

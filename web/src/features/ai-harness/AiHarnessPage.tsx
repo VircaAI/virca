@@ -390,7 +390,11 @@ export function OverlayEditor({ scope, canEdit, onSaved, title, label = "Overlay
         <div>
           <CardTitle className={title ? undefined : "font-mono"}>{title ?? scope}</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            {scope === "site_policy" ? "Added to every run's system prompt." : `Added to the ${scope.slice(5)} prompt only.`}{" "}
+            {scope === "site_policy"
+              ? "Added to every run's system prompt."
+              : scope.startsWith("incident_guide:")
+                ? `The incident agent's analysis guide (${scope.slice(15)}): shown to its formation, plan and retrospective runs it applies to; a narrower guide (source, then group) wins over a wider one.`
+                : `Added to the ${scope.slice(5)} prompt only.`}{" "}
             {scope.startsWith("task:approve_work:") && (
               <>
                 This is an AI approver token's Approval policy (scope <span className="font-mono">{scope}</span>; the{" "}

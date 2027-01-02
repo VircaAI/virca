@@ -13,6 +13,7 @@ import { FieldError, Input } from "../../components/ui/Input";
 import { when } from "../../lib/format";
 import { navigate } from "../../router/hashRouter";
 import { AiOffHint, isAiOff } from "../../components/ai/AiOffHint";
+import { AgentPlanPanel, FormationPanel, PriorityBadge } from "../incident-agent/IncidentAgentPage";
 
 export interface IncidentMemberAlert {
   source: string;
@@ -29,32 +30,6 @@ export interface IncidentMemberAlert {
 export interface IncidentMember {
   alert: IncidentMemberAlert;
   count: number;
-}
-
-export interface IncidentActionResultObj {
-  outcome?: string;
-  summary?: string;
-  actions?: Array<{ what?: string; fw_exid?: string; br_exid?: string }>;
-  recommendations?: string[];
-}
-
-export interface IncidentActionRecord {
-  id: number;
-  /** The response rule that ran the step. */
-  response: string;
-  /** `do` or `on:<outcome>`. */
-  phase: string;
-  round: number;
-  step: number;
-  /** resolved, unchanged, failed or refused once it ended. */
-  outcome?: string;
-  kind: string;
-  spec: unknown;
-  status: string;
-  ref: string;
-  result: string | IncidentActionResultObj;
-  created_ms: number;
-  ended_ms: number;
 }
 
 export interface IncidentRunRecord {
@@ -83,27 +58,15 @@ export interface IncidentRawBody {
   body: unknown;
 }
 
-/** One response rule running (or done) on an incident. */
-export interface IncidentResponseRun {
-  id: number;
-  response: string;
-  version: number;
-  round: number;
-  phase: string;
-  outcome: string;
-  state: string;
-  created_ms: number;
-  ended_ms: number;
-}
-
 export interface IncidentDetail {
   id: number;
-  /** The grouping rule that made it. */
+  /** 1 (highest) .. 5 when the incident agent formed it; 0 otherwise. */
+  priority?: number;
+  /** `cluster` (opened by the fixed key), `agent` (formed by the incident agent) or the sender's name. */
   name: string;
   group_key: string;
   by?: Record<string, string>;
   attrs?: Record<string, string>;
-  grouping_version?: number;
   last_alert_ms?: number;
   session_open?: boolean;
   session_until_ms?: number;
@@ -113,10 +76,10 @@ export interface IncidentDetail {
   sender_key?: string;
   sender_url?: string;
   sender_state?: string;
-  /** Acknowledged at the sender (shown only; responses go on). */
+  /** Acknowledged at the sender (shown only; the agent's handling goes on). */
   ack_ms?: number;
   ack_by?: string;
-  /** Its sender reopened it after we closed it: no automatic response any more. */
+  /** Its sender reopened it after we closed it: no automatic handling any more. */
   held?: boolean;
   title: string;
   max_severity: string;
@@ -125,12 +88,9 @@ export interface IncidentDetail {
   root_id: number;
   prev_id: number;
   next_id?: number;
-  responses?: string[];
-  response_runs?: IncidentResponseRun[];
   sources?: string[];
   members: IncidentMember[];
   timeline?: IncidentTimelineEntry[];
-  actions?: IncidentActionRecord[];
   runs?: IncidentRunRecord[];
   raw?: IncidentRawBody[];
   created_ms: number;
@@ -186,7 +146,6 @@ function IncidentStateControl({ d, me }: { d: IncidentDetail; me: MeResponse }) 
   );
 }
 
-const UUID_RE = /^[0-9a-f-]{36}$/i;
 const INLINE_REF_RE = /\b(?:(run|fw_exid|br_exid)\s+(\d{16})|approval_id\s+([0-9a-zA-Z_-]{8,}))\b/g;
 
 function LinkedInlineText({ text }: { text: string }) {
@@ -290,7 +249,6 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
   }
 
   const members = d.members ?? [];
-  const actions = d.actions ?? [];
   const runs = d.runs ?? [];
   const timeline = d.timeline ?? [];
   const rawBodies = d.raw ?? [];
@@ -304,6 +262,8 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
               <CardTitle className="text-base">Incident #{d.id}</CardTitle>
               <SeverityPill severity={d.max_severity} />
               {!d.opened && <Badge tone="neutral">recorded only</Badge>}
+              {d.name === "agent" && <Badge tone="info">formed by the incident agent</Badge>}
+              {!!d.priority && <PriorityBadge p={d.priority} />}
               <IncidentStateBadge d={d} />
             </div>
             {d.state === "resolved" && (
@@ -315,7 +275,6 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
             <p className="mt-1 text-sm font-medium text-[var(--text-primary)] m-0">{d.title}</p>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-muted)]">
               <Badge tone="neutral">{d.name}</Badge>
-              {d.grouping_version ? <span>grouping v{d.grouping_version}</span> : null}
               {Object.entries(d.by ?? {}).map(([k, v]) => <span key={k} className="font-mono">{k}={v}</span>)}
               {Object.entries(d.attrs ?? {}).map(([k, v]) => <Badge key={k} tone="info">{k}: {v}</Badge>)}
               {(d.recurred ?? 0) > 0 && <Badge tone="warn">recurred ×{d.recurred}</Badge>}
@@ -325,7 +284,7 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
                   acknowledged at sender{d.ack_by ? ` by ${d.ack_by}` : ""} · {when(d.ack_ms ?? 0)}
                 </Badge>
               )}
-              {d.held && <Badge tone="warn">automatic response held</Badge>}
+              {d.held && <Badge tone="warn">automatic handling held</Badge>}
             </div>
             {d.mode === "incidents" && d.sender_key && (
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0" data-testid="sender-incident">
@@ -374,9 +333,9 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <IncidentStateControl d={d} me={me} />
-            <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
+            <Button variant="secondary" size="sm" onClick={() => navigate("incident-agent")}>
               <BookOpen className="h-3.5 w-3.5" />
-              Incident rules
+              Incident agent
             </Button>
             <Button variant="secondary" size="sm" onClick={() => navigate("incidents")}>
               <ArrowLeft className="h-3.5 w-3.5" />
@@ -456,147 +415,9 @@ export function IncidentDetailPage({ me, incidentId }: { me: MeResponse; inciden
         </div>
       </Card>
 
-      {(d.response_runs ?? []).length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Responses</CardTitle>
-          </CardHeader>
-          <CardBody>
-            <ol className="m-0 list-none space-y-1 p-0 text-xs" aria-label="Response chain">
-              {(d.response_runs ?? []).map((run) => (
-                <li key={run.id} className="flex flex-wrap items-center gap-1.5">
-                  <button type="button" className="cursor-pointer font-mono text-[var(--accent)] hover:underline" onClick={() => navigate("settings/incidentrules")}>
-                    {run.response}
-                  </button>
-                  <span className="text-[var(--text-muted)]">v{run.version}{run.round > 1 ? ` · round ${run.round}` : ""}</span>
-                  {run.outcome && <Badge tone={run.outcome === "resolved" ? "ok" : run.outcome === "unchanged" ? "neutral" : "danger"}>{run.outcome}</Badge>}
-                  <span className="text-[var(--text-muted)]">{run.state === "done" ? `done ${when(run.ended_ms)}` : `running (${run.phase})`}</span>
-                </li>
-              ))}
-            </ol>
-          </CardBody>
-        </Card>
-      )}
 
-      {actions.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>What was done ({actions.length})</CardTitle>
-          </CardHeader>
-          <div className="overflow-x-auto">
-            <table className="virca-table">
-              <thead>
-                <tr>
-                  <th>Kind</th>
-                  <th>Response · step</th>
-                  <th>Status</th>
-                  <th>Run</th>
-                  <th>Result</th>
-                </tr>
-              </thead>
-              <tbody>
-                {actions.map((a) => {
-                  const res = a.result;
-                  const isObj = typeof res === "object" && res !== null;
-                  const obj = isObj ? (res as IncidentActionResultObj) : null;
-                  return (
-                    <tr key={a.id}>
-                      <td>
-                        <Badge tone="neutral">{a.kind}</Badge>
-                      </td>
-                      <td className="font-mono">
-                        <button
-                          type="button"
-                          className="text-[var(--accent)] hover:underline cursor-pointer"
-                          onClick={() => navigate("settings/incidentrules")}
-                        >
-                          {a.response}
-                        </button>
-                        <span className="ml-1 text-[var(--text-muted)]">{a.phase} · {a.step}</span>
-                      </td>
-                      <td>
-                        <StatePill state={a.status} />
-                        {a.outcome && a.outcome !== a.status && <span className="ml-1 text-xs text-[var(--text-muted)]">{a.outcome}</span>}
-                      </td>
-                      <td className="font-mono">
-                        {a.ref && a.kind === "flow" && (UUID_RE.test(a.ref) || /^\d{16}$/.test(a.ref)) ? (
-                          <button
-                            type="button"
-                            className="text-[var(--accent)] hover:underline cursor-pointer"
-                            onClick={() => navigate(`runs/flow/${encodeURIComponent(a.ref)}`)}
-                          >
-                            run {a.ref}
-                          </button>
-                        ) : (
-                          a.ref || "—"
-                        )}
-                      </td>
-                      <td className="text-[var(--text-secondary)]">
-                        {typeof res === "string" ? (
-                          <LinkedInlineText text={res.slice(0, 2000)} />
-                        ) : obj ? (
-                          <div className="space-y-1">
-                            <div>
-                              {obj.outcome && <strong className="mr-1.5 text-[var(--text-primary)]">{obj.outcome}</strong>}
-                              {obj.summary || ""}
-                            </div>
-                            {obj.actions && obj.actions.length > 0 && (
-                              <div className="text-xs text-[var(--text-muted)]">
-                                Done:{" "}
-                                {obj.actions.map((x, i) => (
-                                  <Fragment key={i}>
-                                    {i > 0 ? "; " : null}
-                                    {x.what || ""}
-                                    {x.fw_exid && (
-                                      <>
-                                        {" "}
-                                        (
-                                        <button
-                                          type="button"
-                                          className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
-                                          onClick={() => navigate(`runs/flow/${encodeURIComponent(x.fw_exid!)}`)}
-                                        >
-                                          run {x.fw_exid}
-                                        </button>
-                                        )
-                                      </>
-                                    )}
-                                    {x.br_exid && (
-                                      <>
-                                        {" "}
-                                        (
-                                        <button
-                                          type="button"
-                                          className="font-mono text-[var(--accent)] hover:underline cursor-pointer"
-                                          onClick={() => navigate(`runs/exec/${encodeURIComponent(x.br_exid!)}`)}
-                                        >
-                                          br_exid {x.br_exid}
-                                        </button>
-                                        )
-                                      </>
-                                    )}
-                                  </Fragment>
-                                ))}
-                              </div>
-                            )}
-                            {obj.recommendations && obj.recommendations.length > 0 && (
-                              <div className="text-xs text-[var(--text-muted)]">
-                                Left to do: {obj.recommendations.join("; ")}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
+      <FormationPanel incidentId={d.id} permissions={me.permissions} />
+      <AgentPlanPanel incidentId={d.id} permissions={me.permissions} />
 
       <Card>
         <CardHeader>

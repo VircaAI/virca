@@ -58,14 +58,19 @@ pub struct Principal {
     /// interactive Ask is a person's request. Unattended, a run above the Run-as level is refused
     /// instead of being sent for approval.
     pub unattended: Option<Trigger>,
+    /// A run whose tools are narrowed to a fixed allow-list on top of its role (the incident
+    /// agent's [`crate::mcp::TOOL_PROFILES`]): tools outside it are neither listed nor callable.
+    pub tool_profile: Option<&'static str>,
+    /// The incident agent run (`incident_agent_run` id) a principal with a tool profile acts in.
+    pub agent_run: Option<i64>,
 }
 
 /// The trigger an unattended run acts for, and whose name it runs in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trigger {
-    /// "schedule" or "incident".
+    /// "schedule" or "agent".
     pub kind: &'static str,
-    /// The schedule's or response rule's name.
+    /// The schedule's name, or the incident (`incident #N`) the agent acts on.
     pub name: String,
     /// Its Run as (a user or `mcp:<token>`).
     pub run_as: String,
@@ -75,17 +80,17 @@ impl Trigger {
     pub fn schedule(name: &str, run_as: &str) -> Self {
         Trigger { kind: "schedule", name: name.to_string(), run_as: run_as.to_string() }
     }
-    pub fn incident(rule: &str, run_as: &str) -> Self {
-        Trigger { kind: "incident", name: rule.to_string(), run_as: run_as.to_string() }
+    /// The incident agent acting on incident `name` (`incident #N`) as its group's Run as.
+    pub fn agent(name: &str, run_as: &str) -> Self {
+        Trigger { kind: "agent", name: name.to_string(), run_as: run_as.to_string() }
     }
     /// How runs it starts name their requester: `schedule:<name> as <run_as>` or
-    /// `rule:<name> as <run_as>`, so the account stays visible and [`Principal::load`] can rebuild it.
+    /// `agent:<name> as <run_as>`, so the account stays visible and [`Principal::load`] can rebuild it.
     pub fn requester(&self) -> String {
-        let prefix = if self.kind == "schedule" { "schedule" } else { "rule" };
-        format!("{prefix}:{} as {}", self.name, self.run_as)
+        format!("{}:{} as {}", self.kind, self.name, self.run_as)
     }
     fn label(&self) -> String {
-        let what = if self.kind == "schedule" { "schedule" } else { "response rule" };
+        let what = if self.kind == "agent" { "the incident agent on" } else { "schedule" };
         format!("{what} {} as {}", self.name, self.run_as)
     }
 }
@@ -105,7 +110,7 @@ impl Principal {
         // An unattended run's requester (`schedule:<name> as <run_as>`, `rule:<name> as <run_as>`):
         // that Run as, still marked unattended, so a book it hands off to is refused above the
         // level instead of being queued for approval.
-        for (prefix, kind) in [("schedule:", "schedule"), ("rule:", "incident")] {
+        for (prefix, kind) in [("schedule:", "schedule"), ("agent:", "agent")] {
             if let Some(rest) = who.strip_prefix(prefix) {
                 let (name, run_as) = rest.split_once(" as ").ok_or_else(|| format!("{who}: no Run as"))?;
                 let p = Principal::load(s, run_as)?;
@@ -158,6 +163,8 @@ impl Principal {
             model: false,
             external_runner: false,
             unattended: None,
+            tool_profile: None,
+            agent_run: None,
         }
     }
 
@@ -173,6 +180,8 @@ impl Principal {
             model: false,
             external_runner: false,
             unattended: None,
+            tool_profile: None,
+            agent_run: None,
         }
     }
 
@@ -193,6 +202,8 @@ impl Principal {
             model: true,
             external_runner: false,
             unattended: None,
+            tool_profile: None,
+            agent_run: None,
         }
     }
 
@@ -203,7 +214,7 @@ impl Principal {
         self
     }
 
-    /// The same principal, acting for an AI schedule or incident AI action.
+    /// The same principal, acting for an AI schedule or incident agent run.
     /// Who a run it starts is requested by: an unattended run's [`Trigger::requester`] so its
     /// handoffs stay unattended (and show the account); otherwise [`Self::who`].
     pub fn run_requester(&self) -> String {
@@ -304,6 +315,8 @@ impl Principal {
             model: false,
             external_runner: false,
             unattended: None,
+            tool_profile: None,
+            agent_run: None,
         }
     }
 
@@ -330,7 +343,11 @@ impl Principal {
         match (self.ask, self.incident) {
             (Some(id), _) if self.external_runner => format!("{} (ask #{id}, external agent)", self.name),
             (Some(id), _) => format!("{} (ask #{id}, ai agent)", self.name),
+            (None, Some(id)) if self.tool_profile.is_some() => {
+                format!("{} (incident #{id}, incident agent)", self.who())
+            }
             (None, Some(id)) => format!("{} (incident #{id}, ai agent)", self.who()),
+            (None, None) if self.tool_profile.is_some() => format!("{} (incident formation)", self.who()),
             _ => self.who(),
         }
     }
@@ -650,18 +667,11 @@ pub fn get_book(s: &State, p: &Principal, kind: &str, name: &str, version: Optio
     };
     let durable = kind == "flow" && crate::flow::is_durable(&b);
     let concurrency = if kind == "flow" { json!(crate::flow::concurrency_of(&b)) } else { Value::Null };
-    let used_by_responses = match kind {
-        "flow" => crate::incidents::rules_using_flow(name),
-        "book" => crate::incidents::rules_using_book(name),
-        _ => vec![],
-    };
-    Ok(
-        json!({ "item": b, "used_by_responses": used_by_responses, "versions": s.store.book_versions(kind, name)?, "review": review,
+    Ok(json!({ "item": b, "versions": s.store.book_versions(kind, name)?, "review": review,
                "review_state": if kind == "flow" { crate::flow_reviews::state_of(s, &b) } else { Value::Null },
                "review_history": if kind == "flow" { json!(crate::flow_reviews::history(s, name)) } else { Value::Null },
                "analysis": analysis, "runs": runs,
-               "durable": durable, "concurrency": concurrency }),
-    )
+               "durable": durable, "concurrency": concurrency }))
 }
 
 pub fn save_book(s: &State, p: &Principal, kind: &str, name: &str, content: &str) -> ApiResult<Value> {
@@ -685,8 +695,8 @@ pub fn validate_book(s: &State, p: &Principal, kind: &str, content: &str) -> Api
     Ok(serde_json::to_value(content::check_script(s, kind, "", content)?).unwrap_or_default())
 }
 
-/// Deletes an ActionBook or ActionFlow with all versions. Refused while schedules, workflows,
-/// response rules or waiting approvals use it, unless `force`. `dry_run` only reports the users.
+/// Deletes an ActionBook or ActionFlow with all versions. Refused while schedules, workflows
+/// or waiting approvals use it, unless `force`. `dry_run` only reports the users.
 pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool, dry_run: bool) -> ApiResult<Value> {
     p.need("book.delete")?;
     check_kind(kind)?;
@@ -704,16 +714,11 @@ pub fn delete_book(s: &State, p: &Principal, kind: &str, name: &str, force: bool
     } else {
         vec![]
     };
-    let rules = if kind == "flow" {
-        crate::incidents::rules_using_flow(name)
-    } else {
-        crate::incidents::rules_using_book(name)
-    };
     let approvals: Vec<String> =
         s.store.approvals(true, 1000)?.into_iter().filter(|a| a.kind == kind && a.name == name).map(|a| a.id).collect();
-    let used = !(schedules.is_empty() && flows.is_empty() && rules.is_empty() && approvals.is_empty());
+    let used = !(schedules.is_empty() && flows.is_empty() && approvals.is_empty());
     let report = json!({"name": name, "kind": kind, "versions": book.version, "schedules": schedules, "flows": flows,
-        "responses": rules, "pending_approvals": approvals.len()});
+        "pending_approvals": approvals.len()});
     if dry_run {
         return Ok(report);
     }
@@ -1320,4 +1325,16 @@ pub fn routes() -> Router<Arc<State>> {
                 Ok::<_, crate::api::ApiError>(Json(json!({ "canceled": ok })))
             }),
         )
+}
+
+#[cfg(test)]
+mod trigger_tests {
+    use super::*;
+
+    #[test]
+    fn the_incident_agent_names_its_runs_as_the_agent_not_a_rule() {
+        let t = Trigger::agent("incident #5", "mcp:responder");
+        assert_eq!(t.requester(), "agent:incident #5 as mcp:responder");
+        assert_eq!(t.label(), "the incident agent on incident #5 as mcp:responder");
+    }
 }

@@ -22,7 +22,6 @@ interface NotifyFilter {
   labels?: string[];
   requesters?: string[];
   origins?: string[];
-  rules?: string[];
   sources?: string[];
   alert_labels?: string[];
 }
@@ -163,7 +162,6 @@ const FILTER_FIELDS: Array<[keyof NotifyFilter, string, string]> = [
   ["labels", "Book labels", "Book @labels, e.g. db, web"],
   ["requesters", "Requesters", "user, mcp:<token>, schedule:<name>; * allowed"],
   ["origins", "Origins", "manual, schedule, flow, or mcp"],
-  ["rules", "Response rules", "Incidents: names of the response rules that ran; * allowed"],
   ["sources", "Alert sources", "Incidents: alert sources (event source names), e.g. prod_monitoring"],
   ["alert_labels", "Alert labels", "Incidents: alert labels as key=value; * allowed, e.g. env=prod*"],
 ];
@@ -1108,7 +1106,7 @@ export function NotificationsSettingsPage({ me }: { me: MeResponse }) {
                         <div className="grid gap-2 sm:grid-cols-2">
                           <div className="rounded-lg border border-[var(--border-default)] p-2.5 space-y-2">
                             <div className="text-xs font-medium text-[var(--text-primary)]">
-                              Only if (comma separated; * in books, requesters, incident rules, alert labels)
+                              Only if (comma separated; * in books, requesters, alert labels)
                             </div>
                             <div className="grid gap-2 sm:grid-cols-2">
                               {FILTER_FIELDS.map(([key, label, help]) => (

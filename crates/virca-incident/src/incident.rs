@@ -2,7 +2,7 @@
 
 //! The alerts of one incident. Alerts with the same fingerprint are one member with a count; the
 //! incident's severity is its members' highest. Which alerts belong together, and for how long, is
-//! decided by the grouping rules ([`crate::grouping`]) and vserv's sessions.
+//! decided by the cluster key ([`crate::cluster`]), the incident agent and vserv's sessions.
 
 use serde::{Deserialize, Serialize};
 

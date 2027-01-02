@@ -80,7 +80,7 @@ const HELP_SECTIONS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [str
     "Use",
     [
       ["ask", "Ask and VPILOT"],
-      ["incident", "Incident rules"],
+      ["incident", "Incidents and the incident agent"],
       ["vgent", "VGENT on hosts: runs and settings"],
     ],
   ],
@@ -747,24 +747,26 @@ function AskHelpView() {
           tokens.manage), and that token's role decides everything. Every schedule runs in the name of its Run as: within
           that name&apos;s level on its targets it runs, above it the run is refused and stops, never sent for approval; a
           role that cannot run only inspects. You may set a Run as only when your own level covers it. The same applies to
-          incident AI and flow actions. A person running something by hand above their level gets an approval request.
+          the incident agent, which acts as its group&apos;s Run as. A person running something by hand above their level gets an
+          approval request.
         </p>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Rule actions and the Incident pipeline page</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">The incident agent and the Incident pipeline page</h3>
         <p className="m-0">
-          A response rule's book, flow and ai steps act as a Run-as MCP token (<code className="font-mono">run_as</code>); that
-          token's role decides what they may do and its level caps what they start. Operations → Incident pipeline shows the
-          four background tasks (queue writer, processor tick, actions loop, AI starts) with their health, dead events to
-          reprocess, the effective settings of every stage, and a trace that follows one event, alert or incident to the
-          incident it opened (or why none opened) and the actions it ran. A watchdog sends{" "}
+          Alerts cluster by their action group and host; the incident agent forms incidents from the clusters and plans each
+          response. Per action group, Admin → Execution rules sets how far it goes (shadow, investigate, propose, autonomous) and
+          the Run-as MCP token it acts as; every plan step is judged by Admin → Incident guide and the execution rules, and above
+          the Run-as level a run is refused. Operations → Incident pipeline shows the three background tasks (queue writer,
+          processor tick, incident agent loop) with their health, dead events to reprocess, the effective settings of every
+          stage, and a trace that follows one event, alert or incident to its cluster, the agent&apos;s formation, the plan with each
+          step&apos;s judgment and what ran. A watchdog sends{" "}
           <code className="font-mono">incident.pipeline</code> when a task stalls, the queue fills or dead events appear, and
           again when it recovers.
         </p>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Incident rules</h3>
+        <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Incidents and the incident agent</h3>
         <p className="m-0">
-          Grouping and response rules, their keywords, steps, outcomes and the editor (Format, Add step, Preview) are
-          described in{" "}
+          Clusters, the agent&apos;s stages, plans and step judgments, the incident guide and must-notify are described in{" "}
           <a href="#help/incident" className="text-[var(--accent)]">
-            Help → Incident rules
+            Help → Incidents and the incident agent
           </a>
           .
         </p>
@@ -790,10 +792,8 @@ function AskHelpView() {
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Closing incidents</h3>
         <p className="m-0">
           An incident stays open until it is closed: by a person with <code className="font-mono">incident.resolve</code>{" "}
-          (Resolve on the incident page), by a check that found it resolved (the AI agent's outcome{" "}
-          <code className="font-mono">recovered</code>, or a response rule's book or flow step returning{" "}
-          <code className="font-mono">resolved: true</code>, then <code className="font-mono">close</code> under{" "}
-          <code className="font-mono">on: resolved</code>), or by its sender's resolved events. It can be reopened.
+          (Resolve on the incident page), by the incident agent when a check confirmed its response worked (outcome{" "}
+          <code className="font-mono">recovered</code>), or by its sender's resolved events. It can be reopened.
         </p>
         <h3 className="text-sm font-semibold text-[var(--text-primary)] m-0">Webhook endpoint</h3>
         <p className="m-0">
@@ -1154,7 +1154,6 @@ function RolesReferenceBody({ data, me }: { data: ReferenceTopicResponse; me: Ro
 /** The incident setup prompts (library/prompts), run in order with the setup token. */
 const INCIDENT_SETUP_PROMPTS: [string, string][] = [
   ["setup_incident_source", "Connect a monitoring tool: what it sends, a sample, the adapter, mode and close"],
-  ["setup_incident_grouping", "Grouping rules from the alerts that arrived, checked against the last 7 days"],
-  ["setup_incident_response", "Response rules per incident: notify, book, flow, AI or ask, and who acts"],
+  ["setup_incident_guide", "Agree how the incident agent works: stage and Run as per group, the incident guide"],
 ];
 

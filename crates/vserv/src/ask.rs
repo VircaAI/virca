@@ -292,6 +292,49 @@ pub fn cancel(s: &State, p: &Principal, id: i64, reason: &str) -> ApiResult<Ask>
     load(s, id)?.ok_or_else(|| err(StatusCode::NOT_FOUND, "no such request"))
 }
 
+/// Withdraws the open asks the incident agent made for incident `iid` (and the run approvals they
+/// wait on), when a person stops the agent. Returns how many.
+pub(crate) fn withdraw_agent_asks(s: &State, iid: i64, by: &str) -> usize {
+    let now = now_ms();
+    let open: Vec<(i64, String)> = {
+        let db = s.store.db.lock().unwrap();
+        db.prepare(
+            "SELECT id, waiting_on FROM ask WHERE source=?1 AND dedup_key LIKE ?2 AND status IN ('new','claimed','waiting')",
+        )
+        .and_then(|mut q| {
+            q.query_map(params![format!("incident:{iid}"), format!("incident:{iid}:agent:%")], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default()
+    };
+    let msg = format!("withdrawn: {by} stopped the incident agent on incident #{iid}");
+    for (id, waiting_on) in &open {
+        {
+            let db = s.store.db.lock().unwrap();
+            let n = db
+                .execute(
+                    "UPDATE ask SET status='canceled', result=?2, last_ms=?3 WHERE id=?1 AND status IN ('new','claimed','waiting')",
+                    params![id, msg, now],
+                )
+                .unwrap_or(0);
+            if n > 0 {
+                add_log(&db, *id, "canceled", &msg);
+                end_runs_and_tokens(&db, *id, now);
+            }
+        }
+        if let Some(aid) = waiting_on.strip_prefix("approval:") {
+            let _ = s.store.decide_approval(aid, "canceled", by, false, &msg, now);
+        }
+        s.store.audit(by, "ask.canceled", &id.to_string(), &msg, now);
+        crate::chat::ask_status_changed(s, *id);
+        if let Ok(Some(i)) = load(s, *id) {
+            crate::incidents::respond::ask_finished(s, &i, "canceled", &msg);
+        }
+    }
+    wake_waiters();
+    open.len()
+}
+
 /// Appends to the request's log on `db`, tagged with its conversation generation. Callers write it
 /// under the same lock as what it records, so it cannot land in a conversation that started after.
 fn add_log(db: &rusqlite::Connection, id: i64, kind: &str, text: &str) {
@@ -355,7 +398,7 @@ thread_local! {
 /// waiting chat runs, and the incident actions look again now instead of at their next interval.
 pub fn wake_waiters() {
     wake();
-    crate::incidents::actions::wake();
+    crate::incidents::agent_loop::wake();
 }
 
 // ---- intake -----------------------------------------------------------------------
@@ -802,6 +845,10 @@ fn finished(s: &State, id: i64, status: &str, result: &str) {
     if let Ok(Some(i)) = load(s, id) {
         deliver(s, &i, status, &format!("#{id} {status}: {result}"));
         crate::watch::run_finished(s, &i);
+        // An approval step the incident agent asked for: its plan and incident learn the outcome.
+        if i.source.starts_with("incident:") && i.payload.get("step").is_some() {
+            crate::incidents::respond::ask_finished(s, &i, status, result);
+        }
     }
     crate::chat::ask_status_changed(s, id);
     s.store.audit("system", &format!("ask.{status}"), &id.to_string(), "", now);

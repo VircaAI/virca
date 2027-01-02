@@ -478,7 +478,7 @@ pub struct RunIncidentReq {
     pub action_id: i64,
     pub incident_id: i64,
     pub token: String,
-    /// The incident's name and key: handlings of the same key within `action.ai.session.hours` continue
+    /// The incident's name and key: handlings of the same key within `incident.agent.session_hours` continue
     /// one conversation.
     pub group_key: String,
     /// Continue that conversation (else start a new one).
@@ -494,6 +494,15 @@ pub struct RunIncidentReq {
     pub max_tokens: u64,
     pub max_cost_micros: u64,
     pub max_tool_output_bytes: usize,
+    /// The model route (empty: `incident_respond`).
+    #[serde(default)]
+    pub task: String,
+    /// The tool that ends the run (empty: `complete_incident`).
+    #[serde(default)]
+    pub completion_tool: String,
+    /// What its traces and usage are filed under (empty: `incident:<incident_id>`).
+    #[serde(default)]
+    pub ref_id: String,
 }
 
 /// Runs an incident's AI handling until it completes or stops.
@@ -551,9 +560,9 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
     let llm = PilotLlm {
         state: state.clone(),
         consumer: "incident".into(),
-        ref_id: format!("incident:{}", r.incident_id),
+        ref_id: if r.ref_id.is_empty() { format!("incident:{}", r.incident_id) } else { r.ref_id.clone() },
         requester: r.who.clone(),
-        task: Some("incident_remediate".into()),
+        task: Some(if r.task.is_empty() { "incident_respond".into() } else { r.task.clone() }),
         profile: None,
         cancel: None,
     };
@@ -572,7 +581,9 @@ pub async fn run_incident(state: Arc<State>, mcp: McpClient, r: RunIncidentReq) 
         },
         unreported: Default::default(),
     };
-    let setup = ToolSetup { completion_tools: vec!["complete_incident".into()], ..Default::default() };
+    let completion =
+        if r.completion_tool.is_empty() { "complete_incident".to_string() } else { r.completion_tool.clone() };
+    let setup = ToolSetup { completion_tools: vec![completion], ..Default::default() };
     let out = crate::run::run(mcp, &begin.prompt.text, init, &cfg, setup, &llm, &hooks).await;
     // The conversation stays for the next handling of this name and key (TurnHooks saved it each turn).
     let (outcome, st) = match out {
@@ -670,5 +681,90 @@ mod tests {
         let a = RunAskReq { prompt_id: "schedule_work".into(), trace_run_id: "sched_1_1".into(), ..Default::default() };
         let _ = run_ask(state, mcp, a).await;
         assert_eq!(*seen.lock().unwrap(), vec!["custom_incident".to_string(), "schedule_work".to_string()]);
+    }
+}
+
+/// A live replay eval of a proposed harness change (from VSERV's evolution gate).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunEvalReq {
+    /// Incident replay bundles (VSERV's export format).
+    pub bundles: Vec<serde_json::Value>,
+    /// The proposed text, added to each scenario's task prompt.
+    pub task_addendum: String,
+    /// VSERV's prompt files `(name, content)`, so the eval composes the prompts VSERV runs.
+    pub prompts: Vec<(String, String)>,
+    /// The model route the eval runs on (the task the proposal changes).
+    pub task: String,
+    /// At most this many scenarios.
+    pub max_scenarios: usize,
+    /// What the eval may spend at most (reserved from the eval share of the daily budget).
+    pub reserve_micros: u64,
+    /// `<scope>@v<version>`, for the usage rows.
+    pub ref_id: String,
+}
+
+/// Runs a live replay eval on the task's route within the eval budget share; answers with the
+/// virca-eval report (or `error`).
+pub async fn run_eval(state: Arc<State>, r: RunEvalReq) -> serde_json::Value {
+    let task = if r.task.is_empty() { "incident_respond" } else { r.task.as_str() };
+    if let Err(why) = crate::ai::profiles::ai_gate(&state, task) {
+        return json!({"error": why});
+    }
+    let profile = match crate::ai::profiles::resolve_profile(&state, Some(task)) {
+        Ok(p) => p,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    let mut scenarios = Vec::new();
+    for b in &r.bundles {
+        match virca_eval::replay::scenarios_from_bundle(b, Some(r.task_addendum.as_str())) {
+            Ok(v) => scenarios.extend(v),
+            Err(e) => return json!({"error": format!("a replay bundle does not read: {e}")}),
+        }
+    }
+    scenarios.truncate(r.max_scenarios.max(1));
+    if scenarios.is_empty() {
+        return json!({"error": "no replayable run in the bundles (no trace fixture with a reference)"});
+    }
+    let (catalog, bundle_hash) = match virca_eval::prompt_catalog_from_files(r.prompts.clone()) {
+        Ok(x) => x,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    let reserved = match crate::ai::budget::reserve_budget(
+        &state,
+        profile.provider,
+        &profile.model,
+        crate::ai::budget::EVAL_CONSUMER,
+        &r.ref_id,
+        "vserv",
+        0,
+        crate::ai::budget::eval_reserve(&state, r.reserve_micros),
+    ) {
+        Ok(id) => id,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    let cfg = virca_eval::EvalRunConfig {
+        tier: virca_eval::EvalTier::Live,
+        provider: profile.provider,
+        model: profile.model.clone(),
+        base_url: profile.base_url.clone(),
+        api_key: profile.api_key.clone(),
+        timeout_secs: 90,
+    };
+    match virca_eval::run_suite_with(&scenarios, &catalog, bundle_hash, &cfg).await {
+        Ok(report) => {
+            let usage = virca_ai::Usage {
+                input_tokens: report.total_input_tokens,
+                output_tokens: report.total_output_tokens,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_micros: report.total_cost_micros,
+            };
+            crate::ai::budget::settle_budget(&state, reserved, &usage);
+            json!({"report": report})
+        }
+        Err(e) => {
+            crate::ai::budget::release_budget(&state, reserved);
+            json!({"error": format!("the eval failed: {e}")})
+        }
     }
 }

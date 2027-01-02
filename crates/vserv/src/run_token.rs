@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Run tokens: the MCP credential an AI run acts with. VSERV issues one for each run it starts or
-//! hands out (ask request, incident handling, Web AI chat run); the run never chooses who it acts as.
+//! hands out (ask request, incident agent run, Web AI chat run); the run never chooses who it acts as.
 //!
 //! - **Who:** the token resolves to the principal of its run as it stands now: the ask's requester,
-//!   the incident processor's principal, the chat's owner. Every use re-checks that the run still
+//!   the incident agent's principal (read-only, or its group's Run as), the chat's owner. Every use re-checks that the run still
 //!   holds its work and that this principal may still act (roles, disabled accounts, AI schedule
 //!   editor bounds), so a demotion or a canceled run takes effect on the next call.
 //! - **What:** whatever that principal's role allows, under the same rules as people, including
@@ -20,18 +20,18 @@ use crate::registry::State;
 use virca_proto::now_ms;
 
 pub const TOKEN_PREFIX: &str = "vrun_";
-/// Idle lifetime of a token for a run VSERV drives itself (incident, chat): renewed on every use.
+/// Idle lifetime of a token for a run VSERV drives itself (incident agent, chat): renewed on every use.
 pub const TTL_MS: i64 = 15 * 60_000;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS run_token (
   token_hash  TEXT PRIMARY KEY,
-  kind        TEXT NOT NULL,                -- ask | incident | thread
+  kind        TEXT NOT NULL,                -- ask | agent | thread
   ask_id      INTEGER NOT NULL DEFAULT 0,   -- ask: the request
   run_id      INTEGER NOT NULL DEFAULT 0,   -- ask: the ask_run this token was issued for
-  ref         TEXT NOT NULL DEFAULT '',     -- incident: incident_action id; thread: ai_run id
-  subject     INTEGER NOT NULL DEFAULT 0,   -- incident: the incident id
-  username    TEXT NOT NULL,                -- requester, incident processor principal, chat owner
+  ref         TEXT NOT NULL DEFAULT '',     -- agent: incident_agent_run id; thread: ai_run id
+  subject     INTEGER NOT NULL DEFAULT 0,   -- agent: the incident id
+  username    TEXT NOT NULL,                -- requester, the agent's Run as, chat owner
   ttl_ms      INTEGER NOT NULL,
   expires_ms  INTEGER NOT NULL
 );
@@ -41,9 +41,21 @@ CREATE INDEX IF NOT EXISTS run_token_ref ON run_token(kind, ref);
 
 /// The run a token is issued for.
 pub enum RunRef<'a> {
-    Ask { ask_id: i64, run_id: i64, requester: &'a str },
-    Incident { action_id: i64, incident_id: i64, who: &'a str },
-    Thread { run_id: &'a str, owner: &'a str },
+    Ask {
+        ask_id: i64,
+        run_id: i64,
+        requester: &'a str,
+    },
+    /// The incident agent: read-only, or acting within its plan's judgments as its group's Run as.
+    Agent {
+        run_id: i64,
+        incident_id: i64,
+        who: &'a str,
+    },
+    Thread {
+        run_id: &'a str,
+        owner: &'a str,
+    },
 }
 
 /// Issues a token for `run`, living `ttl_ms` past its last use.
@@ -51,7 +63,7 @@ pub fn issue(s: &State, run: RunRef<'_>, ttl_ms: i64) -> anyhow::Result<String> 
     let token = format!("{TOKEN_PREFIX}{}", crate::auth::token(24));
     let (kind, ask_id, run_id, rf, subject, username) = match run {
         RunRef::Ask { ask_id, run_id, requester } => ("ask", ask_id, run_id, String::new(), 0, requester),
-        RunRef::Incident { action_id, incident_id, who } => ("incident", 0, 0, action_id.to_string(), incident_id, who),
+        RunRef::Agent { run_id, incident_id, who } => ("agent", 0, 0, run_id.to_string(), incident_id, who),
         RunRef::Thread { run_id, owner } => ("thread", 0, 0, run_id.to_string(), 0, owner),
     };
     let now = now_ms();
@@ -122,9 +134,9 @@ fn resolve(s: &State, hash: &str) -> Result<(Principal, i64), String> {
     }
     let p = match row.kind.as_str() {
         "ask" => crate::ask::run_principal(s, row.ask_id, row.run_id)?,
-        "incident" => {
-            let aid: i64 = row.rf.parse().map_err(|_| "run token names no incident action")?;
-            crate::incidents::actions::incident_run_principal(s, aid, &row.username, row.subject)?
+        "agent" => {
+            let rid: i64 = row.rf.parse().map_err(|_| "run token names no incident agent run")?;
+            crate::incidents::agent::agent_principal(s, rid, &row.username, row.subject)?
         }
         // A chat run: its owner while they can act (a cancel ends the token).
         "thread" => {
@@ -175,7 +187,7 @@ pub fn revoke_ask(db: &rusqlite::Connection, ask_id: i64, run_id: Option<i64>) {
     };
 }
 
-/// Ends the token of an incident handling or chat run.
+/// Ends the token of an incident agent or chat run.
 pub fn revoke(s: &State, token: &str) {
     let _ = s
         .store
@@ -240,7 +252,8 @@ pub fn actor_label(s: &State, token: &str) -> Option<String> {
             let who = if runner.starts_with("external:") { "external agent" } else { "ai agent" };
             format!("{username} (ask #{ask_id}, {who})")
         }
-        "incident" => format!("{username} (incident #{subject}, ai agent)"),
+        "agent" if subject == 0 => format!("{username} (incident formation)"),
+        "agent" => format!("{username} (incident #{subject}, incident agent)"),
         _ => username,
     })
 }

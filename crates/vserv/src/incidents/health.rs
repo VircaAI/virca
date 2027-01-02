@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Health of the incident pipeline's four background tasks and the watchdog over them.
+//! Health of the incident pipeline's three background tasks and the watchdog over them.
 //!
 //! The tasks: the queue `writer` (group commit of incoming events), the `processor` tick (queue ->
-//! alerts -> incidents -> rules), the `actions` loop (starting and following flow actions) and
-//! `ai` (starting AI actions). Each records its runs ([`record`]): when, how long, how much it
+//! alerts -> clusters -> incidents) and the `ai` loop (starting incident agent runs). Each records its runs ([`record`]): when, how long, how much it
 //! handled and its last error. Each loop runs under [`supervise`], which restarts it when it ends or
 //! panics and counts the restarts.
 //!
 //! The watchdog ([`check`], every [`WATCHDOG_SEC`]) raises notification `incident.pipeline` for a
-//! processor that stopped ticking, an actions loop that stopped passing, a writer channel or event
-//! queue near full, new dead events and AI actions past their time; each warning once, with a
+//! processor that stopped ticking, an agent loop that stopped passing, a writer channel or event
+//! queue near full, new dead events and agent runs past their time; each warning once, with a
 //! recovered notice when it clears.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -19,13 +18,13 @@ use std::future::Future;
 use super::*;
 
 /// The tasks, in pipeline order.
-pub const TASKS: &[&str] = &["writer", "processor", "actions", "ai"];
+pub const TASKS: &[&str] = &["writer", "processor", "ai"];
 /// How often the watchdog checks.
 pub const WATCHDOG_SEC: u64 = 30;
 /// Runs kept per task for the duration chart.
 const HISTORY: usize = 60;
-/// The actions loop wakes at least every 5 s; a minute without a pass is a stall.
-const ACTIONS_STALL_MS: i64 = 60_000;
+/// The agent loop wakes at least every 5 s; a minute without a pass is a stall.
+const AGENT_STALL_MS: i64 = 60_000;
 
 #[derive(Debug, Default, Clone)]
 struct Task {
@@ -95,7 +94,7 @@ pub fn record(task: &'static str, at_ms: i64, duration_ms: u64, processed: u64, 
     }
 }
 
-/// Sets how many items `task` has in flight now (running AI actions, running flows).
+/// Sets how many items `task` has in flight now (running agent runs, queued events).
 pub fn in_flight(task: &'static str, n: u64) {
     health().tasks.entry(task).or_default().in_flight = n;
 }
@@ -175,7 +174,7 @@ pub fn problems(s: &State, now: i64) -> Vec<(String, String)> {
     let (proc_last, act_last, writer_len, started) = {
         let h = health();
         let last = |n: &str| h.tasks.get(n).map(|t| t.last_run_ms).unwrap_or(0);
-        (last("processor"), last("actions"), h.tasks.get("writer").map(|t| t.in_flight).unwrap_or(0), h.started_ms)
+        (last("processor"), last("ai"), h.tasks.get("writer").map(|t| t.in_flight).unwrap_or(0), h.started_ms)
     };
     let since = |last: i64| now - if last > 0 { last } else { started };
     if super::processor_on(s) && since(proc_last) > 3 * c.tick_sec as i64 * 1000 {
@@ -184,10 +183,10 @@ pub fn problems(s: &State, now: i64) -> Vec<(String, String)> {
             format!("the incident processor has not ticked for {} s (tick {} s)", since(proc_last) / 1000, c.tick_sec),
         ));
     }
-    if since(act_last) > ACTIONS_STALL_MS {
+    if since(act_last) > AGENT_STALL_MS {
         out.push((
-            "actions_stalled".into(),
-            format!("the alert actions loop has not run for {} s", since(act_last) / 1000),
+            "agent_stalled".into(),
+            format!("the incident agent loop has not run for {} s", since(act_last) / 1000),
         ));
     }
     let cap = WRITER_CAP.load(Ordering::Relaxed);
@@ -199,9 +198,9 @@ pub fn problems(s: &State, now: i64) -> Vec<(String, String)> {
     if c.queue_max > 0 && queued * 10 >= c.queue_max * 8 {
         out.push(("queue_full".into(), format!("{queued} events wait in the queue (max {})", c.queue_max)));
     }
-    let late = now - (c.ai_timeout_sec as i64) * 1000;
+    let late = now - (c.agent_timeout_sec as i64) * 1000;
     let mut q = db
-        .prepare("SELECT id, incident_id FROM incident_action WHERE kind='ai' AND status='running' AND started_ms < ?1")
+        .prepare("SELECT id, incident_id FROM incident_agent_run WHERE status='running' AND started_ms > 0 AND started_ms < ?1")
         .ok();
     if let Some(q) = q.as_mut() {
         for (aid, iid) in
@@ -209,7 +208,10 @@ pub fn problems(s: &State, now: i64) -> Vec<(String, String)> {
         {
             out.push((
                 format!("ai_late:{aid}"),
-                format!("the AI action of incident #{iid} runs past action.ai.timeout ({} s)", c.ai_timeout_sec),
+                format!(
+                    "incident agent run {aid} (incident #{iid}) runs past incident.agent.timeout_sec ({} s)",
+                    c.agent_timeout_sec
+                ),
             ));
         }
     }

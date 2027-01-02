@@ -25,7 +25,7 @@ use crate::registry::State;
 const SETTINGS_PERMS: &[&str] = &["view", "settings.manage"];
 
 /// A run's trace (or eval export): traces are VPILOT's.
-async fn trace(s: &State, p: &Principal, id: &str, export: bool) -> ApiResult<Value> {
+pub(crate) async fn trace(s: &State, p: &Principal, id: &str, export: bool) -> ApiResult<Value> {
     let m = if export { method::TRACE_EXPORT } else { method::TRACE_GET };
     // A run's trace is kept by the VPILOT that ran it: ask each until one has it.
     let pool = crate::pilot_host::pool(s).map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, e))?.clone();
@@ -85,7 +85,7 @@ pub fn status(s: &State, p: &Principal) -> ApiResult<Value> {
         "ai_enabled": crate::ai::profiles::ai_enabled(s),
         "configured": info.as_ref().is_some_and(|i| i.configured),
         "ask_configured": ready("ask_ticket"),
-        "incident_configured": ready("incident_remediate"),
+        "incident_configured": ready("incident_respond"),
         "schedule_configured": ready("schedule"),
     }))
 }
