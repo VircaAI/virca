@@ -2023,7 +2023,7 @@ zstd-sys 2.2.1+zstd.1.6.0
 npm packages in the Web UI
 ==============================================================================
 
-@astryxdesign/core 0.7.35
+@astryxdesign/core 0.7.36
   License: MIT
   Source: git+https://github.com/meta/astryx.git
   Copyright (c) 2026 Meta Platforms, Inc.
@@ -2127,13 +2127,13 @@ npm packages in the Web UI
   Copyright (c) Meta Platforms, Inc. and affiliates.
   License texts: LICENSES/MIT.txt
 
-@tanstack/query-core 5.108.9
+@tanstack/query-core 5.108.10
   License: MIT
   Source: git+https://github.com/TanStack/query.git
   Copyright (c) 2021-present Tanner Linsley
   License texts: LICENSES/MIT.txt
 
-@tanstack/react-query 5.108.9
+@tanstack/react-query 5.108.10
   License: MIT
   Source: git+https://github.com/TanStack/query.git
   Copyright (c) 2021-present Tanner Linsley
