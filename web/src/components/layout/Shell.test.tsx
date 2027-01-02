@@ -72,7 +72,7 @@ describe("Sidebar & Topbar", () => {
       "Overview", "Hosts", "Approvals", "Requests",
       "Operations", "Ask", "Incidents", "Reports",
       "Automation", "Runs", "Schedules", "Action Logs", "Library",
-      "Admin", "MCP", "Users", "Settings", "Logs", "DB Explorer",
+      "Admin", "MCP", "Users", "Incident agent", "Incident guide", "Execution rules", "Settings", "Logs", "DB Explorer",
     ]);
     // Library opens to the authoring pages.
     fireEvent.click(screen.getByRole("button", { name: "Library" }));
@@ -236,7 +236,7 @@ describe("Sidebar & Topbar", () => {
 });
 
 it("assigns a layout to every route including the combined inbox", () => {
-  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(30);
+  expect(Object.keys(ROUTE_COMPONENTS)).toHaveLength(33);
   expect(Object.keys(ROUTE_ARCHETYPES).sort()).toEqual(Object.keys(ROUTE_COMPONENTS).sort());
   expect(Object.keys(ROUTE_ARCHETYPES).filter((key) => Reflect.get(ROUTE_ARCHETYPES, key) === "workspace"))
     .toEqual(["approvals", "requests", "decisions"]);

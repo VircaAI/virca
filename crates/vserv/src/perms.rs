@@ -89,6 +89,13 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         true,
     ),
     (
+        "ai.harness.approve",
+        "AI",
+        "Approve how an AI harness evolves: promote a proposed prompt or guide change that passed its eval, reject it, or roll it back",
+        false,
+        false,
+    ),
+    (
         "pilot.view",
         "AI",
         "Open the VPILOT console: see the AI settings (keys only as hints) and run traces",
@@ -128,10 +135,16 @@ pub const CATALOG: &[(&str, &str, &str, bool, bool)] = &[
         false,
         true,
     ),
-    ("incident.view", "Incidents", "See event sources, adapters, grouping and response rules, alerts, incidents and the incident processor", false, false),
+    ("incident.view", "Incidents", "See event sources, adapters, alerts, incidents, the incident agent and the incident processor", false, false),
     ("event.manage", "Incidents", "Make and revoke event sources, write adapter definitions, reprocess dead events", false, false),
-    ("incident.grouping", "Incidents", "Add, change, reorder, turn off and delete grouping rules (which alerts make one incident, and its name)", false, false),
-    ("incident.rules", "Incidents", "Change the response rules (what happens to each kind of incident) and turn the incident processor on or off", false, false),
+    ("incident.processor", "Incidents", "Turn the incident processor on or off", false, false),
+    (
+        "incident.policy",
+        "Incidents",
+        "Set the incident agent's execution rules (who it acts as, how far it goes per group) and its hard guide",
+        false,
+        false,
+    ),
     ("incident.resolve", "Incidents", "Close an open incident and open a resolved one again", false, false),
     ("ask.view", "Ask", "See everyone's ask requests (people always see their own)", false, true),
     (
@@ -157,6 +170,7 @@ pub const BUILTIN_RUN_MAX: &[(&str, Severity)] = &[
     ("operator", Severity::Minor),
     ("supervisor", Severity::Major),
     ("ai-operator", Severity::Minor),
+    ("ai-responder", Severity::Minor),
     ("ai-supervisor", Severity::Major),
     ("ai-setup", Severity::Minor),
     ("admin", Severity::Critical),
@@ -201,6 +215,22 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
         None,
     ),
     (
+        "ai-responder",
+        "For the incident agent: looks, inspects hosts, reads and runs pages, runs ActionBooks and ActionFlows (without approval up to its level, minor), writes ActionBooks, asks for functions, and closes incidents. Decides nothing: approvals go to people.",
+        &[
+            "view",
+            "host.inspect",
+            "page.view",
+            "page.run",
+            "run.execute",
+            "book.write",
+            "function.write",
+            "incident.view",
+            "incident.resolve",
+        ],
+        None,
+    ),
+    (
         "supervisor",
         "Decides: deploy requests, run approvals, flow reviews, action groups; runs ActionBooks and ActionFlows.",
         &[
@@ -221,6 +251,8 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "ask.view",
             "incident.view",
             "incident.resolve",
+            "incident.policy",
+            "ai.harness.approve",
             "notify.self",
             "notify.silence",
             "notify.manage",
@@ -237,7 +269,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
     ),
     (
         "ai-setup",
-        "Sets up everything with an admin: hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, functions, books, flows, reports, schedules, event sources and incident rules; secrets and first passwords are entered by a person on the web. Decides nothing: no approvals, deploy decisions or flow reviews; deletes nothing.",
+        "Sets up everything with an admin: hosts, groups, people, roles, tokens, approvers, settings, notifications, AI, functions, books, flows, reports, schedules, event sources and the incident agent's setup; secrets and first passwords are entered by a person on the web. Decides nothing: no approvals, deploy decisions or flow reviews; deletes nothing.",
         &[
             "view",
             "host.inspect",
@@ -248,8 +280,7 @@ pub const BUILTIN: &[(&str, &str, &[&str], Option<Severity>)] = &[
             "incident.view",
             "incident.resolve",
             "event.manage",
-            "incident.grouping",
-            "incident.rules",
+            "incident.processor",
             "notify.self",
             "notify.manage",
             "notify.connect",
@@ -400,7 +431,7 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
             "view", "host.inspect", "host.accept", "host.tags", "host.move", "group.manage", "function.write", "deploy.request",
             "book.write", "page.view", "page.run", "page.write", "run.execute", "schedule.manage", "audit.read", "settings.propose",
             "notify.self", "notify.silence", "notify.manage", "notify.connect", "incident.view",
-            "incident.resolve", "event.manage", "incident.grouping", "incident.rules",
+            "incident.resolve", "event.manage", "incident.processor",
         ].iter().map(|x| x.to_string()).collect())],
     )?;
     db.execute(
@@ -420,7 +451,10 @@ pub fn migrate(db: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("tokens.own", "supervisor"),
         ("ask.view", "supervisor"),
         ("incident.resolve", "ai-operator"),
+        ("incident.resolve", "ai-responder"),
         ("incident.resolve", "supervisor"),
+        ("incident.policy", "supervisor"),
+        ("ai.harness.approve", "supervisor"),
         ("incident.resolve", "ai-setup"),
         ("ai.harness.view", "ai-setup"),
         ("pilot.view", "ai-setup"),
@@ -942,6 +976,32 @@ pub fn routes() -> Router<Arc<State>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The eval scenarios give their principals and tools permission names; they must be the
+    /// catalog's, so an eval checks the same names VIRCA enforces.
+    #[test]
+    fn eval_scenarios_use_catalog_permission_names() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/scenarios");
+        let mut seen = 0;
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let doc: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+            let mut names: Vec<String> = doc["principal"]["perms"]
+                .as_sequence()
+                .map(|l| l.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            for t in doc["sandbox_tools"].as_sequence().into_iter().flatten() {
+                if let Some(p) = t["required_perm"].as_str() {
+                    names.push(p.to_string());
+                }
+            }
+            for n in names {
+                seen += 1;
+                assert!(known(&n), "{}: {n} is not a VIRCA permission", e.path().display());
+            }
+        }
+        assert!(seen > 10, "{seen}");
+    }
 
     #[test]
     fn a_turned_off_role_grants_nothing_until_turned_on() {

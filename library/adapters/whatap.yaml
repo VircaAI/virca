@@ -5,7 +5,7 @@
 name: whatap
 version: 1
 description: WhaTap Webhook JSON with the default template
-mode: alerts      # each alert, grouped by the grouping rules
+mode: alerts      # each alert, clustered by action group and host
 close: sender     # the sender resolves each alert
 labels: [pcode, projectName, oid, oname, okind, onode, metricName, metricValue, metricThreshold, uuid]
 fields:

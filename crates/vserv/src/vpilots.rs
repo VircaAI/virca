@@ -550,7 +550,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(crate::page_assist::assist(&s, &a, &pb).await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
-        // AI schedules and incident AI actions check the same switch first (their own tests).
+        // AI schedules and incident agent runs check the same switch first (their own tests).
         assert_eq!(crate::ai::profiles::ai_gate(&s, "ask_ticket"), Err(off));
         assert_eq!(calls(), before, "no VPILOT was contacted");
         let audited: String = s

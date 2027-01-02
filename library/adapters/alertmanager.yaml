@@ -3,7 +3,7 @@
 name: alertmanager
 version: 1
 description: Prometheus Alertmanager webhook
-mode: alerts      # each alert, grouped by the grouping rules
+mode: alerts      # each alert, clustered by action group and host
 close: sender     # the sender resolves each alert
 each: alerts
 labels_from: [^commonLabels, labels]

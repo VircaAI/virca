@@ -114,7 +114,7 @@ pub enum Scope {
     /// any group; none = the role defaults).
     Targets(Vec<String>),
     /// On every action group and on hosts outside any group, each on its own: for what has no fixed
-    /// targets (an AI action, a role's or a token's roles) and may act anywhere.
+    /// targets (an incident agent run, a role's or a token's roles) and may act anywhere.
     Everywhere,
 }
 

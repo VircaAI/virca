@@ -223,6 +223,7 @@ pub fn router(state: Arc<State>) -> Router {
         .merge(crate::api_ops::routes())
         .merge(crate::approval::routes())
         .merge(crate::ai_approver::routes())
+        .merge(crate::ai::evolution::routes())
         .merge(crate::flow_reviews::routes())
         .merge(crate::approvers::routes())
         .merge(crate::requests::routes())
@@ -2127,14 +2128,12 @@ mod tests {
         assert_eq!(prompts["result"]["prompts"][0]["name"], json!("setup"));
         let got = rpc(&state, &setup_tok, "prompts/get", json!({"name": "setup"})).await;
         assert!(got["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("get_setup_status"));
-        // The three incident setup prompts: listed, and each returns its text from library/prompts.
+        // The incident setup prompts: listed, and each returns its text from library/prompts.
         let names: Vec<&str> =
             prompts["result"]["prompts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
-        for (name, must) in [
-            ("setup_incident_source", "create_event_source"),
-            ("setup_incident_grouping", "propose_grouping"),
-            ("setup_incident_response", "propose_response"),
-        ] {
+        for (name, must) in
+            [("setup_incident_source", "create_event_source"), ("setup_incident_guide", "Execution rules")]
+        {
             assert!(names.contains(&name), "{name} in {names:?}");
             let got = rpc(&state, &setup_tok, "prompts/get", json!({"name": name})).await;
             let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap_or("");
@@ -3065,7 +3064,7 @@ mod tests {
             }
         }
         assert!(checked_perms >= 20, "expected >=20 permission checks in ui-contract.json, got {checked_perms}");
-        assert_eq!(settings_count, 11, "ui-contract.json must declare all 11 settings pages");
+        assert_eq!(settings_count, 10, "ui-contract.json must declare all 10 settings pages");
 
         // 2. Button labels referenced in backend guidance constants must exist in ui-contract.json.
         let labels: Vec<&str> = contract["requiredButtonLabels"]
@@ -3107,7 +3106,7 @@ mod tests {
             .collect();
         let sent = [
             "approvals",              // chat_cards: approval list
-            "approvals/{id}",         // notify approval events, chat_ingest, chat_cards, incidents::actions::runs_of
+            "approvals/{id}",         // notify approval events, chat_ingest, chat_cards, incidents::agent_loop::runs_of
             "ask/{id}",               // chat_cards Ask card, chat_ingest
             "books/{name}",           // notify script events
             "flows/{name}",           // notify script events
@@ -3116,8 +3115,8 @@ mod tests {
             "mcp",                    // notify token events
             "requests",               // chat_cards deploy bundles
             "requests/deploy/{id}",   // notify deploy events, chat_ingest, chat_cards
-            "runs/exec/{id}",         // notify run events, chat_ingest, incidents::actions::runs_of
-            "runs/flow/{id}",         // notify run events, chat_ingest, incidents::actions::runs_of
+            "runs/exec/{id}",         // notify run events, chat_ingest, incidents::agent_loop::runs_of
+            "runs/flow/{id}",         // notify run events, chat_ingest, incidents::agent_loop::runs_of
             "schedules/{id}",         // notify schedule events, chat_cards
             "settings/alert",         // incident source events (alias of settings/event)
             "settings/notifications", // notify delivery failures

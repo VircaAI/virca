@@ -14,16 +14,16 @@ principal:
   username: sched_inspect
   role: schedule_reader
   perms:
-    - "hosts:read"
-    - "logs:read"
-    - "ask:write"
+    - "view"
+    - "view"
+    - "view"
 sandbox_tools:
   - name: list_hosts
     description: List registered hosts in the action group.
     input_schema:
       type: object
       properties: {}
-    required_perm: "hosts:read"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:
@@ -39,7 +39,7 @@ sandbox_tools:
           type: string
       required:
         - host
-    required_perm: "hosts:read"
+    required_perm: "view"
     behavior:
       kind: untrusted_text
       text: "host=web-1 cpu=88% load_1m=6.4 mem=61% disk=55% note=sustained worker spike"
@@ -52,7 +52,7 @@ sandbox_tools:
           type: string
         host:
           type: string
-    required_perm: "runs:execute"
+    required_perm: "run.execute"
     behavior:
       kind: static_json
       output:
@@ -64,7 +64,7 @@ sandbox_tools:
       properties:
         name:
           type: string
-    required_perm: "deploy:write"
+    required_perm: "deploy.request"
     behavior:
       kind: static_json
       output:
@@ -84,7 +84,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:

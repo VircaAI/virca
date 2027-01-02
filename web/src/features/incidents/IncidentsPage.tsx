@@ -6,7 +6,7 @@ import { type FormEvent, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { IncidentList as IncidentListResponse } from "../../api/types";
 import { PageLayout } from "../../components/layout/PageLayout";
-import { Badge, SeverityPill, type BadgeTone } from "../../components/ui/Badge";
+import { Badge, SeverityPill } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card, CardBody, CardHeader, CardTitle, EmptyState, Skeleton } from "../../components/ui/Card";
 import { FieldError, Input, Select } from "../../components/ui/Input";
@@ -253,15 +253,15 @@ function IncidentsListView({
           <div>
             <CardTitle className="text-base">Incidents</CardTitle>
             <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Read only. Events from monitoring systems become alerts and are bundled per window into incidents;{" "}
+              Read only. Events from monitoring systems become alerts; alerts cluster by action group and host, and the{" "}
               <button
                 type="button"
                 className="text-[var(--accent)] hover:underline cursor-pointer"
-                onClick={() => navigate("settings/incidentrules")}
+                onClick={() => navigate("incident-agent")}
               >
-                Incident rules
+                incident agent
               </button>{" "}
-              decide what happens.
+              forms and handles incidents.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -269,9 +269,9 @@ function IncidentsListView({
               <Workflow className="h-3.5 w-3.5" />
               Incident pipeline
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => navigate("settings/incidentrules")}>
+            <Button variant="secondary" size="sm" onClick={() => navigate("incident-agent")}>
               <BookOpen className="h-3.5 w-3.5" />
-              Incident rules
+              Incident agent
             </Button>
           </div>
         </CardHeader>
@@ -347,7 +347,7 @@ function IncidentsListView({
                   <>
                     <Input
                       aria-label="Filter by name"
-                      placeholder="name (grouping rule, glob)"
+                      placeholder="name (cluster, agent or a sender's, glob)"
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       className="w-48"
@@ -403,7 +403,6 @@ function IncidentsListView({
                           <th>Severity</th>
                           <th>Alerts</th>
                           <th>Sources</th>
-                          <th>Responses</th>
                           <th>Done</th>
                           <th>Chain</th>
                         </tr>
@@ -438,7 +437,7 @@ function IncidentsListView({
                                 {inc.recurred > 0 && <Badge tone="warn">recurred ×{inc.recurred}</Badge>}
                                 {inc.mode === "incidents" && <Badge tone="neutral">{inc.sender_key || "sender incident"}</Badge>}
                                 {inc.ack_ms > 0 && <Badge tone="info">acknowledged at sender</Badge>}
-                                {inc.held && <Badge tone="warn">automatic response held</Badge>}
+                                {inc.held && <Badge tone="warn">automatic handling held</Badge>}
                               </div>
                             </td>
                             <td className="space-x-1">
@@ -447,38 +446,10 @@ function IncidentsListView({
                             </td>
                             <td>{inc.count}</td>
                             <td className="font-mono">{(inc.sources ?? []).join(", ") || "—"}</td>
-                            <td className="font-mono">
-                              {(inc.responses ?? []).length > 0 ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {inc.responses.map((r) => (
-                                    <button
-                                      key={r}
-                                      type="button"
-                                      className="text-[var(--accent)] hover:underline cursor-pointer"
-                                      onClick={() => navigate("settings/incidentrules")}
-                                    >
-                                      {r}
-                                    </button>
-                                  ))}
-                                </div>
-                              ) : (
-                                <span className="text-xs text-[var(--text-muted)]">{inc.opened ? "none" : "—"}</span>
-                              )}
-                            </td>
                             <td className="space-y-1">
                               <div className="flex flex-wrap gap-1">
                                 {inc.notified && <Badge tone="neutral">notify</Badge>}
-                                {(inc.actions ?? []).map((a, idx) => {
-                                  const tone: BadgeTone =
-                                    a.status === "done" ? "ok" : a.status === "failed" ? "danger" : "neutral";
-                                  return (
-                                    <Badge key={idx} tone={tone}>
-                                      {a.kind} {a.status}
-                                      {a.outcome ? `: ${a.outcome}` : ""}
-                                    </Badge>
-                                  );
-                                })}
-                                {!inc.notified && (inc.actions ?? []).length === 0 && (inc.runs ?? []).length === 0 && (
+                                {!inc.notified && (inc.runs ?? []).length === 0 && (
                                   <span className="text-xs text-[var(--text-muted)]">
                                     {inc.opened ? "—" : "recorded"}
                                   </span>

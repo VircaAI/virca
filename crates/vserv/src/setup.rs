@@ -316,13 +316,13 @@ fn steps(s: &State) -> anyhow::Result<Vec<Step>> {
                 required: false,
                 state: state(sources > 0 && used > 0 && on && rules > 0, sources > 0 || on || rules > 0),
                 facts: format!(
-                    "{sources} webhook source(s), {used} have sent events; built-in: {builtins}; incident processor {}; {rules} grouping and response rule(s) besides the starter catch-alls",
+                    "{sources} webhook source(s), {used} have sent events; built-in: {builtins}; incident processor {}; {rules} group(s) with execution rules",
                     if on { "on" } else { "off" }
                 ),
-                next: "Run the three incident setup prompts in order, each with the person. setup_incident_source: per monitoring tool, what it sends, a sample payload, the adapter or incident-webhook, mode, close, group_default, then create_event_source and check the first events; change a source later with update_event_source, replace a lost token with reissue_event_source_token, remove one with revoke_event_source; the HMAC secret is typed by the person on the Event page (never sent through MCP); VIRCA's built-in sources (actionbook, watcher) are switched with set_event_source_enabled. setup_incident_grouping: grouping rules from the alerts that arrived, checked with propose_grouping against the last 7 days; rules for one tool go on its source (source param), shared rules are for the built-in sources and grouping across sources; reorder_grouping and delete_grouping (turning a rule off is the reversible choice). setup_incident_response: response rules per incident name (notify, book, flow, ai or ask and the on: outcomes, the run_as token a person creates), propose_response then save_response, then the notification rule for incident.*: preview_notify_rule, then put_notify_rule. Turn the incident processor on (set_incident_processor) and check with get_incident_status and list_incidents after the first events arrive.".into(),
-                tools: &["create_event_source", "update_event_source", "reissue_event_source_token", "revoke_event_source", "set_event_source_enabled", "list_event_sources", "list_event_adapters", "put_event_adapter", "test_event_adapter", "list_alerts", "list_grouping", "propose_grouping", "save_grouping", "reorder_grouping", "delete_grouping", "list_responses", "propose_response", "save_response", "reorder_responses", "put_response_defaults", "set_incident_processor", "get_incident_status", "list_incidents", "preview_notify_rule", "put_notify_rule"],
-                person: "Enter the URL and token in the monitoring system; set the HMAC secret on the Event page when the tool signs requests; create the AI tokens response steps run as (role ai-operator); open port 7801's /api/hook/ path to the monitoring system through the firewall when it is outside.",
-                perms: &["event.manage", "incident.grouping", "incident.rules", "notify.manage"],
+                next: "Run the incident setup prompts in order, each with the person. setup_incident_source: per monitoring tool, what it sends, a sample payload, the adapter or incident-webhook, mode, close, then create_event_source and check the first events; change a source later with update_event_source, replace a lost token with reissue_event_source_token, remove one with revoke_event_source; the HMAC secret is typed by the person on the Event page (never sent through MCP); VIRCA's built-in sources (actionbook, watcher) are switched with set_event_source_enabled. Alerts are clustered by action group and host; the incident agent forms incidents. setup_incident_guide: agree the incident agent with the person: Admin → Execution rules (stage and Run as per action group; the Run-as token a person creates, role ai-responder) and Incident guide (what to drop, plan scope, must-notify), then the notification rule for incident.*: preview_notify_rule, then put_notify_rule. Turn the incident processor on (set_incident_processor) and check with get_incident_status and list_incidents after the first events arrive.".into(),
+                tools: &["create_event_source", "update_event_source", "reissue_event_source_token", "revoke_event_source", "set_event_source_enabled", "list_event_sources", "list_event_adapters", "put_event_adapter", "test_event_adapter", "list_alerts", "set_incident_processor", "get_incident_status", "list_incidents", "preview_notify_rule", "put_notify_rule"],
+                person: "Enter the URL and token in the monitoring system; set the HMAC secret on the Event page when the tool signs requests; create the Run-as token the incident agent acts as (role ai-responder); open port 7801's /api/hook/ path to the monitoring system through the firewall when it is outside.",
+                perms: &["event.manage", "incident.processor", "notify.manage"],
             }
         },
         {
@@ -603,13 +603,11 @@ mod tests {
         assert!(guide.contains("get_role_limits"), "{guide}");
         assert!(guide.contains("install_library"));
         // ... and the incidents step the same way as the checklist.
-        for t in
-            ["setup_incident_source", "set_event_source_enabled", "delete_grouping", "put_notify_rule", "source param"]
-        {
+        for t in ["setup_incident_source", "setup_incident_guide", "set_event_source_enabled", "put_notify_rule"] {
             assert!(guide.contains(t), "the setup reference should name {t}");
         }
         let inc = steps(&s).unwrap().into_iter().find(|st| st.key == "incidents").unwrap();
-        for t in ["source param", "set_event_source_enabled", "update_event_source", "Event page", "put_notify_rule"] {
+        for t in ["set_event_source_enabled", "update_event_source", "Event page", "put_notify_rule"] {
             assert!(inc.next.contains(t), "the incidents step should name {t}: {}", inc.next);
         }
         assert!(inc.perms.contains(&"notify.manage") && inc.person.contains("HMAC secret"));

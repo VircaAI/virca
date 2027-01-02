@@ -24,7 +24,7 @@ pub struct ViewQuery {
     pub severity: String,
     /// Incidents only: hide sessions that never opened (below the open level).
     pub opened: bool,
-    /// Incidents only: the incident name (its grouping rule), a glob.
+    /// Incidents only: the incident name (cluster, agent or the sender's), a glob.
     pub name: String,
     /// Incidents only: `key=value` on its by values or fixed attributes.
     pub attr: String,
@@ -162,7 +162,6 @@ pub fn list_incidents(s: &State, p: &Principal, f: &ViewQuery) -> ApiResult<Valu
                 opened,
                 root_id: r["root_id"].as_i64().unwrap_or(0),
                 prev_id: r["prev_id"].as_i64().unwrap_or(0),
-                responses: r["responses"].as_array().into_iter().flatten().map(str_of).collect(),
                 created_ms: r["created_ms"].as_i64().unwrap_or(0),
                 last_alert_ms: r["last_alert_ms"].as_i64().unwrap_or(0),
                 session_open: r["session_open"].as_bool() == Some(true),
@@ -180,18 +179,7 @@ pub fn list_incidents(s: &State, p: &Principal, f: &ViewQuery) -> ApiResult<Valu
                 ack_ms: r["ack_ms"].as_i64().unwrap_or(0),
                 ack_by: str_of(&r["ack_by"]),
                 held: r["held"].as_bool() == Some(true),
-                actions: actions::actions_of(&db, id)
-                    .into_iter()
-                    .map(|a| IncidentAction {
-                        response: str_of(&a["response"]),
-                        phase: str_of(&a["phase"]),
-                        kind: str_of(&a["kind"]),
-                        status: str_of(&a["status"]),
-                        reference: str_of(&a["ref"]),
-                        outcome: Some(str_of(&a["outcome"])).filter(|x| !x.is_empty()),
-                    })
-                    .collect(),
-                runs: actions::runs_of(s, &db, id)
+                runs: agent_loop::runs_of(s, &db, id)
                     .into_iter()
                     .map(|x| IncidentRun {
                         kind: str_of(&x["kind"]),
@@ -220,11 +208,11 @@ pub struct IncidentList {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct IncidentSummary {
     pub id: i64,
-    /// The grouping rule that made it.
+    /// `cluster` (opened by the fixed key), `agent` (formed by the incident agent) or the sender's name.
     pub name: String,
-    /// The values it was grouped by.
+    /// The values it was clustered by (action_group, host).
     pub by: BTreeMap<String, String>,
-    /// The grouping rule's fixed attributes.
+    /// Fixed attributes (a sender incident's).
     pub attrs: BTreeMap<String, String>,
     pub group_key: String,
     pub title: String,
@@ -234,8 +222,6 @@ pub struct IncidentSummary {
     pub opened: bool,
     pub root_id: i64,
     pub prev_id: i64,
-    /// The response rules that ran on it.
-    pub responses: Vec<String>,
     pub created_ms: i64,
     pub last_alert_ms: i64,
     /// New alerts of its key still join it.
@@ -245,7 +231,6 @@ pub struct IncidentSummary {
     pub sources: Vec<String>,
     /// Sent as incident.opened (every opened incident is).
     pub notified: bool,
-    pub actions: Vec<IncidentAction>,
     pub runs: Vec<IncidentRun>,
     /// `open` or `resolved` (meaningful when `opened`).
     pub state: String,
@@ -262,24 +247,8 @@ pub struct IncidentSummary {
     /// When it was acknowledged at the sender (0: not), and by whom when the sender said; shown only.
     pub ack_ms: i64,
     pub ack_by: String,
-    /// Its sender reopened it after we closed it: its automatic response is held.
+    /// Its sender reopened it after we closed it: the agent's automatic handling is held.
     pub held: bool,
-}
-
-/// A step a response ran.
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct IncidentAction {
-    pub response: String,
-    /// `do` or `on:<outcome>`.
-    pub phase: String,
-    pub kind: String,
-    pub status: String,
-    /// The run or request it started; "" before it starts.
-    #[serde(rename = "ref")]
-    pub reference: String,
-    /// resolved, unchanged, failed or refused; null while it runs.
-    pub outcome: Option<String>,
 }
 
 /// A run or approval request the incident led to, with its Web UI link.

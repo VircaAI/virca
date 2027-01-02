@@ -3,20 +3,17 @@
 //! The incident engine, free of vserv internals and of any channel (HTTP, polling, queues).
 //!
 //! - [`adapter`]: mapping definitions (YAML) that turn a product's event body into [`Alert`]s.
-//! - [`grouping`]: grouping rules: which alerts, by which values and over which time make one
-//!   incident, and that incident's name.
+//! - [`cluster`]: the fixed key alerts cluster by (action group and host) and its session; the
+//!   incident agent forms incidents from the clusters.
 //! - [`incident`]: the members of an incident: repeats of the same fingerprint are counted, not
 //!   stored twice.
-//! - [`response`]: response rules: chosen by an incident's name and attributes, they run steps
-//!   (books, flows, asks, the AI agent, notifications) and follow up on the outcome.
-//! - [`template`]: `{{path}}` values in titles, params and texts, and simple `if` comparisons.
+//! - [`template`]: `{{path}}` values in titles and texts, and simple `if` comparisons.
 //!
 //! vserv stores and schedules; this crate only decides. See https://virca.ai/docs/incidents/.
 
 pub mod adapter;
-pub mod grouping;
+pub mod cluster;
 pub mod incident;
-pub mod response;
 pub mod template;
 
 use std::collections::BTreeMap;
@@ -69,7 +66,7 @@ pub struct Alert {
     pub severity: Severity,
     pub host: String,
     pub service: String,
-    /// The sender's own grouping (Alertmanager groupKey, WhaTap pcode), when it has one.
+    /// The sender's own group value, when it has one.
     pub group: String,
     /// The VIRCA action group of the host this alert is about (matched by hostname or host id when
     /// it comes in); empty when no VIRCA host matches. Not the sender's `group`.
@@ -116,7 +113,7 @@ impl SenderIncident {
 }
 
 impl Alert {
-    /// A field by key for fingerprints, grouping keys and rules: a common field name, else a label.
+    /// A field by key for fingerprints and cluster keys: a common field name, else a label.
     pub fn field(&self, key: &str) -> String {
         match key {
             "source" => self.source.clone(),

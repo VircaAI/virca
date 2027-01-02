@@ -128,11 +128,15 @@ pub fn load_prompt_catalog(prompts_dir: &Path) -> Result<(PromptCatalog, String)
             files.push((name, raw));
         }
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
     if files.is_empty() {
         return Err(anyhow!("no .md prompt files found in {}", prompts_dir.display()));
     }
+    prompt_catalog_from_files(files).map_err(|e| anyhow!("{e} (in {})", prompts_dir.display()))
+}
 
+/// A prompt catalog from `(file name, content)` pairs (VSERV's embedded prompts), with its bundle hash.
+pub fn prompt_catalog_from_files(mut files: Vec<(String, String)>) -> Result<(PromptCatalog, String)> {
+    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut bundle_hasher = Sha256::new();
     for (name, raw) in &files {
         bundle_hasher.update(name.as_bytes());
@@ -143,8 +147,7 @@ pub fn load_prompt_catalog(prompts_dir: &Path) -> Result<(PromptCatalog, String)
     let bundle_hash = hex::encode(bundle_hasher.finalize());
 
     let pairs: Vec<(&str, &str)> = files.iter().map(|(n, c)| (n.as_str(), c.as_str())).collect();
-    let catalog = PromptCatalog::from_embedded(&pairs)
-        .map_err(|e| anyhow!("invalid prompt catalog in {}: {e}", prompts_dir.display()))?;
+    let catalog = PromptCatalog::from_embedded(&pairs).map_err(|e| anyhow!("invalid prompt catalog: {e}"))?;
     Ok((catalog, bundle_hash))
 }
 

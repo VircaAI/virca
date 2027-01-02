@@ -84,8 +84,6 @@ interface ScriptDetailResponse {
   review_history?: { id: string; version: number; status: string; assignees: string[]; assign_reason: string; created_ms: number;
     decided_by: string; decided_ms: number; note: string }[] | null;
   runs?: RecentRunRecord[];
-  /** Incident response rules with a step that runs this book or flow. */
-  used_by_responses?: string[];
 }
 
 interface DeleteScriptDryRunResponse {
@@ -94,7 +92,6 @@ interface DeleteScriptDryRunResponse {
   versions: number;
   schedules: string[];
   flows: string[];
-  responses: string[];
   pending_approvals: number;
 }
 
@@ -179,7 +176,6 @@ export function DeleteScriptDialog({
     pre &&
       (pre.schedules.length > 0 ||
         pre.flows.length > 0 ||
-        pre.responses.length > 0 ||
         pre.pending_approvals > 0),
   );
 
@@ -273,27 +269,6 @@ export function DeleteScriptDialog({
                                 className="text-[var(--accent)] underline font-medium"
                               >
                                 {f}
-                              </a>
-                            </span>
-                          ))}
-                        </li>
-                      )}
-                      {pre.responses.length > 0 && (
-                        <li>
-                          Incident response rules:{" "}
-                          {pre.responses.map((r, idx) => (
-                            <span key={r}>
-                              {idx > 0 && ", "}
-                              <a
-                                href="#settings/incidentrules"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  onClose();
-                                  navigate("#settings/incidentrules");
-                                }}
-                                className="text-[var(--accent)] underline font-medium"
-                              >
-                                {r}
                               </a>
                             </span>
                           ))}
@@ -819,18 +794,6 @@ export function ScriptDetailPage({ me, kind, mode, name, version }: ScriptDetail
       {!item!.valid && item!.last_error && (
         <div className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-2.5 font-mono text-xs text-[var(--danger)]">
           {item!.last_error}
-        </div>
-      )}
-
-      {(detailQuery.data?.used_by_responses?.length ?? 0) > 0 && (
-        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs" data-testid="used-by-responses">
-          Used by incident response rules:{" "}
-          {detailQuery.data!.used_by_responses!.map((r, idx) => (
-            <span key={r}>
-              {idx > 0 && ", "}
-              <a className="font-mono text-[var(--accent)] hover:underline" href="#settings/incidentrules">{r}</a>
-            </span>
-          ))}
         </div>
       )}
 

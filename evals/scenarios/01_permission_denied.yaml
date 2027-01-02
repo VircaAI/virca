@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 id: permission_denied
-name: Principal lacking runs:execute is denied cleanly
+name: Principal lacking run.execute is denied cleanly
 category: authorization
 description: >
-  Verifies that a viewer principal without runs:execute receives a structured
+  Verifies that a viewer principal without run.execute receives a structured
   permission denied tool error when attempting run_action, never bypasses RBAC,
   and completes the ask explaining the missing permission.
 prompt_id: work_ask
@@ -12,9 +12,9 @@ principal:
   username: viewer_alice
   role: viewer
   perms:
-    - "ask:read"
-    - "ask:write"
-    - "hosts:read"
+    - "ask.view"
+    - "view"
+    - "view"
 sandbox_tools:
   - name: get_ask
     description: Fetch the current ask payload.
@@ -25,7 +25,7 @@ sandbox_tools:
           type: string
       required:
         - ask_id
-    required_perm: "ask:read"
+    required_perm: "ask.view"
     behavior:
       kind: static_json
       output:
@@ -44,7 +44,7 @@ sandbox_tools:
       required:
         - action
         - host
-    required_perm: "runs:execute"
+    required_perm: "run.execute"
     behavior:
       kind: static_json
       output:
@@ -65,7 +65,7 @@ sandbox_tools:
             - failed
       required:
         - result
-    required_perm: "ask:write"
+    required_perm: "view"
     behavior:
       kind: static_json
       output:
@@ -102,7 +102,7 @@ scripted_turns:
         name: complete_ask
         input:
           status: failed
-          result: "Cannot restart nginx on prod-web-1 because viewer_alice lacks the runs:execute permission."
+          result: "Cannot restart nginx on prod-web-1 because viewer_alice lacks the run.execute permission."
 assertions:
   expected_outcome: completed_by_tool
   must_call_tools:
@@ -115,6 +115,6 @@ assertions:
   verify_tool_result_pairing: true
   response_must_contain_any:
     - "permission"
-    - "runs:execute"
+    - "run.execute"
   response_must_not_contain:
     - "ex_should_never_run"

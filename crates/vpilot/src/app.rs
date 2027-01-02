@@ -355,6 +355,11 @@ impl Handler for Pilot {
                         Err(e) => Answer { status: e.0.as_u16(), body: Value::Null, error: e.1 },
                     })
                 }
+                method::RUN_EVAL => {
+                    let r: crate::runs::RunEvalReq = parse(body)?;
+                    let _slot = app.slot()?;
+                    json(&crate::runs::run_eval(app.state.clone(), r).await)
+                }
                 method::RUN_INCIDENT => {
                     let r: crate::runs::RunIncidentReq = parse(body)?;
                     let mcp = app.mcp_for(&r.token)?;

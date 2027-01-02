@@ -708,10 +708,8 @@ pub struct SettingHistoryQuery {
 }
 
 /// Configuration with its own versioned history; Settings history links to it.
-const OWN_HISTORY: &[(&str, &str, &str)] = &[
-    ("Incident rules", "Each grouping and response rule: versions with diff and revert", "#settings/incidentrules"),
-    ("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness"),
-];
+const OWN_HISTORY: &[(&str, &str, &str)] =
+    &[("AI harness overlays", "site_policy and task:<id> versions with diff and revert", "#settings/aiharness")];
 
 /// `GET /api/settings/history`: the configuration changes in the audit log (settings, VPILOTs,
 /// users, MCP tokens, roles), newest first, each with its old and new value (secrets only as changed).
@@ -2026,7 +2024,7 @@ mod setting_history_tests {
         assert_eq!(by_lee["entries"].as_array().unwrap().len(), 2);
         let since = page(SettingHistoryQuery { prefix: "a.".into(), since_ms: 103, ..Default::default() });
         assert_eq!(since["entries"].as_array().unwrap().len(), 2);
-        assert!(p1["own_history"].to_string().contains("#settings/incidentrules"));
+        assert!(p1["own_history"].to_string().contains("#settings/aiharness"));
     }
 
     /// Every write to the setting table goes through Store::set_settings (which records history);

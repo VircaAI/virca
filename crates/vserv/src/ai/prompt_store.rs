@@ -23,6 +23,11 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/prompt_files.rs"));
 }
 
+/// The embedded prompt files, for a live eval that composes the prompts VSERV runs.
+pub(crate) fn embedded_files() -> Vec<(String, String)> {
+    embedded::PROMPTS.iter().map(|(p, c)| (p.to_string(), c.to_string())).collect()
+}
+
 /// The embedded `(path, content)` pairs, for tests that compare them with `library/prompts/` on disk.
 #[cfg(test)]
 pub(crate) fn embedded_files_for_test() -> &'static [(&'static str, &'static str)] {
@@ -51,6 +56,11 @@ CREATE TABLE IF NOT EXISTS ai_prompt_overlay (
   by       TEXT NOT NULL,
   ms       INTEGER NOT NULL,
   note     TEXT NOT NULL DEFAULT '',
+  status   TEXT NOT NULL DEFAULT 'active',  -- active | proposed | shadow | rejected | rolled_back (only active runs)
+  cases    TEXT NOT NULL DEFAULT '[]',      -- a proposal: the incident cases it cites
+  base_version INTEGER NOT NULL DEFAULT 0,  -- a proposal: the active version it changes
+  decided_by   TEXT NOT NULL DEFAULT '',
+  decided_ms   INTEGER NOT NULL DEFAULT 0,
   UNIQUE(scope, version)
 );
 CREATE INDEX IF NOT EXISTS ai_prompt_overlay_scope ON ai_prompt_overlay(scope, version DESC);
@@ -102,7 +112,7 @@ pub fn prompt_body(id: &str) -> Option<&'static str> {
 /// non-base prompt). Layer 0 (`base` or raw prompt bodies) cannot be overwritten (`D3`).
 pub fn validate_scope(scope: &str) -> ApiResult<()> {
     let s = scope.trim();
-    if s == "site_policy" {
+    if s == "site_policy" || guide_scope_ok(s) {
         return Ok(());
     }
     if let Some(task_id) = s.strip_prefix("task:") {
@@ -122,19 +132,117 @@ pub fn validate_scope(scope: &str) -> ApiResult<()> {
     }
     Err(err(
         StatusCode::BAD_REQUEST,
-        "scope must be 'site_policy', 'task:<prompt_id>' or 'task:approve_work:<token>' (Layer 0 base prompt cannot be overwritten)",
+        "scope must be 'site_policy', 'task:<prompt_id>', 'task:approve_work:<token>' or 'incident_guide:global|group:<name>|source:<name>' (Layer 0 base prompt cannot be overwritten)",
     ))
 }
 
-fn sha256_hex(s: &str) -> String {
+/// The incident agent's soft analysis guide: `incident_guide:global`, `incident_guide:group:<action
+/// group>` or `incident_guide:source:<event source>` (design: operators write it, the agent reads it).
+pub const GUIDE_PREFIX: &str = "incident_guide:";
+
+fn guide_scope_ok(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix(GUIDE_PREFIX) else { return false };
+    if rest == "global" {
+        return true;
+    }
+    let name = rest.strip_prefix("group:").or_else(|| rest.strip_prefix("source:")).unwrap_or("");
+    !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+}
+
+/// The guide scopes that apply to a run about `groups` and `sources`, widest first: global, each
+/// group, each source. A narrower guide wins where they disagree.
+pub fn guide_scopes(groups: &[String], sources: &[String]) -> Vec<String> {
+    let mut v = vec![format!("{GUIDE_PREFIX}global")];
+    let mut add = |kind: &str, names: &[String]| {
+        let mut n: Vec<&String> = names.iter().filter(|x| !x.is_empty()).collect();
+        n.sort();
+        n.dedup();
+        for x in n {
+            let sc = format!("{GUIDE_PREFIX}{kind}:{x}");
+            if guide_scope_ok(&sc) {
+                v.push(sc);
+            }
+        }
+    };
+    add("group", groups);
+    add("source", sources);
+    v
+}
+
+/// The guides in force for a run: the text to show the agent (empty when there is none) and each
+/// guide's scope, version and sha for the run's record.
+/// `trial` (scope, version) pairs are used in place of the active version: a candidate run tries a
+/// proposed guide next to the one that runs.
+pub fn guides_with(s: &State, groups: &[String], sources: &[String], trial: &[(String, i64)]) -> (String, Vec<Value>) {
+    let mut text = Vec::new();
+    let mut used = Vec::new();
+    for sc in guide_scopes(groups, sources) {
+        let chosen = match trial.iter().find(|(t, _)| *t == sc) {
+            Some((_, v)) => overlay_version(s, &sc, *v),
+            None => latest_overlay(s, &sc),
+        };
+        if let Some(o) = chosen.filter(|o| !o.content.trim().is_empty()) {
+            text.push(format!("[{}] (v{})\n{}", sc.trim_start_matches(GUIDE_PREFIX), o.version, o.content.trim()));
+            used.push(json!({"scope": sc, "version": o.version, "sha256": o.sha256}));
+        }
+    }
+    if text.is_empty() {
+        return (String::new(), used);
+    }
+    (
+        format!(
+            "Operator analysis guide (how this site wants incidents judged; where two disagree, the narrower one wins: source over group over global):\n{}",
+            text.join("\n\n")
+        ),
+        used,
+    )
+}
+
+/// Every soft guide scope: global, and one per action group and event source.
+pub fn guide_scope_list(s: &State) -> Vec<String> {
+    let mut scopes = vec![format!("{GUIDE_PREFIX}global")];
+    for g in s.store.groups().unwrap_or_default() {
+        scopes.push(format!("{GUIDE_PREFIX}group:{}", g.name));
+    }
+    for src in crate::incidents::source_names() {
+        scopes.push(format!("{GUIDE_PREFIX}source:{src}"));
+    }
+    scopes.retain(|sc| guide_scope_ok(sc));
+    scopes
+}
+
+pub(crate) fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+/// One version of `scope`, whatever its status.
+pub fn overlay_version(s: &State, scope: &str, version: i64) -> Option<OverlayVersion> {
+    let db = s.store.db.lock().unwrap();
+    db.query_row(
+        "SELECT scope, version, content, sha256, by, ms, note FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
+        params![scope, version],
+        |r| {
+            Ok(OverlayVersion {
+                scope: r.get(0)?,
+                version: r.get(1)?,
+                content: r.get(2)?,
+                sha256: r.get(3)?,
+                by: r.get(4)?,
+                ms: r.get(5)?,
+                note: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
 
 pub fn latest_overlay(s: &State, scope: &str) -> Option<OverlayVersion> {
     let db = s.store.db.lock().unwrap();
     db.query_row(
         "SELECT scope, version, content, sha256, by, ms, note
-         FROM ai_prompt_overlay WHERE scope=?1 ORDER BY version DESC LIMIT 1",
+         FROM ai_prompt_overlay WHERE scope=?1 AND status='active' ORDER BY version DESC LIMIT 1",
         [scope],
         |r| {
             Ok(OverlayVersion {
@@ -235,6 +343,9 @@ pub fn list_prompts(s: &State, p: &Principal) -> ApiResult<Value> {
             scopes.push(format!("task:{}", d.id));
         }
     }
+    // The incident agent's guides: global, and one per action group and event source.
+    scopes.extend(guide_scope_list(s));
+    scopes.retain(|sc| validate_scope(sc).is_ok());
     let overlays: Vec<Value> = scopes
         .into_iter()
         .map(|scope| {
@@ -260,7 +371,7 @@ pub fn history(s: &State, p: &Principal, scope: &str) -> ApiResult<Value> {
     let mut stmt = db
         .prepare(
             "SELECT scope, version, content, sha256, by, ms, note
-             FROM ai_prompt_overlay WHERE scope=?1 ORDER BY version DESC LIMIT 50",
+             FROM ai_prompt_overlay WHERE scope=?1 AND status IN ('active','rolled_back') ORDER BY version DESC LIMIT 50",
         )
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rows: Vec<OverlayVersion> = stmt
@@ -323,8 +434,8 @@ pub fn put_overlay(s: &State, p: &Principal, scope: &str, content: &str, note: &
     let old = {
         let db = s.store.db.lock().unwrap();
         db.query_row(
-            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
-            params![scope, version - 1],
+            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version<?2 AND status='active' ORDER BY version DESC LIMIT 1",
+            params![scope, version],
             |r| r.get::<_, String>(0),
         )
         .optional()
@@ -373,7 +484,7 @@ pub fn revert_overlay(
     let prev_content: String = {
         let db = s.store.db.lock().unwrap();
         db.query_row(
-            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2",
+            "SELECT content FROM ai_prompt_overlay WHERE scope=?1 AND version=?2 AND status IN ('active','rolled_back')",
             params![scope, target_version],
             |r| r.get(0),
         )
@@ -394,7 +505,7 @@ mod tests {
     #[test]
     fn embedded_catalog_has_all_core_prompts() {
         let cat = catalog();
-        for id in ["base", "work_ask", "work_interactive", "work_incident", "schedule_work", ASSIST, PAGE_ASSIST] {
+        for id in ["base", "work_ask", "work_interactive", "schedule_work", ASSIST, PAGE_ASSIST] {
             let doc = cat.get(id).unwrap_or_else(|| panic!("missing prompt {id}"));
             assert!(doc.version >= 1);
             assert!(!doc.body.is_empty());
@@ -403,18 +514,57 @@ mod tests {
 
     /// Each prompt file names itself: its file stem is its `id`, and its `task` is the expected one.
     #[test]
+    fn incident_guides_have_three_scopes_and_the_applicable_ones_are_shown_widest_first() {
+        for ok in ["incident_guide:global", "incident_guide:group:web-prod", "incident_guide:source:alert.hub"] {
+            assert!(validate_scope(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "incident_guide:",
+            "incident_guide:group:",
+            "incident_guide:team:x",
+            "incident_guide:group:a b",
+            "incident_guide:source:<x>",
+        ] {
+            assert!(validate_scope(bad).is_err(), "{bad}");
+        }
+        let scopes = guide_scopes(&["web".into(), "".into(), "web".into()], &["hook".into()]);
+        assert_eq!(scopes, ["incident_guide:global", "incident_guide:group:web", "incident_guide:source:hook"]);
+        let s = State::for_test();
+        let admin = Principal::for_test(&s, "admin", "admin", false);
+        assert_eq!(guides_with(&s, &["web".into()], &[], &[]), (String::new(), vec![]), "no guide written yet");
+        put_overlay(&s, &admin, "incident_guide:global", "Summaries in three lines.", "").unwrap();
+        put_overlay(&s, &admin, "incident_guide:group:web", "Restart only after two failed health checks.", "")
+            .unwrap();
+        put_overlay(&s, &admin, "incident_guide:group:db", "Never touch the primary.", "").unwrap();
+        let (text, used) = guides_with(&s, &["web".into()], &["hook".into()], &[]);
+        assert!(text.contains("narrower one wins"), "{text}");
+        let g = text.find("Summaries").unwrap();
+        let w = text.find("Restart only").unwrap();
+        assert!(g < w, "widest first");
+        assert!(!text.contains("primary"), "another group's guide stays out");
+        assert_eq!(used.len(), 2);
+        assert_eq!(
+            (used[1]["scope"].clone(), used[1]["version"].clone()),
+            (json!("incident_guide:group:web"), json!(1))
+        );
+        assert_eq!(used[1]["sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[test]
     fn each_prompt_file_stem_is_its_id_and_task() {
         let want: &[(&str, &str)] = &[
             ("approve_work", "approve_work"),
             ("base", "base"),
             ("harness_assist", "harness_assist"),
+            ("incident_form", "incident_form"),
+            ("incident_reflect", "incident_reflect"),
+            ("incident_respond", "incident_respond"),
+            ("incident_retro", "incident_retro"),
             ("page_assist", "page_assist"),
             ("schedule_work", "schedule_work"),
-            ("setup_incident_grouping", "setup"),
-            ("setup_incident_response", "setup"),
+            ("setup_incident_guide", "setup"),
             ("setup_incident_source", "setup"),
             ("work_ask", "ask"),
-            ("work_incident", "incident"),
             ("work_interactive", "ask_interactive"),
         ];
         let files = embedded_files_for_test();

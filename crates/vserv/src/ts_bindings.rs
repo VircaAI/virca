@@ -243,7 +243,6 @@ fn bindings_carry_the_license_header_and_number_types() {
         assert!(text.starts_with(HEADER), "{name} lacks the header");
         assert!(!text.contains("bigint"), "{name}: 64-bit integers must be numbers on the wire");
     }
-    let incident = &files["IncidentAction.ts"];
-    assert!(incident.contains("\"ref\": string") || incident.contains("ref: string"), "{incident}");
-    assert!(incident.contains("outcome: string | null"), "{incident}");
+    let run = &files["IncidentRun.ts"];
+    assert!(run.contains("link: string"), "{run}");
 }

@@ -54,6 +54,9 @@ pub mod method {
     pub const RUN_ASK_RESTARTED: &str = "run.ask.restarted";
     /// One AI handling of an incident, driven by VPILOT.
     pub const RUN_INCIDENT: &str = "run.incident";
+    /// A live (Tier 2) replay eval of a proposed harness change on a task's model route, within the
+    /// eval share of the daily budget; answers with the virca-eval report.
+    pub const RUN_EVAL: &str = "run.eval";
     /// A run's trace and its anonymized eval export (forwarded with the person).
     pub const TRACE_GET: &str = "trace.get";
     pub const TRACE_EXPORT: &str = "trace.export";

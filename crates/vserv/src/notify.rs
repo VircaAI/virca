@@ -151,7 +151,7 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         "warning",
         "incident.view",
         true,
-        "A grouping rule's alerts reached the open level and made an incident",
+        "An incident opened: the incident agent formed it, or a cluster of alerts reached the open level",
     ),
     (
         "incident.resolved",
@@ -161,12 +161,13 @@ pub const KINDS: &[(&str, &str, &str, bool, &str)] = &[
         "An incident was closed: by a person, by a check that found it resolved, or by its sender's resolved events",
     ),
     ("incident.reopened", "warning", "incident.view", true, "A resolved incident was opened again"),
+    ("incident.escalated", "critical", "incident.view", true, "An open incident rose to critical"),
     (
         "incident.handled",
         "info",
         "incident.view",
         true,
-        "A rule's ActionFlow or the AI agent reported on an incident (progress, result or failure)",
+        "The incident agent finished handling an incident (recovered, unchanged or unknown)",
     ),
     (
         "incident.pipeline",
@@ -253,9 +254,6 @@ pub struct Attrs {
     pub origin: String,
     #[serde(default)]
     pub trial: bool,
-    /// Incidents: names of the response rules that ran.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<String>,
     /// Incidents: alert sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -283,7 +281,7 @@ pub struct Event {
     pub key: String,
     /// True when an interactive Slack channel card was already queued/posted for this request (`O4`).
     pub chat_card_posted: bool,
-    /// Destinations named by the source itself (a response rule's `notify.to`), next to what the rules pick.
+    /// Destinations named by the source itself (the incident guide's must-notify), next to what the rules pick.
     pub to: Vec<Dest>,
 }
 
@@ -304,9 +302,6 @@ pub struct Filter {
     /// manual | schedule | flow | mcp
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub origins: Vec<String>,
-    /// Response rule names that ran on an incident; `*` patterns.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<String>,
     /// Alert sources of an incident.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -321,7 +316,7 @@ impl Filter {
     }
 
     /// Per dimension: did a listed value hit? None when the dimension is empty.
-    fn dims(&self, a: &Attrs) -> [Option<bool>; 9] {
+    fn dims(&self, a: &Attrs) -> [Option<bool>; 8] {
         let any = |list: &[String], vals: &[String]| -> Option<bool> {
             (!list.is_empty()).then(|| list.iter().any(|x| vals.contains(x)))
         };
@@ -338,7 +333,6 @@ impl Filter {
             any(&self.labels, &a.labels),
             pat(&self.requesters, &a.requester),
             (!self.origins.is_empty()).then(|| self.origins.contains(&a.origin)),
-            pats(&self.rules, &a.rules),
             any(&self.sources, &a.sources),
             pats(&self.alert_labels, &a.alert_labels),
         ]
@@ -362,7 +356,6 @@ impl Filter {
             &mut self.labels,
             &mut self.requesters,
             &mut self.origins,
-            &mut self.rules,
             &mut self.sources,
             &mut self.alert_labels,
         ] {
@@ -454,8 +447,8 @@ fn bad(m: impl Into<String>) -> crate::api::ApiError {
     err(StatusCode::BAD_REQUEST, m)
 }
 
-/// A user row, or an unrevoked token, with this name. Incident rules and the incident processor use
-/// this existence check; notification rule edits use `live_perms` for new targets.
+/// A user row, or an unrevoked token, with this name. The incident guide's must-notify uses this
+/// existence check; notification rule edits use `live_perms` for new targets.
 pub(crate) fn principal_exists(s: &State, who: &str) -> bool {
     match who.strip_prefix("mcp:") {
         Some(t) => s.store.mcp_tokens().map(|v| v.iter().any(|x| x.name == t && !x.is_revoked_flag())).unwrap_or(false),
@@ -550,7 +543,7 @@ fn check_rule(s: &State, p: &Principal, r: &Rule, mode: DestMode<'_>) -> ApiResu
 /// How principal destinations (`slack_dm`, `mcp`, and `email` naming a user) are checked.
 #[derive(Clone, Copy)]
 enum DestMode<'a> {
-    /// The principal exists (response rules and the incident processor).
+    /// The principal exists (the incident guide's must-notify).
     IncidentExists,
     /// A notification rule edit: destinations equal to ones the stored rule already had (each used
     /// at most once) are kept as they are; every other principal must be live at `now`.
@@ -1918,7 +1911,7 @@ fn book_info(s: &State, kind: &str, name: &str, version: i64) -> (Vec<String>, b
 fn origin_of(requester: &str, in_flow: bool) -> &'static str {
     if requester.starts_with("schedule:") {
         "schedule"
-    } else if requester.starts_with("rule:") {
+    } else if requester.starts_with("agent:") {
         "incident"
     } else if in_flow {
         "flow"
@@ -1930,7 +1923,7 @@ fn origin_of(requester: &str, in_flow: bool) -> &'static str {
 }
 
 fn person(requester: &str) -> Vec<String> {
-    if requester.is_empty() || requester.starts_with("schedule:") || requester.starts_with("rule:") {
+    if requester.is_empty() || requester.starts_with("schedule:") || requester.starts_with("agent:") {
         vec![]
     } else {
         vec![requester.to_string()]
@@ -2499,7 +2492,7 @@ pub fn mcp_tools() -> Vec<Value> {
     let s = json!({"type": "string"});
     let n = json!({"type": "integer"});
     let obj = json!({"type": "object"});
-    let rule_doc = "rule: {id?, name, enabled?, events: [kind or pattern like run.* or *], min_level?: info|warning|critical, include?: filter, exclude?: filter, include_trial?: bool, to: [{kind: slack|slack_dm|email|webhook|mcp, target: channel id | principal | mail address | webhook name}] (mcp = the principal's feed: the Web bell for people, list_notification_feed for tokens), digest?: ''|minute|10min|hour|day (minute / 10min: what comes within that window goes as one message), digest_hour?: 0-23 (daily, local time, default 9)}. filter: {groups?, tags?, books? (* patterns), labels? (book labels), requesters? (* patterns, mcp:*), origins?: manual|schedule|flow|mcp, rules? (response rule names that ran on the incident, * patterns), sources? (alert sources), alert_labels? (incident alert labels key=value, * patterns)}. Trial work (book @labels test/experimental or @notify = mine) is left out unless include_trial.";
+    let rule_doc = "rule: {id?, name, enabled?, events: [kind or pattern like run.* or *], min_level?: info|warning|critical, include?: filter, exclude?: filter, include_trial?: bool, to: [{kind: slack|slack_dm|email|webhook|mcp, target: channel id | principal | mail address | webhook name}] (mcp = the principal's feed: the Web bell for people, list_notification_feed for tokens), digest?: ''|minute|10min|hour|day (minute / 10min: what comes within that window goes as one message), digest_hour?: 0-23 (daily, local time, default 9)}. filter: {groups?, tags?, books? (* patterns), labels? (book labels), requesters? (* patterns, mcp:*), origins?: manual|schedule|flow|mcp, sources? (alert sources), alert_labels? (incident alert labels key=value, * patterns)}. Trial work (book @labels test/experimental or @notify = mine) is left out unless include_trial.";
     let t = |name: &str, d: &str, props: Value, req: &[&str]| json!({"name": name, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
     vec![
         t("list_notification_feed", "Your notification feed (shown as Web in the Web UI for people): notifications delivered to you (destination mcp, or things that concern you that cannot be muted). Pass since = next_since from the last call to get only new ones.", json!({"since": n, "limit": n}), &[]),
@@ -3316,9 +3309,8 @@ mod tests {
     }
 
     #[test]
-    fn incident_dims_filter_rules_sources_and_alert_labels() {
+    fn incident_dims_filter_sources_and_alert_labels() {
         let a = Attrs {
-            rules: vec!["disk-on-db".into()],
             sources: vec!["whatap".into()],
             severity: "critical".into(),
             alert_labels: vec!["env=prod-kr".into(), "role=db".into()],
@@ -3326,8 +3318,6 @@ mod tests {
             ..Default::default()
         };
         let inc = |f: Filter| f.includes(&a);
-        assert!(inc(Filter { rules: vec!["disk-*".into()], ..Default::default() }));
-        assert!(!inc(Filter { rules: vec!["cpu-*".into()], ..Default::default() }));
         assert!(inc(Filter { sources: vec!["whatap".into()], ..Default::default() }));
         assert!(!inc(Filter { sources: vec!["what*".into()], ..Default::default() }), "sources are exact");
         assert!(inc(Filter { alert_labels: vec!["env=prod*".into()], ..Default::default() }));
@@ -3340,11 +3330,11 @@ mod tests {
         assert!(!Filter { sources: vec!["grafana".into()], ..Default::default() }.excludes(&a));
         let mut f = Filter {
             alert_labels: vec![" env=prod ".into(), "env=prod".into()],
-            rules: vec![" ".into()],
+            sources: vec![" ".into()],
             ..Default::default()
         };
         f.clean().unwrap();
-        assert_eq!((f.alert_labels.clone(), f.rules.len()), (vec!["env=prod".to_string()], 0));
+        assert_eq!((f.alert_labels.clone(), f.sources.len()), (vec!["env=prod".to_string()], 0));
         assert!(Filter { alert_labels: vec!["prod".into()], ..Default::default() }
             .clean()
             .unwrap_err()

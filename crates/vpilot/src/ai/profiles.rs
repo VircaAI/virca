@@ -70,7 +70,7 @@ pub const KNOWN_TASKS: &[&str] = &[
     "incident_triage",
     "ask_interactive",
     "ask_ticket",
-    "incident_remediate",
+    "incident_respond",
     "approval",
 ];
 
@@ -953,7 +953,7 @@ mod tests {
         assert_eq!(resolve_profile(&s, Some("book_ai")).unwrap().model, "claude-haiku-4-5");
         assert_eq!(resolve_profile(&s, Some("ask_ticket")).unwrap().model, "claude-sonnet-5-5");
         assert_eq!(resolve_profile(&s, Some("schedule")).unwrap().model, "claude-sonnet-5-5");
-        assert_eq!(resolve_profile(&s, Some("incident_remediate")).unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(resolve_profile(&s, Some("incident_respond")).unwrap().model, "claude-sonnet-5-5");
 
         // Explicit route override works.
         let mut overrides = std::collections::BTreeMap::new();

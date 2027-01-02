@@ -34,7 +34,7 @@ const LEGACY_UNWRAPPED_TABLES: Record<string, number> = {
   "features/help/HelpPage.tsx": 6,
   "features/help/StepOptions.tsx": 1,
   "features/help/VgentHelp.tsx": 2,
-  "features/incidents/IncidentDetailPage.tsx": 3,
+  "features/incidents/IncidentDetailPage.tsx": 2,
   "features/incidents/IncidentsPage.tsx": 3,
   "features/mcp/McpPage.tsx": 1,
   "features/reports/ReportRunPage.tsx": 1,

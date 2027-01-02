@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `{{path}}` values and simple `if` comparisons for grouping titles and response steps.
+//! `{{path}}` values and simple `if` comparisons for cluster titles and texts.
 //!
 //! - A path is dot separated (`by.host`, `alert.labels.service`, `steps.1.report.used_pct`); a
 //!   number picks an array element (steps count from 1).

@@ -16,7 +16,7 @@ import { pilotHref, PILOT_WINDOW } from "../../lib/pilot";
 import type { RoutePageProps } from "../../router/routes";
 
 interface TaskHealth {
-  task: "writer" | "processor" | "actions" | "ai";
+  task: "writer" | "processor" | "ai";
   last_run_ms: number;
   last_duration_ms: number;
   history: [number, number][];
@@ -33,7 +33,8 @@ export interface PipelineStatus {
   queued: number;
   waiting_alerts: number;
   dead: { id: number; source: string; received_ms: number; tries: number; error: string }[];
-  in_flight: { id: number; incident_id: number; response: string; kind: string; status: string; ref: string; started_ms: number }[];
+  /** The incident agent's runs queued or running. */
+  in_flight: { id: number; incident_id: number; stage: string; status: string; started_ms: number }[];
   health: {
     tasks: TaskHealth[];
     warnings: { key: string; since_ms: number; text: string }[];
@@ -41,15 +42,6 @@ export interface PipelineStatus {
     watchdog_sec: number;
   };
   settings: Record<string, unknown>;
-}
-
-interface RuleAction {
-  kind: string;
-  subject?: string;
-  run_as?: string;
-  role?: string;
-  run_max?: string;
-  refused_now?: string;
 }
 
 export interface PipelineHarness {
@@ -64,17 +56,24 @@ export interface PipelineHarness {
     retry_max: number;
   };
   adapters: { fingerprint_by: string[] };
-  grouping: {
+  cluster: {
     tick_sec: number;
-    session_gap_min: number;
+    by: string[];
+    gap_min: number;
     session_max_hours: number;
     reopen_min: number;
-    open_level: string;
-    min_count: number;
-    rules: { name: string; enabled: boolean; version: number; catch_all: boolean; summary: string }[];
+    /** The global incident guide's `open`: when a cluster opens without the agent. */
+    open: { at_least: string; count: number };
   };
-  responses: { processor_on: boolean; rules: { name: string; enabled: boolean; version: number; when: unknown; acts: RuleAction[] }[] };
-  actions: { flow_max: number; ai_max: number; ai_timeout_sec: number; ai_session_hours: number; raw_keep_days: number; incident_keep_days: number };
+  agent: {
+    enabled: boolean;
+    runs_per_day: number;
+    formations_per_day: number;
+    processor_on: boolean;
+    guide_scopes: number;
+    groups: { group: string; stage: string; from: string; run_as: string; plan_scope: string }[];
+  };
+  runs: { max_running: number; timeout_sec: number; session_hours: number; raw_keep_days: number; incident_keep_days: number };
 }
 
 interface TraceStage {
@@ -87,8 +86,7 @@ interface TraceStage {
 const TASK_LABELS: Record<TaskHealth["task"], string> = {
   writer: "Queue writer",
   processor: "Processor tick",
-  actions: "Alert actions loop",
-  ai: "AI starts",
+  ai: "Incident agent loop",
 };
 
 /** A small duration chart of the last runs (ms per run). */
@@ -223,28 +221,53 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>3. Grouping</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">The first grouping rule that matches takes the alert; alerts with the same rule and by values join one session, which opens an incident when it reaches the open level and count.</p>
+            <CardTitle>3. Clusters</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              Alerts with the same {h.cluster.by.join(" and ")} join one cluster while it is not quiet for {h.cluster.gap_min} min. Where
+              the agent forms incidents it judges each cluster; elsewhere a cluster opens an incident by itself at the open level and count
+              (the source&apos;s incident guide can set its own).
+            </p>
           </div>
-          <a className="text-xs text-[var(--accent)]" href="#settings/incidentrules">Grouping rules →</a>
+          <a className="text-xs text-[var(--accent)]" href="#incident-guide">Incident guide →</a>
+        </CardHeader>
+        <CardBody>
+          <Kv rows={[
+            ["Key", h.cluster.by.join(" + ")],
+            ["Session", `ends after ${h.cluster.gap_min} min without alerts, at most ${h.cluster.session_max_hours} h`],
+            ["Reopen", `an incident closed automatically reopens within ${h.cluster.reopen_min} min`],
+            ["Open without the agent", `${h.cluster.open.at_least}, ${h.cluster.open.count} alert(s) (global guide; a group or source may differ)`],
+            ["Processor tick", `${h.cluster.tick_sec} s`],
+          ]} />
+        </CardBody>
+      </Card>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>4. Incident agent</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
+              Processor {h.agent.processor_on ? "on" : "off"}; agent {h.agent.enabled ? "on" : "off"}. Each group&apos;s stage decides how far
+              it goes; every step of a plan is judged by the incident guide and the execution rules, and above the Run-as level a run is
+              refused.
+            </p>
+          </div>
+          <a className="text-xs text-[var(--accent)]" href="#incident-policy">Execution rules →</a>
         </CardHeader>
         <CardBody className="space-y-3">
           <Kv rows={[
-            ["Session", `ends after ${h.grouping.session_gap_min} min without alerts, at most ${h.grouping.session_max_hours} h (unless a rule sets its own)`],
-            ["Reopen", `an incident closed automatically reopens within ${h.grouping.reopen_min} min`],
-            ["Open level", h.grouping.open_level],
-            ["Min count", h.grouping.min_count],
-            ["Processor tick", `${h.grouping.tick_sec} s`],
+            ["Runs per day", `${h.agent.runs_per_day} plans, ${h.agent.formations_per_day} formations`],
+            ["Guide scopes written", h.agent.guide_scopes],
           ]} />
-          <div className="overflow-x-auto" role="region" aria-label="Grouping rules" tabIndex={0}>
+          <div className="overflow-x-auto" role="region" aria-label="Groups" tabIndex={0}>
             <table className="virca-table">
-              <thead><tr><th>#</th><th>Rule</th><th>Definition</th></tr></thead>
+              <thead><tr><th>Group</th><th>Stage</th><th>From</th><th>Run as</th><th>Plan scope</th></tr></thead>
               <tbody>
-                {h.grouping.rules.map((r, i) => (
-                  <tr key={r.name}>
-                    <td>{i + 1}</td>
-                    <td className={`font-mono text-xs ${r.enabled ? "" : "line-through"}`}>{r.name} v{r.version}{r.catch_all ? " (catch-all)" : ""}</td>
-                    <td className="font-mono text-xs">{r.summary}</td>
+                {h.agent.groups.map((g) => (
+                  <tr key={g.group}>
+                    <td className="font-mono text-xs">{g.group === "*" ? "default" : g.group}</td>
+                    <td><Badge tone={g.stage === "shadow" ? "neutral" : "info"}>{g.stage}</Badge></td>
+                    <td className="text-xs">{g.from}</td>
+                    <td className="font-mono text-xs">{g.run_as || "-"}</td>
+                    <td>{g.plan_scope}</td>
                   </tr>
                 ))}
               </tbody>
@@ -255,49 +278,16 @@ function HarnessTab({ h }: { h: PipelineHarness }) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>4. Responses</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-              Processor {h.responses.processor_on ? "on" : "off"}. The first response rule that matches runs; book, flow and AI steps act as their Run-as token and are refused above its level.
-            </p>
-          </div>
-          <a className="text-xs text-[var(--accent)]" href="#settings/incidentrules">Incident rules →</a>
-        </CardHeader>
-        <CardBody className="p-0">
-          <div className="overflow-x-auto" role="region" aria-label="Response rules" tabIndex={0}>
-            <table className="virca-table">
-              <thead><tr><th>#</th><th>Rule</th><th>Step</th><th>Run as</th><th>Runs up to</th><th>Now</th></tr></thead>
-              <tbody>
-                {h.responses.rules.flatMap((r, i) =>
-                  r.acts.map((a, j) => (
-                    <tr key={`${r.name}-${j}`}>
-                      <td>{j === 0 ? i + 1 : ""}</td>
-                      <td className="font-mono text-xs">{j === 0 ? r.name : ""}</td>
-                      <td>{a.kind}{a.subject ? `: ${a.subject}` : ""}</td>
-                      <td>{a.run_as ? `${a.run_as} (${a.role || "?"})` : "-"}</td>
-                      <td>{a.run_as ? a.run_max || "nothing" : "-"}</td>
-                      <td>{a.refused_now ? <span className="text-[var(--danger)]">{a.refused_now}</span> : a.run_as ? "fits" : "-"}</td>
-                    </tr>
-                  )),
-                )}
-              </tbody>
-            </table>
-          </div>
-        </CardBody>
-      </Card>
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>5. Actions</CardTitle>
-            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">How many flow and AI actions run at once, and for how long.</p>
+            <CardTitle>5. Agent runs</CardTitle>
+            <p className="mt-1 text-xs text-[var(--text-muted)] m-0">How many agent runs go at once, and for how long.</p>
           </div>
         </CardHeader>
         <CardBody>
           <Kv rows={[
-            ["Flows at once", h.actions.flow_max],
-            ["AI at once", h.actions.ai_max],
-            ["AI timeout", `${h.actions.ai_timeout_sec} s`],
-            ["AI session", `${h.actions.ai_session_hours} h per incident name and key`],
-            ["Kept", `raw events ${h.actions.raw_keep_days} d, incidents ${h.actions.incident_keep_days} d`],
+            ["Runs at once", h.runs.max_running],
+            ["Late after", `${h.runs.timeout_sec} s`],
+            ["Plan conversation", `${h.runs.session_hours} h per group`],
+            ["Kept", `raw events ${h.runs.raw_keep_days} d, incidents ${h.runs.incident_keep_days} d`],
           ]} />
         </CardBody>
       </Card>
@@ -367,20 +357,19 @@ function TasksTab({ st, canReprocess }: { st: PipelineStatus; canReprocess: bool
         </CardBody>
       </Card>
       <Card>
-        <CardHeader><CardTitle>Actions in flight ({st.in_flight.length})</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Agent runs in flight ({st.in_flight.length})</CardTitle></CardHeader>
         <CardBody className="p-0">
           {st.in_flight.length === 0 ? (
             <p className="m-3 text-xs text-[var(--text-muted)]">None.</p>
           ) : (
-            <div className="overflow-x-auto" role="region" aria-label="Actions in flight" tabIndex={0}>
+            <div className="overflow-x-auto" role="region" aria-label="Agent runs in flight" tabIndex={0}>
               <table className="virca-table">
-                <thead><tr><th>Incident</th><th>Response</th><th>Kind</th><th>Status</th><th>Since</th></tr></thead>
+                <thead><tr><th>Incident</th><th>Stage</th><th>Status</th><th>Since</th></tr></thead>
                 <tbody>
                   {st.in_flight.map((a) => (
                     <tr key={a.id}>
-                      <td><a href={`#incidents/${a.incident_id}`}>#{a.incident_id}</a></td>
-                      <td className="font-mono text-xs">{a.response}</td>
-                      <td>{a.kind}</td>
+                      <td>{a.incident_id ? <a href={`#incidents/${a.incident_id}`}>#{a.incident_id}</a> : "-"}</td>
+                      <td>{a.stage}</td>
                       <td>{a.status}</td>
                       <td>{a.started_ms ? ago(a.started_ms) : "-"}</td>
                     </tr>
@@ -448,8 +437,8 @@ function TraceTab() {
         <div>
           <CardTitle>Trace</CardTitle>
           <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-            Follow one event, alert or incident through the stages: received, adapter, grouping, incident (or why none
-            opened), responses and actions.
+            Follow one event, alert or incident through the stages: received, adapter, cluster, formation, incident (or why
+            none opened), the agent&apos;s plan with each step&apos;s judgment, and what ran.
           </p>
         </div>
       </CardHeader>
@@ -538,8 +527,8 @@ export function IncidentPipelinePage({ me }: RoutePageProps) {
             <div>
               <CardTitle>Incident pipeline</CardTitle>
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
-                Event → adapter → alert → grouping → incident → responses → actions. Four background tasks move events along:
-                the queue writer, the processor tick, the alert actions loop and the AI starts.
+                Event → adapter → alert → cluster → incident (formed by the agent or the fixed key) → plan → runs. Four background
+                tasks move events along: the queue writer, the processor tick, the agent loop and the agent starts.
               </p>
             </div>
             <a className="text-xs text-[var(--accent)]" href="#incidents">Incidents →</a>

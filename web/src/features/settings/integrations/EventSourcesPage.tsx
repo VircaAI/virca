@@ -15,13 +15,6 @@ import { TabContent, Tabs } from "../../../components/ui/Tabs";
 import { useToast } from "../../../components/ui/Toast";
 import { ago, when } from "../../../lib/format";
 import { navigate, useHashRoute } from "../../../router/hashRouter";
-import { RuleSet } from "./IncidentRuleSet";
-
-/** A source's or an adapter's grouping for what no priority rule took (alerts mode). */
-export interface GroupDefault {
-  by: string[];
-  time?: { gap?: string; max?: string; window?: string };
-}
 
 /** Where a sender puts its HMAC-SHA256 signature of the body (checked when the source has a secret). */
 export interface SignatureConfig {
@@ -34,7 +27,6 @@ export interface SignatureConfig {
 export interface Receive {
   mode: "alerts" | "incidents";
   close: "sender" | "manual";
-  group_default?: GroupDefault | null;
 }
 
 interface EventSource {
@@ -47,17 +39,12 @@ interface EventSource {
   builtin?: boolean;
   /** Built-in sources are switched off instead of revoked; off, their events are dropped. */
   enabled?: boolean;
-  /** How many grouping rules the webhook source owns. */
-  grouping_rules?: number;
   overrides: {
     rate_per_sec?: number;
     rate_burst?: number;
     fingerprint_by?: string[];
-    open_level?: string;
-    min_count?: number;
     mode?: Receive["mode"];
     close?: Receive["close"];
-    group_default?: GroupDefault;
     signature?: SignatureConfig;
   };
   config: {
@@ -127,8 +114,6 @@ interface IncidentStatusResponse {
     session_max_hours: number;
     reopen_min: number;
     fingerprint_by: string[];
-    open_level: string;
-    min_count: number;
     rate_per_sec: number;
     rate_burst: number;
     queue_max: number;
@@ -146,9 +131,9 @@ interface AdapterTestAlert {
     summary?: string;
   };
   fingerprint: string;
-  /** The grouping rule that would take it, and its by values (null in incidents mode). */
-  grouping: { rule: string; by: Record<string, string>; group_default?: boolean } | null;
-  /** Incidents mode: the sender's incident it updates (grouping rules are skipped). */
+  /** The cluster it would join: its action group and host (null in incidents mode). */
+  cluster: { by: Record<string, string> } | null;
+  /** Incidents mode: the sender's incident it updates (no clustering). */
   incident?: { key: string; state: string; name: string; url: string; actor: string; attrs: Record<string, string> };
   note?: string;
   matched_host: { vid: string; hostname: string; group: string } | null;
@@ -162,7 +147,7 @@ interface IssuedToken {
   secret: string;
 }
 
-type DetailTab = "connection" | "receiving" | "grouping";
+type DetailTab = "connection" | "receiving";
 
 const ALERT_SAMPLES: Record<string, string> = {
   whatap:
@@ -281,10 +266,10 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
   /** The receiving settings an adapter gives (alerts, sender for `native` and unknown ones). */
   function adapterDefaults(name: string): Receive {
     const d = (adaptersQ.data?.adapters ?? []).find((a) => a.name === name)?.defaults;
-    return { mode: d?.mode ?? "alerts", close: d?.close ?? "sender", group_default: d?.group_default ?? null };
+    return { mode: d?.mode ?? "alerts", close: d?.close ?? "sender" };
   }
 
-  /** Picking a preset fills mode, close and group_default from its adapter; they stay editable. */
+  /** Picking a preset fills mode and close from its adapter; they stay editable. */
   function pickAdapter(name: string) {
     setNewAdapter(name);
     setNewReceive(adapterDefaults(name));
@@ -336,8 +321,8 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
       );
       setIssued({ name: r.name, token: r.token, url: r.url, secret: newSecret.trim() });
       setCreateOpen(false);
-      // Straight to its own grouping rules; the token and a filled example stay on top until closed.
-      setTab("grouping");
+      // Straight to its connection; the token and a filled example stay on top until closed.
+      setTab("connection");
       navigate(`settings/event/${encodeURIComponent(r.name)}`);
       toast.push(`Created event source ${r.name}.`, "ok");
       void qc.invalidateQueries({ queryKey: ["settings", "event-sources"] });
@@ -534,8 +519,8 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
               <p className="mt-1 text-xs text-[var(--text-muted)] m-0">
                 Monitoring systems post events to{" "}
                 <code className="font-mono">{appOriginPath()}/api/hook/event/&lt;source&gt;</code>.
-                Adapters normalize each event into alerts; the grouping rules (Incident rules) make incidents of them, by
-                default a session per key that ends after {stSettings?.session_gap_min ?? 10} min without alerts.
+                Adapters normalize each event into alerts; alerts cluster by their action group and host in a session that
+                ends after 10 min without alerts, and the incident agent forms incidents from the clusters.
               </p>
             </div>
           </div>
@@ -550,10 +535,10 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
             <span className="text-[var(--text-muted)]">·</span>
             <button
               type="button"
-              onClick={() => navigate("settings/incidentrules")}
+              onClick={() => navigate("incident-agent")}
               className="text-[var(--accent)] hover:underline cursor-pointer bg-transparent border-0 p-0"
             >
-              Incident rules
+              Incident agent
             </button>
           </div>
         </CardHeader>
@@ -578,9 +563,7 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <a href="#settings/incidentrules" className="text-[var(--accent)] hover:underline">
-              Turn the processor on or off in Incident rules →
-            </a>
+            <ProcessorSwitch on={status.processor.enabled} canEdit={me.permissions.includes("incident.processor")} onSaved={refreshAll} />
             <Button variant="ghost" onClick={refreshAll} className="ml-auto">
               <RefreshCw className="h-3.5 w-3.5" />
               Refresh
@@ -654,9 +637,7 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
           <div>
             <CardTitle>Built-in sources</CardTitle>
             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-              Events VIRCA makes itself. Grouped by the shared rules in{" "}
-              <a className="text-[var(--accent)] hover:underline" href="#settings/incidentrules">Incident rules</a>; off, a
-              source&apos;s events are dropped.
+              Events VIRCA makes itself, clustered like any other alerts; off, a source&apos;s events are dropped.
             </p>
           </div>
         </CardHeader>
@@ -708,8 +689,9 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
           <div>
             <CardTitle>Webhook sources</CardTitle>
             <p className="m-0 mt-1 text-xs text-[var(--text-muted)]">
-              One per tool, each with its own token and its own grouping rules. Open one for its URL and token, how it
-              receives, and its grouping.
+              One per tool, each with its own token. Open one for its URL and token and how it receives. When a source&apos;s
+              alerts open an incident without the agent is the source&apos;s{" "}
+              <a className="text-[var(--accent)] hover:underline" href="#incident-guide">incident guide</a> (open).
             </p>
           </div>
           {canManage && (
@@ -739,7 +721,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
                   <th>Receiving</th>
                   <th>Signature</th>
                   <th>Last event</th>
-                  <th>Grouping rules</th>
                 </tr>
               </thead>
               <tbody>
@@ -763,13 +744,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
                         )}
                       </td>
                       <td className="text-xs text-[var(--text-muted)]">{src.last_ms ? ago(src.last_ms) : "never"}</td>
-                      <td className="text-xs">
-                        {src.receive?.mode === "incidents" ? (
-                          <span className="text-[var(--text-muted)]">not used</span>
-                        ) : (
-                          src.grouping_rules ?? 0
-                        )}
-                      </td>
                     </tr>
                   ))
                 )}
@@ -907,10 +881,7 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
                         </div>
                       ) : (
                         <div className="font-mono text-[11px] text-[var(--text-muted)]">
-                          fingerprint {res.fingerprint} · grouping{" "}
-                          {res.grouping
-                            ? `${res.grouping.rule}${res.grouping.group_default ? " (the source's group_default)" : ""} ${JSON.stringify(res.grouping.by)}`
-                            : "(no rule: recorded only)"}{" "}
+                          fingerprint {res.fingerprint} · cluster {res.cluster ? JSON.stringify(res.cluster.by) : "none"}{" "}
                           · VIRCA host {res.matched_host ? res.matched_host.hostname : "no match"}
                         </div>
                       )}
@@ -1030,7 +1001,6 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
               items={[
                 { value: "connection", label: "Connection" },
                 { value: "receiving", label: "Receiving" },
-                { value: "grouping", label: "Grouping", badge: open.receive?.mode === "incidents" ? undefined : open.grouping_rules },
               ]}
               className="space-y-3"
             >
@@ -1113,20 +1083,11 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
                   }}
                 />
               </TabContent>
-              <TabContent value="grouping" className="space-y-3 px-3 py-3">
-                {open.receive?.mode === "incidents" ? (
-                  <p className="m-0 text-xs text-[var(--text-muted)]" data-testid="grouping-not-used">
-                    Incidents are taken 1:1; grouping rules are not used.
-                  </p>
-                ) : (
-                  <RuleSet kind="grouping" me={me} source={open.name} />
-                )}
-              </TabContent>
             </Tabs>
             {canManage && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-3">
                 <span className="text-xs text-[var(--text-muted)]">
-                  Revoking refuses its token at once and deletes its own grouping rules.
+                  Revoking refuses its token at once.
                 </span>
                 <Button size="sm" variant="danger" onClick={() => setRevokeTarget(open.name)}>
                   Revoke
@@ -1192,7 +1153,7 @@ export function EventSourcesPage({ me }: { me: MeResponse }) {
           if (!v && !revokeBusy) setRevokeTarget(null);
         }}
         title={revokeTarget ? `Revoke event source ${revokeTarget}?` : "Revoke event source?"}
-        description="Events sent with this source's token will be refused immediately, and the source's own grouping rules are deleted."
+        description="Events sent with this source's token will be refused immediately."
         confirmLabel="Revoke source"
         confirmVariant="danger"
         busy={revokeBusy}
@@ -1267,15 +1228,12 @@ function BuiltinDetail({ src, canManage, busy, onToggle }: { src: EventSource; c
         <dd className="m-0" data-testid="builtin-recent">{recentQ.data ? recentQ.data.alerts_7d : "…"}</dd>
       </dl>
       <p className="m-0 text-[var(--text-muted)]">
-        Off, its events are dropped. Its alerts are grouped by the{" "}
-        <a className="text-[var(--accent)] hover:underline" href="#settings/incidentrules">shared grouping rules</a>; it has
-        no token and no rules of its own.
+        Off, its events are dropped. Its alerts cluster like any other; it has no token.
       </p>
     </div>
   );
 }
 
-const LEVELS = ["normal", "minor", "warning", "major", "critical"];
 
 /** The adapter's (or the global) default next to a field, with a reset when the field differs. */
 function DefaultNote({ text, differs, onReset, what }: { text: string; differs: boolean; onReset: () => void; what: string }) {
@@ -1317,7 +1275,7 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
   const defaultsOf = (name: string) => adapters.find((a) => a.name === name)?.defaults ?? null;
   const recvDefaults = (name: string): Receive => {
     const d = defaultsOf(name);
-    return { mode: d?.mode ?? "alerts", close: d?.close ?? "sender", group_default: d?.group_default ?? null };
+    return { mode: d?.mode ?? "alerts", close: d?.close ?? "sender" };
   };
   const ov = src.overrides ?? {};
   const [adapterName, setAdapterName] = useState(src.adapter);
@@ -1329,14 +1287,11 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
   const [rate, setRate] = useState(ov.rate_per_sec?.toString() ?? "");
   const [burst, setBurst] = useState(ov.rate_burst?.toString() ?? "");
   const [fp, setFp] = useState((ov.fingerprint_by ?? []).join(", "));
-  const [level, setLevel] = useState(ov.open_level ?? "");
-  const [minCount, setMinCount] = useState(ov.min_count?.toString() ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const d = recvDefaults(adapterName);
   const dSig = defaultsOf(adapterName)?.signature ?? null;
   const incidentsOk = Boolean(defaultsOf(adapterName)?.incidents);
-  const gdText = (g?: GroupDefault | null) => (g ? `by ${g.by.join(", ") || "nothing"}` : "none");
   const id = (x: string) => `edit-src-${x}`;
 
   async function save() {
@@ -1351,8 +1306,6 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
         ...(numOrUndef(rate) !== undefined ? { rate_per_sec: numOrUndef(rate) } : {}),
         ...(numOrUndef(burst) !== undefined ? { rate_burst: numOrUndef(burst) } : {}),
         ...(fingerprint.length ? { fingerprint_by: fingerprint } : {}),
-        ...(level ? { open_level: level } : {}),
-        ...(numOrUndef(minCount) !== undefined ? { min_count: numOrUndef(minCount) } : {}),
         ...(secretMode === "set" ? { secret: secret.trim() } : secretMode === "remove" ? { secret: "" } : {}),
       };
       await api.patch(`/api/event-sources/${encodeURIComponent(src.name)}`, body);
@@ -1380,11 +1333,9 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
           onChange={(e) => {
             // Values left at the old adapter's defaults follow the new adapter's.
             const next = recvDefaults(e.target.value);
-            const same = (x: unknown, y: unknown) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
             setReceive({
               mode: receive.mode === d.mode ? next.mode : receive.mode,
               close: receive.close === d.close ? next.close : receive.close,
-              group_default: same(receive.group_default, d.group_default) ? next.group_default : receive.group_default,
             });
             setGen((g) => g + 1);
             setAdapterName(e.target.value);
@@ -1409,15 +1360,6 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
       <div className="flex flex-wrap gap-x-4">
         <DefaultNote what="Mode" text={d.mode} differs={receive.mode !== d.mode} onReset={() => setReceive({ ...receive, mode: d.mode })} />
         <DefaultNote what="Closed by" text={d.close} differs={receive.close !== d.close} onReset={() => setReceive({ ...receive, close: d.close })} />
-        <DefaultNote
-          what="Default grouping"
-          text={gdText(d.group_default)}
-          differs={JSON.stringify(receive.group_default ?? null) !== JSON.stringify(d.group_default ?? null)}
-          onReset={() => {
-            setReceive({ ...receive, group_default: d.group_default ?? null });
-            setGen((g) => g + 1);
-          }}
-        />
       </div>
       <SignatureFields value={sig} onChange={setSig} idPrefix="edit-src" />
       <DefaultNote
@@ -1467,23 +1409,6 @@ export function SourceSettingsForm({ src, adapters, adapterNames, globals, canMa
           <Input id={id("fp")} placeholder={(globals?.fingerprint_by ?? []).join(", ")} value={fp} onChange={(e) => setFp(e.target.value)} />
           <DefaultNote what="Fingerprint" text={(globals?.fingerprint_by ?? []).join(", ") || "the adapter's"} differs={fp.trim() !== ""} onReset={() => setFp("")} />
         </div>
-        <div>
-          <Label htmlFor={id("level")}>Open at level</Label>
-          <Select id={id("level")} value={level} onChange={(e) => setLevel(e.target.value)}>
-            <option value="">default ({globals?.open_level ?? "global"})</option>
-            {LEVELS.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </Select>
-          <DefaultNote what="Open level" text={globals?.open_level ?? "global"} differs={level !== ""} onReset={() => setLevel("")} />
-        </div>
-        <div>
-          <Label htmlFor={id("min")}>Open after (alerts)</Label>
-          <Input id={id("min")} inputMode="numeric" placeholder={String(globals?.min_count ?? "")} value={minCount} onChange={(e) => setMinCount(e.target.value)} />
-          <DefaultNote what="Open after" text={String(globals?.min_count ?? "global")} differs={minCount !== ""} onReset={() => setMinCount("")} />
-        </div>
       </div>
       <FieldError message={error} />
       {canManage && (
@@ -1510,7 +1435,6 @@ export const PRESET_LABELS: Record<string, string> = {
 /** A source's receiving settings in a few words. */
 export function receiveText(r: Receive): string {
   const parts = [r.mode, `close: ${r.close}`];
-  if (r.mode === "alerts" && r.group_default) parts.push(`group_default by ${r.group_default.by.join(", ") || "nothing"}`);
   return parts.join(" · ");
 }
 
@@ -1519,19 +1443,38 @@ export function receiveOverrides(r: Receive, d: Receive): Partial<Receive> {
   const out: Partial<Receive> = {};
   if (r.mode !== d.mode) out.mode = r.mode;
   if (r.close !== d.close) out.close = r.close;
-  const gd = r.mode === "alerts" ? (r.group_default ?? null) : null;
-  if (JSON.stringify(gd) !== JSON.stringify(d.group_default ?? null) && gd) out.group_default = gd;
   return out;
 }
 
-/** Mode, close and (alerts mode) the source's default grouping, as filled by the preset and editable. */
+/** Turns the incident processor on or off (incident.processor). */
+function ProcessorSwitch({ on, canEdit, onSaved }: { on: boolean; canEdit: boolean; onSaved: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const flip = async (next: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.put("/api/incident-processor", { enabled: next });
+      toast.push(`Incident processor ${next ? "on" : "off"}.`, "ok");
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save the processor");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="inline-flex items-center gap-2">
+      <Switch checked={on} disabled={!canEdit || busy} label="Incident processor" onChange={(v) => void flip(v)} />
+      <span className="text-[var(--text-secondary)]">Incident processor {on ? "on" : "off"}</span>
+      {error && <span className="text-[var(--danger)]">{error}</span>}
+    </span>
+  );
+}
+
+/** Mode and close, as filled by the preset and editable. */
 function ReceiveFields({ value, onChange, idPrefix }: { value: Receive; onChange: (r: Receive) => void; idPrefix: string }) {
-  const gd = value.group_default ?? null;
-  const setGd = (next: GroupDefault | null) => onChange({ ...value, group_default: next });
-  const time = gd?.time ?? {};
-  const kind: "default" | "session" | "window" = time.window ? "window" : time.gap || time.max ? "session" : "default";
-  const [timeKind, setTimeKind] = useState<"default" | "session" | "window">(kind);
-  const setTime = (t: GroupDefault["time"]) => setGd({ by: gd?.by ?? [], time: t && Object.values(t).some(Boolean) ? t : undefined });
   const id = (x: string) => `${idPrefix}-${x}`;
   return (
     <div className="space-y-2 rounded-lg border border-[var(--line-subtle)] p-2" data-testid="receive-fields">
@@ -1539,7 +1482,7 @@ function ReceiveFields({ value, onChange, idPrefix }: { value: Receive; onChange
         <div>
           <Label htmlFor={id("mode")}>Mode</Label>
           <Select id={id("mode")} value={value.mode} onChange={(e) => onChange({ ...value, mode: e.target.value as Receive["mode"] })}>
-            <option value="alerts">alerts (grouped)</option>
+            <option value="alerts">alerts (clustered)</option>
             <option value="incidents">incidents (one each)</option>
           </Select>
         </div>
@@ -1547,75 +1490,18 @@ function ReceiveFields({ value, onChange, idPrefix }: { value: Receive; onChange
           <Label htmlFor={id("close")}>Closed by</Label>
           <Select id={id("close")} value={value.close} onChange={(e) => onChange({ ...value, close: e.target.value as Receive["close"] })}>
             <option value="sender">the sender (its resolve)</option>
-            <option value="manual">manual (people, AI, responses)</option>
+            <option value="manual">manual (people or the incident agent)</option>
           </Select>
         </div>
       </div>
       <p className="m-0 text-[11px] text-[var(--text-muted)]">
         {value.mode === "incidents"
-          ? "The tool's own incidents: grouping rules are skipped, one VIRCA incident per incident of the tool, updated by its later messages."
-          : "Alerts go through the grouping rules."}{" "}
+          ? "The tool's own incidents: no clustering, one VIRCA incident per incident of the tool, updated by its later messages."
+          : "Alerts cluster by action group and host; the incident agent forms incidents."}{" "}
         {value.close === "manual"
-          ? "The tool's resolves close nothing: people, the AI or a response close incidents."
+          ? "The tool's resolves close nothing: people or the incident agent close incidents."
           : "The tool's resolve closes the incident."}
       </p>
-      {value.mode === "alerts" && (
-        <div className="space-y-2">
-          <div className="text-[11px] text-[var(--text-muted)]">
-            Default grouping for this source: used when none of its own grouping rules takes the alert, before the
-            shared rules. Leave &ldquo;Group by&rdquo; empty for none.
-          </div>
-          <div className="grid gap-2 sm:grid-cols-4">
-            <div className="sm:col-span-2">
-              <Label htmlFor={id("gd-by")}>Group by</Label>
-              <Input
-                id={id("gd-by")}
-                placeholder="service, host"
-                value={(gd?.by ?? []).join(", ")}
-                onChange={(e) => {
-                  const by = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
-                  setGd(by.length === 0 && !gd?.time ? null : { by, time: gd?.time });
-                }}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <Label htmlFor={id("gd-time")}>Time</Label>
-              <Select
-                id={id("gd-time")}
-                value={timeKind}
-                onChange={(e) => {
-                  const k = e.target.value as typeof timeKind;
-                  setTimeKind(k);
-                  // A session and a window do not mix: switching clears the other's values.
-                  setTime(k === "session" ? { gap: time.gap, max: time.max } : k === "window" ? { window: time.window } : undefined);
-                }}
-              >
-                <option value="default">the default session</option>
-                <option value="session">a session (gap, max)</option>
-                <option value="window">a fixed window</option>
-              </Select>
-            </div>
-            {timeKind === "session" && (
-              <>
-                <div className="sm:col-span-2">
-                  <Label htmlFor={id("gd-gap")}>Gap (ends when quiet this long)</Label>
-                  <Input id={id("gd-gap")} placeholder="10m" value={time.gap ?? ""} onChange={(e) => setTime({ gap: e.target.value.trim() || undefined, max: time.max })} />
-                </div>
-                <div className="sm:col-span-2">
-                  <Label htmlFor={id("gd-max")}>Max (at most this long)</Label>
-                  <Input id={id("gd-max")} placeholder="4h" value={time.max ?? ""} onChange={(e) => setTime({ gap: time.gap, max: e.target.value.trim() || undefined })} />
-                </div>
-              </>
-            )}
-            {timeKind === "window" && (
-              <div className="sm:col-span-2">
-                <Label htmlFor={id("gd-window")}>Window (clock-aligned)</Label>
-                <Input id={id("gd-window")} placeholder="1h" value={time.window ?? ""} onChange={(e) => setTime({ window: e.target.value.trim() || undefined })} />
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

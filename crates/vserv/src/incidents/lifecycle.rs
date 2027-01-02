@@ -62,7 +62,8 @@ fn emit(s: &State, iid: i64, kind: &str, title: &str, text: String) {
 /// incident may reopen when it recurs). False when it was not open.
 pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str, auto: bool) -> anyhow::Result<bool> {
     let now = now_ms();
-    let title = {
+    let agent = super::agent::conf(s);
+    let (title, person_fixed_while_planning) = {
         let db = st.db.lock().unwrap();
         let n = db.execute(
             "UPDATE incident SET state='resolved', resolved_ms=?2, resolved_by=?3, resolved_note=?4, resolved_auto=?5
@@ -79,8 +80,15 @@ pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str, aut
             &format!("resolved by {by}{}", if note.is_empty() { String::new() } else { format!(": {note}") }),
             now,
         );
-        title_of(&db, iid)
+        // A person closed it while the agent was still planning: a signal for the agent's record.
+        let fixed = !auto && super::agent::planning(&db, iid);
+        let _ = super::agent::on_resolved(&db, &agent, iid, now);
+        (title_of(&db, iid), fixed)
     };
+    if person_fixed_while_planning {
+        super::agent::signal(iid, "human_fix", "resolved while the agent planned", note, by, now);
+    }
+    super::outcome::record(s, st, iid, now);
     emit(s, iid, "incident.resolved", &format!("resolved by {by}"), format!("{title}\n{note}").trim().to_string());
     Ok(true)
 }
@@ -88,10 +96,10 @@ pub(super) fn resolve(s: &State, st: &Store, iid: i64, by: &str, note: &str, aut
 /// Notification `incident.reopened` for an incident its sender reopened after we closed it.
 pub(super) fn emit_reopened_by_sender(s: &State, st: &Store, iid: i64) {
     let title = title_of(&st.db.lock().unwrap(), iid);
-    emit(s, iid, "incident.reopened", "reopened by sender", format!("{title}\nautomatic response held"));
+    emit(s, iid, "incident.reopened", "reopened by sender", format!("{title}\nautomatic handling held"));
 }
 
-/// Notification `incident.reopened` for an incident that came back by itself (the grouping pass
+/// Notification `incident.reopened` for an incident that came back by itself (the cluster pass
 /// already opened it again).
 pub(super) fn emit_recurred(s: &State, st: &Store, iid: i64) {
     let title = title_of(&st.db.lock().unwrap(), iid);
@@ -120,6 +128,7 @@ pub(super) fn reopen(s: &State, st: &Store, iid: i64, by: &str, note: &str) -> a
         );
         title_of(&db, iid)
     };
+    super::agent::signal(iid, "reopen", "reopened", note, by, now);
     emit(s, iid, "incident.reopened", &format!("reopened by {by}"), format!("{title}\n{note}").trim().to_string());
     Ok(true)
 }
@@ -237,29 +246,4 @@ pub(super) fn state_of(db: &Connection, iid: i64) -> Value {
     .ok()
     .flatten()
     .unwrap_or(json!({"state": "open"}))
-}
-
-/// Whether a book's or flow's result says the check found the problem gone: `resolved: true` in its
-/// result object, in one of its reports, or in a report's data.
-pub(super) fn says_resolved(result: &Value) -> bool {
-    match result {
-        Value::Object(o) => {
-            o.get("resolved").and_then(Value::as_bool) == Some(true) || o.get("data").is_some_and(says_resolved)
-        }
-        Value::Array(v) => v.iter().any(says_resolved),
-        _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_flow_result_says_resolved_only_with_resolved_true() {
-        assert!(says_resolved(&json!({"resolved": true})));
-        assert!(says_resolved(&json!([{"x": 1}, {"resolved": true}])));
-        assert!(!says_resolved(&json!({"resolved": "yes"})));
-        assert!(!says_resolved(&json!([])));
-    }
 }

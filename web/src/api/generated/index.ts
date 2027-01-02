@@ -4,7 +4,6 @@
 export type { FlowRunStarted } from "./FlowRunStarted";
 export type { GroupRunStarted } from "./GroupRunStarted";
 export type { HostView } from "./HostView";
-export type { IncidentAction } from "./IncidentAction";
 export type { IncidentList } from "./IncidentList";
 export type { IncidentRun } from "./IncidentRun";
 export type { IncidentSummary } from "./IncidentSummary";

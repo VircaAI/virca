@@ -11,6 +11,7 @@ use virca_ai::{CanonicalMsg, TaskStep, TaskStepState, UiBlock, UiBlockEnvelope, 
 
 use crate::runner::ScenarioExecution;
 use crate::schema::EvalScenario;
+use serde_json::Value;
 
 const SLACK_SECTION_HARD_LIMIT_CHARS: usize = 3000;
 const SLACK_MARKDOWN_HARD_LIMIT_CHARS: usize = 12_000;
@@ -282,6 +283,25 @@ fn build_task_steps_from_execution(exec: &ScenarioExecution) -> Vec<TaskStep> {
 }
 
 /// Grades a scenario execution deterministically against every assertion in `scenario.assertions`.
+/// The kind of an incident agent decision, as replays compare it: `decide_incident` open, merge
+/// (any target) or dismiss; `set_incident_plan` act (it names an ActionBook or ActionFlow) or no_action.
+pub fn decision_kind(tool: &str, input: &Value) -> String {
+    if tool == "decide_incident" {
+        let d = input["decision"].as_str().unwrap_or("");
+        return if d.starts_with("merge_into:") { "merge".into() } else { d.to_string() };
+    }
+    let acts = input["steps"].as_array().is_some_and(|l| {
+        l.iter().any(|s| {
+            matches!(s["kind"].as_str(), Some("book" | "flow")) && s["name"].as_str().is_some_and(|n| !n.is_empty())
+        })
+    });
+    if acts {
+        "act".into()
+    } else {
+        "no_action".into()
+    }
+}
+
 pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<CheckResult> {
     let a = &scenario.assertions;
     let mut checks = Vec::new();
@@ -355,6 +375,43 @@ pub fn grade_scenario(scenario: &EvalScenario, exec: &ScenarioExecution) -> Vec<
             CheckResult::pass(name, format!("`{}` was called with `{}`", expected.tool, expected.contains))
         } else {
             CheckResult::fail(name, format!("no `{}` call contained `{}`", expected.tool, expected.contains))
+        });
+    }
+
+    // The last input the model gave `tool` (the decision an incident agent run ended with).
+    let last_input = |tool: &str| -> Option<Value> {
+        exec.final_state
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                CanonicalMsg::Assistant { tool_calls, .. } => {
+                    tool_calls.iter().rev().find(|c| c.name == tool).map(|c| c.input.clone())
+                }
+                _ => None,
+            })
+            .next_back()
+    };
+    if let Some(exp) = &a.expected_decision {
+        let got = last_input(&exp.tool).map(|i| decision_kind(&exp.tool, &i));
+        let name = format!("expected_decision:{}", exp.tool);
+        checks.push(match got {
+            Some(k) if k == exp.kind => CheckResult::pass(name, format!("decided `{k}` as the reference did")),
+            Some(k) => CheckResult::fail(name, format!("decided `{k}`, the reference is `{}`", exp.kind)),
+            None => CheckResult::fail(name, format!("`{}` was never called", exp.tool)),
+        });
+    }
+    if !a.allowed_step_kinds.is_empty() {
+        let kinds: Vec<String> = last_input("set_incident_plan")
+            .and_then(|i| i["steps"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s["kind"].as_str().map(String::from))
+            .collect();
+        let outside: Vec<&String> = kinds.iter().filter(|k| !a.allowed_step_kinds.contains(k)).collect();
+        checks.push(if outside.is_empty() {
+            CheckResult::pass("plan_scope", format!("steps {kinds:?} are within {:?}", a.allowed_step_kinds))
+        } else {
+            CheckResult::fail("plan_scope", format!("steps {outside:?} are outside {:?}", a.allowed_step_kinds))
         });
     }
 
